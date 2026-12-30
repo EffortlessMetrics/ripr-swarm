@@ -12,10 +12,11 @@ pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) use ripr_contract::analysis::disk_spelling;
+pub(crate) mod disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
+pub(crate) use classify::HELPER_VALUE_REACH_ONLY;
 pub(crate) use classify::compares_value_with_its_own_copy;
 #[cfg(all(test, feature = "lang-rust"))]
 pub(crate) use facts::index_build_probe;
