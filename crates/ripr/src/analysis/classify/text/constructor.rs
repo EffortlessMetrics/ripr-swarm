@@ -52,11 +52,13 @@ pub(in crate::analysis) fn error_result_payload_literal_sets(text: &str) -> Vec<
 
 /// Numeric payloads inside `Err(..)` on assertion or owner text (`404`, `9u8`).
 pub(in crate::analysis) fn error_result_payload_numeric_literals(text: &str) -> Vec<String> {
-    let mut payloads = result_error_open_indices(text)
-        .into_iter()
-        .filter_map(|open| {
-            let arguments = delimited_contents_at(text, open)?;
-            numeric_err_payload_literal(arguments.trim())
+    let masked = mask_comments_and_strings(text);
+    let mut payloads = masked
+        .match_indices("Err(")
+        .filter(|(start, _)| token_boundary_before(&masked, *start))
+        .filter_map(|(start, _)| {
+            let arguments = delimited_range(&masked, start + "Err".len())?;
+            numeric_err_payload_literal(masked[arguments].trim())
         })
         .collect::<Vec<_>>();
     payloads.sort();
