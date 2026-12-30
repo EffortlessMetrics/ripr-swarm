@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a `macro_rules!` body that names the changed function no longer lets every test in the function's file supply its oracle. The change read `exposed` from an exact assertion on another function as soon as some macro in the workspace, used or not, named the changed one. Now only a test with that macro on its own path keeps the allowance: it names the macro, or reaches through calls, passed functions, renamed imports or constants what uses or declares it (#21005).

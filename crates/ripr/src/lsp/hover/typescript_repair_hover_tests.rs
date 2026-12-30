@@ -5,7 +5,9 @@
 use super::finding_hover_response_among;
 use crate::domain::Finding;
 use crate::output::typescript_packet_projection::tests::complete_finding;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(not(windows))]
+use std::path::PathBuf;
 use tower_lsp_server::ls_types::HoverContents;
 
 const SECTION: &str = "## Repair instructions (TypeScript preview, advisory)";
@@ -136,8 +138,14 @@ fn foreign_root_verify_command_withholds_both_commands() -> Result<(), String> {
     Ok(())
 }
 
+/// The scratch workspace both `#[cfg(not(windows))]` tests above and below
+/// build their hover in. It is compiled only where they are, so native Windows
+/// Clippy (`--all-targets -- -D warnings`) does not read it as dead code
+/// (#19665; the Windows-only class is #5427).
+#[cfg(not(windows))]
 struct Workspace(PathBuf);
 
+#[cfg(not(windows))]
 impl Workspace {
     fn new(label: &str) -> Result<Self, String> {
         let root = super::seam_hover_tests::unique_hover_root(label)?;
@@ -147,6 +155,7 @@ impl Workspace {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for Workspace {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

@@ -785,7 +785,7 @@ fn summary_header_keeps_the_unknown_classes_separate() {
     let rendered = render(&output);
 
     assert!(
-        rendered.contains("Summary: 9 changed behaviors checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 9 unclear. 9 found, 0 suppressed by your settings"),
+        rendered.contains("Summary: 9 changed behaviors checked: 9 unclear\n"),
         "bounded summary must sum the unknown classes in plain words; got:\n{rendered}"
     );
     for token in ["infection_unknown", "propagation_unknown", "static_unknown"] {
@@ -911,8 +911,7 @@ fn summary_header_names_every_class_with_its_canonical_token() {
 
     assert!(
         rendered.contains(
-            "Summary: 7 changed behaviors checked: 1 appear noticed by tests, 2 partly noticed, 3 reached but not noticed, 4 no test path, 18 unclear. \
-                 7 found, 0 suppressed by your settings"
+            "Summary: 7 changed behaviors checked: 1 appear noticed by tests, 2 partly noticed, 3 reached but not noticed, 4 no test path, 18 unclear\n"
         ),
         "bounded header must name every class in plain words; got:\n{rendered}"
     );
@@ -1397,6 +1396,28 @@ fn eol_only_outcome_output(findings: Vec<Finding>) -> Result<CheckOutput, String
 
         analyzed_revisions: None,
     })
+}
+
+/// #20297: a limitation that names a file stands above a project-wide count.
+#[test]
+fn a_limitation_that_names_a_file_prints_first() -> Result<(), String> {
+    let mut output = eol_only_outcome_output(vec![sample_finding()])?;
+    let outcome = output.analysis_outcome.as_mut().ok_or("no outcome")?;
+    let wide = outcome
+        .limitations
+        .first()
+        .cloned()
+        .ok_or("no limitation")?;
+    let named = wide.clone().with_path("src/debouncer.ts")?;
+    outcome.limitations = vec![wide, named];
+    let rendered = render(&output);
+    let lines: Vec<bool> = rendered
+        .lines()
+        .filter(|line| line.starts_with("  Limitation: "))
+        .map(|line| line.contains("; file: src/debouncer.ts"))
+        .collect();
+    assert_eq!(lines, [true, false], "{rendered}");
+    Ok(())
 }
 
 #[test]
@@ -1977,6 +1998,7 @@ fn conflicting_python_verify_metadata_is_not_rendered_as_a_command() {
         &finding,
         &RiprConfig::default(),
         Path::new("/tmp/selected"),
+        &[],
     );
     assert!(text.contains("no verified command"), "{text}");
     assert!(!text.contains("python -m pytest"), "{text}");
@@ -1999,6 +2021,7 @@ fn coherent_class_and_unittest_suggestions_remain_manual() {
             f,
             &RiprConfig::default(),
             Path::new("/tmp/selected"),
+            &[],
         )
     };
     let text = render(&finding);
@@ -2154,7 +2177,7 @@ fn base_side_digest_and_configured_severity_passthrough() {
     let mut base_side = current.clone();
     base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
     let digest = |finding: &Finding, config: &crate::config::RiprConfig| {
-        super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+        super::sections::render_finding_digest_with_config(finding, config, Path::new("."), &[])
     };
     let default = crate::config::RiprConfig::default();
     assert!(digest(&current, &default).contains("severity: warning,"));
@@ -2195,7 +2218,7 @@ fn unconfirmed_reach_finding_renders_at_note_severity() {
     );
     let default = RiprConfig::default();
     let digest = |finding: &Finding, config: &RiprConfig| {
-        super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+        super::sections::render_finding_digest_with_config(finding, config, Path::new("."), &[])
     };
     let explain = |finding: &Finding| {
         super::render_finding_with_context_command(
@@ -2290,7 +2313,7 @@ fn untied_strong_oracle_finding_renders_at_note_severity() {
     use crate::config::ConfigSeverity;
     let default = RiprConfig::default();
     let digest = |finding: &Finding, config: &RiprConfig| {
-        super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+        super::sections::render_finding_digest_with_config(finding, config, Path::new("."), &[])
     };
     let mut plain = sample_finding();
     plain.class = ExposureClass::WeaklyExposed;
@@ -2335,6 +2358,7 @@ fn weak_hint_says_could_not_tell_only_when_the_check_was_unread() {
             finding,
             &RiprConfig::default(),
             Path::new("."),
+            &[],
         )
     };
     let mut read = sample_finding();
@@ -2544,11 +2568,11 @@ fn render_replaces_hidden_block_with_more_when_nothing_is_omitted() {
 
     let rendered = render(&output);
 
-    assert!(rendered.contains("\nMore:\n"));
+    assert!(rendered.contains(
+        "\nMore: rerun with --format human-full (full evidence) or --format json (machine data)\n"
+    ));
     assert!(!rendered.contains("Hidden:"));
     assert!(!rendered.contains("lower-priority finding(s) omitted"));
-    assert!(rendered.contains("  Full evidence: rerun with --format human-full\n"));
-    assert!(rendered.contains("  Machine data: rerun with --format json\n"));
 }
 
 /// #2567: a real truncated remainder keeps the `Hidden:` heading and the
@@ -2603,7 +2627,9 @@ fn render_keeps_hidden_block_when_findings_are_omitted() {
         rendered.contains("  2 lower-priority finding(s) omitted from default human output.\n")
     );
     assert!(!rendered.contains("preview"));
-    assert!(!rendered.contains("More:"));
+    // #20589: the two other views are one line, inside the Hidden block.
+    assert!(rendered.contains("\n  More: rerun with --format human-full"));
+    assert!(!rendered.contains("\nMore:"));
 }
 
 /// #4320: the `Hidden:` block must name what it hides by
@@ -2623,13 +2649,11 @@ fn hidden_block_lists_omitted_findings_by_file_line_and_class() {
     let rendered = render(&bounded_output_with_findings(findings));
 
     assert!(
-        rendered
-            .contains("    - src/f1.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"),
+        rendered.contains("    - src/f1.rs:1 (weak)\n"),
         "{rendered}"
     );
     assert!(
-        rendered
-            .contains("    - src/f2.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"),
+        rendered.contains("    - src/f2.rs:1 (weak)\n"),
         "{rendered}"
     );
 }
@@ -2670,22 +2694,18 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
         "{rendered}"
     );
     assert!(!rendered.contains("suppressed by policy"), "{rendered}");
-    assert!(rendered.contains("\nHidden:\n"), "{rendered}");
+    // #20589: the `Removed code` block lists both lines, so Hidden states the
+    // count and does not list them again.
+    let (above, hidden) = rendered
+        .split_once("\nHidden:\n")
+        .unwrap_or((rendered.as_str(), ""));
+    assert!(above.contains("    - src/base_0.rs "), "{rendered}");
+    assert!(above.contains("    - src/base_1.rs "), "{rendered}");
+    assert!(!hidden.contains("    - src/"), "{rendered}");
+    assert!(!hidden.contains("Hidden classes:"), "{rendered}");
     assert!(
         rendered.contains(
             "  All 2 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence.\n"
-        ),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains(
-            "    - src/base_0.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"
-        ),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains(
-            "    - src/base_1.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"
         ),
         "{rendered}"
     );
@@ -2784,8 +2804,13 @@ fn header_and_hidden_denominators_reconcile_on_multi_finding_run() {
     let rendered = render(&bounded_output_with_findings(findings));
 
     assert!(
-        rendered.contains("3 found, 0 suppressed by your settings"),
-        "header denominator must count unsuppressed findings; got:\n{rendered}"
+        rendered.contains("Summary: 3 changed behaviors checked"),
+        "header denominator must count every behavior; got:\n{rendered}"
+    );
+    // #20589: nothing is suppressed, so the header adds no second count.
+    assert!(
+        !rendered.contains("found, 0 suppressed"),
+        "a count equal to the behaviors must not repeat; got:\n{rendered}"
     );
     assert!(
         rendered.contains("  2 lower-priority finding(s) omitted from default human output.\n"),
@@ -2864,11 +2889,11 @@ fn hidden_block_selected_mixed_omitted_names_base_side_count() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("    - src/base.rs:1 (weak, base-side); kind: predicate; reason: missing strong oracle\n"),
+        rendered.contains("  Not listed: 1 in old code (not an edit target)\n"),
         "{rendered}"
     );
     assert!(
-        rendered.contains("    - src/lower.rs:1 (weak, lower-priority candidate); kind: predicate; reason: missing strong oracle\n"),
+        rendered.contains("    - src/lower.rs:1 (weak)\n"),
         "{rendered}"
     );
 }
@@ -2900,9 +2925,7 @@ fn summary_names_base_side_findings_and_hidden_total_matches_bullets() {
         lower.clone(),
     ]));
     assert!(
-        with_base.contains(
-            "suppressed by your settings (2 base-side evidence, not candidate edit targets)\n"
-        ),
+        with_base.contains("(2 base-side evidence, not candidate edit targets)\n"),
         "{with_base}"
     );
     assert!(
@@ -2911,8 +2934,14 @@ fn summary_names_base_side_findings_and_hidden_total_matches_bullets() {
         ),
         "{with_base}"
     );
-    assert_eq!(with_base.matches("(weak, base-side)").count(), 2);
-    assert_eq!(with_base.matches("lower-priority candidate)").count(), 1);
+    assert!(
+        with_base.contains("  Not listed: 2 in old code (not an edit target)\n"),
+        "{with_base}"
+    );
+    assert!(
+        with_base.contains("src/selected.rs:1 (weak)\n"),
+        "{with_base}"
+    );
 
     let without_base = render(&bounded_output_with_findings(vec![selected, lower]));
     assert!(
@@ -2979,7 +3008,7 @@ fn hidden_block_selected_all_lower_priority_omitted_keeps_legacy_line() {
 /// printing every identity, keeping the default surface bounded.
 #[test]
 fn hidden_block_list_discloses_remainder_beyond_its_window() -> Result<(), &'static str> {
-    let findings = (0..26)
+    let mut findings = (0..26)
         .map(|index| {
             let mut finding = sample_finding();
             finding.id = format!("finding-{index}");
@@ -2988,10 +3017,16 @@ fn hidden_block_list_discloses_remainder_beyond_its_window() -> Result<(), &'sta
         })
         .collect::<Vec<_>>();
 
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
+    }
+
     let rendered = render(&bounded_output_with_findings(findings));
 
     assert!(
-        rendered.contains("25 lower-priority finding(s) omitted"),
+        rendered.contains("All 25 omitted finding(s) have unresolved subject currentness"),
         "{rendered}"
     );
     assert_eq!(
@@ -3013,7 +3048,11 @@ fn hidden_block_list_discloses_remainder_beyond_its_window() -> Result<(), &'sta
         .ok_or("missing hidden remainder")?;
     let footer = &rendered[start..];
     assert_eq!(footer.matches("--format json").count(), 1, "{footer}");
-    assert!(footer.len() <= 190, "hidden recovery footer grew: {footer}");
+    let remainder = footer.lines().next().unwrap_or_default();
+    assert!(
+        remainder.len() <= 125,
+        "hidden remainder line grew: {remainder}"
+    );
     assert!(
         rendered.lines().count() < 150,
         "the default surface stays bounded with many findings"
@@ -3046,6 +3085,12 @@ fn hidden_block_window_names_gap_findings_before_already_noticed_ones() {
         finding.id = format!("late-gap-{index}");
         finding.probe.location = SourceLocation::new(format!("src/z{index}.rs"), 7, 1);
         findings.push(finding);
+    }
+
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
     }
 
     let rendered = render(&bounded_output_with_findings(findings));
@@ -3113,6 +3158,12 @@ fn hidden_block_groups_same_owner_class_and_reason_into_one_row() {
     other_class.probe.location = SourceLocation::new("src/lib.rs", 13, 1);
     findings.push(other_class);
 
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
+    }
+
     let rendered = render(&bounded_output_with_findings(findings));
 
     let rows: Vec<&str> = rendered
@@ -3133,7 +3184,7 @@ fn hidden_block_groups_same_owner_class_and_reason_into_one_row() {
     );
     assert!(rows[2].starts_with("    - src/lib.rs:13 ("), "{rendered}");
     assert!(
-        rendered.contains("  8 lower-priority finding(s) omitted"),
+        rendered.contains("  All 8 omitted finding(s) have unresolved subject currentness"),
         "{rendered}"
     );
     assert!(!rendered.contains("more omitted finding(s)"), "{rendered}");
@@ -3159,6 +3210,12 @@ fn hidden_block_keeps_owner_less_rows_apart_and_orders_mixed_rows() {
         }
         finding.probe.location = SourceLocation::new("src/lib.rs", line, 1);
         findings.push(finding);
+    }
+
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
     }
 
     let rendered = render(&bounded_output_with_findings(findings));
@@ -3202,6 +3259,12 @@ fn hidden_block_window_counts_grouped_rows_and_remainder_findings() {
         finding.probe.owner = Some(SymbolId("python:src/z.py::shorten".to_string()));
         finding.probe.location = SourceLocation::new("src/z.py", line, 1);
         findings.push(finding);
+    }
+
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
     }
 
     let rendered = render(&bounded_output_with_findings(findings));
@@ -3263,6 +3326,12 @@ fn hidden_block_window_ranks_a_group_by_its_best_member() {
         findings.push(finding);
     }
 
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
+    }
+
     let rendered = render(&bounded_output_with_findings(findings));
 
     let rows: Vec<&str> = rendered
@@ -3284,10 +3353,10 @@ fn hidden_block_window_ranks_a_group_by_its_best_member() {
     );
 }
 
-/// #14299: a finding that offers its own test stub keeps its own row even
-/// when another finding shares its owner, class and reason.
+/// #21212: gaps in one file share a row that names every line. A finding whose
+/// row carries a command keeps its own row (see `possible_gaps::split`).
 #[test]
-fn hidden_block_keeps_stub_route_findings_one_row_each() {
+fn hidden_block_names_gaps_in_one_file_on_one_row() {
     let mut findings = Vec::new();
     let mut selected = sample_finding();
     selected.id = "selected-gap".to_string();
@@ -3295,8 +3364,8 @@ fn hidden_block_keeps_stub_route_findings_one_row_each() {
     findings.push(selected);
     for line in [7, 9] {
         let mut finding = sample_finding();
-        finding.id = format!("stub-{line}");
-        finding.probe.owner = Some(SymbolId("src/sample.rs::sample".to_string()));
+        finding.id = format!("gap-{line}");
+        finding.probe.owner = Some(SymbolId(format!("src/sample.rs::owner_{line}")));
         finding.probe.location = SourceLocation::new("src/sample.rs", line, 1);
         findings.push(finding);
     }
@@ -3304,14 +3373,10 @@ fn hidden_block_keeps_stub_route_findings_one_row_each() {
     let rendered = render(&bounded_output_with_findings(findings));
 
     assert!(
-        rendered.contains("    - src/sample.rs:7 (weak); kind: "),
+        rendered.contains("    - src/sample.rs:7, 9 (weak)\n"),
         "{rendered}"
     );
-    assert!(
-        rendered.contains("    - src/sample.rs:9 (weak); kind: "),
-        "{rendered}"
-    );
-    assert!(!rendered.contains("changed behaviors in"), "{rendered}");
+    assert_eq!(rendered.matches("\n    - src/").count(), 1, "{rendered}");
 }
 
 /// The remainder line counts every finding outside the window by class,
@@ -3345,6 +3410,12 @@ fn hidden_block_remainder_names_each_unlisted_class_by_position() {
         findings.push(finding);
     }
 
+    // Rows with a kind and reason are kept when nothing omitted is on current
+    // code (#21212).
+    for finding in findings.iter_mut().skip(1) {
+        finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
+    }
+
     let rendered = render(&bounded_output_with_findings(findings));
 
     let remainder = rendered
@@ -3376,6 +3447,8 @@ fn hidden_identity_completeness_requires_unbounded_json() -> Result<(), String> 
             finding.probe.id = ProbeId(format!("probe-{index}"));
             if index == 0 {
                 finding.probe.expression = "x".repeat(1_000_001);
+            } else {
+                finding.source_currentness = crate::domain::SourceCurrentness::UnresolvedSubject;
             }
             finding
         })
@@ -3399,7 +3472,7 @@ fn hidden_identity_completeness_requires_unbounded_json() -> Result<(), String> 
     assert_eq!(full["findings"][25]["id"], "finding-25");
     let human = render(&output);
     assert!(
-        human.contains("25 lower-priority finding(s) omitted"),
+        human.contains("All 25 omitted finding(s) have unresolved subject currentness"),
         "{human}"
     );
     assert!(human.contains("5 more omitted finding(s)"), "{human}");
@@ -3419,6 +3492,10 @@ fn hidden_identity_window_discloses_only_a_real_tail() {
                 finding.id = format!("finding-{index}");
                 finding.probe.id = ProbeId(format!("probe-{index}"));
                 finding.probe.location = SourceLocation::new("src/f.rs", index + 1, 1);
+                if index > 0 {
+                    finding.source_currentness =
+                        crate::domain::SourceCurrentness::UnresolvedSubject;
+                }
                 finding
             })
             .collect::<Vec<_>>();
@@ -3912,7 +3989,7 @@ fn bounded_human_output_puts_one_blank_line_before_a_trailing_note() {
         let rendered = render(&output);
 
         assert!(
-            rendered.contains("  Machine data: rerun with --format json\n\nNote: "),
+            rendered.contains("--format json (machine data)\n\nNote: "),
             "{rendered}"
         );
         assert!(!rendered.contains("\n\n\n"), "{rendered}");
@@ -4193,6 +4270,50 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     );
 }
 
+/// #20830: paths follow `--`, a long list is not spelled out on the closing
+/// line, and an incomplete analysis says "not a clean result" once.
+#[test]
+fn closing_line_over_untracked_source_bounds_and_separates_the_paths() -> Result<(), String> {
+    let mut output = empty_live_output(false);
+    output.root = std::path::PathBuf::from(".");
+    output.untracked_working_tree_source_paths = vec!["-x.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "Run `git --literal-pathspecs add -N -- -x.rs`, then re-run `ripr check --base main`."
+        ),
+        "{rendered}"
+    );
+
+    output.untracked_working_tree_source_paths = (1..=11).map(|n| format!("t{n}.rs")).collect();
+    let rendered = render(&output);
+    assert!(
+        rendered
+            .contains("Run `git --literal-pathspecs add -N -- <paths>` for the untracked files"),
+        "{rendered}"
+    );
+
+    output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
+    output.analysis_outcome = partial_outcome_output(Vec::new())?.analysis_outcome;
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "No findings reported: the analysis was incomplete, so this is not a clean result. Untracked source was also not analyzed. Run `git --literal-pathspecs add -N -- src/new.rs`, then re-run `ripr check --base main`."
+        ),
+        "{rendered}"
+    );
+    let closing = rendered
+        .lines()
+        .find(|line| line.starts_with("No findings"))
+        .ok_or("no closing line")?;
+    assert_eq!(
+        closing.matches("not a clean result").count(),
+        1,
+        "{closing}"
+    );
+    Ok(())
+}
+
 /// RIPR-SPEC-0116: an empty working-tree read names the
 /// merge-base-to-working-tree diff, not `main...HEAD`, never offers
 /// `--worktree` (already in effect), and names untracked routed files the
@@ -4357,6 +4478,7 @@ fn digest_labels_observation_rationale_as_observed_advisory_for_exposed() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -4391,6 +4513,7 @@ fn untraced_reach_weak_finding_renders_an_analyzer_limit() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains("  Analyzer limit: A test may reach"),
@@ -4403,6 +4526,7 @@ fn untraced_reach_weak_finding_renders_an_analyzer_limit() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("  Missing check:"), "{digest}");
 }
@@ -4457,6 +4581,7 @@ fn no_static_path_weakness_list_drops_restated_evidence() -> Result<(), String> 
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if !digest.contains(&format!("  Missing check: {distinct}")) {
         return Err(format!("digest names a dropped entry:\n{digest}"));
@@ -4473,6 +4598,7 @@ fn no_static_path_weakness_list_drops_restated_evidence() -> Result<(), String> 
         &limited,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if !digest.contains("  Analyzer limit: Typed static limitation (") {
         return Err(format!("typed limitation lost its label:\n{digest}"));
@@ -4514,6 +4640,7 @@ fn digest_window_skips_a_stage_detail_that_repeats_the_missing_line() -> Result<
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if digest.matches(repeated).count() != 1 {
         return Err(format!("the repeated sentence must render once:\n{digest}"));
@@ -4532,6 +4659,7 @@ fn digest_window_skips_a_stage_detail_that_repeats_the_missing_line() -> Result<
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if !digest.contains("    - infection unknown:") && !digest.contains("more detail line") {
         return Err(format!("a distinct detail must stay reachable:\n{digest}"));
@@ -4555,6 +4683,7 @@ fn propagation_unknown_wording_is_honest() -> Result<(), String> {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     // The Why hint and the Analyzer limit line carry the same plain
     // sentence here, so the digest states it once, under the limit label.
@@ -4594,6 +4723,7 @@ fn propagation_unknown_wording_is_honest() -> Result<(), String> {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     if !digest.contains("  Missing check (1 of 2): No strong assertion was detected") {
         return Err(format!(
@@ -4633,6 +4763,7 @@ fn digest_hint_for_callee_only_finding_names_no_reaching_test() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -4664,6 +4795,7 @@ fn digest_keeps_missing_discriminator_label_for_non_exposed_classes() {
             &finding,
             &crate::config::RiprConfig::default(),
             Path::new("."),
+            &[],
         );
 
         assert!(
@@ -4695,6 +4827,7 @@ fn digest_missing_discriminator_line_does_not_restate_its_label() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -4719,6 +4852,7 @@ fn digest_missing_discriminator_line_keeps_prose_entries_verbatim() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -4744,6 +4878,7 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains("No assertion was tied to the changed value"),
@@ -4772,6 +4907,7 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
             &finding,
             &crate::config::RiprConfig::default(),
             Path::new("."),
+            std::slice::from_ref(&finding),
         );
         assert!(error.contains(&format!(": {missing}\n")), "{error}");
     }
@@ -4782,6 +4918,7 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         plain.contains("No strong assertion was detected"),
@@ -4870,6 +5007,7 @@ fn digest_missing_discriminator_prose_wraps_instead_of_truncating() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     // The wrap point depends on the label width, so compare the prose
@@ -4908,6 +5046,7 @@ fn digest_surfaces_preview_language_metadata() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(digest.contains("  Language: python\n"), "digest:\n{digest}");
@@ -4927,6 +5066,7 @@ fn digest_omits_stable_rust_language_metadata() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(!digest.contains("  Language:"), "digest:\n{digest}");
@@ -5262,6 +5402,37 @@ fn preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind
 // #4216 row 1: a Python preview finding that no test reaches has no
 // repair card and no test to strengthen; the safe action says so and
 // names the manual step, never "complete the missing fields".
+/// #21212: a preview finding of an unknown class says that ripr could not
+/// decide, as a Rust one does. A decided preview finding keeps the short note.
+#[test]
+fn an_undecided_preview_finding_says_ripr_cannot_tell() {
+    let undecided = "  State: ripr cannot tell from reading the code whether tests would notice this (preview language, advisory only)\n";
+    let decided = "  State: preview language, advisory only\n";
+    for language in [
+        LanguageId::Python,
+        LanguageId::TypeScript,
+        LanguageId::JavaScript,
+    ] {
+        for (class, state) in [
+            (ExposureClass::StaticUnknown, undecided),
+            (ExposureClass::InfectionUnknown, undecided),
+            (ExposureClass::PropagationUnknown, undecided),
+            (ExposureClass::WeaklyExposed, decided),
+            (ExposureClass::ReachableUnrevealed, decided),
+            (ExposureClass::NoStaticPath, decided),
+        ] {
+            let mut finding = typescript_preview_finding(false);
+            finding.language = Some(language);
+            finding.class = class.clone();
+            let rendered = render(&single_finding_output(finding));
+            assert!(
+                rendered.contains(state),
+                "{language:?} {class:?}: {rendered}"
+            );
+        }
+    }
+}
+
 #[test]
 fn preview_limited_python_no_static_path_names_untested_code() {
     let mut finding = unknown_finding();
@@ -6962,10 +7133,98 @@ fn explain_keeps_restated_row_when_the_window_is_truncated() {
     }
     let rendered = explained(&finding);
     assert!(
-        rendered.contains("source function argument value total = 50 at line 3"),
+        rendered
+            .contains("source function argument values: total = 50 (line 3), arg0 = 0 (line 200),"),
         "{rendered}"
     );
     assert!(rendered.contains("showing 8 of 9"), "{rendered}");
+}
+
+/// #20589: `explain` prints one row per kind of source value; `human-full`
+/// keeps one row per value.
+#[test]
+fn explain_groups_source_values_by_kind_and_full_keeps_one_row_each() {
+    let mut finding = sample_finding();
+    let fact = |line, value: &str, context| ValueFact {
+        line,
+        text: value.to_string(),
+        value: value.to_string(),
+        context,
+    };
+    finding.activation.observed_values = vec![
+        fact(4, "7", ValueContext::AssertionArgument),
+        fact(5, "limit = 9", ValueContext::FunctionArgument),
+        fact(6, "8", ValueContext::AssertionArgument),
+    ];
+
+    let rendered = explained(&finding);
+    assert!(
+        rendered.contains(
+            "  - source assertion argument values: 7 (line 4), 8 (line 6)\n  - source function argument value limit = 9 at line 5\n"
+        ),
+        "{rendered}"
+    );
+    let full = super::render_finding(&finding);
+    for row in [
+        "source assertion argument value 7 at line 4",
+        "source function argument value limit = 9 at line 5",
+        "source assertion argument value 8 at line 6",
+    ] {
+        assert!(full.contains(row), "{full}");
+    }
+}
+
+/// #20589: a reason several tests share is written out once in `explain`, and
+/// a different reason in between is never hidden behind the pointer.
+#[test]
+fn explain_states_a_reason_shared_by_consecutive_tests_once() {
+    let mut finding = sample_finding();
+    let mut row = finding.related_tests[0].clone();
+    row.miss_support = None;
+    finding.related_tests = [
+        ("first", crate::domain::RelatedTestMiss::NoCallPath),
+        ("second", crate::domain::RelatedTestMiss::NoCallPath),
+        ("third", crate::domain::RelatedTestMiss::WeakAssertion),
+        ("fourth", crate::domain::RelatedTestMiss::NoCallPath),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (name, miss))| {
+        let mut row = row.clone();
+        row.name = name.to_string();
+        row.line = 10 + index;
+        row.miss = Some(miss);
+        row
+    })
+    .collect();
+    let reason = "no established call path to the changed code";
+    let line = |text: &str, name: &str| {
+        text.lines()
+            .find(|line| line.contains("related test ") && line.contains(&format!(" {name} ")))
+            .map(str::to_string)
+            .unwrap_or_default()
+    };
+
+    let rendered = explained(&finding);
+    assert!(line(&rendered, "first").contains(reason), "{rendered}");
+    assert!(
+        line(&rendered, "second").ends_with("misses: same reason as above"),
+        "{rendered}"
+    );
+    assert!(
+        !line(&rendered, "third").contains("same reason")
+            && line(&rendered, "third").contains("misses: "),
+        "{rendered}"
+    );
+    assert!(line(&rendered, "fourth").contains(reason), "{rendered}");
+    assert!(
+        rendered.contains("  - 4 tests listed under Evidence above: misses\n"),
+        "{rendered}"
+    );
+
+    let full = super::render_finding(&finding);
+    assert!(line(&full, "second").contains(reason), "{full}");
+    assert!(!full.contains("same reason as above"), "{full}");
 }
 
 /// #8389: a bare `at line N` is ambiguous once the shown window mixes
@@ -7251,6 +7510,7 @@ fn digest_related_test_line_carries_the_total() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -7265,6 +7525,7 @@ fn digest_related_test_line_carries_the_total() {
         &single,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains("  Related test: tests/sample.rs:22 test_handles_disabled\n"),
@@ -7300,6 +7561,7 @@ fn digest_related_test_line_names_matched_rows_not_tests() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -7335,6 +7597,7 @@ fn digest_missing_discriminator_discloses_one_of_n_window() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -8010,6 +8273,7 @@ fn uniqueness_unknown_human_names_identity_not_probe_shape() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("Evidence: reach unknown"), "{digest}");
     assert!(!digest.contains("Evidence: reach no"), "{digest}");
@@ -8031,6 +8295,7 @@ fn digest_next_step_line_counts_its_label_against_the_budget() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -8053,6 +8318,7 @@ fn digest_next_step_keeps_the_remedy_clause() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     // The field is its first line plus the four-space continuation lines.
     let mut lines = digest
@@ -8098,6 +8364,7 @@ fn digest_names_all_five_stage_states_and_keeps_the_remainder_disclosure() {
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -8314,6 +8581,7 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains(
         "  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak\n"
@@ -8332,6 +8600,7 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
         &finding,
         &pointer_config,
         Path::new("."),
+        &[],
     );
     assert!(repeat.contains("Terms: rerun with `--legend`"), "{repeat}");
     Ok(())
@@ -8367,6 +8636,7 @@ fn bounded_evidence_legend_observation_allows_relation_only_preview() -> Result<
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("observation yes"));
     let legend = super::sections::evidence_legend_block(&RiprConfig::default())
@@ -8443,6 +8713,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
 
     assert!(
@@ -8480,6 +8751,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("· assertion missing\n"), "{digest}");
     assert!(
@@ -8494,6 +8766,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &crate::config::RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains("· assertion not established\n"),
@@ -8505,6 +8778,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("· assertion yes\n"), "{digest}");
 
@@ -8515,6 +8789,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result
         &finding,
         &RiprConfig::default(),
         Path::new("."),
+        &[],
     );
     assert!(digest.contains("· assertion weak\n"), "{digest}");
     Ok(())
@@ -10991,7 +11266,7 @@ fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String
     );
     let config = crate::config::RiprConfig::default();
     let digest =
-        super::sections::render_finding_digest_with_config(&finding, &config, Path::new("."));
+        super::sections::render_finding_digest_with_config(&finding, &config, Path::new("."), &[]);
     assert!(
         digest.contains(&format!(" {} ({why})\n", direct.name)),
         "{digest}"
@@ -11002,6 +11277,7 @@ fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String
         &advisory_first,
         &config,
         Path::new("."),
+        &[],
     );
     assert!(
         digest.contains(&format!(" {} ({why})\n", direct.name)),
@@ -11039,7 +11315,7 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
     );
     let config = crate::config::RiprConfig::default();
     let digest =
-        super::sections::render_finding_digest_with_config(&finding, &config, Path::new("."));
+        super::sections::render_finding_digest_with_config(&finding, &config, Path::new("."), &[]);
     assert!(
         digest.contains(&format!(" {}\n", withheld.name)),
         "{digest}"
@@ -11049,8 +11325,12 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
     reordered
         .related_tests
         .sort_by_key(|row| row.name != explained.name);
-    let reordered_digest =
-        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
+    let reordered_digest = super::sections::render_finding_digest_with_config(
+        &reordered,
+        &config,
+        Path::new("."),
+        &[],
+    );
     assert!(
         reordered_digest.contains(&format!(" {}\n", withheld.name)),
         "{reordered_digest}"
@@ -11061,8 +11341,12 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
     reordered
         .related_tests
         .retain(|row| row.name == explained.name);
-    let single_digest =
-        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
+    let single_digest = super::sections::render_finding_digest_with_config(
+        &reordered,
+        &config,
+        Path::new("."),
+        &[],
+    );
     assert!(
         single_digest.contains(&format!(" {} ({why})\n", explained.name)),
         "{single_digest}"
@@ -11141,7 +11425,7 @@ fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
     finding.stop_reasons.clear();
     finding.static_limit_kind = None;
     let plain = render_with(&finding);
-    assert!(plain.contains(", 1 no test path. "), "{plain}");
+    assert!(plain.contains(": 1 no test path\n"), "{plain}");
     assert!(!plain.contains("could not trace"), "{plain}");
     assert!(
         plain.contains("Why no path: no related test was found that reaches this change"),

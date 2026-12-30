@@ -68,6 +68,67 @@ fn writes_are_counted_on_imported_prototypes_only() {
     );
 }
 
+fn static_writes(source: &str) -> Vec<String> {
+    module_facts("src/plugin.ts", source)
+        .static_writes
+        .into_iter()
+        .map(|write| format!("{}.{}", write.holder, write.member))
+        .collect()
+}
+
+#[test]
+fn a_static_write_keeps_the_exported_name_it_was_made_on() {
+    let cases = [
+        (
+            "import { Cart as C } from './cart';\nC.total = () => 1;\n",
+            "Cart.total",
+        ),
+        (
+            "import * as lib from './lib';\n(lib.Cart as any).total = () => 1;\n",
+            "Cart.total",
+        ),
+        (
+            "import Cart from './cart';\nCart['total'] = () => 1;\n",
+            "*Cart.total",
+        ),
+        (
+            "const C = require('./cart').Cart;\nObject.assign(C, { total: () => 1 });\n",
+            "Cart.total",
+        ),
+        (
+            "async function f() {\n  const { Cart: C } = await import('./cart');\n  Reflect.set(C, 'total', () => 1);\n}\n",
+            "Cart.total",
+        ),
+        (
+            "import { Cart } from './cart';\nvi.spyOn(Cart, 'total').mockReturnValue(1);\n",
+            "Cart.total",
+        ),
+        (
+            "async function f() {\n  (await import('./cart')).Cart.total = () => 1;\n}\n",
+            "Cart.total",
+        ),
+        (
+            "import { Cart } from './cart';\nObject.defineProperties(Cart, { total: { value: 1 } });\n",
+            "Cart.total",
+        ),
+        (
+            "import { Cart } from './cart';\nReflect.set(Cart, `total`, () => 1);\n",
+            "Cart.total",
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(static_writes(source), [expected], "{source}");
+        assert!(writes(source).is_empty(), "{source}");
+    }
+    // A read, a local object and a computed key replace nothing named here.
+    assert!(
+        static_writes(
+            "import { Cart } from './cart';\nconst local = { total: 1 };\nlocal.total = Cart.total;\nCart[local.total] = 1;\nObject.assign({}, Cart);\n'a'.replace(Cart, 'total');\n"
+        )
+        .is_empty()
+    );
+}
+
 #[test]
 fn loads_keep_relative_literal_specifiers_at_any_depth() {
     let facts = module_facts(
@@ -196,7 +257,14 @@ fn replacements_by_file(
 ) -> Vec<(String, Vec<String>)> {
     let mut tests = tests.to_vec();
     with_workers(workers, || {
-        apply_loaded_module_prototype_writes(sources, &mut tests);
+        apply_loaded_module_prototype_writes(
+            Path::new("no-such-folder"),
+            &[],
+            sources,
+            &[],
+            &[],
+            &mut tests,
+        );
     });
     tests
         .iter()

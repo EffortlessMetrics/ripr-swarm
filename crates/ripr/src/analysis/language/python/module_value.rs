@@ -42,11 +42,14 @@ use super::table_reads::{
     unsafe_table_uses_lexed,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
+use crate::analysis::committed_source::{read_bytes_at, read_dir_at};
 use crate::analysis::disk_spelling::{is_dir_exactly, is_file_exactly};
 use crate::domain::{FlowSinkFact, FlowSinkKind, OwnerKind};
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+use std::collections::HashSet;
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// Words that mark a file able to rewrite another module's attribute at
 /// runtime without an assignment statement.
@@ -1047,7 +1050,7 @@ pub(super) fn extension_beside(root: &Path, file: &Path) -> bool {
         return true;
     };
     let directory = root.join(file).parent().map(Path::to_path_buf);
-    let Some(Ok(entries)) = directory.map(std::fs::read_dir) else {
+    let Some(Ok(entries)) = directory.as_deref().map(read_dir_at) else {
         return true;
     };
     let prefix = format!("{stem}.");
@@ -1083,7 +1086,7 @@ pub(super) fn unchecked_bytecode<'a>(root: &Path, files: impl Iterator<Item = &'
         stems.entry(directory).or_default().insert(stem);
     }
     stems.iter().any(|(directory, stems)| {
-        let entries = match std::fs::read_dir(root.join(directory).join("__pycache__")) {
+        let entries = match read_dir_at(&root.join(directory).join("__pycache__")) {
             Ok(entries) => entries,
             Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
         };
@@ -1109,10 +1112,10 @@ pub(super) fn unchecked_bytecode<'a>(root: &Path, files: impl Iterator<Item = &'
 fn pyc_unchecked(pyc: &Path) -> bool {
     use std::io::Read;
     let mut header = [0_u8; 8];
-    let Ok(mut opened) = std::fs::File::open(pyc) else {
+    let Ok(opened) = read_bytes_at(pyc) else {
         return true;
     };
-    if opened.read_exact(&mut header).is_err() {
+    if opened.as_slice().read_exact(&mut header).is_err() {
         return true;
     }
     let flags = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
@@ -1151,7 +1154,12 @@ pub(super) fn import_path_configured<'a>(
         ]
         .iter()
         .any(|name| {
-            match crate::bounded_input::read_repository_artifact(base.join(name)) {
+            let path = base.join(name);
+            let text = match crate::analysis::committed_source::committed_bytes_at(&path) {
+                Some(_) => crate::bounded_input::read_metadata_toml(&path),
+                None => crate::bounded_input::read_repository_artifact(&path),
+            };
+            match text {
                 Ok(text) => sets_unread_import_path(name.ends_with(".toml"), &text),
                 Err(error) => error.kind() != std::io::ErrorKind::NotFound,
             }
@@ -1275,7 +1283,7 @@ pub(super) fn extension_names<'a>(
         files.flat_map(|file| file.ancestors().skip(1)).collect();
     let mut names = std::collections::BTreeSet::new();
     for directory in directories {
-        for entry in std::fs::read_dir(root.join(directory)).ok()? {
+        for entry in read_dir_at(&root.join(directory)).ok()? {
             let name = entry.ok()?.file_name();
             let name = name.to_str()?;
             if name.ends_with(".so") || name.ends_with(".pyd") || name.ends_with(".pyc") {
@@ -1394,7 +1402,7 @@ pub(super) fn compiled_package_shadow(
                 // another root's are candidates read in Python's
                 // letter-case rules (#16385).
                 let present = if own_ancestors.contains(&directory) {
-                    directory.is_dir()
+                    crate::analysis::committed_source::is_dir_at(&directory)
                 } else {
                     is_dir_exactly(&directory)
                 };
@@ -1416,7 +1424,7 @@ pub(super) fn initializer_in_package(directory: &Path) -> bool {
 /// Whether `directory` holds a package initializer of any kind (`__init__`
 /// source, bytecode or extension), or cannot be read.
 fn initializer_in(directory: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return true;
     };
     entries.into_iter().any(|entry| {
@@ -1437,7 +1445,7 @@ fn initializer_in(directory: &Path) -> bool {
 /// Whether `directory` holds compiled code named `name` or `__init__`, or
 /// cannot be read.
 fn compiled_entry(directory: &Path, name: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = read_dir_at(directory) else {
         return true;
     };
     entries.into_iter().any(|entry| {
@@ -1462,10 +1470,10 @@ fn compiled_entry(directory: &Path, name: &str) -> bool {
 /// modules before a test runs, so `from math import floor` never loads a
 /// workspace `math.py` (#9226).
 pub(super) fn names_stdlib_module(module: &str) -> bool {
-    let top = module.split('.').next().unwrap_or_default();
-    STDLIB_MODULE_NAMES
-        .split_whitespace()
-        .any(|name| name == top)
+    // Asked once per import of every test, so the names are split only once.
+    static NAMES: LazyLock<HashSet<&str>> =
+        LazyLock::new(|| STDLIB_MODULE_NAMES.split_whitespace().collect());
+    NAMES.contains(module.split('.').next().unwrap_or_default())
 }
 
 /// Every top-level standard-library module name from CPython 3.9 to 3.14:
@@ -3779,7 +3787,7 @@ pub(super) fn assertion_expression(assertion: &PythonAssertion) -> Option<Expr> 
     assertion_text_expression(&assertion.gate_text)
 }
 
-fn assertion_text_expression(text: &str) -> Option<Expr> {
+pub(super) fn assertion_text_expression(text: &str) -> Option<Expr> {
     let text = text.trim();
     if !text.starts_with("assert ") {
         return None;

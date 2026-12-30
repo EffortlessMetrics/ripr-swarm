@@ -175,40 +175,57 @@ fn no_family_relevant_row_for_same_method_on_other_class_stays_advisory() -> Res
 }
 
 /// A changed raise whose only related assertion observes a wrapper's normal
-/// value (review probe B).
+/// value (review probe B). Nothing is delegated for that test itself. A new
+/// test beside it is (#22006), unless the wrapper handles exceptions, so that
+/// the related test may already observe the raise.
 #[test]
-fn no_family_relevant_row_for_wrapper_value_on_changed_raise_stays_advisory() -> Result<(), String>
-{
-    let check = check_python(
-        "wrapper-value-changed-raise",
-        &[
-            ("src/__init__.py", ""),
-            (
-                "src/app.py",
-                "def parse(text):\n    if not text:\n        raise KeyError(\"empty\")\n    return int(text)\n\n\ndef total(a):\n    return parse(a) + 1\n",
-            ),
-            ("tests/__init__.py", ""),
-            (
-                "tests/test_app.py",
-                "from src.app import parse, total\n\ndef test_total():\n    parse(\"1\")\n    assert total(\"2\") == 3\n",
-            ),
-        ],
-        PARSE_RAISE_DIFF,
+fn a_changed_raise_beside_a_wrapper_value_is_delegated_only_as_a_new_test() -> Result<(), String> {
+    let check = |label: &str, total: &str| {
+        let source = format!(
+            "def parse(text):\n    if not text:\n        raise KeyError(\"empty\")\n    return int(text)\n\n\ndef total(a):\n{total}"
+        );
+        check_python(
+            label,
+            &[
+                ("src/__init__.py", ""),
+                ("src/app.py", &source),
+                ("tests/__init__.py", ""),
+                (
+                    "tests/test_app.py",
+                    "from src.app import parse, total\n\ndef test_total():\n    parse(\"1\")\n    assert total(\"2\") == 3\n",
+                ),
+            ],
+            PARSE_RAISE_DIFF,
+        )
+    };
+    let handled = check(
+        "wrapper-handles-changed-raise",
+        "    try:\n        return parse(a) + 1\n    except KeyError:\n        return 0\n",
     )?;
-    assert_not_delegated(&check, "no_family_relevant_assertion")?;
-    let finding = check.only_finding()?;
-    let missing = finding
-        .get("missing")
-        .and_then(Value::as_array)
-        .and_then(|missing| missing.first())
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if !missing.contains("observe a different behavior (strongest: `exact_value`)")
-        || !missing.contains("the exact exception type/message")
+    assert_not_delegated(&handled, "no_family_relevant_assertion")?;
+    let plain = check("wrapper-value-changed-raise", "    return parse(a) + 1\n")?;
+    let finding = plain.only_finding()?;
+    let card = &finding["python_repair_card"];
+    if str_field(finding, "alignment_reason") != Some("no_family_relevant_assertion")
+        || str_field(card, "repair_action") != Some("add_new_test")
+        || !plain.agent_packet_eligible(finding)?
     {
-        return Err(format!(
-            "missing prose does not name what happened: {missing}"
-        ));
+        return Err(format!("expected a delegated new test: {finding}"));
+    }
+    for finding in [finding, handled.only_finding()?] {
+        let missing = finding
+            .get("missing")
+            .and_then(Value::as_array)
+            .and_then(|missing| missing.first())
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !missing.contains("observe a different behavior (strongest: `exact_value`)")
+            || !missing.contains("the exact exception type/message")
+        {
+            return Err(format!(
+                "missing prose does not name what happened: {missing}"
+            ));
+        }
     }
     Ok(())
 }

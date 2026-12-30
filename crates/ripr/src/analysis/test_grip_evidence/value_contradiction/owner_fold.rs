@@ -101,6 +101,11 @@ pub(super) struct OwnerFold {
 }
 
 impl OwnerFold {
+    /// The owner as the free function that the fold evaluates.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
     /// `None` when the text is not one cleanly parsed function, or when a
     /// receiver is used as anything but the base of a plain field read.
     pub(super) fn read(body: &str) -> Option<Self> {
@@ -495,7 +500,7 @@ fn record_literal_fields(
 }
 
 /// `text` with each range replaced; `None` when two ranges overlap.
-fn apply_edits(text: &str, mut edits: Vec<(TextRange, String)>) -> Option<String> {
+pub(super) fn apply_edits(text: &str, mut edits: Vec<(TextRange, String)>) -> Option<String> {
     edits.sort_by_key(|(range, _)| range.start());
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0usize;

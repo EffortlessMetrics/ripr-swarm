@@ -12,6 +12,7 @@ fn top_gap_named(canonical_gap_id: &str) -> super::super::gap_artifacts::Validat
     };
     ValidatedGapArtifact::ActionableGaps(ValidatedActionableGapsArtifact {
         common: ValidatedGapArtifactCommon {
+            repair_kind: None,
             root: None,
             language: None,
             language_status: None,
@@ -306,6 +307,61 @@ fn collect_context_packet_binds_recorded_commands_to_the_workspace_root() -> Res
     }
     fs::remove_dir_all(&root)
         .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
+    Ok(())
+}
+
+/// #4001: the packet's typed routes show the same bound commands. One
+/// display that names another root drops the typed routes, while the plain
+/// commands, which do bind, stay.
+#[test]
+fn context_packet_binds_typed_routes_or_leaves_them_out() -> Result<(), String> {
+    use crate::agent::command_specs::{agent_receipt_command_spec, agent_verify_command_spec};
+    use crate::output::gap_decision_ledger::GapRecordCommandSpecs;
+
+    let root = Path::new("/work space");
+    let mut record = parse_gap_records_json_for_root(gap_ledger_json(), Some(root))?
+        .into_iter()
+        .next()
+        .ok_or("fixture ledger has no record")?;
+    let specs = GapRecordCommandSpecs {
+        verify: vec![agent_verify_command_spec(
+            ".",
+            "before.json",
+            "after.json",
+            None,
+        )],
+        receipt: vec![agent_receipt_command_spec(
+            ".",
+            "verify.json",
+            "seam-a",
+            None,
+        )],
+        ..GapRecordCommandSpecs::default()
+    };
+    record.verification_commands = vec![specs.verify[0].display.clone()];
+    record.receipt_command = Some(specs.receipt[0].display.clone());
+    record.command_specs = Some(specs.clone());
+
+    let bound = super::command_handler::record_with_bound_commands(root, &record)
+        .ok_or("a portable record must bind")?;
+    let typed = bound.command_specs.as_ref().ok_or("typed routes lost")?;
+    assert_eq!(typed.verify[0].display, bound.verification_commands[0]);
+    assert_eq!(
+        Some(&typed.receipt[0].display),
+        bound.receipt_command.as_ref()
+    );
+    assert!(!typed.verify[0].display.contains("--root . "));
+    assert!(typed.verify[0].same_route(&specs.verify[0]));
+    assert!(typed.receipt[0].same_route(&specs.receipt[0]));
+
+    let mut foreign = record.clone();
+    if let Some(specs) = foreign.command_specs.as_mut() {
+        specs.receipt[0].display = "ripr agent receipt --root /elsewhere --json".to_string();
+    }
+    let partial = super::command_handler::record_with_bound_commands(root, &foreign)
+        .ok_or("the plain commands still bind")?;
+    assert_eq!(partial.command_specs, None);
+    assert_eq!(partial.verification_commands, bound.verification_commands);
     Ok(())
 }
 
@@ -915,4 +971,25 @@ fn refresh_failed_log_message_formats_actionable_duration_and_message() {
         formatted.ends_with(": analysis crashed"),
         "missing message suffix in {formatted}"
     );
+}
+
+/// #20523: a packet whose receipt command records `not_run` says how to record
+/// the real outcome; a command that already carries one needs no such step.
+#[test]
+fn repair_packets_say_how_to_set_the_receipt_status() {
+    for (command, expected) in [
+        ("ripr receipt write --gap g --status not_run", true),
+        ("ripr receipt write --gap g --status passed", false),
+        ("ripr outcome --before a.json --after b.json", false),
+    ] {
+        let mut packet = serde_json::json!({ "receipt_command": command });
+        super::insert_receipt_status_step(&mut packet);
+        assert_eq!(
+            packet["receipt_status_step"]
+                .as_str()
+                .is_some_and(|step| step.contains("--status")),
+            expected,
+            "{command}: {packet}"
+        );
+    }
 }
