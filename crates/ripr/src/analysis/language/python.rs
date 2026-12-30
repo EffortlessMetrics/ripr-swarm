@@ -3221,7 +3221,6 @@ impl PythonAdapter {
                         ([added_line], [removed_line]) if added_line.line == removed_line.line
                     ),
                     whole_match_arm: whole_match_arms.get(&added.line).copied(),
-                    old_source: old_source.as_deref(),
                     sole_unpaired_line: changed.added_lines.len() == 1
                         && changed.removed_lines.is_empty(),
                     inserted_guard: inserted_guards.contains(&added.line),
