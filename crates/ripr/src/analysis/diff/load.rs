@@ -1528,6 +1528,20 @@ fn unreadable_repository_message_with_ref_repair(
 /// a gitfile whose existing target is not a repository with "gitfile does not
 /// point to a valid repository" where older Git said "not a git repository"
 /// (seen on hosted Windows, #9661).
+/// Whether a failed work-tree probe should name unreadable marker metadata
+/// rather than the plain outside-repository message (#22108).
+fn stderr_supports_damaged_git_marker_message(stderr: &[u8]) -> bool {
+    let Some(reason) = git_reason_line(stderr) else {
+        return true;
+    };
+    if !git_reason_means_no_repository(&reason) {
+        return true;
+    }
+    // Invalid or non-repo gitfiles keep the work-tree refusal; corrupt
+    // metadata at a present marker uses Git's parent-walk discovery line.
+    reason.contains("(or any of the parent directories)")
+}
+
 fn git_reason_means_no_repository(reason: &str) -> bool {
     [
         "fatal: not a git repository",
@@ -1573,6 +1587,7 @@ fn probe_git_root(root: &Path, git_timeout: Option<Duration>) -> GitRootProbe {
             if !inside
                 && !output.status.success()
                 && outside_git::enclosing_git_marker_present(root)
+                && stderr_supports_damaged_git_marker_message(&output.stderr)
             {
                 return GitRootProbe::Unreadable(present_git_marker_unreadable_message(
                     root, &output,

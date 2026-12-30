@@ -59,6 +59,28 @@ fn a_plain_directory_is_outside_git() -> Result<(), String> {
     Ok(())
 }
 
+/// `GIT_CEILING_DIRECTORIES` bounds marker discovery the same way Git does.
+#[test]
+fn enclosing_marker_walk_respects_git_ceiling_directories() -> Result<(), String> {
+    let parent = temp_dir("ceiling-parent")?;
+    let outer = parent.0.join("outer");
+    let inner = outer.join("nested");
+    std::fs::create_dir_all(&inner).map_err(|e| e.to_string())?;
+    std::fs::write(parent.0.join(".git"), "gitdir: vanished\n").map_err(|e| e.to_string())?;
+
+    assert!(
+        enclosing_git_marker_present(&inner),
+        "without a ceiling, a nested directory must see the parent's marker"
+    );
+
+    let ceiling = outer.canonicalize().map_err(|e| e.to_string())?;
+    assert!(
+        !enclosing_git_marker_present_with_ceilings(&inner, &[ceiling]),
+        "the ceiling must hide markers above the fixture root"
+    );
+    Ok(())
+}
+
 /// Corrupt `HEAD` metadata is not "outside Git".
 #[test]
 fn damaged_head_is_not_outside_git() -> Result<(), String> {

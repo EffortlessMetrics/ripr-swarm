@@ -39,10 +39,45 @@ fn root_for_enclosing_marker_walk(root: &Path) -> PathBuf {
     }
 }
 
+fn git_ceiling_directories() -> Vec<PathBuf> {
+    std::env::var_os("GIT_CEILING_DIRECTORIES")
+        .map(|value| {
+            std::env::split_paths(&value)
+                .map(|path| path.canonicalize().unwrap_or(path))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn path_is_git_ceiling(path: &Path, ceilings: &[PathBuf]) -> bool {
+    if ceilings.is_empty() {
+        return false;
+    }
+    let candidate = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    ceilings.iter().any(|ceiling| ceiling == &candidate)
+}
+
 pub(crate) fn enclosing_git_marker_present(root: &Path) -> bool {
-    root_for_enclosing_marker_walk(root)
-        .ancestors()
-        .any(git_marker_present_at)
+    enclosing_git_marker_present_with_ceilings(root, &git_ceiling_directories())
+}
+
+/// Ancestor walk for a present `.git` marker, stopping where Git discovery stops.
+pub(crate) fn enclosing_git_marker_present_with_ceilings(
+    root: &Path,
+    ceilings: &[PathBuf],
+) -> bool {
+    let start = root_for_enclosing_marker_walk(root);
+    let mut current = Some(start.as_path());
+    while let Some(path) = current {
+        if git_marker_present_at(path) {
+            return true;
+        }
+        if path_is_git_ceiling(path, ceilings) {
+            break;
+        }
+        current = path.parent();
+    }
+    false
 }
 
 /// `true` only when Git ran in `root` and reported no repository there.
