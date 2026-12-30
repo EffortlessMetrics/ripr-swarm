@@ -408,7 +408,19 @@ fn parser_oracles_for_function_uncached(
 ///
 /// A gated statement may not run, so a caller that credits the function's
 /// other statements must not count the facts on these lines.
+///
+/// Pure in the text, and asked once per test that calls the helper, so the
+/// run memo keeps it (#8629).
 pub(crate) fn cfg_gated_statement_lines(function_text: &str) -> Option<Vec<(usize, usize)>> {
+    super::run_memo::memoize(
+        super::run_memo::Product::CfgGatedStatements,
+        0,
+        function_text,
+        || cfg_gated_statement_lines_uncached(function_text),
+    )
+}
+
+fn cfg_gated_statement_lines_uncached(function_text: &str) -> Option<Vec<(usize, usize)>> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse
         .tree()
