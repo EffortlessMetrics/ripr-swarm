@@ -10,12 +10,14 @@ use std::time::Duration;
 
 struct ProgressRecorder {
     events: Arc<Mutex<Vec<AnalysisProgressEvent>>>,
+    deferred_cli_handoff: Arc<Mutex<Option<(u64, AnalysisProgressScope)>>>,
 }
 
 impl ProgressRecorder {
     fn new() -> Self {
         Self {
             events: Arc::new(Mutex::new(Vec::new())),
+            deferred_cli_handoff: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -25,9 +27,27 @@ impl ProgressRecorder {
             Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
+
+    fn deferred_cli_handoff(&self) -> Option<(u64, AnalysisProgressScope)> {
+        match self.deferred_cli_handoff.lock() {
+            Ok(slot) => *slot,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
 }
 
 impl AnalysisProgressSink for ProgressRecorder {
+    fn note_app_pipeline_finished_for_deferred_cli(
+        &self,
+        app_finished_ms: u64,
+        scope: AnalysisProgressScope,
+    ) {
+        match self.deferred_cli_handoff.lock() {
+            Ok(mut slot) => *slot = Some((app_finished_ms, scope)),
+            Err(poisoned) => *poisoned.into_inner() = Some((app_finished_ms, scope)),
+        }
+    }
+
     fn emit(&self, event: AnalysisProgressEvent) {
         match self.events.lock() {
             Ok(mut events) => events.push(event),
@@ -507,10 +527,17 @@ fn repo_inventory_with_progress_reports_the_diff_stage_shape_at_repo_scope() -> 
             AnalysisProgressStage::LoadingInput,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
-            AnalysisProgressStage::Completed,
         ],
-        "repo inventory must reuse the diff-scoped stage shape"
+        "in-app repo inventory stops before completed; the CLI owns the terminal stage"
     );
+    assert!(
+        !stages(&events).contains(&AnalysisProgressStage::Completed),
+        "completed must not be emitted on the recorder sink: {events:?}"
+    );
+    let Some((_, scope)) = recorder.deferred_cli_handoff() else {
+        return Err("repo inventory must hand terminal completion to the outer owner".to_string());
+    };
+    assert_eq!(scope, AnalysisProgressScope::Repo);
     assert_honest_events(&events, AnalysisProgressScope::Repo, "private-root-text");
     Ok(())
 }
