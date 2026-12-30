@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Python: a call after the first statement that can raise inside a `pytest.raises` / `assertRaises` body no longer counts as a boundary witness or strong-oracle owner credit (#22171).
+- Python: inside a truncating `pytest.raises` / `assertRaises` body, statements after a `raise` or an owner call proved to raise on that path no longer count as boundary witnesses or strong-oracle credit; setup that may raise but hands off to a later owner call keeps credit (#22171).

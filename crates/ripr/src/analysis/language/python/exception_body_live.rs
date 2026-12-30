@@ -13,6 +13,8 @@ use super::related_tests::{exception_body, exception_body_defers};
 use rustpython_parser::ast::{self, Constant, Expr, Stmt, UnaryOp};
 use std::collections::HashMap;
 
+pub(super) use super::message_pin::owner_run::OwnerRunRaisesTerminator;
+
 fn is_unittest_raises_receiver(full_name: &str) -> bool {
     full_name.ends_with(".assertRaises") || full_name.ends_with(".assertRaisesRegex")
 }
@@ -119,16 +121,29 @@ enum LivePrefixMode {
 
 /// Statements collected as assertions inside a truncating `pytest.raises` body.
 pub(super) fn live_body_prefix_for_assertions(body: &[Stmt]) -> &[Stmt] {
-    live_body_prefix_with_mode(body, LivePrefixMode::Assertions)
+    live_body_prefix_with_mode(body, LivePrefixMode::Assertions, None)
 }
 
-/// Statements that can run before the first raising statement for dead-code
-/// marking and owner-call reachability inside a raises body.
+/// Statements that can run before the first **known** raising statement for
+/// dead-code marking and owner-call reachability inside a raises body.
 pub(super) fn live_body_prefix(body: &[Stmt]) -> &[Stmt] {
-    live_body_prefix_with_mode(body, LivePrefixMode::RaisesReachability)
+    live_body_prefix_for_credit(body, None)
 }
 
-fn live_body_prefix_with_mode(body: &[Stmt], mode: LivePrefixMode) -> &[Stmt] {
+/// Like [`live_body_prefix`], plus owner [`OwnerRunRaisesTerminator`] when
+/// available (#22171 review).
+pub(super) fn live_body_prefix_for_credit<'a>(
+    body: &'a [Stmt],
+    terminator: Option<&OwnerRunRaisesTerminator>,
+) -> &'a [Stmt] {
+    live_body_prefix_with_mode(body, LivePrefixMode::RaisesReachability, terminator)
+}
+
+fn live_body_prefix_with_mode<'a>(
+    body: &'a [Stmt],
+    mode: LivePrefixMode,
+    credit_terminator: Option<&OwnerRunRaisesTerminator>,
+) -> &'a [Stmt] {
     for (at, stmt) in body.iter().enumerate() {
         if statement_cannot_raise(stmt) {
             continue;
@@ -145,10 +160,21 @@ fn live_body_prefix_with_mode(body: &[Stmt], mode: LivePrefixMode) -> &[Stmt] {
                 LivePrefixMode::RaisesReachability => &body[..=at],
             };
         }
+        if matches!(mode, LivePrefixMode::RaisesReachability)
+            && (matches!(stmt, Stmt::Raise(_))
+                || credit_terminator.is_some_and(|t| t.terminates(stmt)))
+        {
+            return &body[..=at];
+        }
         if statement_is_compound(stmt) {
             return match mode {
                 LivePrefixMode::Assertions => &body[..at],
                 LivePrefixMode::RaisesReachability => {
+                    if let Stmt::If(if_stmt) = stmt
+                        && constant_truth(&if_stmt.test).is_none()
+                    {
+                        continue;
+                    }
                     if compound_body_always_runs(stmt) {
                         &body[..=at]
                     } else {
@@ -156,6 +182,9 @@ fn live_body_prefix_with_mode(body: &[Stmt], mode: LivePrefixMode) -> &[Stmt] {
                     }
                 }
             };
+        }
+        if matches!(mode, LivePrefixMode::RaisesReachability) {
+            continue;
         }
         return &body[..=at];
     }
@@ -207,30 +236,21 @@ fn body_cannot_raise(body: &[Stmt]) -> bool {
 }
 
 /// Whether a call to `callee` appears in the live prefix of an exception
-/// assertion's body. `None` when the body cannot be read.
-pub(super) fn exception_body_calls_reachable(
-    gate_text: &str,
-    item_text: &str,
-    body_end: Option<usize>,
-    callee: &str,
-) -> Option<bool> {
-    exception_body_calls_reachable_with_helpers(gate_text, item_text, body_end, callee, None)
-}
-
-/// [`exception_body_calls_reachable`] plus same-module helper expansion (#22171).
+/// assertion's body, with optional same-module helper expansion (#22171).
 pub(super) fn exception_body_calls_reachable_with_helpers(
     gate_text: &str,
     item_text: &str,
     body_end: Option<usize>,
     callee: &str,
     helper_callees: Option<&HashMap<String, Vec<String>>>,
+    credit_terminator: Option<&OwnerRunRaisesTerminator>,
 ) -> Option<bool> {
     let body_text = exception_body(gate_text, item_text, body_end)?;
     if exception_body_defers(body_text) {
         return Some(false);
     }
     let body = exception_body_statements_from_gate(gate_text, item_text, body_end, false)?;
-    let prefix = live_body_prefix(&body);
+    let prefix = live_body_prefix_for_credit(&body, credit_terminator);
     Some(
         calls_callee_in_statements(prefix, callee)
             || helper_callees.is_some_and(|map| calls_callee_through_helpers(prefix, callee, map)),

@@ -42,22 +42,31 @@ fn expect_class(label: &str, test_source: &str, class: ExposureClass) -> Check {
 #[test]
 fn reachable_matches_attribute_calls_and_keyword_names() {
     use super::exception_body_live::{
-        exception_body_calls_reachable, exception_body_observes_token_reachable,
+        exception_body_calls_reachable_with_helpers, exception_body_observes_token_reachable,
     };
     let item = r#"pytest.raises(ValueError, match="too big")"#;
     let attribute_gate = format!("{item}\n        shop.total(2)\n");
     assert_eq!(
-        exception_body_calls_reachable(
+        exception_body_calls_reachable_with_helpers(
             &attribute_gate,
             item,
             Some(attribute_gate.len()),
             "shop.total",
+            None,
+            None,
         ),
         Some(true)
     );
     let keyword_gate = format!("{item}\n        total(limit=2)\n");
     assert_eq!(
-        exception_body_calls_reachable(&keyword_gate, item, Some(keyword_gate.len()), "total"),
+        exception_body_calls_reachable_with_helpers(
+            &keyword_gate,
+            item,
+            Some(keyword_gate.len()),
+            "total",
+            None,
+            None,
+        ),
         Some(true)
     );
     assert_eq!(
@@ -103,16 +112,18 @@ fn keyword_limit_argument_in_raises_stays_exposed() -> Check {
 
 #[test]
 fn parses_misindented_exception_gate_body_from_collected_assertions() {
-    use super::exception_body_live::exception_body_calls_reachable;
+    use super::exception_body_live::exception_body_calls_reachable_with_helpers;
     let test_source = "import pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        total(2)\n        total(9)\n";
     let tests = extract_tests(Path::new("tests/test_shop.py"), test_source);
     let assertion = &tests[0].assertions[0];
     assert_eq!(
-        exception_body_calls_reachable(
+        exception_body_calls_reachable_with_helpers(
             &assertion.gate_text,
             &assertion.text,
             assertion.exception_body_end,
             "total",
+            None,
+            None,
         ),
         Some(true)
     );
@@ -183,11 +194,18 @@ fn owner_call_after_literal_false_if_with_only_pass_stays_exposed() -> Check {
 
 #[test]
 fn unrelated_receiver_attribute_does_not_match_bare_callee_name() {
-    use super::exception_body_live::exception_body_calls_reachable;
+    use super::exception_body_live::exception_body_calls_reachable_with_helpers;
     let item = r#"pytest.raises(ValueError, match="too big")"#;
     let gate = format!("{item}\n        other.total(2)\n");
     assert_eq!(
-        exception_body_calls_reachable(&gate, item, Some(gate.len()), "total"),
+        exception_body_calls_reachable_with_helpers(
+            &gate,
+            item,
+            Some(gate.len()),
+            "total",
+            None,
+            None
+        ),
         Some(false),
     );
 }
@@ -202,11 +220,47 @@ fn owner_call_first_in_body_stays_exposed_when_later_call_would_not_run() -> Che
 }
 
 #[test]
-fn helper_before_owner_call_is_fail_closed() -> Check {
+fn helper_before_owner_call_stays_exposed() -> Check {
     expect_class(
         "helper first",
         "import pytest\nfrom src.shop import total\n\n\ndef helper():\n    return 1\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        helper()\n        total(2)\n",
-        ExposureClass::WeaklyExposed,
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
+fn owner_call_after_setup_io_stays_exposed() -> Check {
+    expect_class(
+        "setup io",
+        "import io\nimport pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        f = io.StringIO()\n        total(2)\n",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
+fn owner_call_after_non_raising_owner_call_stays_exposed() -> Check {
+    expect_class(
+        "total then total",
+        "import pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        total(1)\n        total(2)\n",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
+fn owner_call_after_assert_on_owner_stays_exposed() -> Check {
+    expect_class(
+        "assert then total",
+        "import pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        assert total(1) == 1\n        total(2)\n",
+        ExposureClass::Exposed,
+    )
+}
+
+#[test]
+fn owner_call_under_unknown_version_if_stays_exposed() -> Check {
+    expect_class(
+        "unknown if",
+        "import sys\nimport pytest\nfrom src.shop import total\n\n\ndef test_a():\n    with pytest.raises(ValueError, match=\"too big\"):\n        if sys.version_info > (3,):\n            total(2)\n",
+        ExposureClass::Exposed,
     )
 }
 

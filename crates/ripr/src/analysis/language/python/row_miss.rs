@@ -313,6 +313,8 @@ fn strong_row_miss(
             line_text: change.line_text,
             old_line_text: change.old_line_text,
             membership_pins: &[],
+            owner_source: None,
+            changed_line: 0,
         },
     );
     if alignment.observes() {

@@ -90,7 +90,7 @@ use std::path::Path;
 
 pub(super) mod argument_raise;
 pub(super) mod membership;
-mod owner_run;
+pub(super) mod owner_run;
 
 /// Why a message-only change to a `raise` is not discriminated.
 pub(super) struct MessagePinGap {

@@ -31,7 +31,7 @@ use crate::analysis::language::python::module_constants::{
 use crate::analysis::language::python::source_utils::{
     SourceText, line_for_range_end, line_for_range_start,
 };
-use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 /// The owner's definition and where its changed raise is.
@@ -791,4 +791,70 @@ fn handler_classes(handler: &ast::ExceptHandler) -> Vec<String> {
 
 fn offsets(range: ast::text_size::TextRange) -> (usize, usize) {
     (usize::from(range.start()), usize::from(range.end()))
+}
+
+fn statement_expr_call(stmt: &Stmt) -> Option<&ast::ExprCall> {
+    match stmt {
+        Stmt::Expr(expr) => match expr.value.as_ref() {
+            Expr::Call(call) => Some(call),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn call_matches_callee(call: &ast::ExprCall, callee: &str) -> bool {
+    if crate::analysis::language::python::expr_full_name(call.func.as_ref()).as_deref()
+        == Some(callee)
+    {
+        return true;
+    }
+    matches!(
+        call.func.as_ref(),
+        Expr::Name(name) if name.id.as_str() == callee
+    )
+}
+
+/// Whether a statement definitely ends the `pytest.raises` body because the
+/// expected exception was raised (#22171 review).
+pub(crate) struct OwnerRunRaisesTerminator {
+    run: OwnerRun,
+    witness: String,
+    expected: Vec<String>,
+}
+
+impl OwnerRunRaisesTerminator {
+    pub(crate) fn read(
+        owner: &PythonOwner,
+        owner_source: &str,
+        raise_line: usize,
+        witness_callee: &str,
+        expected: Vec<String>,
+    ) -> Option<Self> {
+        let Ok(Mod::Module(module)) =
+            crate::analysis::language::python::source_facts::parse_module_result(
+                &owner.file,
+                owner_source,
+            )
+        else {
+            return None;
+        };
+        let bindings = ModuleBindingFacts::of(owner_source, &module.body);
+        let run = OwnerRun::read(owner, owner_source, &module.body, bindings, raise_line)?;
+        Some(Self {
+            run,
+            witness: witness_callee.to_string(),
+            expected,
+        })
+    }
+
+    pub(crate) fn terminates(&self, stmt: &Stmt) -> bool {
+        let Some(call) = statement_expr_call(stmt) else {
+            return false;
+        };
+        if !call_matches_callee(call, &self.witness) {
+            return false;
+        }
+        self.run.raises_only_by_statement(call, &self.expected)
+    }
 }
