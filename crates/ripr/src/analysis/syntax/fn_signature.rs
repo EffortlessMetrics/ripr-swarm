@@ -792,7 +792,7 @@ pub(crate) fn owner_call_shape_at_line(
     file: &std::path::Path,
     line: usize,
 ) -> Option<String> {
-    let bytes = std::fs::read(root.join(file)).ok()?;
+    let bytes = crate::bounded_input::read_file_inside(root, file).ok()?;
     let source = rust_source_text(&bytes);
     // rustc rejects a file that is not UTF-8; a lossy decode is not a shape
     // the user wrote, so it stays unnamed as before.
