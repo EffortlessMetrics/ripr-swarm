@@ -802,17 +802,18 @@ fn a_write_outside_the_inner_variable_keeps_the_refusal() {
 #[test]
 fn an_error_of_another_handed_out_function_earns_no_credit() -> Result<(), String> {
     let owner = "function build() {\n  function setLimit(value) {\n    throw new ERR_LIMIT('limit', typeof value);\n  }\n  async function close() {}\n  return { setLimit, close };\n}\n\nmodule.exports = build;\n";
-    let class = |label: &str, call: &str| {
+    let class_after = |label: &str, first: &str, call: &str| {
         class_for_changed(
             label,
             owner,
             3,
             "    throw new ERR_LIMIT('limit', typeof value);",
             &format!(
-                "const assert = require('node:assert');\nconst Build = require('../src/k.js');\n\ntest('t', async () => {{\n  const app = Build();\n  await assert.rejects({call}, {{ message: 'must be a number' }});\n}});\n"
+                "const assert = require('node:assert');\nconst Build = require('../src/k.js');\n\ntest('t', async () => {{\n  const app = Build();\n  {first}\n  await assert.rejects({call}, {{ message: 'must be a number' }});\n}});\n"
             ),
         )
     };
+    let class = |label: &str, call: &str| class_after(label, "", call);
     assert_eq!(
         class("cjs-named-inner", "async () => app.setLimit('x')")?,
         ExposureClass::Exposed,
@@ -822,6 +823,47 @@ fn an_error_of_another_handed_out_function_earns_no_credit() -> Result<(), Strin
         class("cjs-other-inner", "app.close()")?,
         ExposureClass::WeaklyExposed
     );
+    // Running or reading the function first does not make the other error its own.
+    for (label, first, checked, expected) in [
+        (
+            "cjs-read-inner",
+            "const setter = app.setLimit;",
+            "app.close()",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "cjs-ran-inner",
+            "app.setLimit(1);",
+            "app.close()",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "cjs-other-local",
+            "const setter = app.setLimit; const closing = app.close();",
+            "closing",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "cjs-local-callback",
+            "const run = async () => app.setLimit('x');",
+            "run",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-local-setter",
+            "const { setLimit } = app;",
+            "async () => setLimit('x')",
+            ExposureClass::Exposed,
+        ),
+        (
+            "cjs-renamed-setter",
+            "const setter = app.setLimit;",
+            "async () => setter('x')",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        assert_eq!(class_after(label, first, checked)?, expected, "{label}");
+    }
     Ok(())
 }
 

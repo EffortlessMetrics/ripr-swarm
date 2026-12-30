@@ -1,6 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 
-use super::{function_names_at, in_interpolation, only_handed_out, written_outside_comments};
+use super::{
+    function_names_at, has_word, in_interpolation, only_handed_out, stored_value, without_comments,
+};
 
 #[test]
 fn the_changed_line_is_named_by_the_functions_that_hold_it() {
@@ -90,14 +92,43 @@ fn a_name_in_a_template_placeholder_is_a_use() {
     assert!(in_interpolation("go(`${[{ size }].map(add)}`)", "add"));
     assert!(!in_interpolation("go(`add ${size} add`, add)", "add"));
     assert!(!in_interpolation("go(`${addAll()}`)", "add"));
+    assert!(in_interpolation("go(`${\"}\" && add()}`)", "add"));
+    assert!(in_interpolation(r"go(`${'\'}' + add()}`)", "add"));
 }
 
 #[test]
 fn a_test_names_a_function_by_its_whole_name_outside_comments() {
     for text in ["app.add(1)", "app['add'](1)", "/'/.test(add(1))"] {
-        assert!(written_outside_comments(text, "add"), "{text}");
+        assert!(has_word(&without_comments(text), "add"), "{text}");
     }
-    for text in ["app.addAll(1)", "go() // add\n", "/* add */ go()"] {
-        assert!(!written_outside_comments(text, "add"), "{text}");
+    for text in [
+        "app.addAll(1)",
+        "go() // add\n",
+        "/* add */ go()",
+        "/'/.test(value); // add",
+    ] {
+        assert!(!has_word(&without_comments(text), "add"), "{text}");
+    }
+}
+
+#[test]
+fn a_local_is_followed_to_the_end_of_its_statement() {
+    for (text, value) in [
+        (
+            "const run = () => app.add(1);\ngo();",
+            " = () => app.add(1)",
+        ),
+        ("const run = () => app.add(1)\ngo()", " = () => app.add(1)"),
+        ("let run =\n  add;", " =\n  add"),
+        (
+            "run = async () => {\n  a;\n}\ngo()",
+            " = async () => {\n  a;\n}",
+        ),
+        ("function run() { a; }\ngo()", "() { a; }"),
+    ] {
+        assert_eq!(stored_value(text, "run").as_deref(), Some(value), "{text}");
+    }
+    for text in ["app.run = add;", "run == add;", "rerun = add;", "run(add);"] {
+        assert_eq!(stored_value(text, "run"), None, "{text}");
     }
 }

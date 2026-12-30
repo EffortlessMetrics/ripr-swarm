@@ -11881,11 +11881,12 @@ pub(crate) fn strongest_family_matching_oracle(
                     (kind, OracleStrength::Weak)
                 }
                 // #22675: `app.close()` rejecting says nothing about an error
-                // in `app.setLimit`, which this test never names.
+                // in `app.setLimit`, also when the test runs both.
                 _ if matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
                     && !error_facts.handed_out.is_empty()
-                    && !super::enclosing_member::names_all(
+                    && !super::enclosing_member::checks_all(
                         candidate.test,
+                        assertion,
                         &error_facts.handed_out,
                     ) =>
                 {

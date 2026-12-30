@@ -18,8 +18,8 @@
 //! given a different oracle.
 //!
 //! [`handed_out_functions`] finds the ones among those functions that only a
-//! caller outside the owner can run. An error check in a test that never names
-//! such a function saw another error (#22675).
+//! caller outside the owner can run. An error check that does not run such a
+//! function saw another error (#22675).
 
 use super::classifier::owner_source_lines;
 use super::related_tests::{candidate_rank, is_javascript_identifier_char};
@@ -80,22 +80,100 @@ pub(super) fn handed_out_functions(
     names
 }
 
-/// Whether the test's text holds every name as a whole word, in code or in a
-/// string (`app['setLimit']`), not in a comment.
-pub(super) fn names_all(test: &TypeScriptTest, names: &[String]) -> bool {
+/// Whether the checked expression can run every named function: it holds the
+/// name, or a local it uses does (`const run = () => app.setLimit(-1)`). An
+/// expression that calls nothing (`error.message` in a `catch`) does not say
+/// where its error came from, so there the whole test counts.
+pub(super) fn checks_all(
+    test: &TypeScriptTest,
+    assertion: &TypeScriptAssertion,
+    names: &[String],
+) -> bool {
     let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
-    names.iter().all(|name| {
-        written_outside_comments(body, name) || written_outside_comments(&test.body_text, name)
-    })
+    let texts = [without_comments(body), without_comments(&test.body_text)];
+    let in_test = |name: &String| texts.iter().any(|text| has_word(text, name));
+    if !names.iter().all(in_test) {
+        return false;
+    }
+    let Some(observed) = assertion.observed_expression.as_deref() else {
+        return true;
+    };
+    let mut checked = vec![without_comments(observed)];
+    let mut followed: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < checked.len() && checked.len() < 32 {
+        for word in words(&checked[at]) {
+            if followed.contains(&word) {
+                continue;
+            }
+            checked.extend(texts.iter().filter_map(|text| stored_value(text, &word)));
+            followed.push(word);
+        }
+        at += 1;
+    }
+    let names_it = |name: &String| checked.iter().any(|text| has_word(text, name));
+    let alone = observed.trim().chars().all(is_javascript_identifier_char);
+    let calls = checked[0].contains('(')
+        || alone && checked.get(1).is_some_and(|value| value.contains('('));
+    !calls || names.iter().all(names_it)
 }
 
-/// A text whose comments cannot be told apart (a quote inside a regular
-/// expression) is read whole.
-fn written_outside_comments(text: &str, name: &str) -> bool {
-    match super::committed_snapshot::blank_comments(text) {
-        Some(code) => has_word(&code, name),
-        None => has_word(text, name),
+/// Every identifier of `text`, member names left out.
+fn words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut from = 0;
+    while let Some(start) = text[from..].find(is_javascript_identifier_char) {
+        let start = from + start;
+        let end = text[start..]
+            .find(|ch| !is_javascript_identifier_char(ch))
+            .map_or(text.len(), |length| start + length);
+        if !text[..start].ends_with('.') || text[..start].ends_with("...") {
+            words.push(text[start..end].to_string());
+        }
+        from = end;
     }
+    words
+}
+
+/// What `text` stores under `name`: from `name =` or `function name` to the end
+/// of the statement, which is the first `;` or new line outside brackets.
+fn stored_value(text: &str, name: &str) -> Option<String> {
+    let at = text.match_indices(name).find_map(|(at, _)| {
+        let (before, after) = (&text[..at], &text[at + name.len()..]);
+        let (ahead, keyword) = split_word(before.trim_end_matches('*'));
+        let whole = !before.ends_with(is_javascript_identifier_char)
+            && !after.starts_with(is_javascript_identifier_char);
+        let stored = keyword == "function"
+            || is_plain_assignment(after.trim_start()) && !before.trim_end().ends_with('.');
+        (whole && stored && !ahead.ends_with('.')).then_some(at + name.len())
+    })?;
+    let mut depth = 0usize;
+    let mut empty = true;
+    let value = &text[at..];
+    let end = value.find(|ch: char| {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth == 0 => return true,
+            ')' | ']' | '}' => depth -= 1,
+            ';' if depth == 0 => return true,
+            '\n' if depth == 0 && !empty => return true,
+            _ => {}
+        }
+        empty = empty && (ch.is_whitespace() || ch == '=');
+        false
+    });
+    Some(value[..end.unwrap_or(value.len())].to_string())
+}
+
+/// `text` with its comments left out. Where a quote inside a regular expression
+/// hides the end of a string, each line is cut at its first spaced `//`.
+fn without_comments(text: &str) -> String {
+    super::committed_snapshot::blank_comments(text).unwrap_or_else(|| {
+        text.lines()
+            .map(|line| line.split(" //").next().unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
 }
 
 fn has_word(text: &str, name: &str) -> bool {
@@ -111,17 +189,24 @@ fn in_interpolation(text: &str, name: &str) -> bool {
     text.match_indices("${").any(|(at, _)| {
         let inside = &text[at + 2..];
         let mut depth = 0usize;
-        let end = inside.find(|ch| match ch {
-            '{' => {
-                depth += 1;
-                false
+        let mut quote = None;
+        let mut escaped = false;
+        let end = inside.find(|ch| {
+            if quote.is_some() {
+                if !escaped && quote == Some(ch) {
+                    quote = None;
+                }
+                escaped = ch == '\\' && !escaped;
+                return false;
             }
-            '}' if depth == 0 => true,
-            '}' => {
-                depth -= 1;
-                false
+            match ch {
+                '\'' | '"' => quote = Some(ch),
+                '{' => depth += 1,
+                '}' if depth == 0 => return true,
+                '}' => depth -= 1,
+                _ => {}
             }
-            _ => false,
+            false
         });
         has_word(&inside[..end.unwrap_or(inside.len())], name)
     })
