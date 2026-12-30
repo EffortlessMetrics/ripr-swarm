@@ -440,19 +440,23 @@ fn check_output_tree(
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             _ => {}
         }
-        let problem = match path.canonicalize() {
-            Ok(canonical) if canonical.starts_with(&canonical_root) => continue,
-            Ok(_) => "resolves outside the workspace",
-            Err(_) => "cannot be resolved (dangling or looping link)",
-        };
-        return Err(format!(
-            "refusing to write ripr output: {} {problem} (workspace {}). \
-             A repository can check in a link to redirect where ripr writes. Next step: replace it with a real directory, \
-             or {}",
-            path.display(),
-            root.display(),
-            recovery.for_link(root)
-        ));
+        match resolved_containment(&path, &canonical_root) {
+            ResolvedContainment::Contained | ResolvedContainment::Vanished => continue,
+            ResolvedContainment::Outside => {
+                return refuse_containment_outside(
+                    &path,
+                    root,
+                    OutputContainmentRefusal::DefaultTree(recovery),
+                );
+            }
+            ResolvedContainment::Unresolvable => {
+                return refuse_containment_unresolvable(
+                    &path,
+                    root,
+                    OutputContainmentRefusal::DefaultTree(recovery),
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -514,20 +518,142 @@ pub(crate) fn ensure_path_within_root(
             }
             _ => {}
         }
-        let problem = match ancestor.canonicalize() {
-            Ok(canonical) if canonical.starts_with(&canonical_root) => return Ok(()),
-            Ok(_) => "resolves outside the workspace",
-            Err(_) => "cannot be resolved (dangling or looping link)",
-        };
-        return Err(format!(
-            "refusing to write {what}: {} {problem} (workspace {}). \
-             A repository can check in a link to redirect where ripr writes; replace it with a real directory.",
-            ancestor.display(),
-            root.display()
-        ));
+        match resolved_containment(ancestor, &canonical_root) {
+            ResolvedContainment::Contained => return Ok(()),
+            ResolvedContainment::Vanished => continue,
+            ResolvedContainment::Outside => {
+                return refuse_containment_outside(
+                    ancestor,
+                    root,
+                    OutputContainmentRefusal::PathWithin { what },
+                );
+            }
+            ResolvedContainment::Unresolvable => {
+                return refuse_containment_unresolvable(
+                    ancestor,
+                    root,
+                    OutputContainmentRefusal::PathWithin { what },
+                );
+            }
+        }
     }
     Ok(())
 }
+
+enum ResolvedContainment {
+    Contained,
+    /// The entry existed for `symlink_metadata` but disappeared before
+    /// `canonicalize`, as when another ripr run renames a staging file away
+    /// (#22436). This is not a dangling link.
+    Vanished,
+    Outside,
+    Unresolvable,
+}
+
+/// Resolve `path` and judge whether it stays inside `canonical_root`.
+///
+/// Call only after `symlink_metadata(path)` has not returned `NotFound`, or
+/// when re-checking after a `canonicalize` `NotFound`.
+fn resolved_containment(path: &Path, canonical_root: &Path) -> ResolvedContainment {
+    invoke_containment_canonicalize_test_hook(path);
+    match path.canonicalize() {
+        Ok(canonical) if canonical.starts_with(canonical_root) => ResolvedContainment::Contained,
+        Ok(_) => ResolvedContainment::Outside,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::symlink_metadata(path) {
+                Err(retry) if retry.kind() == std::io::ErrorKind::NotFound => {
+                    ResolvedContainment::Vanished
+                }
+                _ => ResolvedContainment::Unresolvable,
+            }
+        }
+        Err(_) => ResolvedContainment::Unresolvable,
+    }
+}
+
+enum OutputContainmentRefusal<'a> {
+    DefaultTree(OutputRecovery),
+    PathWithin { what: &'a str },
+}
+
+fn refuse_containment_outside(
+    path: &Path,
+    root: &Path,
+    refusal: OutputContainmentRefusal<'_>,
+) -> Result<(), String> {
+    match refusal {
+        OutputContainmentRefusal::DefaultTree(recovery) => Err(format!(
+            "refusing to write ripr output: {} resolves outside the workspace (workspace {}). \
+             A repository can check in a link to redirect where ripr writes. Next step: replace it with a real directory, \
+             or {}",
+            path.display(),
+            root.display(),
+            recovery.for_link(root)
+        )),
+        OutputContainmentRefusal::PathWithin { what } => Err(format!(
+            "refusing to write {what}: {} resolves outside the workspace (workspace {}). \
+             A repository can check in a link to redirect where ripr writes; replace it with a real directory.",
+            path.display(),
+            root.display()
+        )),
+    }
+}
+
+fn refuse_containment_unresolvable(
+    path: &Path,
+    root: &Path,
+    refusal: OutputContainmentRefusal<'_>,
+) -> Result<(), String> {
+    match refusal {
+        OutputContainmentRefusal::DefaultTree(recovery) => Err(format!(
+            "refusing to write ripr output: {} cannot be resolved (dangling or looping link) (workspace {}). \
+             A repository can check in a link to redirect where ripr writes. Next step: replace it with a real directory, \
+             or {}",
+            path.display(),
+            root.display(),
+            recovery.for_link(root)
+        )),
+        OutputContainmentRefusal::PathWithin { what } => Err(format!(
+            "refusing to write {what}: {} cannot be resolved (dangling or looping link) (workspace {}). \
+             A repository can check in a link to redirect where ripr writes; replace it with a real directory.",
+            path.display(),
+            root.display()
+        )),
+    }
+}
+
+#[cfg(test)]
+type ContainmentCanonicalizeTestHook = fn(&Path);
+
+#[cfg(test)]
+static CONTAINMENT_CANONICALIZE_TEST_HOOK: std::sync::Mutex<
+    Option<ContainmentCanonicalizeTestHook>,
+> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(super) fn set_containment_canonicalize_test_hook(
+    hook: Option<ContainmentCanonicalizeTestHook>,
+) {
+    let mut guard = match CONTAINMENT_CANONICALIZE_TEST_HOOK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    *guard = hook;
+}
+
+#[cfg(test)]
+fn invoke_containment_canonicalize_test_hook(path: &Path) {
+    let guard = match CONTAINMENT_CANONICALIZE_TEST_HOOK.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(hook) = *guard {
+        hook(path);
+    }
+}
+
+#[cfg(not(test))]
+fn invoke_containment_canonicalize_test_hook(_path: &Path) {}
 
 /// The regular file a report path under `root` names, for a reader that
 /// prints or summarizes what it finds. The analyzed checkout supplies these

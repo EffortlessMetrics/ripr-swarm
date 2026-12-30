@@ -718,10 +718,7 @@ fn committed_refresh_with_deleted_consumed_rust_file_withholds() -> Result<(), S
     let fixture = install_fixture("deleted-consumed")?;
     std::fs::remove_file(fixture.root.join("src/lib.rs")).map_err(|e| e.to_string())?;
     let snapshot = committed_refresh(&fixture.root)?;
-    // The shared producer already refuses to discover a file deleted from the
-    // checkout (it discloses on stderr), so either no finding exists to carry
-    // a card, or custody names the path and withholds. A served card is the
-    // only failure.
+    // Custody names the path the inventory cannot read. A served card fails.
     match &snapshot.custody {
         SourceCustody::CommittedOverUncommitted { reason } if reason.contains("src/lib.rs") => {
             Ok(())
@@ -794,7 +791,7 @@ fn committed_refresh_over_untracked_rust_file_withholds_with_a_commit_remedy() -
 }
 
 /// Workspace discovery does not apply `.gitignore`, so the seam inventory reads
-/// a gitignored Rust file the committed findings carrier records as an
+/// a gitignored Rust file the committed findings never read (#21936), an
 /// uncaptured observation: the owner refuses with that path named and the card
 /// is withheld (this over-withholds a clean checkout with an ignored vendored
 /// Rust tree). Negative control: a gitignored non-Rust file keeps the card.
@@ -826,7 +823,7 @@ fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Re
                 snapshot.custody
             ));
         };
-        let expected = format!("the findings producer has no captured observation of `{relative}`");
+        let expected = format!("({relative}) are read by the seam inventory");
         if !reason.contains(&expected) {
             return Err(format!(
                 "{relative}: the cause must name the path: {reason}"

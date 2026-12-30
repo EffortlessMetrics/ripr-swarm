@@ -497,13 +497,20 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // command analyzes these files, so there is nothing to name.
     let diff_only_started = Instant::now();
     let current_change = if rust_enabled {
-        let diff_only = name_diff_only_files(
+        let current_change =
+            match analysis::untracked_diff_only_rust_files(&input.root, &config, git_timeout) {
+                Ok(untracked) => current_change.with_untracked_diff_only_files(untracked),
+                Err(_) => current_change,
+            };
+        let (diff_only, diff_only_unconfirmed) = name_diff_only_files(
             &input.root,
             &config,
             &current_change,
             spent_timeout_ms.saturating_sub(elapsed_ms(analysis_started)),
         );
-        current_change.with_diff_only_files(diff_only)
+        current_change
+            .with_diff_only_files(diff_only)
+            .with_diff_only_lookup_unconfirmed(diff_only_unconfirmed)
     } else {
         current_change
     };
@@ -1147,16 +1154,16 @@ fn name_diff_only_files(
     config: &RiprConfig,
     change: &output::pilot::PilotCurrentChange,
     remaining_ms: u64,
-) -> Vec<(PathBuf, analysis::DiffOnlySource)> {
+) -> (Vec<(PathBuf, analysis::DiffOnlySource)>, bool) {
     if change.changed_rust_files().is_empty() {
-        return Vec::new();
+        return (Vec::new(), false);
     }
     let files = change.changed_files();
     let missed = || {
         eprintln!(
             "ripr pilot: could not check the current change for build scripts or xtask files within its deadline"
         );
-        Vec::new()
+        (Vec::new(), true)
     };
     if remaining_ms == 0 {
         return missed();
@@ -1168,7 +1175,7 @@ fn name_diff_only_files(
         || {},
         move || Ok(analysis::diff_only_rust_files(&root, &config, &files)),
     ) {
-        Ok(PilotAnalysisResult::Complete(named)) => named,
+        Ok(PilotAnalysisResult::Complete(named)) => (named, false),
         Ok(PilotAnalysisResult::TimedOut) | Err(_) => missed(),
     }
 }
