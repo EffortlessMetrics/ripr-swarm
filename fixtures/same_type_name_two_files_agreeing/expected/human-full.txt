@@ -29,16 +29,16 @@ Change type
   gap id (for scripts): gap:rust:src/door.rs:impl State::step:match_arm:match_arm:state_busy_n
 
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  weakly_exposed (warning, confidence 0.84)
 
 Evidence
   - reach yes: Related tests appear to reach step: door_steps, lamp_steps
-  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - infection weak: No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`
   - propagation yes: Changed behavior appears to influence match arm result: State::Busy(n + 1)
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches match arm result: State::Busy(n + 1) (line 13)
-  - related test src/door.rs:24 door_steps uses strong exact value oracle: assert_eq!(State::Done.step(), State::Done); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test src/door.rs:24 door_steps uses strong exact value oracle: assert_eq!(State::Done.step(), State::Done); misses: no test input selects arm `State::Busy(n) =>`
   - related test src/lamp.rs:24 lamp_steps misses: asserts, but not on the changed value; checked `assert_eq!(State::Busy(1).step(), State::Busy(2))`
   - source assertion argument value 2 at src/lamp.rs:25
   - source enum variant value State::Busy at src/lamp.rs:25
@@ -46,9 +46,10 @@ Evidence
 
 Weakness
   - No strong discriminator was detected
+  - missing discriminator State::Busy(n): No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`
 
 Next step
-  The related test `door_steps` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts comes from the changed arm. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If an input selects the arm but its result is replaced before the assertion, assert that result where it is still observable or test the arm separately. If no related input selects the arm, add one and assert the exact value the arm produces
+  Add a test that calls the changed code with an input that selects the arm `State::Busy(n) =>` and asserts its result
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/same_type_name_two_files_agreeing/input --diff <cwd>/fixtures/same_type_name_two_files_agreeing/diff.patch --mode fast probe:src_door.rs:match_arm:575e32c0

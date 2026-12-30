@@ -25,7 +25,7 @@
       },
       "classification": "weakly_exposed",
       "severity": "warning",
-      "confidence": 0.92,
+      "confidence": 0.84,
       "probe": {
         "id": "probe:src_door.rs:match_arm:575e32c0",
         "family": "match_arm",
@@ -36,24 +36,24 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach step: door_steps, lamp_steps"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "infect": {"state":"weak","confidence":"medium","summary":"No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence match arm result: State::Busy(n + 1)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach step: door_steps, lamp_steps", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence match arm result: State::Busy(n + 1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches match arm result: State::Busy(n + 1) (line 13)", "related test src/door.rs:24 door_steps uses strong exact value oracle: assert_eq!(State::Done.step(), State::Done);", "related test src/lamp.rs:24 lamp_steps uses no oracle: assert_eq!(State::Busy(1).step(), State::Busy(2));", "source assertion argument value 2 at line 25", "source enum variant value State::Busy at line 25", "source enum variant value State::Done at line 25"],
+      "evidence_path": ["reach yes: Related tests appear to reach step: door_steps, lamp_steps", "infection weak: No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`", "propagation yes: Changed behavior appears to influence match arm result: State::Busy(n + 1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches match arm result: State::Busy(n + 1) (line 13)", "related test src/door.rs:24 door_steps uses strong exact value oracle: assert_eq!(State::Done.step(), State::Done);", "related test src/lamp.rs:24 lamp_steps uses no oracle: assert_eq!(State::Busy(1).step(), State::Busy(2));", "source assertion argument value 2 at line 25", "source enum variant value State::Busy at line 25", "source enum variant value State::Done at line 25", "missing discriminator State::Busy(n): No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`"],
       "flow_sinks": [
         {"kind":"match_arm","text":"State::Busy(n + 1)","line":13}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence match arm result: State::Busy(n + 1)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach step: door_steps, lamp_steps"],
-      "missing": ["No strong discriminator was detected"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence match arm result: State::Busy(n + 1)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`", "Related tests appear to reach step: door_steps, lamp_steps"],
+      "missing": ["Missing check value: State::Busy(n)", "No strong discriminator was detected"],
       "assertion_texts": {
         "25": "assert_eq!(State::Busy(1).step(), State::Busy(2));"
       },
@@ -77,6 +77,11 @@
           }
         ],
         "missing_discriminators": [
+          {
+            "value": "State::Busy(n)",
+            "reason": "No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`",
+            "flow_sink": {"kind":"match_arm","text":"State::Busy(n + 1)","line":13}
+          }
         ]
       },
       "observed_values": [
@@ -98,6 +103,11 @@
         }
       ],
       "missing_discriminators": [
+        {
+          "value": "State::Busy(n)",
+          "reason": "No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`",
+          "flow_sink": {"kind":"match_arm","text":"State::Busy(n + 1)","line":13}
+        }
       ],
       "related_tests_total": 2,
       "related_tests": [
@@ -110,8 +120,8 @@
           "oracle": "assert_eq!(State::Done.step(), State::Done);",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
+          "miss": "missing_input",
+          "why": "no test input selects arm `State::Busy(n) =>`"
         },
         {
           "name": "lamp_steps",
@@ -127,10 +137,10 @@
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "unknown",
-      "oracle_strength": "none",
-      "recommended_next_step": "The related test `door_steps` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts comes from the changed arm. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If an input selects the arm but its result is replaced before the assertion, assert that result where it is still observable or test the arm separately. If no related input selects the arm, add one and assert the exact value the arm produces.",
-      "suggested_next_action": "The related test `door_steps` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts comes from the changed arm. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If an input selects the arm but its result is replaced before the assertion, assert that result where it is still observable or test the arm separately. If no related input selects the arm, add one and assert the exact value the arm produces.",
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Add a test that calls the changed code with an input that selects the arm `State::Busy(n) =>` and asserts its result.",
+      "suggested_next_action": "Add a test that calls the changed code with an input that selects the arm `State::Busy(n) =>` and asserts its result.",
       "language": "rust",
       "source_currentness": "candidate_current"
     }
