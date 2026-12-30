@@ -61,8 +61,9 @@ path.
 
 ## Read The First Screen
 
-Start with the GitHub job summary or `target/ripr/reports/ripr-zero-status.md`.
-The summary should be enough to answer the PR-review question without opening
+Open `target/ripr/reports/ripr-zero-status.md`; from a CI run, it is
+`ripr/reports/ripr-zero-status.md` in the `ripr-reports` artifact (the default
+job summary does not include it). The report should be enough to answer the PR-review question without opening
 raw JSON.
 
 Read the key fields this way:

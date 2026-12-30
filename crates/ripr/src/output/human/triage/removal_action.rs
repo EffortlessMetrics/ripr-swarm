@@ -26,12 +26,13 @@ pub(super) fn is_removal_only(omitted: &[&Finding]) -> bool {
 /// The line when every omitted finding is a removed line (`base_deleted`);
 /// `None` for any other mix (moved or renamed code, unresolved currentness,
 /// candidate findings, or an empty set), which keeps its earlier wording.
-pub(super) fn removal_only_safe_action_line(omitted: &[&Finding]) -> Option<String> {
+/// `rerun` is the flags before the format value (`rerun_format_flags`).
+pub(super) fn removal_only_safe_action_line(omitted: &[&Finding], rerun: &str) -> Option<String> {
     if !is_removal_only(omitted) {
         return None;
     }
     Some(format!(
-        "  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: {}. Rerun with --format human-full for the evidence on each removed line\n",
+        "  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: {}. Rerun with {rerun} human-full for the evidence on each removed line\n",
         removed_class_counts(omitted)
     ))
 }
@@ -46,10 +47,19 @@ const REMOVED_ROW_LIMIT: usize = 3;
 /// "what was removed, and do tests appear to check it" without a rerun.
 /// `None` for any mix `removal_only_safe_action_line` also declines.
 ///
+/// The flag is true when the block names every removed line, so a second list
+/// of the same lines would add nothing (#20589).
+///
 /// The rows restate each finding's class in removal words. They add no
 /// verdict, select nothing for repair and claim no runtime outcome.
-pub(super) fn removal_only_rows(root: &std::path::Path, omitted: &[&Finding]) -> Option<String> {
-    removal_only_safe_action_line(omitted)?;
+pub(super) fn removal_only_rows(
+    root: &std::path::Path,
+    omitted: &[&Finding],
+    rerun: &str,
+) -> Option<(String, bool)> {
+    if !is_removal_only(omitted) {
+        return None;
+    }
     let mut rows: Vec<String> = Vec::new();
     for finding in omitted {
         let code = super::super::sections::one_line(&finding.probe.expression);
@@ -85,11 +95,11 @@ pub(super) fn removal_only_rows(root: &std::path::Path, omitted: &[&Finding]) ->
     }
     if rows.len() > REMOVED_ROW_LIMIT {
         out.push_str(&format!(
-            "    - {} more: rerun with --format human-full\n",
+            "    - {} more: rerun with {rerun} human-full\n",
             rows.len() - REMOVED_ROW_LIMIT
         ));
     }
-    Some(out)
+    Some((out, rows.len() <= REMOVED_ROW_LIMIT))
 }
 
 /// What a class says about a removed line. The class was computed for the

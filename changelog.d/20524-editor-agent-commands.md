@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Editor: the packet, brief, verify and after-snapshot commands offered for a finding now complete. The after snapshot no longer names a `--base` that `ripr agent verify` then refused against the `ripr pilot` snapshot (#20524), and the other three create `target/ripr/agent/` instead of failing on a shell redirect into a missing directory (#20525). `ripr agent brief`, `packet` and `verify` accept `--out PATH`.

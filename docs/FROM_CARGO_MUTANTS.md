@@ -48,7 +48,7 @@ ripr does not read `.cargo/mutants.toml`. Carry its settings over by hand:
 | `exclude_globs` / `examine_globs` | `--exclude` / `--path` flags ([Configuration](CONFIGURATION.md)); the files they leave out count as requested scope, not as an incomplete run |
 | `exclude_re` / `examine_re` | none |
 | `additional_cargo_test_args`, `test_tool` | not applicable |
-| `#[mutants::skip]` | honored as-is on a changed function or method, including `#[cfg_attr(<predicate>, mutants::skip)]`: `ripr check` withholds that owner's findings and discloses them (count and `owner_mutants_skip`; see [Output schema](OUTPUT_SCHEMA.md#owner_opt_outs-and-withheld-findings-top-level-additive-13819)). A skip on an enclosing `impl` or `trait` block, inline module, or a file-level `#![mutants::skip]` is honored the same way and names that scope (RIPR-SPEC-0450). `#[mutants::skip] mod name;` is not followed into the module's file; use `.ripr/suppressions.toml` ([example](suppressions.example.toml)) for that: select the function with `path` + `function` so the entry survives edits, and pass it with `--suppression-policy` to `ripr check` and `ripr review-comments` (see [Suppressing in CI](#suppressing-in-ci)) |
+| `#[mutants::skip]` | honored as-is on a changed function or method, including `#[cfg_attr(<predicate>, mutants::skip)]`: `ripr check` withholds that owner's findings and discloses them (count and `owner_mutants_skip`; see [Output schema](OUTPUT_SCHEMA.md#owner_opt_outs-and-withheld-findings-top-level-additive-13819)). A skip on an enclosing `impl` or `trait` block, inline module, or a file-level `#![mutants::skip]` is honored the same way and names that scope (RIPR-SPEC-0450). `ripr review-comments`, `ripr gate check` and `ripr gate evaluate` do not honor the attribute (see [Suppressing in CI](#suppressing-in-ci)). `#[mutants::skip] mod name;` is not followed into the module's file; use `.ripr/suppressions.toml` ([example](suppressions.example.toml)) for that: select the function with `path` + `function` so the entry survives edits, and pass it with `--suppression-policy` to `ripr check` and `ripr review-comments` (see [Suppressing in CI](#suppressing-in-ci)) |
 
 `ripr init` writes a `ripr.toml` with the built-in defaults. It is optional.
 
@@ -65,10 +65,15 @@ Do not build a gate on `ripr check`'s exit code.
 
 ### Suppressing in CI
 
-A `#[mutants::skip]` on a changed function already withholds its findings.
-For anything else (a skip on an `impl` block or module, or debt you accept
-without the attribute), use `.ripr/suppressions.toml`. A finding id changes on
-every edit (it hashes the expression), so key the entry on the owning function:
+`ripr check` already withholds findings for a `#[mutants::skip]` on a changed
+function or an enclosing scope, but `ripr review-comments`, `ripr gate check`
+and `ripr gate evaluate` do not honor the attribute, so a skipped function can
+still block the gate. To keep it out of the gate, or to accept debt without the
+attribute, use `.ripr/suppressions.toml`. A finding id changes on every edit (it
+hashes the expression), so key the entry on the owning function. For a method or
+a function in an inline module, write `function` as the gate report's
+`Changed owner` shows it after the path, for example `impl Cart::total` or
+`pricing::total`:
 
 ```toml
 # .ripr/suppressions.toml
@@ -197,9 +202,11 @@ with the same name in another module, does not keep a gap advisory.
 A changed gap that ripr withholds as a static limitation is listed too, not
 dropped. For example, a changed function no test calls, whose boundary operand
 is computed (`cents % 100 > 49`), prints as `no_static_path` in `missed-txt`.
-`comments.json` lists it under `suppressed` with reason `static_limitation`,
-and the gate reports it as `suppressed` with that reason. It does not block:
-ripr cannot yet name a bounded repair for it, so a cargo-mutants run or a
+When the file has its own test module, `comments.json` lists it under
+`suppressed` with reason `static_limitation` and the gate reports it as
+`suppressed`; with tests only under `tests/`, the same shape came out
+`advisory` (`incomplete_repair_route`). Neither blocks: ripr cannot yet name a
+bounded repair for it, so a cargo-mutants run or a
 reviewer has to decide whether it needs a test (#13892).
 
 ### Observed

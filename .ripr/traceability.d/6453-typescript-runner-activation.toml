@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::context_and_hook_skips_withhold_only_the_affected_rows",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::no_ordinary_credit_for_spelling_alone_wrappers_or_another_framework",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::node_and_vitest_share_outcome_law_without_sharing_identity",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::node_options_preserve_their_independent_qualifiers_and_import_alias",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::only_matching_bound_hooks_support_a_case",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::only_mode_is_separate_from_registration_and_currentness",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::path_and_context_authority_are_case_local",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::table_rows_are_distinct_and_unknown_or_empty_tables_add_no_credit",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::unknown_focus_cannot_select_or_exclude_a_case",
+  "crates/ripr/src/analysis/language/typescript/tests_extract/activation/tests.rs::vitest_condition_and_inversion_follow_their_own_case",
+]
+code = ["crates/ripr/src/analysis/language/typescript/tests_extract/activation.rs"]

@@ -17,7 +17,7 @@ use super::super::source_utils::text_for_range;
 use super::super::{PythonImport, PythonTest};
 use super::{ANY_FIXTURE, MarkTarget, SubstitutionFixture, SubstitutionScope};
 use rustpython_parser::ast::{Expr, Ranged, Stmt, StmtClassDef};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// For each statement of a suite, whether what it defines is still bound to
 /// its name when the suite ends. `rebound` holds names bound from elsewhere.
@@ -36,14 +36,22 @@ pub(super) fn definitions_that_stand(
     stands
 }
 
-/// Whether a later `def` of the suite takes the name `suite[index]` defines.
-pub(super) fn redefined_later(suite: &[Stmt], index: usize) -> bool {
-    defined_name(&suite[index]).is_some_and(|name| {
-        suite[index + 1..].iter().any(|later| {
-            matches!(later, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_))
-                && defined_name(later) == Some(name)
-        })
-    })
+/// For each statement of a suite, whether a later `def` of the suite takes the
+/// name it defines. One pass from the end: a test file holds thousands of
+/// `def`s, and looking ahead from each one costs their square.
+pub(super) fn redefined_later(suite: &[Stmt]) -> Vec<bool> {
+    let mut redefined = vec![false; suite.len()];
+    let mut later_defs = HashSet::new();
+    for (index, stmt) in suite.iter().enumerate().rev() {
+        let Some(name) = defined_name(stmt) else {
+            continue;
+        };
+        redefined[index] = later_defs.contains(name);
+        if matches!(stmt, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)) {
+            later_defs.insert(name);
+        }
+    }
+    redefined
 }
 
 /// Names a module's functions rebind through a `global` declaration.
@@ -142,6 +150,14 @@ fn names_bound_by(source: &str, stmt: &Stmt, out: &mut BTreeSet<String>) {
         ),
         _ => {
             let text = text_for_range(source, stmt.range());
+            // A bare annotation (`db: int`) binds nothing.
+            if let Stmt::AnnAssign(assign) = stmt
+                && assign.value.is_none()
+                && matches!(assign.target.as_ref(), Expr::Name(_))
+                && !text.contains(":=")
+            {
+                return;
+            }
             if let Stmt::Assign(assign) = stmt
                 && !text.contains(":=")
                 && assign
@@ -431,20 +447,41 @@ fn in_force<'a>(
     class: Option<&str>,
     certain: bool,
 ) -> Vec<&'a SubstitutionFixture> {
-    let mine = || {
-        scope
-            .fixtures
-            .iter()
-            .filter(|fixture| fixture.class.as_deref() == class)
-    };
-    mine()
+    let fixtures = scope
+        .fixtures
+        .iter()
+        .filter(|fixture| fixture.class.as_deref() == class);
+    select_in_force(fixtures, certain)
+}
+
+fn select_in_force<'a>(
+    fixtures: impl Iterator<Item = &'a SubstitutionFixture> + Clone,
+    certain: bool,
+) -> Vec<&'a SubstitutionFixture> {
+    if !certain || fixtures.clone().all(|fixture| fixture.stands) {
+        return fixtures.collect();
+    }
+    // Only a standing binding in this layer displaces another definition.
+    // The first name is the bound name, even under @pytest.fixture(name=...).
+    // Use the set only for membership so all surviving definitions stay in order.
+    let standing: std::collections::HashSet<_> = fixtures
+        .clone()
+        .filter(|fixture| fixture.stands)
+        .filter_map(|fixture| fixture.names.first())
+        .collect();
+    fixtures
         .filter(|fixture| {
-            !certain
-                || fixture.stands
-                || !mine().any(|later| later.stands && later.names[0] == fixture.names[0])
+            fixture.stands
+                || fixture
+                    .names
+                    .first()
+                    .is_none_or(|name| !standing.contains(name))
         })
         .collect()
 }
+
+#[cfg(test)]
+mod in_force_tests;
 
 /// How much of what a class offers its tests the read has.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -458,3 +495,6 @@ pub(super) enum ClassRead {
 
 /// The classes of a module that are bound once and still bound at its end.
 pub(super) type ClassReads = BTreeMap<String, ClassRead>;
+
+#[cfg(test)]
+mod tests;

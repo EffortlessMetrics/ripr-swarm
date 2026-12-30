@@ -1,0 +1,12 @@
+diff --git a/src/useLock.ts b/src/useLock.ts
+index 84d9600..d0315a1 100644
+--- a/src/useLock.ts
++++ b/src/useLock.ts
+@@ -5,7 +5,6 @@ export function useLock() {
+   const [locked, setLocked] = useState(false)
+ 
+   const bump = () => {
+-    setLocked(true)
+     setCount(count + 1)
+   }
+ 

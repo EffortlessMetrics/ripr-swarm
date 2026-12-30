@@ -975,3 +975,305 @@ fn label_only_commands_refuse_an_output_naming_an_input_after_anchoring() -> Res
     }
     Ok(())
 }
+
+/// A minimal policy-operations input, enough for `--out-jsonl` to append.
+const HISTORY_CURRENT: &str = r#"{"schema_version":"0.1","kind":"policy_operations","current_policy_ceiling":"advisory_only"}"#;
+
+/// The `commit` values a `policy history` run stored: the report's current
+/// snapshot, its example append record and the appended JSONL line.
+fn stored_history_commits(dir: &Path) -> Result<[String; 3], String> {
+    let read = |name: &str| {
+        let text = std::fs::read_to_string(dir.join(name))
+            .map_err(|error| format!("read {name}: {error}"))?;
+        serde_json::from_str::<serde_json::Value>(&text)
+            .map_err(|error| format!("parse {name}: {error}: {text}"))
+    };
+    let report = read("history.json")?;
+    let line = read("history.jsonl")?;
+    Ok([
+        &report["current"]["commit"],
+        &report["example_append_record"]["commit"],
+        &line["commit"],
+    ]
+    .map(|value| value.as_str().unwrap_or("<not a string>").to_string()))
+}
+
+fn history_args<'a>(root: &'a str, commit: &'a str) -> [&'a str; 14] {
+    [
+        "policy",
+        "history",
+        "--root",
+        root,
+        "--current",
+        "current.json",
+        "--commit",
+        commit,
+        "--out",
+        "history.json",
+        "--out-md",
+        "history.md",
+        "--out-jsonl",
+        "history.jsonl",
+    ]
+}
+
+#[test]
+fn policy_history_records_the_commit_id_a_revision_names() -> Result<(), String> {
+    // #20553: a stored `HEAD` names a different revision when read later.
+    let fixture = Fixture::new("history-commit-resolved")?;
+    let root = fixture.root_text()?;
+    let head = std::fs::read_to_string(fixture.root.join(".git/refs/heads/main"))
+        .map_err(|error| format!("read main ref: {error}"))?
+        .trim()
+        .to_string();
+    run_git(&fixture.root, &["tag", "-a", "v1", "-m", "v1"])?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+    let short = head.get(..10).ok_or_else(|| format!("short id: {head}"))?;
+
+    for revision in ["HEAD", "main", "v1", short, head.as_str()] {
+        remove_if_present(&fixture.root.join("history.jsonl"))?;
+        // From a foreign directory, so the value resolves at `--root`.
+        fixture.run_ok(&fixture.foreign, &history_args(root, revision))?;
+        let stored = stored_history_commits(&fixture.root)?;
+        assert_eq!(
+            stored,
+            [head.clone(), head.clone(), head.clone()],
+            "--commit {revision}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_history_refuses_a_revision_that_names_no_commit() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-refused")?;
+    let root = fixture.root_text()?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+
+    for revision in ["no-such-ref", "1111111", "HEAD^{tree}", "-x"] {
+        let output = fixture.run(&fixture.foreign, &history_args(root, revision))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{revision}: {stderr}");
+        assert!(
+            stderr.contains(&format!("--commit `{revision}` does not name a commit"))
+                && stderr.contains("pass a commit id or a ref that exists"),
+            "{revision}: {stderr}"
+        );
+        for written in ["history.json", "history.md", "history.jsonl"] {
+            assert!(
+                !fixture.root.join(written).exists(),
+                "{revision}: a refused run wrote {written}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_history_keeps_a_full_commit_id_the_checkout_does_not_hold() -> Result<(), String> {
+    // A shallow CI checkout may not hold the commit it is asked to record.
+    let fixture = Fixture::new("history-commit-absent")?;
+    let root = fixture.root_text()?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+
+    for id in ["1".repeat(40), "ABCDEF0123".repeat(4), "a".repeat(64)] {
+        remove_if_present(&fixture.root.join("history.jsonl"))?;
+        fixture.run_ok(&fixture.foreign, &history_args(root, &id))?;
+        assert_eq!(
+            stored_history_commits(&fixture.root)?,
+            [id.clone(), id.clone(), id.clone()]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_history_refuses_a_full_id_of_an_object_that_is_not_a_commit() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-object")?;
+    let root = fixture.root_text()?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+    // Lightweight tags give the tree and blob ids a file to be read from.
+    run_git(&fixture.root, &["tag", "tree-id", "HEAD^{tree}"])?;
+    run_git(&fixture.root, &["tag", "blob-id", "HEAD:Cargo.toml"])?;
+
+    for name in ["tree-id", "blob-id"] {
+        let id = std::fs::read_to_string(fixture.root.join(".git/refs/tags").join(name))
+            .map_err(|error| format!("read {name}: {error}"))?
+            .trim()
+            .to_string();
+        let output = fixture.run(&fixture.foreign, &history_args(root, &id))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{name}: {stderr}");
+        assert!(
+            stderr.contains(&format!("--commit `{id}` names an object"))
+                && stderr.contains("is not a commit; pass a commit id"),
+            "{name}: {stderr}"
+        );
+        assert!(!fixture.root.join("history.json").exists(), "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_history_without_a_work_tree_keeps_only_a_full_commit_id() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-no-git")?;
+    // Test temp directories may sit inside this checkout; the ceiling stops
+    // Git from discovering it above the plain directory.
+    let base = std::fs::canonicalize(&fixture.base)
+        .map_err(|error| format!("canonicalize fixture: {error}"))?;
+    let ceiling = base
+        .to_str()
+        .ok_or_else(|| "fixture base is not UTF-8".to_string())?;
+    let env = [("GIT_CEILING_DIRECTORIES", ceiling)];
+    let plain = base.join("elsewhere");
+    write(&plain.join("current.json"), HISTORY_CURRENT)?;
+    let run = |commit: &str| {
+        run_command_with_env(
+            env!("CARGO_BIN_EXE_ripr"),
+            &plain,
+            &history_args(".", commit),
+            &env,
+        )
+        .map_err(|error| format!("run ripr: {error}"))
+    };
+
+    for revision in ["HEAD", "abc123"] {
+        let output = run(revision)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{revision}: {stderr}");
+        assert!(
+            stderr.contains("Git could not read a repository")
+                && stderr.contains("not a git repository")
+                && stderr.contains("pass the full 40- or 64-character commit id"),
+            "{revision}: {stderr}"
+        );
+        assert!(!plain.join("history.json").exists(), "{revision}");
+    }
+    for id in ["1".repeat(40), "a".repeat(64)] {
+        remove_if_present(&plain.join("history.jsonl"))?;
+        let output = run(&id)?;
+        assert!(
+            output.status.success(),
+            "{id}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            stored_history_commits(&plain)?,
+            [id.clone(), id.clone(), id.clone()]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_history_names_a_missing_git_and_keeps_a_full_id() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-no-program")?;
+    let root = fixture.root_text()?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+    let run = |commit: &str| {
+        run_command_with_env(
+            env!("CARGO_BIN_EXE_ripr"),
+            &fixture.foreign,
+            &history_args(root, commit),
+            &[("PATH", "/nonexistent")],
+        )
+        .map_err(|error| format!("run ripr: {error}"))
+    };
+
+    let output = run("HEAD")?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("git was not found on PATH; install git")
+            && stderr.contains("pass the full 40- or 64-character commit id")
+            && !stderr.contains("--diff"),
+        "{stderr}"
+    );
+    assert!(!fixture.root.join("history.json").exists());
+
+    let id = "1".repeat(40);
+    let output = run(&id)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        stored_history_commits(&fixture.root)?,
+        [id.clone(), id.clone(), id.clone()]
+    );
+    Ok(())
+}
+
+#[test]
+fn policy_history_resolves_a_spelling_before_asking_for_its_commit() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-spelling")?;
+    let root = fixture.root_text()?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+    // Appending `^{commit}` to `HEAD:a` would name the second file's blob.
+    write(&fixture.root.join("a"), "one\n")?;
+    write(&fixture.root.join("a^{commit}"), "two\n")?;
+    run_git(&fixture.root, &["add", "-A"])?;
+    run_git(&fixture.root, &["commit", "-q", "-m", "spelled files"])?;
+    let head = std::fs::read_to_string(fixture.root.join(".git/refs/heads/main"))
+        .map_err(|error| format!("read main ref: {error}"))?
+        .trim()
+        .to_string();
+
+    let output = fixture.run(&fixture.foreign, &history_args(root, "HEAD:a"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("--commit `HEAD:a` does not name a commit"),
+        "{stderr}"
+    );
+    assert!(!fixture.root.join("history.json").exists());
+
+    fixture.run_ok(&fixture.foreign, &history_args(root, ":/spelled"))?;
+    assert_eq!(
+        stored_history_commits(&fixture.root)?,
+        [head.clone(), head.clone(), head.clone()]
+    );
+    Ok(())
+}
+
+#[test]
+fn policy_history_says_a_shallow_checkout_may_miss_the_revision() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-shallow")?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+    run_git(
+        &fixture.root,
+        &["commit", "-q", "--allow-empty", "-m", "two"],
+    )?;
+    let source = fixture.root_text()?.replace('\\', "/");
+    let source = format!("file:///{}", source.trim_start_matches('/'));
+    run_git(
+        &fixture.base,
+        &["clone", "-q", "--depth", "1", &source, "shallow"],
+    )?;
+    let shallow = fixture.base.join("shallow");
+    let shallow = shallow
+        .to_str()
+        .ok_or_else(|| "shallow path is not UTF-8".to_string())?;
+
+    for (root, expected) in [(shallow, true), (fixture.root_text()?, false)] {
+        let output = fixture.run(&fixture.foreign, &history_args(root, "HEAD~5"))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert_eq!(
+            stderr.contains("this checkout is shallow"),
+            expected,
+            "{root}: {stderr}"
+        );
+    }
+    Ok(())
+}
+
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("remove {}: {error}", path.display()))
+        }
+        _ => Ok(()),
+    }
+}

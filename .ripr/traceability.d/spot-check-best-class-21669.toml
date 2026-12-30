@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0456"
+tests = [
+  "xtask/src/reports/mutation_spot_check/tests/best_class_report.rs::rust_missed_mixed_mutant_stays_ambiguous_but_shows_the_false_credit",
+  "xtask/src/reports/mutation_spot_check/tests/best_class_report.rs::stryker_counts_mutants_once_and_keeps_both_denominators",
+  "xtask/src/reports/mutation_spot_check/tests/best_class_report.rs::mutmut_keeps_missing_diffs_outside_both_views",
+  "xtask/src/reports/mutation_spot_check/tests/best_class_report.rs::cosmic_ray_preserves_unknowns_and_limits_without_an_exposed_denominator",
+]
+code = [
+  "xtask/src/reports/mutation_spot_check/synthetic_diff.rs",
+  "xtask/src/reports/mutation_spot_check/best_class.rs",
+]
