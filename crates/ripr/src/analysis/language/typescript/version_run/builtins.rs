@@ -786,7 +786,7 @@ fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
                 .collect()
         }
         // `args` and the caller's copy of its first value hold it, no name.
-        Value::Iterated(items) if Rc::strong_count(items) <= 2 => items.to_vec(),
+        Value::Iterated(passing) if Rc::strong_count(passing) <= 2 => passing.current()?,
         from => from.iterated()?,
     };
     let by = match args.get(1) {

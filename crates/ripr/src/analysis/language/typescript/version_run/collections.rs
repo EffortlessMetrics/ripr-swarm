@@ -5,7 +5,7 @@
 use super::budget;
 use super::interpreter::Run;
 use super::values::{Value, builtin};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// The most entries the reader keeps.
@@ -17,6 +17,27 @@ pub(super) struct Collection<'a> {
     /// The call from outside it was made in; `None` outside any call.
     made_in: Option<usize>,
     entries: RefCell<Vec<(Value<'a>, Value<'a>)>>,
+    /// Counts the writes: a loop over the collection sees each of them.
+    writes: Cell<usize>,
+}
+
+/// What `keys()`, `values()` or `entries()` of a collection gives. JavaScript
+/// reads the collection as the loop goes on, so a write to it ends the reading.
+pub(super) struct Passing<'a> {
+    pub(super) items: Vec<Value<'a>>,
+    over: Rc<Collection<'a>>,
+    writes: usize,
+}
+
+impl<'a> Passing<'a> {
+    pub(super) fn is_current(&self) -> bool {
+        self.over.writes() == self.writes
+    }
+
+    /// The items while the collection is as it was.
+    pub(super) fn current(&self) -> Option<Vec<Value<'a>>> {
+        self.is_current().then(|| self.items.clone())
+    }
 }
 
 impl<'a> Collection<'a> {
@@ -26,6 +47,7 @@ impl<'a> Collection<'a> {
             is_map,
             made_in: run.outer_call(),
             entries: RefCell::new(Vec::new()),
+            writes: Cell::new(0),
         };
         let items = match from {
             None | Some(Value::Undefined | Value::Null) => Vec::new(),
@@ -66,6 +88,10 @@ impl<'a> Collection<'a> {
         self.entries.borrow().len()
     }
 
+    pub(super) fn writes(&self) -> usize {
+        self.writes.get()
+    }
+
     /// Where `key` is; the outer `None` when an identity is not known.
     fn place(&self, key: &Value<'a>) -> Option<Option<usize>> {
         for (at, (known, _)) in self.entries.borrow().iter().enumerate() {
@@ -90,13 +116,17 @@ impl<'a> Collection<'a> {
         };
         let mut entries = self.entries.borrow_mut();
         match place {
-            Some(at) if self.is_map => entries.get_mut(at)?.1 = value,
-            Some(_) => {}
+            Some(_) if !self.is_map => {
+                drop(entries);
+                return put.fits(1);
+            }
+            Some(at) => entries.get_mut(at)?.1 = value,
             None if entries.len() >= ENTRY_LIMIT => return None,
             None if self.is_map => entries.push((plain(key), value)),
             None => entries.push((plain(key), plain(value))),
         }
         drop(entries);
+        self.writes.set(self.writes.get() + 1);
         put.fits(1)
     }
 
@@ -153,19 +183,22 @@ pub(super) fn method<'a>(
             let place = collection.place(&first)?;
             if let Some(at) = place {
                 collection.entries.borrow_mut().remove(at);
+                collection.writes.set(collection.writes.get() + 1);
             }
             Some(Value::Bool(place.is_some()))
         }
         "clear" => {
             collection.entries.borrow_mut().clear();
+            collection.writes.set(collection.writes.get() + 1);
             Some(Value::Undefined)
         }
         "forEach" if args.len() == 1 => {
             let entries = collection.entries()?;
+            let writes = collection.writes();
             for (key, value) in &entries {
                 run.call(&first, vec![value.clone(), key.clone(), whole()])?;
-                // An entry added or removed on the way would change the rest.
-                if collection.len() != entries.len() {
+                // A write on the way may change the rest.
+                if collection.writes() != writes {
                     return None;
                 }
             }
@@ -178,7 +211,11 @@ pub(super) fn method<'a>(
                 _ => Value::array(vec![key, value]),
             };
             let parts: Option<Vec<_>> = collection.entries()?.into_iter().map(part).collect();
-            Some(Value::Iterated(Rc::new(parts?)))
+            Some(Value::Iterated(Rc::new(Passing {
+                items: parts?,
+                over: collection.clone(),
+                writes: collection.writes(),
+            })))
         }
         _ => None,
     }

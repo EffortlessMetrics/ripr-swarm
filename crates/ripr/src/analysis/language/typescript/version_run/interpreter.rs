@@ -560,7 +560,10 @@ impl<'a> Run<'a> {
                 // changes only a list nothing else holds.
                 let over = self.value(&each.right, frame)?;
                 let items = over.iterated()?;
-                let size = items.len();
+                let writes = match &over {
+                    Value::Keyed(over) => over.writes(),
+                    _ => 0,
+                };
                 let ForStatementLeft::VariableDeclaration(left) = &each.left else {
                     return None;
                 };
@@ -575,8 +578,13 @@ impl<'a> Run<'a> {
                         Flow::Return(value) => return Some(Flow::Return(value)),
                         Flow::Next | Flow::Continue => {}
                     }
-                    // An entry added or removed on the way changes the rest.
-                    if matches!(&over, Value::Keyed(over) if over.len() != size) {
+                    // A write on the way may change the rest.
+                    let is_same = match &over {
+                        Value::Keyed(over) => over.writes() == writes,
+                        Value::Iterated(over) => over.is_current(),
+                        _ => true,
+                    };
+                    if !is_same {
                         return None;
                     }
                 }

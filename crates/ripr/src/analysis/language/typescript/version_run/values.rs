@@ -3,7 +3,7 @@
 //! primitive gives `None`, and the reader stops there.
 
 use super::budget;
-use super::collections::Collection;
+use super::collections::{Collection, Passing};
 use super::pattern::Pattern;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -67,7 +67,7 @@ pub(super) enum Value<'a> {
     /// A `Map` or a `Set`.
     Keyed(Rc<Collection<'a>>),
     /// What `keys()`, `values()` or `entries()` gives, to be run through once.
-    Iterated(Rc<Vec<Value<'a>>>),
+    Iterated(Rc<Passing<'a>>),
     /// The `arguments` of a call.
     Args(Rc<Vec<Value<'a>>>),
     Regex(Rc<Pattern>),
@@ -293,7 +293,11 @@ impl<'a> Value<'a> {
             return None;
         }
         match self {
-            Value::Arr(items) | Value::Args(items) | Value::Iterated(items) => {
+            Value::Iterated(passing) => passing
+                .items
+                .iter()
+                .try_for_each(|item| item.fits(depth + 1)),
+            Value::Arr(items) | Value::Args(items) => {
                 items.iter().try_for_each(|item| item.fits(depth + 1))
             }
             Value::Keyed(collection) => collection.fits(depth + 1),
@@ -334,7 +338,7 @@ impl<'a> Value<'a> {
             }
             // One that a name still holds could be run through again, and
             // would then be empty.
-            Value::Iterated(items) if Rc::strong_count(items) == 1 => Some(items.to_vec()),
+            Value::Iterated(passing) if Rc::strong_count(passing) == 1 => passing.current(),
             Value::Keyed(collection) => collection.items(),
             Value::Str(letters) => letters
                 .chars()

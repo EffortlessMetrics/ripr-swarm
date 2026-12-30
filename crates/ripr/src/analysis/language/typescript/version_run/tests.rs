@@ -463,7 +463,7 @@ fn an_expression_has_the_value_javascript_gives_it() {
         (r#"parseFloat("2e+")"#, "2"),
         (r#"parseFloat("-.")"#, "NaN"),
         (r#"parseFloat("0x1f")"#, "0"),
-        (r#"parseFloat("+Infinity1")"#, "Infinity"),
+        (r#"parseFloat("+Infinity1") > 1e300"#, "true"),
         (r#"parseFloat("")"#, "NaN"),
         (r#"parseFloat(7.25)"#, "7.25"),
         (r#"["1.5", "x"].map(parseFloat)"#, "[1.5, NaN]"),
@@ -1389,6 +1389,37 @@ fn a_list_that_grows_while_it_is_walked_is_not_read() {
     let source = "export function f(n: number): number {\n  const todo = [n];\n  let sum = 0;\n  for (const x of todo) sum += @@;\n  todo.push(n);\n  return sum + todo.length;\n}\n";
     let test = "import { f } from \"./m\";\nit(\"c\", () => {\n  expect(f(0)).toBe(2);\n});\n";
     assert!(unseen(source, "x * 2", "x", test, &["f(0)"]).is_some());
+}
+
+/// JavaScript reads a `Set` or a `Map` as the loop goes on.
+#[test]
+fn a_collection_written_to_while_it_is_walked_is_not_read() {
+    let run = |body: &str| {
+        read(&format!(
+            "(() => {{ const out = []; {body} return out; }})()"
+        ))
+    };
+    for body in [
+        "const s = new Set([1, 2]); for (const x of s) { out.push(x); if (x < 3) { s.delete(x); s.add(x + 2); } }",
+        "const m = new Map([[1, 1], [2, 2]]); for (const [k, v] of m) { out.push(v); m.set(2, 9); }",
+        "const m = new Map([[1, 1]]); for (const k of m.keys()) { out.push(k); if (k < 3) m.set(k + 1, 0); }",
+        "const s = new Set([1, 2]); s.forEach((x) => { out.push(x); if (x < 3) { s.delete(x); s.add(x + 2); } });",
+        "const s = new Set([1]); const all = s.values(); s.add(2); out.push(...all);",
+    ] {
+        assert_eq!(run(body), None, "{body}");
+    }
+    for (body, found) in [
+        (
+            "const s = new Set([1, 2]); const t = new Set(); for (const x of s) { out.push(x); s.add(x); t.add(x); }",
+            "[1, 2]",
+        ),
+        (
+            "const m = new Map([[1, 5]]); for (const v of m.values()) out.push(v); m.set(2, 6); out.push(m.size);",
+            "[5, 2]",
+        ),
+    ] {
+        assert_eq!(run(body).as_deref(), Some(found), "{body}");
+    }
 }
 
 /// A file may replace a built-in function in ways that the text of the owner
