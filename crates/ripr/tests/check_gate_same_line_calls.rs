@@ -100,6 +100,12 @@ fn diagnose(label: &str, output: &Output) -> String {
 
 /// The classification of every `ripr check --format json` finding.
 fn check_classes(root: &Path) -> Result<Vec<String>, String> {
+    let rows = check_families_and_classes(root)?;
+    Ok(rows.into_iter().map(|(_, class)| class).collect())
+}
+
+/// The probe family and the classification of every finding.
+fn check_families_and_classes(root: &Path) -> Result<Vec<(String, String)>, String> {
     let output = run_ripr(root, &["check", "--base", "HEAD~1", "--format", "json"])?;
     if !output.status.success() {
         return Err(diagnose("check --format json", &output));
@@ -116,11 +122,13 @@ fn check_classes(root: &Path) -> Result<Vec<String>, String> {
     findings
         .iter()
         .map(|finding| {
-            finding
-                .get("classification")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .ok_or_else(|| format!("finding without classification: {finding}"))
+            let text = |pointer: &str| {
+                let value = finding.pointer(pointer).and_then(Value::as_str);
+                value
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("finding without {pointer}: {finding}"))
+            };
+            Ok((text("/probe/family")?, text("/classification")?))
         })
         .collect()
 }
@@ -234,7 +242,9 @@ fn same_line_boundary_assertion_in_an_unexecuted_branch_keeps_the_gate_gap() -> 
 }
 
 /// #22962: the calls of a method on one receiver count like those of a free
-/// function, in both views, and only where an assertion sees their result.
+/// function, in both views, and only where an assertion sees their result. The
+/// comparison is read alone: the returned value of a call inside a tuple is
+/// not credited for either kind of owner.
 #[test]
 fn same_line_method_calls_read_the_same_through_check_and_the_gate() -> Result<(), String> {
     for (label, line, covered) in [
@@ -259,7 +269,14 @@ fn same_line_method_calls_read_the_same_through_check_and_the_gate() -> Result<(
             "pub struct L { pub a: u32 }\nimpl L { pub fn ok(&self, n: u32) -> bool { n > 10 } }\n",
             &format!("use ctl::L;\n#[test]\nfn b() {{ let l = L {{ a: 1 }}; {line} }}\n"),
         )?;
-        let classes = check_classes(&fixture.0)?;
+        let classes: Vec<String> = check_families_and_classes(&fixture.0)?
+            .into_iter()
+            .filter(|(family, _)| family == "predicate")
+            .map(|(_, class)| class)
+            .collect();
+        if classes.len() != 1 {
+            return Err(format!("{line}: one comparison changed, got {classes:?}"));
+        }
         let gate = gate_decision(&fixture.0)?;
         let decisions = decision_classes(&gate)?;
         let named = decisions.iter().any(|class| class == "weakly_gripped");
