@@ -31,10 +31,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentExpression, AssignmentOperator, AssignmentTarget,
     AwaitExpression, BindingIdentifier, BindingPattern, CallExpression, ChainExpression, Class,
-    ComputedMemberExpression, Expression, FormalParameters, Function, IdentifierReference,
-    ImportDeclaration, LogicalOperator, MethodDefinition, NewExpression, ObjectProperty,
-    PropertyDefinition, SpreadElement, StaticMemberExpression, TaggedTemplateExpression,
-    UpdateExpression, VariableDeclarator, YieldExpression,
+    ComputedMemberExpression, ConditionalExpression, Expression, ExpressionStatement,
+    FormalParameters, Function, IdentifierReference, IfStatement, ImportDeclaration,
+    LogicalExpression, LogicalOperator, MethodDefinition, NewExpression, ObjectProperty,
+    PropertyDefinition, SpreadElement, StaticMemberExpression, SwitchStatement,
+    TaggedTemplateExpression, UpdateExpression, VariableDeclarator, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -444,6 +445,8 @@ struct Given {
     fixed: bool,
     /// Written in an object, so a spy on that object replaces it.
     in_object: bool,
+    /// It answers one call only: `mockReturnValueOnce`.
+    once: bool,
     span: Span,
 }
 
@@ -463,6 +466,11 @@ struct TestFile {
     names: Vec<(String, Place)>,
     /// Reads of what a mock was called with.
     argument_reads: Vec<Place>,
+    /// Calls of the owner by its own name.
+    owner_calls: Vec<Place>,
+    /// Calls inside a test that bring real methods back:
+    /// `vi.restoreAllMocks()`.
+    restores: Vec<Place>,
 }
 
 impl TestFile {
@@ -518,6 +526,13 @@ impl TestFile {
         {
             return false;
         }
+        let runs_here = |place: &&Place| self.covers(place, line);
+        if self.restores.iter().any(|place| runs_here(&place))
+            || here.iter().any(|given| given.once)
+                && self.owner_calls.iter().filter(runs_here).count() > 1
+        {
+            return false;
+        }
         let fixed: Vec<&&Given> = here
             .iter()
             .filter(|given| given.fixed)
@@ -556,6 +571,7 @@ fn read_test_file(
     owner: &TypeScriptOwner,
 ) -> Option<TestFile> {
     let member = call.member.clone();
+    let owner_name = owner.name.clone();
     let owner = owner
         .class_name
         .clone()
@@ -571,7 +587,11 @@ fn read_test_file(
                 .collect(),
             member,
             owner,
+            owner_name,
             place: Place::default(),
+            in_test: false,
+            optional: false,
+            handed_over: Vec::new(),
             object: None,
             read_calls: BTreeSet::new(),
             by_name: Vec::new(),
@@ -591,6 +611,8 @@ enum Value {
     /// Nothing is said: a bare `vi.spyOn(repo, 'put')` calls through.
     Unsaid,
     Fixed,
+    /// Fixed for one call.
+    Once,
     Other,
 }
 
@@ -632,30 +654,44 @@ const GIVEN_FUNCTIONS: [&str; 4] = [
 
 const SAYS_NOTHING: [&str; 4] = ["mockClear", "mockName", "mockReset", "resetHistory"];
 
-const SUITES_AND_TESTS: [&str; 10] = [
-    "it",
-    "test",
-    "describe",
-    "suite",
-    "context",
-    "specify",
-    "fit",
-    "fdescribe",
-    "xit",
-    "xdescribe",
+const TESTS: [&str; 5] = ["it", "test", "specify", "fit", "xit"];
+
+const SUITES: [&str; 5] = ["describe", "suite", "context", "fdescribe", "xdescribe"];
+
+/// Calls that may bring every real method back.
+const RESTORES: [&str; 5] = [
+    "restoreAllMocks",
+    "resetAllMocks",
+    "restoreAll",
+    "restore",
+    "verifyAndRestore",
+];
+
+/// Checks that print a mock with its calls.
+const SNAPSHOTS: [&str; 3] = [
+    "toMatchSnapshot",
+    "toMatchInlineSnapshot",
+    "toMatchFileSnapshot",
 ];
 
 struct TestReader {
     line_starts: Vec<usize>,
     member: String,
     owner: String,
+    owner_name: String,
     place: Place,
+    in_test: bool,
+    /// Under a condition, or behind a `Proxy`.
+    optional: bool,
+    /// Names given to a function whose own answer nobody uses (`sent(put, 3)`)
+    /// or to a snapshot: it may check what the mock was called with.
+    handed_over: Vec<(BTreeSet<String>, Place)>,
     /// The variable whose value is being read.
     object: Option<String>,
     /// Inner calls of a chain that was read from its end.
     read_calls: BTreeSet<Span>,
     /// Values given to a mock through its own name: `putMock.mockReturnValue`.
-    by_name: Vec<(String, Value, Place, Span)>,
+    by_name: Vec<(String, Given)>,
     /// Names that hold the mock of the member.
     stands_for_member: BTreeSet<String>,
     file: TestFile,
@@ -790,7 +826,11 @@ impl TestReader {
             let (subject, before) = self.mock(&member.object)?;
             self.read_calls.insert(call.span);
             let here = if FIXED_VALUES.contains(&name) {
-                Value::Fixed
+                if name.ends_with("Once") {
+                    Value::Once
+                } else {
+                    Value::Fixed
+                }
             } else if GIVEN_FUNCTIONS.contains(&name) {
                 argument_value(call.arguments.first())
             } else if SAYS_NOTHING.contains(&name) {
@@ -798,7 +838,10 @@ impl TestReader {
             } else {
                 Value::Other
             };
-            let value = if before == Value::Other { before } else { here };
+            let value = match (before, here) {
+                (Value::Other, _) | (Value::Once, Value::Fixed) => before,
+                _ => here,
+            };
             return Some((subject, value));
         }
         match name {
@@ -847,15 +890,40 @@ impl TestReader {
         span: Span,
     ) {
         if value != Value::Unsaid {
-            self.file.given.push(Given {
-                place: self.place.clone(),
-                object,
-                through,
-                fixed: value == Value::Fixed,
-                in_object,
-                span,
-            });
+            let given = self.given(object, through, value, in_object, span);
+            self.file.given.push(given);
         }
+    }
+
+    fn given(
+        &self,
+        object: Option<String>,
+        through: bool,
+        value: Value,
+        in_object: bool,
+        span: Span,
+    ) -> Given {
+        Given {
+            place: self.place.clone(),
+            object,
+            through,
+            fixed: matches!(value, Value::Fixed | Value::Once) && !self.optional,
+            in_object,
+            once: value == Value::Once,
+            span,
+        }
+    }
+
+    fn give_name(&mut self, name: String, value: Value, span: Span) {
+        let given = self.given(None, true, value, false, span);
+        self.by_name.push((name, given));
+    }
+
+    /// Reads what runs only under a condition.
+    fn optionally(&mut self, read: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.optional, true);
+        read(self);
+        self.optional = outer;
     }
 
     /// The member of an object is given `value`.
@@ -885,16 +953,21 @@ impl TestReader {
     }
 
     fn finish(mut self) -> TestFile {
-        for (name, value, place, span) in std::mem::take(&mut self.by_name) {
+        for (name, given) in std::mem::take(&mut self.by_name) {
             if self.stands_for_member.contains(&name) {
-                self.file.given.push(Given {
-                    place,
-                    object: None,
-                    through: true,
-                    fixed: value == Value::Fixed,
-                    in_object: false,
-                    span,
-                });
+                self.file.given.push(given);
+            }
+        }
+        let mut mocks = std::mem::take(&mut self.stands_for_member);
+        mocks.extend(
+            self.file
+                .given
+                .iter()
+                .filter_map(|given| given.object.clone()),
+        );
+        for (names, place) in std::mem::take(&mut self.handed_over) {
+            if !names.is_disjoint(&mocks) {
+                self.file.argument_reads.push(place);
             }
         }
         self.file
@@ -930,6 +1003,13 @@ impl TestReader {
 impl<'a> Visit<'a> for TestReader {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         self.owner_use(&call.callee, &call.arguments, call.span);
+        let called = callee_name(&call.callee);
+        if called == Some(self.owner_name.as_str()) {
+            self.file.owner_calls.push(self.place.clone());
+        }
+        if self.in_test && called.is_some_and(|name| RESTORES.contains(&name)) {
+            self.file.restores.push(self.place.clone());
+        }
         if !self.read_calls.contains(&call.span) {
             // Read from the end of the chain, which is met first.
             let read = match &call.callee {
@@ -943,8 +1023,7 @@ impl<'a> Visit<'a> for TestReader {
                     self.give(object, through, value, false, call.span);
                 }
                 Some((Subject::Name(name), value)) if value != Value::Unsaid => {
-                    self.by_name
-                        .push((name, value, self.place.clone(), call.span));
+                    self.give_name(name, value, call.span);
                 }
                 _ => {}
             }
@@ -955,9 +1034,12 @@ impl<'a> Visit<'a> for TestReader {
             .iter()
             .filter_map(Argument::as_expression)
             .any(is_function);
+        let was_in_test = self.in_test;
         if takes_function
-            && first_name(&call.callee).is_some_and(|name| SUITES_AND_TESTS.contains(&name))
+            && let Some(name) = first_name(&call.callee)
+            && (SUITES.contains(&name) || TESTS.contains(&name))
         {
+            self.in_test |= TESTS.contains(&name);
             self.place.lines = Some((self.line(call.span.start), self.line(call.span.end)));
         } else if matches!(callee_name(&call.callee), Some("mock" | "doMock")) {
             // The factory of a module mock: what it gives is not placed.
@@ -965,11 +1047,52 @@ impl<'a> Visit<'a> for TestReader {
         }
         walk::walk_call_expression(self, call);
         self.place = outer;
+        self.in_test = was_in_test;
     }
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
         self.owner_use(&new.callee, &new.arguments, new.span);
-        walk::walk_new_expression(self, new);
+        if callee_name(&new.callee) == Some("Proxy") {
+            self.optionally(|reader| walk::walk_new_expression(reader, new));
+        } else {
+            walk::walk_new_expression(self, new);
+        }
+    }
+
+    fn visit_if_statement(&mut self, choice: &IfStatement<'a>) {
+        self.optionally(|reader| walk::walk_if_statement(reader, choice));
+    }
+
+    fn visit_conditional_expression(&mut self, choice: &ConditionalExpression<'a>) {
+        self.optionally(|reader| walk::walk_conditional_expression(reader, choice));
+    }
+
+    fn visit_logical_expression(&mut self, choice: &LogicalExpression<'a>) {
+        self.optionally(|reader| walk::walk_logical_expression(reader, choice));
+    }
+
+    fn visit_switch_statement(&mut self, choice: &SwitchStatement<'a>) {
+        self.optionally(|reader| walk::walk_switch_statement(reader, choice));
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        let mut value = statement.expression.get_inner_expression();
+        if let Expression::AwaitExpression(awaited) = value {
+            value = awaited.argument.get_inner_expression();
+        }
+        if let Expression::CallExpression(call) = value
+            && let Expression::Identifier(name) = &call.callee
+            && ![self.owner_name.as_str(), "spyOn", "stub"].contains(&name.name.as_str())
+        {
+            let mut names = NamesRead::default();
+            for argument in &call.arguments {
+                if !argument.as_expression().is_some_and(is_function) {
+                    names.visit_argument(argument);
+                }
+            }
+            self.handed_over.push((names.0, self.place.clone()));
+        }
+        walk::walk_expression_statement(self, statement);
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
@@ -987,8 +1110,7 @@ impl<'a> Visit<'a> for TestReader {
         }
         match self.mock(value) {
             Some((Subject::Function, given)) => {
-                self.by_name
-                    .push((name.clone(), given, self.place.clone(), value.span()));
+                self.give_name(name.clone(), given, value.span());
             }
             // The spy itself is read when the call is met.
             Some((Subject::Member { object, through }, given)) => {
@@ -1019,12 +1141,7 @@ impl<'a> Visit<'a> for TestReader {
                     self.stands_for_member.insert(name.name.to_string());
                     self.give(object, through, given, false, assignment.right.span());
                 } else if let Some((Subject::Function, given)) = self.mock(&assignment.right) {
-                    self.by_name.push((
-                        name.name.to_string(),
-                        given,
-                        self.place.clone(),
-                        assignment.right.span(),
-                    ));
+                    self.give_name(name.name.to_string(), given, assignment.right.span());
                 }
             }
             _ => {}
@@ -1056,7 +1173,22 @@ impl<'a> Visit<'a> for TestReader {
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         let name = member.property.name.as_str();
         let module_mock = matches!(&member.object, Expression::Identifier(name) if matches!(name.name.as_str(), "vi" | "jest"));
-        if name.ends_with("With") && name.to_ascii_lowercase().contains("called")
+        if SNAPSHOTS.contains(&name)
+            && let Expression::CallExpression(expect) = member.object.get_inner_expression()
+        {
+            let mut names = NamesRead::default();
+            for argument in &expect.arguments {
+                // `expect(put)`, not `expect(new Users(repo).save(1))`.
+                if let Some(Expression::Identifier(_) | Expression::StaticMemberExpression(_)) =
+                    argument.as_expression()
+                {
+                    names.visit_argument(argument);
+                }
+            }
+            self.handed_over.push((names.0, self.place.clone()));
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("called") && lower.contains("with")
             || name == "mock" && !module_mock
             || matches!(
                 name,

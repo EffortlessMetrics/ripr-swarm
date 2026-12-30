@@ -20,9 +20,16 @@ All of this has to be read from the source, or the finding keeps its verdict:
   reads none of its parameters;
 - nothing else in that reach gives the member another value, and an owner the
   test builds is given the mocked object;
-- no related test reads what the mock was called with.
+- the value is not given under a condition or behind a `Proxy`, no test body
+  brings the real methods back (`vi.restoreAllMocks()`, `sinon.restore()`), and a
+  value for one call only (`mockReturnValueOnce`) meets one call of the owner;
+- no related test may read what the mock was called with: a check whose name holds
+  `called..With..` (`toHaveBeenCalledWith`, `calledOnceWithExactly`), the calls
+  themselves, a snapshot of the mock, or a function call on its own line that is
+  given the mock or its object.
 
-A module mock (`vi.mock` with a factory) is outside this rule.
+A module mock (`vi.mock` with a factory) is outside this rule. So is a second call
+of the owner that only a loop makes after `mockReturnValueOnce`.
 
 ## Implementation Mapping
 

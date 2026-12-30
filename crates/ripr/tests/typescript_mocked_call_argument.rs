@@ -5,8 +5,9 @@
 //! `expect(new Users(repo).save(1)).toBe(9)` passes for `this.repo.put(n * 2)`
 //! and for `this.repo.put(n * 3)`. Such a test earns no exact credit. A check of
 //! the call itself, and a stand-in that uses its argument, keep theirs.
-//! Every case runs `ripr check`, the production path, and its outcome was
-//! confirmed with Vitest on both versions.
+//! Every case runs `ripr check`, the production path. The outcomes were
+//! confirmed with Vitest on both versions, apart from the cases that need
+//! `sinon` or a missing helper file, which follow from their documented meaning.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -88,7 +89,7 @@ fn class_of(owner: &Owner, tests: &str) -> Result<String, String> {
         root,
         "test/users.test.ts",
         &format!(
-            "import {{ beforeEach, describe, expect, it, vi }} from 'vitest';\nimport {{ Users }} from '../src/users';\nimport {{ Repo }} from '../src/repo';\n{tests}"
+            "import {{ afterEach, beforeEach, describe, expect, it, vi }} from 'vitest';\nimport {{ Users }} from '../src/users';\nimport {{ Repo }} from '../src/repo';\n{tests}"
         ),
     )?;
     write_file(
@@ -219,6 +220,73 @@ fn a_check_of_the_argument_keeps_its_credit() -> Result<(), String> {
             "const repo: any = {{ put: vi.fn(() => 9) }}; {CHECK} {check}"
         ));
         assert_class(&PUT, &tests, "exposed")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn other_ways_to_see_the_argument_keep_the_credit() -> Result<(), String> {
+    let mocked = "const repo = new Repo(); const put = vi.spyOn(repo, 'put').mockReturnValue(9);";
+    for check in [
+        // The helper may look at the calls.
+        "sent(put, 3);",
+        "await sent(repo, 3);",
+        "expect(put).toMatchSnapshot();",
+        "expect(repo.put).toMatchInlineSnapshot(`[MockFunction put]`);",
+    ] {
+        let tests = format!(
+            "import {{ sent }} from './sent';\n{}",
+            test(&format!("{mocked} {CHECK} {check}"))
+        );
+        assert_class(&PUT, &tests, "exposed")?;
+    }
+    for check in [
+        "sinon.assert.calledWithExactly(put, 3);",
+        "sinon.assert.calledOnceWithExactly(put, 3);",
+        "expect(put.calledWithMatch(3)).toBe(true);",
+    ] {
+        let tests = format!(
+            "import sinon from 'sinon';\n{}",
+            test(&format!(
+                "const repo = new Repo(); const put = sinon.stub(repo, 'put').returns(9); {CHECK} {check}"
+            ))
+        );
+        assert_class(&PUT, &tests, "exposed")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_real_call_after_the_mocked_one_keeps_the_credit() -> Result<(), String> {
+    let again = "expect(new Users(repo).save(1)).toBe(3);";
+    for between in [
+        "vi.spyOn(repo, 'put').mockReturnValueOnce(9);",
+        "if (new Date(0).getTime() === 1) vi.spyOn(repo, 'put').mockReturnValue(9);",
+    ] {
+        let tests = test(&format!(
+            "const repo = new Repo(); {between} {CHECK} {again}"
+        ));
+        assert_class(&PUT, &tests, "exposed")?;
+    }
+    for restore in ["vi.restoreAllMocks();", "sinon.restore();"] {
+        let tests = test(&format!(
+            "const repo = new Repo(); vi.spyOn(repo, 'put').mockReturnValue(9); {CHECK} {restore} {again}"
+        ));
+        assert_class(&PUT, &tests, "exposed")?;
+    }
+    // A hook restores after the check, and one answer is enough for one call.
+    for tests in [
+        format!(
+            "afterEach(() => {{ vi.restoreAllMocks(); }});\n{}",
+            test(&format!(
+                "const repo = new Repo(); vi.spyOn(repo, 'put').mockReturnValue(9); {CHECK}"
+            ))
+        ),
+        test(&format!(
+            "const repo = new Repo(); vi.spyOn(repo, 'put').mockReturnValueOnce(9); {CHECK}"
+        )),
+    ] {
+        assert_class(&PUT, &tests, "weakly_exposed")?;
     }
     Ok(())
 }
