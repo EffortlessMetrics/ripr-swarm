@@ -34,6 +34,10 @@ fn tree(label: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
     Ok(root)
 }
 
+fn parse_out_dir_map(text: &str) -> Option<TsOutDirMap> {
+    TsOutDirMap::from_config(&serde_json::from_str(&strip_jsonc(text).ok()?).ok()?)
+}
+
 /// Resolve `specifier` from `test_file` through the production relative
 /// resolver, then remove the fixture.
 fn resolve_in(

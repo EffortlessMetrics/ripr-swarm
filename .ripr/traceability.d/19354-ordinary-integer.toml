@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/local_initializer.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::ordinary_local_reads_only_an_integer_asserted_as_number",
+]

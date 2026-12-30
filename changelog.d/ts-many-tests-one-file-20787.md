@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test file holding many tests of the changed function no longer makes `ripr check` grow about cubically with the number of tests. Each test's "does the file name the owner outside its tests" reading blanked every sibling test body out of the whole file again; the blanked file is now derived once per file and shared, with identical findings. 1 000 one-line tests went from about 115 s to 3 s in a debug build (#20787).

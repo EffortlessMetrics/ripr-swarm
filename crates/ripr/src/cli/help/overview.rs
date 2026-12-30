@@ -144,10 +144,10 @@ Editor & Agent:
   ripr agent repair --root PATH --attempt ID --phase verify --verify-authorized --verify-authority ID [options]   [advanced]
   ripr agent start --root PATH --seam-id ID [--out PATH] [--json]   [advanced]
   ripr agent brief --root PATH (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [options]   [advanced]
-  ripr agent packet --root PATH (--seam-id ID | --gap-ledger PATH --gap-id ID) --json   [advanced]
+  ripr agent packet --root PATH (--seam-id ID | --gap-ledger PATH --gap-id ID) --json [--out PATH]   [advanced]
   ripr agent card --root PATH --seam-id ID [--json]   [advanced]
-  ripr agent stub --root PATH (--seam-id ID | --at FILE:LINE [--kind FAMILY] [--nearest]) [--write] [--json]   [advanced]
-  ripr agent verify --root PATH --before PATH --after PATH [--gap-id ID] --json   [advanced]
+  ripr agent stub --root PATH (--seam-id ID | --at FILE:LINE [--kind FAMILY] [--nearest]) [--was CONDITION] [--write] [--json]   [advanced]
+  ripr agent verify --root PATH --before PATH --after PATH [--gap-id ID] --json [--out PATH]   [advanced]
   ripr agent verify-execute --root PATH --packet PATH --result-json PATH --authorize [--cancel-after-ms MS] --json   [advanced]
   ripr agent receipt --root PATH --verify-json PATH --seam-id ID --json [options]   [advanced]
   ripr agent status --root PATH [--json] [options]   [advanced]
@@ -228,7 +228,7 @@ Start-here path:
   - `ripr doctor` checks whether the local workspace and config can produce evidence.
   - `ripr check` is the ordinary first-value analysis; `ripr pilot` is the guided repo-adoption workflow.
   - `ripr repair`, `ripr continue`, and `ripr status` are the ordinary repair transaction; `ripr agent repair` and `ripr agent status` stay as the advanced spellings, `ripr agent card` is the compact default handoff for one gap, and the lower-level brief, packet, verify, and receipt commands remain available for control and debugging.
-  - `ripr first-pr` and `ripr start-here` compose `target/ripr/reports/start-here.{json,md}` from existing artifacts; they do not run analysis or repair a gap.
+  - `ripr first-pr` and `ripr start-here` compose `target/ripr/reports/start-here.{json,md}` from existing artifacts; they do not run analysis or repair a gap. Pass `--run-chain` to make the missing artifacts first.
   - Safe next action means repair one named gap, regenerate a missing or malformed artifact, or stop on no-action.
   - Missing artifact, stale evidence, wrong root, malformed artifact, and no actionable gap are explicit recovery states.
   - Verify command, receipt command, and receipt path are the static proof rail; receipts are advisory, not runtime adequacy or gate approval.

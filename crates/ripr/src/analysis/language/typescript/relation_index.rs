@@ -51,6 +51,9 @@ pub(crate) struct RelationIndex {
     /// string-literal runs, comments included — over-approximation is sound)
     /// or import it (`import { N }`, `import N from`, `import { a as N }`).
     by_name: HashMap<String, Vec<u32>>,
+    /// Original positions for the call scans in tests that can skip some
+    /// named bindings (#21944). All other guards see the complete file.
+    pub(super) call_imports: HashMap<u32, Vec<usize>>,
     /// Tests with a default import (`import D from "..."`).
     default_imports: Vec<u32>,
     /// Tests with a bare side-effect import (`import "..."`).
@@ -91,6 +94,32 @@ impl RelationIndex {
             for token in body_name_tokens(&test.body_text) {
                 if seen.insert(token) {
                     index.by_name.entry(token.to_string()).or_default().push(i);
+                }
+            }
+            // A bare, generic, optional or JSX call needs its local as an
+            // identifier in the execution body. Only the call scans use
+            // these extra tokens. Keep every candidate key below.
+            if test.imports_in_file.len() > 1 {
+                if let Some(body) = &test.reach_body_text {
+                    seen.extend(body_name_tokens(body));
+                }
+                let mut sources = HashSet::new();
+                let mut calls = Vec::new();
+                for (position, import) in test.imports_in_file.iter().enumerate() {
+                    // Even an uncalled name observes its module and missing
+                    // siblings. Keep the first non-namespace binding of each
+                    // raw specifier, including unresolved ones, in source order.
+                    if import.namespace
+                        || sources.insert(import.source.as_str())
+                        || matches!(import.imported.as_deref(), None | Some("default"))
+                        || seen.contains(import.local.as_str())
+                        || !super::oracle::is_safe_javascript_identifier(&import.local)
+                    {
+                        calls.push(position);
+                    }
+                }
+                if calls.len() < test.imports_in_file.len() {
+                    index.call_imports.insert(i, calls);
                 }
             }
             for import in &test.imports_in_file {
@@ -232,7 +261,7 @@ thread_local! {
 /// literal (`spyOn(obj, "name")`) and the unresolved-ownership reference
 /// check without context-aware parsing.
 fn body_name_tokens(body: &str) -> impl Iterator<Item = &str> {
-    body.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+    body.split(|ch| !super::related_tests::is_javascript_identifier_char(ch))
         .filter(|token| !token.is_empty())
 }
 

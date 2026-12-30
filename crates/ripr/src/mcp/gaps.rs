@@ -8,6 +8,7 @@
 //! `ripr_get_gap` / `ripr://gap/{canonical_id}`.
 
 use super::repair_admission::{SeamAdmission, SeamVerdict};
+use super::workspace::{AttemptFailure, CODE_INVALID_ARGUMENT};
 use crate::domain::Finding;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -511,6 +512,9 @@ fn fix_site_candidates(
 pub(crate) struct GapItem {
     pub(crate) canonical_id: String,
     pub(crate) finding_id: String,
+    /// How many served items carry this `canonical_id` (#20431); 1 unless
+    /// [`mark_shared_ids`] counted siblings. See [`Self::address`].
+    group_size: usize,
     pub(crate) file: String,
     /// Exposure class wire token (`exposed`, `weakly_exposed`, ...) captured
     /// at projection time, so list filters re-read stored facts (#7464).
@@ -698,6 +702,7 @@ impl GapItem {
         Ok(Self {
             canonical_id,
             finding_id: finding.id.clone(),
+            group_size: 1,
             file,
             class,
             language,
@@ -725,6 +730,26 @@ impl GapItem {
                 .and_then(|_| crate::domain::python_static_limit_guidance(&finding.missing))
                 .map(|(_, next)| next),
         })
+    }
+
+    /// The id that reads exactly this item (#20431): `canonical_id` unless
+    /// other served items share it (the same changed text twice in one
+    /// owner), then the finding id. `canonical_id` itself keeps its meaning.
+    pub(crate) fn address(&self) -> &str {
+        if self.is_id_shared() {
+            &self.finding_id
+        } else {
+            &self.canonical_id
+        }
+    }
+
+    pub(crate) fn is_id_shared(&self) -> bool {
+        self.group_size > 1
+    }
+
+    /// The changed line, as the list row and the item document report it.
+    pub(crate) fn line(&self) -> u64 {
+        self.list_summary["line"].as_u64().unwrap_or_default()
     }
 
     pub(crate) fn class(&self) -> &str {
@@ -793,12 +818,12 @@ impl GapItem {
     pub(crate) fn limitation_document(&self, snapshot_id: &str) -> Value {
         let links = json!({
             "snapshot": format!("ripr://snapshot/{snapshot_id}"),
-            "gap": format!("ripr://gap/{}", self.canonical_id),
-            "limitation": format!("ripr://gap/{}/limitation", self.canonical_id),
+            "gap": format!("ripr://gap/{}", self.address()),
+            "limitation": format!("ripr://gap/{}/limitation", self.address()),
         });
         let restart = json!({
             "snapshot_id": snapshot_id,
-            "canonical_id": self.canonical_id,
+            "canonical_id": self.address(),
             "route": "ripr_refresh",
         });
         let guidance = finding_guidance(self);
@@ -913,7 +938,7 @@ impl GapItem {
                     "links".to_string(),
                     json!({
                         "snapshot": format!("ripr://snapshot/{snapshot_id}"),
-                        "gap": format!("ripr://gap/{}", self.canonical_id),
+                        "gap": format!("ripr://gap/{}", self.address()),
                         "repair_attempt": Value::Null,
                         "repair_attempt_note": "ripr://repair-attempt/{attempt_id} binds once ripr_prepare_repair creates the session transaction for this item",
                     }),
@@ -985,7 +1010,7 @@ fn bounded_activation(
 /// Most related-test rows one gap document carries, in producer order; the
 /// same per-finding cap as the check JSON (`MAX_RELATED_TESTS_PER_FINDING_JSON`).
 /// `related_tests_total` keeps the full count, so the omission stays disclosed.
-pub(crate) const MAX_RELATED_TESTS: usize = 8;
+pub(crate) const MAX_RELATED_TESTS: usize = crate::output::related_test_window::MAX_RELATED_TESTS;
 
 /// The producer's `evidence` lines without the per-test lines of related tests
 /// this document does not retain, and how many lines were dropped. A Python
@@ -1001,28 +1026,37 @@ fn bounded_evidence(
     related_tests: &[crate::domain::RelatedTest],
     retained: usize,
 ) -> (Vec<String>, usize) {
-    let kept_rows = || related_tests.iter().take(retained);
-    let dropped: std::collections::BTreeSet<&str> = related_tests
-        .iter()
-        .skip(retained)
-        .map(|test| test.name.as_str())
-        .filter(|name| !kept_rows().any(|kept| kept.name == *name))
-        .collect();
-    if dropped.is_empty() {
-        return (evidence.to_vec(), 0);
-    }
-    let per_omitted_test = |line: &str| {
-        line.strip_suffix(')')
-            .and_then(|body| body.rsplit_once(" ("))
-            .is_some_and(|(_, name)| dropped.contains(name))
-    };
-    let kept: Vec<String> = evidence
-        .iter()
-        .filter(|line| !per_omitted_test(line))
-        .cloned()
-        .collect();
-    let omitted = evidence.len() - kept.len();
-    (kept, omitted)
+    let rows = related_tests.iter().take(retained).collect::<Vec<_>>();
+    crate::output::related_test_window::bounded_evidence(evidence, related_tests, &rows)
+}
+
+/// The evidence lines with a nested package's verify command spelled as it
+/// runs from the server root (#20433). The TypeScript and Python producers
+/// write the command relative to the package and name the directory on another
+/// line; `ripr check` prints the two joined, and an agent that runs the bare
+/// line from the server root finds no such test file. A root-level command and
+/// every other line are kept as produced.
+fn runnable_evidence(finding: &Finding, evidence: Vec<String>) -> Vec<String> {
+    const TYPESCRIPT: &str = "typescript_verify_command: ";
+    const PYTHON: &str = "suggested_verify_command: ";
+    let typescript_cwd =
+        crate::output::typescript_preview_card::typescript_nested_verify_cwd(finding);
+    let python_cwd = crate::output::python_repair_card::python_nested_verify_cwd(finding);
+    evidence
+        .into_iter()
+        .map(|line| {
+            for (prefix, cwd) in [(TYPESCRIPT, &typescript_cwd), (PYTHON, &python_cwd)] {
+                if let (Some(command), Some(dir)) = (line.strip_prefix(prefix), cwd) {
+                    let rooted = crate::output::python_repair_card::rooted_verify_display(
+                        Some(dir),
+                        command,
+                    );
+                    return format!("{prefix}{rooted}");
+                }
+            }
+            line
+        })
+        .collect()
 }
 
 /// Producer-owned evidence fields, projected once per finding. Fields the
@@ -1038,6 +1072,7 @@ fn gap_evidence_core(
     let retained_tests = finding.related_tests.len().min(MAX_RELATED_TESTS);
     let (evidence, evidence_omitted) =
         bounded_evidence(&finding.evidence, &finding.related_tests, retained_tests);
+    let evidence = runnable_evidence(finding, evidence);
     let related_tests = finding
         .related_tests
         .iter()
@@ -1169,7 +1204,93 @@ fn gap_evidence_core(
     if let (Some(base_line), Some(object)) = (finding.base_line, core.as_object_mut()) {
         object.insert("base_line".to_string(), Value::from(base_line));
     }
+    // #20438: a preview-language finding carries the grade `ripr check --format
+    // json` reports for it, under the same names, so an agent never reads
+    // advisory evidence as Rust-grade. Rust findings have no preview status and
+    // keep their evidence bytes.
+    if let (Some(status), Some(object)) = (finding.language_status, core.as_object_mut()) {
+        object.insert("language_status".to_string(), Value::from(status.as_str()));
+        // Two decimals, as the check JSON writes it.
+        object.insert(
+            "confidence".to_string(),
+            json!((f64::from(finding.confidence) * 100.0).round() / 100.0),
+        );
+        if let Some(line) =
+            crate::domain::why_capped_line(&finding.confidence_basis, finding.language)
+        {
+            object.insert("confidence_why_capped".to_string(), Value::from(line));
+        }
+    }
     Ok(core)
+}
+
+/// Most sibling addresses one shared-id gap read lists.
+const SHARED_ID_MEMBERS_LIMIT: usize = 20;
+
+/// #20431: count the items that share each `canonical_id` and give every
+/// member of a shared group its address on the list row: `finding_id` plus
+/// `canonical_gap_group_size` (the check JSON field name). Rows of an
+/// unshared id keep their bytes. `items` is sorted by `canonical_id`.
+pub(crate) fn mark_shared_ids(items: &mut [GapItem]) -> Result<(), String> {
+    for group in items.chunk_by_mut(|left, right| left.canonical_id == right.canonical_id) {
+        let size = group.len();
+        if size < 2 {
+            continue;
+        }
+        for item in group {
+            item.group_size = size;
+            item.list_summary["finding_id"] = json!(item.finding_id);
+            item.list_summary["canonical_gap_group_size"] = json!(size);
+            item.list_summary_bytes = serialized_bytes(&item.list_summary)?;
+        }
+    }
+    Ok(())
+}
+
+/// The refusal a single-item tool other than `ripr_get_gap` returns for a
+/// shared `canonical_id` (#20431): the member finding ids are the next step.
+pub(crate) fn shared_id_refusal<'a>(
+    first: &GapItem,
+    members: impl Iterator<Item = &'a GapItem>,
+) -> AttemptFailure {
+    let members = members.take(SHARED_ID_MEMBERS_LIMIT).collect::<Vec<_>>();
+    let listed = members
+        .iter()
+        .map(|item| format!("{} (line {})", item.finding_id, item.line()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    AttemptFailure::new(
+        CODE_INVALID_ARGUMENT,
+        format!(
+            "canonical_id names {} items and this tool never picks one: {listed}",
+            first.group_size
+        ),
+        "call again with one member's finding_id as canonical_id; ripr_get_gap reads each member",
+    )
+    .with_data(json!({
+        "argument": "canonical_id",
+        "canonical_id": first.canonical_id,
+        "canonical_gap_group_size": first.group_size,
+        "allowed": members.iter().map(|item| &item.finding_id).collect::<Vec<_>>(),
+    }))
+}
+
+/// The disclosure a gap read by a shared `canonical_id` carries (#20431):
+/// which member was served and how to read the others.
+pub(crate) fn shared_id_disclosure<'a>(
+    served: &GapItem,
+    members: impl Iterator<Item = &'a GapItem>,
+) -> Value {
+    json!({
+        "canonical_id": served.canonical_id,
+        "canonical_gap_group_size": served.group_size,
+        "served_finding_id": served.finding_id,
+        "members": members
+            .take(SHARED_ID_MEMBERS_LIMIT)
+            .map(|item| json!({ "finding_id": item.finding_id, "line": item.line() }))
+            .collect::<Vec<_>>(),
+        "next": "this canonical_id names several items; pass a member's finding_id to ripr_get_gap to read that one",
+    })
 }
 
 /// #11213: the finding's own `missing` and `recommended_next_step`, read from
@@ -1188,7 +1309,7 @@ pub(super) fn finding_guidance(item: &GapItem) -> Value {
             .unwrap_or(Value::Null),
         "gap_route": {
             "tool": "ripr_get_gap",
-            "arguments": { "canonical_id": item.canonical_id },
+            "arguments": { "canonical_id": item.address() },
         },
     })
 }
