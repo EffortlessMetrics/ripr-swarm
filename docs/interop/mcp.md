@@ -250,6 +250,12 @@ ripr_get_repair_card    → one item's bounded repair card, read-only
 ripr_list_repair_attempts → durable attempt discovery, before or after refresh
 ```
 
+Read one document per listed item (#21275): `ripr_get_repair_card` when the list
+says `repair_packet_ready: true`, otherwise `ripr_get_gap`. A card or a repair
+start for any other item is refused. When no item is ready, work by hand: where
+no existing test would fail if the line were wrong, add one exact test, run it,
+refresh once, and stop.
+
 Status and list calls never return the full evidence graph; read one item at
 a time through the tool or the resource.
 
@@ -449,7 +455,15 @@ authority, then commits the completed snapshot into the session. Like
 `ripr check`, an omitted `source` reads saved staged and unstaged tracked
 edits when any exist and committed input otherwise; untracked files are
 outside either way. The initialize/discover instructions, refresh tool
-description, and MCP help disclose this before invocation.
+description, and MCP help disclose this before invocation. One case is named
+apart: a working-tree refresh reads test files from disk, so a test in an
+untracked file can close a gap. `scope.untracked_edits.remedy` on the refresh
+and a `limitations` line on `ripr_list_gaps` then name the file, say its tests
+may count although Git does not hold them, and say to `git add` it before
+committing, because a committed refresh will not see it. When a finding
+matched more related tests than it keeps, the answers say that a test in an
+untracked file may count, and name the files. A committed refresh never
+carries these sentences.
 `ripr check --committed` and `source: "committed"` select committed input;
 `ripr check --worktree --format json` and `source: "worktree"` select staged
 and unstaged tracked edits (RIPR-SPEC-0211, #7357, #13096: repair cards and readiness only with an
@@ -1078,7 +1092,9 @@ The same applies to a seam whose inline test target has uncommitted changes:
 the shared repair gate refuses it (`seam_gate_refused`), `ripr_get_repair_card`
 refuses with `incomplete_inventory` naming the file instead of reporting
 `readiness.repair_ready` true, and `ripr_prepare_repair`'s `next` is
-`commit_then_refresh` (commit or stash that file, then refresh). An item whose
+`commit_then_refresh` (commit or stash that file, then refresh). Both also name
+the route that needs no commit: read the item's evidence and write the test by
+hand (#21275). An item whose
 `probe:` finding id names no seam is resolved once more by its readable gap id,
 the identity `ripr repair` and the card accept (#15307).
 
