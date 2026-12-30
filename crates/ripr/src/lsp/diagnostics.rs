@@ -1364,8 +1364,9 @@ pub(super) enum AnalysisPendingRecovery {
     /// analysis would be wrong while one is already under way.
     AnalysisRunning,
     /// Configuration invalid: `refresh_diagnostics` returns before
-    /// analysis until the configuration is repaired.
-    FixConfiguration,
+    /// analysis until the configuration is repaired. `detail` is the recorded
+    /// source-free load error, bounded and path-redacted (#21100).
+    FixConfiguration { detail: Option<String> },
     /// The root authority blocks analysis; carries the authority's own
     /// recovery route (`refresh` or `use_single_workspace_root_and_restart`).
     RootBlocked(&'static str),
@@ -1386,7 +1387,7 @@ impl AnalysisPendingRecovery {
         match self {
             Self::SaveOrRefresh => "save_or_refresh",
             Self::AnalysisRunning => "analysis_running",
-            Self::FixConfiguration => "fix_configuration",
+            Self::FixConfiguration { .. } => "fix_configuration",
             Self::RootBlocked(route) => route,
             Self::AnalysisFailed { .. } => "fix_failure_then_refresh",
         }
@@ -1413,6 +1414,14 @@ impl AnalysisPendingRecovery {
                     ]
                 )
             ),
+            // Another load error is another notice, so it must re-render.
+            Self::FixConfiguration {
+                detail: Some(detail),
+            } => format!(
+                "{}:{}",
+                self.recovery_id(),
+                stable_diagnostic_id("ripr-configuration-failed-marker-v1", [detail.as_str()])
+            ),
             _ => self.recovery_id().to_string(),
         }
     }
@@ -1423,7 +1432,19 @@ impl AnalysisPendingRecovery {
                 "Save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to start analysis."
             }
             Self::AnalysisRunning => "Results replace this marker when it finishes.",
-            Self::FixConfiguration => {
+            Self::FixConfiguration {
+                detail: Some(detail),
+            } => {
+                let end = if detail.ends_with(['.', '!', '?', '…']) {
+                    ""
+                } else {
+                    "."
+                };
+                return format!(
+                    "Fix the workspace configuration and save the file. The error is: {detail}{end} `ripr doctor` prints it in full. Analysis is paused until the configuration is valid. If this notice stays after the save, run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
+                );
+            }
+            Self::FixConfiguration { detail: None } => {
                 "Fix the workspace configuration, usually `ripr.toml`, and save it; `ripr doctor` names the error. Analysis is paused until the configuration is valid. If this notice stays after the save, run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
             }
             Self::RootBlocked("refresh") => {

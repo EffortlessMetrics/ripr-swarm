@@ -569,7 +569,7 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
         ),
         (
             "configuration",
-            analysis_pending_diagnostic(AnalysisPendingRecovery::FixConfiguration),
+            analysis_pending_diagnostic(AnalysisPendingRecovery::FixConfiguration { detail: None }),
             DIAGNOSTIC_ANALYSIS_PENDING_CODE,
         ),
         (
@@ -579,8 +579,10 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
         ),
         (
             "configuration withdrawal",
-            analysis_pending_withdrawal_diagnostics(AnalysisPendingRecovery::FixConfiguration)
-                .remove(0),
+            analysis_pending_withdrawal_diagnostics(AnalysisPendingRecovery::FixConfiguration {
+                detail: None,
+            })
+            .remove(0),
             DIAGNOSTIC_ANALYSIS_PENDING_CODE,
         ),
         (
