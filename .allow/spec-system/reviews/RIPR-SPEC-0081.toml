@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0081"
+spec_path = "docs/specs/RIPR-SPEC-0081-lsp-receipt-status-command.md"
+content_digest = "sha256:9bd3372daffa1150646b98ac1c28a020e69f933d3698f230c279252288af3685"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The command and workspace summary project optional receipt artifacts through the registered handler. The eight mapped controls cover missing and populated artifacts, blocked route quality and capability registration. A tagged release and an end-to-end agent run with real ledger and route-quality artifacts remain unverified."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:42929126cd93224e2d45296bb01f584ffb5a46823897f734a0797157547079ac"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

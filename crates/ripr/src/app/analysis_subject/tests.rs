@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::validate_input_subject;
 use crate::app::CheckInput;
 use crate::domain::{

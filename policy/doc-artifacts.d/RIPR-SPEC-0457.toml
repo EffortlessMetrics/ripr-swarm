@@ -1,0 +1,7 @@
+[[artifact]]
+id = "RIPR-SPEC-0457"
+kind = "spec"
+path = "docs/specs/RIPR-SPEC-0457-tolerance-aware-numerical-discrimination.md"
+status = "proposed"
+owner = "product-analysis"
+standalone_reason = "Issue #16598 defines a shared numerical discriminator for the R and Julia language contracts and their future conformance cases."

@@ -1,0 +1,6 @@
+[package]
+name = "match_arm_selected_whole_body_edit_credited"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]

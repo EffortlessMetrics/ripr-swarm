@@ -1,0 +1,23 @@
+{
+  "id": "python_method_result_dead_local_no_exposed_credit",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_method_result_dead_local_no_exposed_credit",
+  "vector": "changed_dead_local_the_method_result_never_reads_cannot_credit_through_the_result",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

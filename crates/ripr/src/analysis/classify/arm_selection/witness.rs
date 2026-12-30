@@ -274,6 +274,9 @@ fn resolve_input_head(owner: &FunctionSummary, scrutinee: &str, selector: &str) 
                 .map(|_| PatternHead::Variant {
                     name,
                     irrefutable: true,
+                    bare: false,
+                    path: None,
+                    literals: None,
                 })
                 .unwrap_or(PatternHead::Opaque)
         }

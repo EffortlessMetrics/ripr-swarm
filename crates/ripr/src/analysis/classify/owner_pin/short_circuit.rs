@@ -66,7 +66,7 @@ enum Atom {
 
 /// The unchanged gate and the one comparison whose spelling changed.
 pub(in crate::analysis::classify) struct GuardedReturnChange<'a> {
-    pub(in crate::analysis::classify) gate_name: &'a str,
+    pub(in crate::analysis::classify) gate_name: String,
     gate: &'a Operand,
     open: bool,
     before: &'a Operand,
@@ -99,6 +99,35 @@ impl ShortCircuitTail {
     /// `function` (the owner's text from `fn`) declares plain identifier
     /// parameters with no receiver.
     pub(in crate::analysis::classify) fn parse(function: &str, changed: &str) -> Option<Self> {
+        Self::parse_chain_by(function, changed, |parameters| {
+            Self::from_chain(parameters, changed)
+        })
+    }
+
+    /// [`Self::parse`] that also reads a comparison written in parentheses,
+    /// `(x > 100) && flag` and `!(x > 100) || flag`. Only the refusal in
+    /// `unpaired_return_gate` asks for it (#21380); every reader that credits
+    /// keeps the plain form.
+    pub(in crate::analysis::classify) fn parse_grouped(
+        function: &str,
+        changed: &str,
+    ) -> Option<Self> {
+        Self::parse_chain_by(function, changed, |parameters| {
+            Self::grouped_chain(parameters, changed)
+        })
+    }
+
+    /// The chain with its comments removed, so none hides a parenthesis.
+    fn grouped_chain(parameters: Vec<String>, changed: &str) -> Option<Self> {
+        let plain = super::super::arm_selection::without_comments(changed)?;
+        Self::from_operands(parameters, &plain, parse_grouped_operand)
+    }
+
+    fn parse_chain_by(
+        function: &str,
+        changed: &str,
+        read: impl FnOnce(Vec<String>) -> Option<Self>,
+    ) -> Option<Self> {
         let parameters = parameter_names(function)?;
         // The chain must be the whole body: an earlier statement could
         // rebind a parameter (`let x = x + 1;`), and then the call's
@@ -106,7 +135,7 @@ impl ShortCircuitTail {
         if !is_whole_body(function, changed) {
             return None;
         }
-        let chain = Self::from_chain(parameters, changed)?;
+        let chain = read(parameters)?;
         // #15030: a string literal compares by its text only against a plain
         // string parameter; another type may carry its own
         // `PartialEq<&str>`, so its `==` is not text equality.
@@ -118,7 +147,8 @@ impl ShortCircuitTail {
             .then_some(chain)
     }
 
-    /// A comparison edit with one unchanged Boolean parameter guarding its result.
+    /// A comparison edit with one unchanged Boolean parameter or comparison
+    /// guarding its result.
     pub(in crate::analysis::classify) fn comparison_gate<'a>(
         &'a self,
         before: &'a Self,
@@ -130,14 +160,29 @@ impl ShortCircuitTail {
             return None;
         }
         for (gate, changed) in [(0, 1), (1, 0)] {
-            if let OperandKind::Flag(parameter) = self.operands[gate].kind
-                && self.operands[gate] == before.operands[gate]
+            // #19523: an unchanged comparison guards the changed one exactly
+            // as an unchanged Boolean parameter does (`a > 10 && b > 10` to
+            // `a >= 10 && b > 10`): the changed operand decides the result
+            // only on a run where the other one lets it.
+            let gate_name = match &self.operands[gate].kind {
+                OperandKind::Flag(parameter) => self.parameters.get(*parameter)?.clone(),
+                OperandKind::Compare {
+                    left,
+                    operator,
+                    right,
+                } => format!(
+                    "{} {operator} {}",
+                    self.atom_text(left),
+                    self.atom_text(right)
+                ),
+            };
+            if self.operands[gate] == before.operands[gate]
                 && self.operands[changed] != before.operands[changed]
                 && matches!(self.operands[changed].kind, OperandKind::Compare { .. })
                 && matches!(before.operands[changed].kind, OperandKind::Compare { .. })
             {
                 return Some(GuardedReturnChange {
-                    gate_name: self.parameters.get(parameter)?,
+                    gate_name,
                     gate: &self.operands[gate],
                     open: self.operator == "&&",
                     before: &before.operands[changed],
@@ -146,6 +191,23 @@ impl ShortCircuitTail {
             }
         }
         None
+    }
+
+    fn atom_text(&self, atom: &Atom) -> String {
+        match atom {
+            Atom::Parameter(parameter) => {
+                self.parameters.get(*parameter).cloned().unwrap_or_default()
+            }
+            Atom::Literal(literal) => literal.clone(),
+            Atom::Arithmetic {
+                parameter,
+                operator,
+                divisor,
+            } => format!(
+                "{} {operator} {divisor}",
+                self.parameters.get(*parameter).cloned().unwrap_or_default()
+            ),
+        }
     }
 
     /// The owner's parameters in declaration order.
@@ -159,11 +221,24 @@ impl ShortCircuitTail {
         Self::from_chain(self.parameters.clone(), chain)
     }
 
+    /// [`Self::with_chain`] for [`Self::parse_grouped`].
+    pub(in crate::analysis::classify) fn with_grouped_chain(&self, chain: &str) -> Option<Self> {
+        Self::grouped_chain(self.parameters.clone(), chain)
+    }
+
     /// The chain `changed` over the named `parameters`, with no claim about
     /// where the chain sits in an owner's body.
     pub(in crate::analysis::classify) fn from_chain(
         parameters: Vec<String>,
         changed: &str,
+    ) -> Option<Self> {
+        Self::from_operands(parameters, changed, parse_operand)
+    }
+
+    fn from_operands(
+        parameters: Vec<String>,
+        changed: &str,
+        read: fn(&str, &[String]) -> Option<Operand>,
     ) -> Option<Self> {
         // Split where the masked text holds the operator, so a `&&` inside
         // a string or comment is never one; read operands from the original
@@ -180,10 +255,10 @@ impl ShortCircuitTail {
         let mut operands = Vec::new();
         let mut start = 0;
         for (at, _) in masked.match_indices(operator) {
-            operands.push(parse_operand(&changed[start..at], &parameters)?);
+            operands.push(read(&changed[start..at], &parameters)?);
             start = at + operator.len();
         }
-        operands.push(parse_operand(&changed[start..], &parameters)?);
+        operands.push(read(&changed[start..], &parameters)?);
         (operands.len() >= 2).then_some(Self {
             operator,
             parameters,
@@ -772,6 +847,24 @@ fn parse_operand(text: &str, parameters: &[String]) -> Option<Operand> {
         negations,
         kind: OperandKind::Flag(parameter),
     })
+}
+
+/// [`parse_operand`], and one comparison in any number of parentheses, each
+/// after any number of `!`: `!(x > 100)` is that comparison negated.
+fn parse_grouped_operand(text: &str, parameters: &[String]) -> Option<Operand> {
+    let mut text = text.trim();
+    let mut negations = 0;
+    loop {
+        if let Some(mut plain) = parse_operand(text, parameters) {
+            plain.negations += negations;
+            return Some(plain);
+        }
+        while let Some(rest) = text.strip_prefix('!') {
+            negations += 1;
+            text = rest.trim_start();
+        }
+        text = text.strip_prefix('(')?.strip_suffix(')')?.trim();
+    }
 }
 
 fn parse_atom(text: &str, parameters: &[String]) -> Option<Atom> {

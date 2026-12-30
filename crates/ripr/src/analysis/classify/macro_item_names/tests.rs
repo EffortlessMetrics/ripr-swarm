@@ -1,4 +1,7 @@
-use super::{file_has_non_local_defining_macro_invocation, macro_may_define_item_named};
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::macro_item_names"))]
+use super::{
+    MacroSites, file_has_non_local_defining_macro_invocation, macro_may_define_item_named,
+};
 
 const SHADOW: &str =
     "macro_rules! fake {\n    () => {\n        fn suit_color(_s: char) -> u8 { 1 }\n    };\n}\n";
@@ -339,4 +342,20 @@ fn an_unparsed_macro_rules_file_still_scans_when_the_name_is_absent() {
     let source = "fn { macro_rules! fake { () => {} }\n";
     assert!(macro_may_define_item_named(source, "entry"));
     assert!(take_scans() >= 1);
+}
+
+/// #9478: the generated owner's own invocation is skipped, and only it.
+#[test]
+fn may_define_beside_skips_only_the_named_invocation() {
+    let definition = "macro_rules! def_add {\n    ($name:ident, $n:expr) => {\n        pub fn $name(x: u32) -> u32 {\n            x + $n\n        }\n    };\n}\n";
+    let source = format!("{definition}def_add!(add_five, 5);\n");
+    let own = u32::try_from(definition.len()).ok();
+    let sites = MacroSites::scan(&source);
+    assert!(sites.may_define("add_five"));
+    assert!(!sites.may_define_beside("add_five", own));
+    // A second invocation of the name still defines it beside the owner's.
+    let twin = format!("{source}mod tests {{\n    def_add!(add_five, 6);\n}}\n");
+    assert!(MacroSites::scan(&twin).may_define_beside("add_five", own));
+    // Another offset skips nothing.
+    assert!(sites.may_define_beside("add_five", own.map(|at| at + 1)));
 }

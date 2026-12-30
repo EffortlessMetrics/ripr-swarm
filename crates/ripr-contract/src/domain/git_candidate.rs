@@ -279,6 +279,8 @@ impl GitCandidateSubjectError {
     }
 }
 
+impl std::error::Error for GitCandidateSubjectError {}
+
 impl fmt::Display for GitCandidateSubjectError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

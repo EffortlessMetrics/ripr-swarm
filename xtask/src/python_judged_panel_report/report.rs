@@ -121,8 +121,9 @@ pub(crate) fn build_report_at(
     for (case_id, view) in &records {
         if !rows.iter().any(|(_, item)| &item.id == case_id) {
             return Err(format!(
-                "replay record `{}` names case `{case_id}` which is not in the validated inventory; re-run `cargo xtask python-judged-panel replay` to refresh the record set",
-                view.file_name
+                "replay record `{}` names case `{case_id}` which is not in the validated inventory; re-run `cargo xtask python-judged-panel replay --ripr-bin <path> [--out <dir>]` to refresh the record set (records were read from `{}`; `--out` must name that directory's parent, since replay writes `<out>/replay/`)",
+                view.file_name,
+                records_dir.display()
             ));
         }
     }

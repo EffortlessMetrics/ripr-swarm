@@ -81,7 +81,57 @@ fn assert_unreached(label: &str, ext: &str, owner: &str, test_source: &str) -> R
         "{label}: related: {:?}",
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    assert!(finds_no_call(&finding), "{label}: {:?}", finding.class);
+    Ok(())
+}
+
+/// #18993: `exports.default = other` is a property named `default`, not the
+/// module's whole exported value, so the reach summary keeps the property
+/// name; `module.exports = other` is recorded under the function's own name.
+#[test]
+fn a_commonjs_default_property_keeps_its_name_in_the_reach_summary() -> Result<(), String> {
+    let property = finding(
+        "helper-default-property-summary",
+        "js",
+        &format!("{TOTAL}{OTHER}exports.default = other;\n"),
+        &test_file(
+            "const lib = require('../src/cart');",
+            "    expect(lib.default(50)).toBe(45);",
+        ),
+    )?;
+    assert!(
+        property
+            .missing
+            .iter()
+            .any(|line| line.contains("same-module callers (`default`)")),
+        "{:?}",
+        property.missing
+    );
+    assert!(
+        !property
+            .missing
+            .iter()
+            .any(|line| line.contains("default export")),
+        "{:?}",
+        property.missing
+    );
+    let whole = finding(
+        "helper-whole-value-summary",
+        "js",
+        &format!("{TOTAL}{OTHER}module.exports = other;\n"),
+        &test_file(
+            "const calc = require('../src/cart');",
+            "    expect(calc(50)).toBe(45);",
+        ),
+    )?;
+    assert!(
+        whole
+            .missing
+            .iter()
+            .any(|line| line.contains("same-module callers (`other`)")),
+        "{:?}",
+        whole.missing
+    );
     Ok(())
 }
 
@@ -348,4 +398,23 @@ fn commonjs_exports_reads_only_a_known_export_shape() {
         read("module.exports = { a, 'b': c };\n"),
         [named("a", "a"), named("c", "b")]
     );
+}
+
+#[test]
+fn named_export_uses_its_module_binding_when_the_whole_export_has_the_same_name()
+-> Result<(), String> {
+    let test = test_file(
+        "const { stream } = require('../src/cart');",
+        "    stream(50);",
+    );
+    let exports =
+        "module.exports = function run(n) { return total(n); };\nmodule.exports.stream = run;\n";
+    let plain = format!("{TOTAL}function run(n) {{ return total(n); }}\n{exports}");
+    let generator = format!("{TOTAL}function* run(n) {{ yield 1; }}\n{exports}");
+
+    let positive = finding("plain-collision", "ts", &plain, &test)?;
+    assert!(positive.related_tests.iter().any(|test| {
+        test.relation_reason == Some(crate::domain::RelationReason::HelperOwnerCall)
+    }));
+    assert_unreached("generator-collision", "ts", &generator, &test)
 }

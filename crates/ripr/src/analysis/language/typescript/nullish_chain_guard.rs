@@ -53,7 +53,102 @@ enum Value {
     Unknown,
 }
 
+/// Require a plain one-parameter function. Another parameter's initializer
+/// could mutate the copy before the first statement runs.
+fn sole_sync_return(owner: &super::TypeScriptOwner, line: &str) -> bool {
+    use oxc_ast::ast::Statement;
+    let Some(source) = owner.source_text.as_deref() else {
+        return false;
+    };
+    let line = line.trim().to_owned();
+    super::parse::parse_on_worker(&owner.file, source, move |file, source, arena| {
+        let parsed = oxc_parser::Parser::new(arena, source, super::source_type_for(file)).parse();
+        let [Statement::FunctionDeclaration(function)] = parsed.program.body.as_slice() else {
+            return false;
+        };
+        let Some(body) = &function.body else {
+            return false;
+        };
+        parsed.errors.is_empty()
+            && !function.r#async
+            && !function.generator
+            && function.params.items.len() == 1
+            && function.params.rest.is_none()
+            && matches!(body.statements.as_slice(), [Statement::ReturnStatement(ret)]
+                if ret.span.source_text(source) == line)
+    })
+    .unwrap_or(false)
+}
+
 impl NullishChainChange {
+    /// A direct returned default can lose credit when `{ ...opts }` copies
+    /// an own non-nullish field. Keep this separate from missing-input
+    /// guidance: the assertion reads a copy, not the original object.
+    pub(super) fn copied_input_skips_default(
+        &self,
+        test: &super::TypeScriptTest,
+        argument: &str,
+        owner: &super::TypeScriptOwner,
+        line: &str,
+    ) -> bool {
+        use super::match_object_guard::{literal_object_before, match_object_consts};
+        use oxc_ast::ast::Statement;
+        use oxc_span::GetSpan;
+
+        if !argument.contains("...") {
+            return false;
+        }
+        let Some(entries) = object_entries(argument) else {
+            return false;
+        };
+        let [entry] = entries.as_slice() else {
+            return false;
+        };
+        let Some(name) = entry
+            .strip_prefix("...")
+            .map(str::trim)
+            .filter(|s| is_identifier(s))
+        else {
+            return false;
+        };
+        if self.changed_default().is_none()
+            || self.input("{}") != ChainInput::Differs
+            || !sole_sync_return(owner, line)
+        {
+            return false;
+        }
+        let name = name.to_owned();
+        super::parse::parse_on_worker(&test.file, &test.body_text, move |file, source, arena| {
+            let parsed =
+                oxc_parser::Parser::new(arena, source, super::source_type_for(file)).parse();
+            let [registration] = parsed.program.body.as_slice() else {
+                return None;
+            };
+            if !parsed.errors.is_empty() {
+                return None;
+            }
+            let body = super::helper_inline::test_callback_body(registration)?;
+            let [
+                Statement::VariableDeclaration(_),
+                assertion @ Statement::ExpressionStatement(_),
+            ] = body
+            else {
+                return None;
+            };
+            literal_object_before(
+                &match_object_consts(body, source),
+                &name,
+                assertion.span().start,
+            )
+        })
+        .ok()
+        .flatten()
+        .is_some_and(|literal| {
+            object_entries(&literal).is_some_and(|fields| fields.len() == 1)
+                && self.input(&literal) == ChainInput::Unreached
+        })
+    }
+
     /// Read the change, or `None` for anything but two returned chains of
     /// `??` operands (no `||`, `&&`, ternary or call) that differ in one
     /// non-first operand, where earlier operands are reads of one parameter.

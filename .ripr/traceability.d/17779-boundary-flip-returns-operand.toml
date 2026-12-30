@@ -1,0 +1,22 @@
+# A strictness flip whose guarded branch returns a compared operand names no boundary discriminator and emits no repair packet (#17779).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/boundary_arm_operand_tests.rs::a_flip_whose_branch_returns_the_compared_operand_names_no_discriminator",
+  "crates/ripr/src/analysis/language/typescript/tests/boundary_arm_operand_tests.rs::a_flip_whose_branch_returns_another_value_keeps_the_boundary_discriminator",
+  "crates/ripr/src/analysis/language/typescript/tests/boundary_arm_operand_tests.rs::the_guard_reader_takes_only_a_strictness_flip_of_one_guard",
+]
+fixtures = [
+  "fixtures/javascript_boundary_flip_returns_compared_operand",
+  "fixtures/javascript_boundary_flip_returns_other_value",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/boundary_arm_guard.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/javascript_boundary_flip_returns_compared_operand",
+  "fixtures/javascript_boundary_flip_returns_other_value",
+]

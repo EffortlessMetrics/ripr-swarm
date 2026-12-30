@@ -1,9 +1,10 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_grip_evidence"))]
 //! The fold reads a function text once per run scope and answers exactly
 //! what the per-call reading answered (#11738).
 
 use super::{
-    FOLD_PLAN_READS, RangeTail, Value, declared_integer_range, fold_block, fold_function_value,
-    tokenize,
+    FOLD_PLAN_READS, RangeTail, Value, admits_width_sensitive_reads, comparison_operand_width,
+    declared_integer_range, fold_block, fold_function_value, tokenize,
 };
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo;
@@ -70,18 +71,37 @@ fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value
         .ret_type()
         .and_then(|ret| declared_integer_range(&ret.syntax().text().to_string()));
     let block = function.body()?;
+    let declared: BTreeMap<String, (i128, i128)> = names
+        .iter()
+        .zip(&widths)
+        .filter_map(|(name, width)| Some((name.clone(), (*width)?)))
+        .collect();
     let environment: BTreeMap<String, i128> =
         names.into_iter().zip(arguments.iter().copied()).collect();
     if let Some(tail) = RangeTail::of_block(&block) {
-        return tail.fold(&environment, fold_range);
+        return tail.fold(&environment, fold_range, &declared);
     }
     // Comments and strings carry no arithmetic; masking them first keeps the
     // tokenizer away from brace-bearing content inside either.
     let masked =
         crate::analysis::extract::mask_comments_and_strings(&block.syntax().text().to_string());
     let tokens = tokenize(&masked)?;
+    if !admits_width_sensitive_reads(&tokens, fold_range) {
+        return None;
+    }
     let uniform = fold_range.filter(|range| widths.iter().all(|width| *width == Some(*range)));
-    fold_block(&tokens, &environment, fold_range, uniform)
+    let has_cast = tokens
+        .iter()
+        .any(|token| matches!(token, super::Token::Ident(name) if name == "as"));
+    let operand_width = comparison_operand_width(fold_range, uniform, &widths, has_cast);
+    fold_block(
+        &tokens,
+        &environment,
+        fold_range,
+        uniform,
+        &declared,
+        operand_width,
+    )
 }
 
 const BODIES: &[&str] = &[
@@ -94,6 +114,8 @@ const BODIES: &[&str] = &[
     "fn no_return(x: u32) { x + 1; }",
     "fn is_big(x: u32) -> bool { x > 10 }",
     "fn branch(x: i32) -> i32 { if x > 3 { x - 3 } else { x + 3 } }",
+    "fn narrow_compare(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
+    "fn mixed_compare(a: u8, b: u32) -> u32 { if a + 1 > 5 { b } else { 0 } }",
     "fn early(x: i32) -> i32 { if x < 0 { return 0; } x * 2 }",
     "fn local(x: u16) -> u16 { let y = x + 4; y * 2 }",
     "fn commented(x: u32) -> u32 { /* } */ x + 1 // { \n }",
@@ -115,6 +137,12 @@ const BODIES: &[&str] = &[
     "fn within(x: u32) -> bool { (3..=9).contains(&x) }",
     "fn bucket(x: u32) -> u32 { match x { 0 => 10, 1..=9 => 20, 10 | 11 => 30, _ => 40 } }",
     "fn narrow(n: u32) -> u8 { (0..n).count() as u8 }",
+    "fn negate(a: i32) -> i64 { -a as i64 }",
+    "fn truncate(a: u32) -> u8 { a as u8 }",
+    "fn chain(a: u32) -> u8 { a as u16 as u8 }",
+    "fn negate_narrow(a: i32) -> u8 { -a as u8 }",
+    "fn guarded_cast(a: i32) -> i64 { if a > 5 { a as i64 } else { 0 } }",
+    "fn literal_cast(a: u32) -> u8 { 300 as u8 + a }",
     "fn broken(x: u32) -> u32 { x + }",
     "struct NotAFunction;",
     "",

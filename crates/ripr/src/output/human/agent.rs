@@ -33,13 +33,22 @@ use super::triage::{self, HumanTriage};
 use crate::app::{CheckDiffProvenance, CheckOutput, FindingDrillIn};
 use crate::config::RiprConfig;
 use crate::domain::{
-    ExposureClass, Finding, NextActionCheckCase, OracleStrength, ProbeFamily, RelatedTest,
-    RelationConfidence,
+    ExposureClass, Finding, LanguageId, NextActionCheckCase, ProbeFamily, RelatedTest,
 };
+use crate::output::gap_vocabulary::existing_tests_not_followed;
 use crate::output::next_action::render_next_action_plain_at_root;
 use crate::output::path::repository_display_path;
+use crate::output::python_repair_card::{
+    manual_python_raw, python_repair_route, rooted_pytest_action,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// Suppressed-finding preview lines when an explicit `--suppression-policy`
+/// ran (#13185). Further entries keep an exact omitted count.
+pub(super) const MAX_SUPPRESSED_PREVIEW_LINES: usize = 5;
+/// Policy-warning preview lines for the same explicit policy run (#13185).
+pub(super) const MAX_POLICY_WARNING_LINES: usize = 3;
 
 /// Gap lines printed when there are few gaps, before the explicit `+N more` line.
 pub(super) const MIN_GAP_LINES: usize = 5;
@@ -55,6 +64,15 @@ pub(super) const MAX_GAP_LINES: usize = 10;
 pub(super) fn gap_line_budget(total: usize) -> usize {
     (MIN_GAP_LINES + total / 8).min(MAX_GAP_LINES)
 }
+/// The terminal line for limits with no named cause (#13238).
+const UNTRACED_LIMIT_STOP: &str = "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n";
+/// #20302: the same limits before this diff adds a test that calls the
+/// changed function. Non-terminal, so the documented loop writes that one
+/// test instead of stopping with none.
+const AWAITING_TEST_OPEN: &str = "open=ripr cannot tell from reading the code whether a test notices this change, and it sees no test added by this diff that calls the changed function directly; not a confirmed gap. Add one test that calls it directly, not through a helper or macro, on the changed line and asserts the exact result (for a changed condition, one input on each side), then run this check again: the rows may stay limits and the loop can still finish; static advisory, not runtime proof\n";
+/// #20302: the same limits once the completion verdict accepts them. The
+/// route the untraced-limit stop names has been taken, so it is not repeated.
+const ACCEPTED_LIMIT_STOP: &str = "stop=a test calls the changed function and asserts exact values, and ripr still cannot tell from reading the code whether it notices the change; these rows are analyzer limits, so finish and report them; static advisory, not runtime proof\n";
 /// Character budget for the changed expression and the oracle text.
 const FIELD_BUDGET: usize = 80;
 
@@ -151,7 +169,7 @@ fn render_report(
     let startable = repair_start
         .as_ref()
         .is_some_and(|start| start.command.is_some());
-    let unconfirmed = unconfirmed_gap_count(&triage, &gaps, incomplete);
+    let unconfirmed = unconfirmed_gap_count(&triage, &gaps, incomplete, output);
     // #14338: one printed row per distinct row. `gaps` stays whole for every
     // membership decision (limits, stop, next), so a folded finding is never
     // re-listed as a non-gap and verification still counts every probe.
@@ -166,8 +184,15 @@ fn render_report(
             repairable: startable,
         },
     );
+    push_suppression_policy_disclosure(&mut out, output);
     out.push_str(&incomplete_lines);
+    out.push_str(&preview_python_nested_agent_lines(output));
     out.push_str(&requested_scope_note_line(output));
+    // #19556: changed files outside a nested --root, on stdout too.
+    if let Some(changes) = output.outside_root_changes.as_ref() {
+        out.push_str(&super::terminal_safe(changes.agent_line()));
+        out.push('\n');
+    }
     let unanalyzed = render_unanalyzed_changes(&mut out, output);
     // The first printed row, which is the first gap unless that gap is a
     // predicate folded into its field row (#14713).
@@ -179,6 +204,12 @@ fn render_report(
             out.push_str("stop=nothing was in scope; zero findings is not a clean result (nothing was parsed or analyzed)\n");
             return out;
         }
+        let notes = if incomplete || unanalyzed {
+            String::new()
+        } else {
+            advisory_note_lines(output)
+        };
+        out.push_str(&notes);
         out.push_str(if unanalyzed {
             "stop=changes were not analyzed, so zero findings is not a clean result; see `unanalyzed=`\n"
         } else if incomplete {
@@ -188,6 +219,11 @@ fn render_report(
             // source) examined no behavior; the human format's "Nothing to
             // check" state must not read as `done` here.
             "stop=nothing was analyzed (no changed source in scope); not a clean result\n"
+        } else if !notes.is_empty() {
+            // #18038: the producer said why nothing was checked (only test
+            // code, or only verifier text, changed); a bare `done=` would
+            // read as "checked and clean".
+            "done=no changed production behavior was checked; see `note=` for why; static advisory, not runtime proof\n"
         } else {
             "done=no changed behavior found in scope; static advisory, not runtime proof\n"
         });
@@ -202,15 +238,34 @@ fn render_report(
         // the evidence — the `ripr explain` drill-in, plus a record for each
         // finding with a concrete discriminator (#13594) — instead of a bare
         // terminal line that leaves navigation to the full JSON document.
-        let limited = limited_record_findings(&triage);
+        let mut limited = limited_record_findings(&triage);
         if !limited.is_empty() && !incomplete {
+            // #20302: the app-owned verdict says which limits still await a
+            // first test from this diff; those rows print first, under a
+            // non-terminal line.
+            let awaiting = awaiting_test_findings(&limited, output);
+            limited.sort_by_key(|finding| !awaiting.iter().any(|row| row.id == finding.id));
+            // A startable guided repair keeps its own line: `next=` below
+            // is that start, and the line must say so.
+            let terminal = if awaiting.is_empty() || repair_start.is_some() {
+                let terminal = terminal_line(&triage, output, drill_in);
+                if terminal == UNTRACED_LIMIT_STOP
+                    && output.verification().closable_limits.is_some()
+                {
+                    ACCEPTED_LIMIT_STOP.to_string()
+                } else {
+                    terminal
+                }
+            } else {
+                AWAITING_TEST_OPEN.to_string()
+            };
             return render_limited_records(
                 out,
                 output,
                 &considered,
                 &limited,
                 drill_in,
-                &guard_clean_claim(terminal_line(&triage, output, drill_in), unanalyzed),
+                &guard_clean_claim(terminal, unanalyzed),
                 repair_start
                     .as_ref()
                     .and_then(|start| start.command.as_deref()),
@@ -227,6 +282,16 @@ fn render_report(
             ));
         }
         push_limits(&mut out, &considered, &[]);
+        // An incomplete run's retained findings stay advisory, but the human
+        // `Next:` and the JSON `canonical_next_action.stop.detail_route` still
+        // drill into the triage-selected finding. Name the same explain route
+        // here so an agent reading only this format is not left without one.
+        let next = next.or_else(|| {
+            incomplete
+                .then_some(triage.selected)
+                .flatten()
+                .and_then(|finding| explain_next_line(&finding.id, output, drill_in))
+        });
         if let Some(next) = next {
             out.push_str(&next);
             out.push('\n');
@@ -236,12 +301,23 @@ fn render_report(
 
     let mut tests: Vec<TestRef> = Vec::new();
     let budget = gap_line_budget(rows.len());
+    // #19717: a gap row names its owner, once per run of rows on one owner,
+    // so an agent reading only this output knows which function to test.
+    let mut last_owner: Option<String> = None;
     for finding in rows.iter().take(budget) {
-        let test_ref =
-            strongest_test(finding).map(|test| intern_test(&mut tests, &output.root, test));
+        let test_ref = finding
+            .headline_related_test()
+            .map(|test| intern_test(&mut tests, &output.root, test));
         out.push_str(&gap_line(&output.root, finding, test_ref, true));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_once(&mut out, finding, &mut last_owner);
+        // #17795: the producer's suggested test and verify command, the
+        // manual route human output prints for the same finding.
+        if let Some(line) = place_line(finding, &output.root) {
+            out.push_str(&super::terminal_safe(line));
+            out.push('\n');
+        }
     }
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
@@ -264,6 +340,19 @@ fn render_report(
 /// `--path`, `--exclude` or a configured pattern. The requested scope was
 /// analyzed in full, so this is a note, not a limitation, and a run with no
 /// such files prints nothing.
+/// #13761: nested Python package facts for a not-enabled Python advisory.
+fn preview_python_nested_agent_lines(output: &CheckOutput) -> String {
+    output
+        .preview_language_advisories
+        .iter()
+        .find(|advisory| advisory.language == "python" && !advisory.enabled)
+        .and_then(|advisory| {
+            crate::output::nested_python_preview::disclosure_from_advisory(advisory, &output.root)
+        })
+        .map(|disclosure| disclosure.agent_lines())
+        .unwrap_or_default()
+}
+
 fn requested_scope_note_line(output: &CheckOutput) -> String {
     let Some(outcome) = output.analysis_outcome.as_ref() else {
         return String::new();
@@ -280,6 +369,39 @@ fn requested_scope_note_line(output: &CheckOutput) -> String {
     format!(
         "scope_note={left_out} file(s) left out at your request (--path/--exclude or a configured pattern); not a limitation\n"
     )
+}
+
+/// #18038: on a complete run with no findings, name each advisory disclosure
+/// the producer attached (only test code changed, verifier-only text,
+/// line-ending churn) so the terminal `done=` is not read as "checked and
+/// clean". Requested-scope notes keep their own `scope_note=` line.
+fn advisory_note_lines(output: &CheckOutput) -> String {
+    let Some(outcome) = output
+        .analysis_outcome
+        .as_ref()
+        .filter(|outcome| outcome.kind.is_complete())
+    else {
+        return String::new();
+    };
+    outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind.is_advisory_disclosure() && !limitation.kind.is_requested_scope_note()
+        })
+        .map(|limitation| {
+            let reason = limitation
+                .bounded_detail
+                .as_deref()
+                .unwrap_or_else(|| limitation.kind.plain_label());
+            format!(
+                "note={}|reason={}|recovery={}\n",
+                limitation.kind.as_str(),
+                field(&clip(reason)),
+                field(&limitation.recovery.detail)
+            )
+        })
+        .collect()
 }
 
 /// Project the producer's closed completeness decision, before any terminal
@@ -355,8 +477,7 @@ fn guard_clean_claim(line: String, blocked: bool) -> String {
 fn render_unanalyzed_changes(out: &mut String, output: &CheckOutput) -> bool {
     // Same gate as the human render: untracked files matter on a working-tree
     // read or an unanalyzed-edits run; gitignored files matter on any read.
-    let untracked_relevant = output.unanalyzed_working_tree
-        || crate::output::analyzed_revisions::is_working_tree_read(output);
+    let untracked_relevant = crate::output::analyzed_revisions::untracked_is_relevant(output);
     let no_paths: &[String] = &[];
     let untracked = if untracked_relevant {
         output.untracked_working_tree_source_paths.as_slice()
@@ -390,6 +511,15 @@ fn render_unanalyzed_changes(out: &mut String, output: &CheckOutput) -> bool {
     }
     blocks
 }
+
+/// The terminal line for a finding whose existing tests ripr could not follow
+/// ([`existing_tests_not_followed`], #20570), with no value to assert: the
+/// tests may already notice the change, so the agent looks and reports.
+const UNFOLLOWED_TESTS_STOP: &str = "stop=ripr could not follow the existing tests to this change, so it cannot tell whether one already notices it; this is not a gap: read the related tests, report what they check, and add a test only if none checks this change; static advisory, not runtime proof";
+/// The same limit beside a concrete `missing=` value, in `ripr explain`.
+const UNFOLLOWED_TESTS_OPEN: &str = "open=preview-language evidence is advisory, and ripr cannot tell whether an existing test already covers this change; check the related tests for the missing= input first, and add it only if none has it; static advisory, not runtime proof";
+/// The `ripr check` line for that state, which offers no `open=` route.
+const UNFOLLOWED_TESTS_CHECK_STOP: &str = "stop=preview-language evidence is advisory only and offers no guided repair route for this finding; ripr cannot tell whether an existing test already covers this change, so check the related tests for the missing= input before adding a test; static advisory, not runtime proof";
 
 /// A weakly exposed preview finding whose producer recorded both a missing
 /// discriminator and a contributing weak related test. Preview status does
@@ -467,6 +597,7 @@ pub(super) fn render_finding(
     let mut out = explain_header(finding);
     let weak_row = triage::weak_assertion_row(finding);
     let currentness = finding.source_currentness_disclosure();
+    let edge_stop = unresolved_edge_stop(finding).or_else(|| unreported_gap_stop(finding));
     let (terminal, test) = if suppressed {
         // A policy-suppressed finding is never an actionable gap or a
         // `done=` claim; `check` drops it from triage the same way.
@@ -489,13 +620,22 @@ pub(super) fn render_finding(
     } else if is_test_side_gap(finding) {
         (
             "open=a test-side gap remains: no related test is shown to notice this change; static advisory, not runtime proof",
-            strongest_test(finding),
+            finding.headline_related_test(),
         )
     } else if triage::limit_leaves_weak_assertion_open(finding) {
         (
             "open=a static limit leaves reach unconfirmed, but a related test asserts too weakly to notice the change; not a confirmed gap, and tests may still help",
             weak_row,
         )
+    } else if existing_tests_not_followed(finding) {
+        // #20570: ripr did not read the existing tests as too weak, it could
+        // not follow them, so neither "asserts too weakly" nor the co-located
+        // test route is true here. Looking comes first, a new test second.
+        if finding.activation.missing_discriminators.is_empty() {
+            (UNFOLLOWED_TESTS_STOP, finding.headline_related_test())
+        } else {
+            (UNFOLLOWED_TESTS_OPEN, finding.headline_related_test())
+        }
     } else if preview_leaves_test_side_open(finding) {
         // #13277: preview evidence remains advisory. The producer-owned
         // discriminator and related test are shown; this projection does
@@ -504,35 +644,92 @@ pub(super) fn render_finding(
             "open=preview-language evidence is advisory, but a related test asserts too weakly to notice this change; tests may still help; static advisory, not runtime proof",
             weak_row,
         )
+    } else if is_unconfirmed_preview_gap(finding)
+        && !finding.activation.missing_discriminators.is_empty()
+        && matches!(
+            finding.language,
+            Some(crate::domain::LanguageId::TypeScript | crate::domain::LanguageId::JavaScript)
+        )
+        && let Some(row) = finding.headline_related_test()
+        && crate::output::preview_actionability::preview_actionability_for(finding)
+            .is_some_and(|action| action.repair_packet_ready)
+    {
+        // #21930: an exact assertion can use the wrong input. Honor the
+        // producer's discriminator and the shared validator just as the
+        // human packet does, without describing the exact matcher as weak.
+        (
+            "open=preview-language evidence is advisory only. Verify the missing check independently in the related test.",
+            Some(row),
+        )
     } else if finding.class == ExposureClass::Exposed && !triage::is_static_limited(finding) {
         // An exposed preview finding has no test-side gap either; it keeps
         // the advisory qualifier instead of falling through to the
         // "documented route is a co-located test" stop, which told agents to
         // write another test after theirs closed the gap.
-        let terminal = if triage::is_preview_limited(finding) {
+        let representative = finding.headline_related_test();
+        let terminal = if representative.is_none() {
+            "done=finding classified exposed; no discriminating test identified among the retained rows; static advisory, not runtime proof"
+        } else if triage::is_preview_limited(finding) {
             "done=preview-language evidence is advisory only; a related test appears to notice this change; verify the assertion independently; static advisory, not runtime proof"
         } else {
             "done=a related test appears to notice this change; static advisory, not runtime proof"
         };
-        (terminal, noticing_test(finding))
+        (terminal, representative)
+    } else if python_repair_route(finding).is_some() {
+        // #17795: the producer placed a test-side route (suggested test and
+        // verify command) that human output prints as the manual route, so
+        // `stop=` must not say no test-side gap is offered. Still advisory:
+        // `missing=` stays limited to a concrete discriminator.
+        (PYTHON_ROUTE_OPEN, finding.headline_related_test())
     } else {
         (
             // #13238: same vocabulary as the check surface's terminal line —
-            // a static limit is not "nothing more is fixable"; the human
-            // surface names the co-located-test route for this finding.
-            "stop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof",
-            strongest_test(finding),
+            // a static limit is not "nothing more is fixable". #17221: a
+            // named unresolved edge takes the shared human action (tests
+            // cannot close it); only without that evidence does the generic
+            // co-located-test route apply.
+            edge_stop.as_deref().unwrap_or(
+                "stop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof",
+            ),
+            finding.headline_related_test(),
         )
     };
     let mut tests: Vec<TestRef> = Vec::new();
     let test_ref = test.map(|test| intern_test(&mut tests, root, test));
-    let with_missing =
-        terminal.starts_with("open=a test-side") || terminal.starts_with("open=preview-language");
+    let keep_context = context_adds_detail(finding, terminal);
+    if !keep_context {
+        // Every retained related test, after the record's own `tK`: with
+        // the pointer dropped, these rows are the packet's `related_tests`.
+        for test in &finding.related_tests {
+            intern_test(&mut tests, root, test);
+        }
+    }
+    // The Python route's `missing` line is guidance prose, never a value to
+    // assert, so that terminal projects only a concrete discriminator.
+    let with_missing = terminal.starts_with("open=a test-side")
+        || terminal.starts_with("open=preview-language")
+        || (terminal == PYTHON_ROUTE_OPEN && !finding.activation.missing_discriminators.is_empty());
     out.push_str(&gap_line(root, finding, test_ref, with_missing));
     out.push('\n');
     push_stage_rows(&mut out, finding);
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
+    }
+    // The caller (`human::render_finding_agent`) passes the whole record
+    // through `terminal_safe`, which also covers these two lines.
+    if terminal.starts_with("open=") {
+        if let Some(line) = place_line(finding, root) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if let Some(line) = not_credited_line(finding) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+        if let Some(line) = advice_line(finding) {
+            out.push_str(&line);
+            out.push('\n');
+        }
     }
     // The producer's snake_case limit name (its serde spelling), never prose.
     if let Some(kind) = finding.static_limit_kind
@@ -551,7 +748,6 @@ pub(super) fn render_finding(
         out.push_str(&line);
         out.push('\n');
     }
-    let keep_context = context_adds_detail(finding, terminal);
     if !keep_context && let Some(line) = seen_line(finding) {
         out.push_str(&line);
         out.push('\n');
@@ -562,6 +758,71 @@ pub(super) fn render_finding(
         out.push_str(&format!("next={context_command}\n"));
     }
     out
+}
+
+/// The explain terminal for a Python preview finding whose producer placed a
+/// manual test-side route (#17795).
+const PYTHON_ROUTE_OPEN: &str = "open=a suggested test can be strengthened by hand (`place=`); preview-language evidence is advisory and offers no guided repair; static advisory, not runtime proof";
+
+/// `place=TEST|run=COMMAND|confidence=C` (#17795): the producer's suggested
+/// test for a Python preview finding and the verify command human output
+/// prints for it, from the shared [`python_repair_route`] projection. `run=`
+/// is the root-bound pytest action; `run_unverified=` is the producer's
+/// command when it could not be confirmed (inspect it, run it from the
+/// selected root); neither prints when the command is unavailable or holds a
+/// `|` that would split the record.
+fn place_line(finding: &Finding, root: &Path) -> Option<String> {
+    let route = python_repair_route(finding)?;
+    let mut line = format!("place={}", field(&route.test_display()));
+    let safe = |command: &String| !command.contains(['|', '\n', '\r']);
+    if let Some(action) = rooted_pytest_action(finding, root).filter(safe) {
+        line.push_str(&format!(
+            "|run={action}|confidence={}",
+            field(route.verify_confidence)
+        ));
+    } else if let Some(raw) = manual_python_raw(finding).filter(safe) {
+        line.push_str(&format!("|run_unverified={raw}"));
+    }
+    Some(line)
+}
+
+/// `advice=TEXT` (#17795): the producer's missing-check guidance for a Python
+/// route that names no concrete discriminator, the text human output labels
+/// `Missing check`. Kept off `missing=`, which carries only assertable values.
+///
+/// A Rust gap with no value to assert carries the step default `check` output
+/// prints for a test written by hand. A TypeScript one carries its `Missing
+/// check` text beside `missing=`, because that value can restate the changed
+/// code while the text names the input to add.
+fn advice_line(finding: &Finding) -> Option<String> {
+    let advice = match finding.language {
+        // That text says no related assertion observes the change, which ripr
+        // cannot say about tests it did not follow (#20570).
+        Some(LanguageId::TypeScript | LanguageId::JavaScript)
+            if existing_tests_not_followed(finding) =>
+        {
+            None
+        }
+        Some(LanguageId::TypeScript | LanguageId::JavaScript) => {
+            let (label, text) = super::sections::digest_missing_entry(finding)?;
+            label.starts_with("Missing check").then_some(text)
+        }
+        _ if !finding.activation.missing_discriminators.is_empty() => None,
+        Some(LanguageId::Python) => python_repair_route(finding)?.missing_check,
+        _ => triage::hand_written_test_advice(finding),
+    }?;
+    Some(format!("advice={}", field(&advice)))
+}
+
+/// `not_credited=TEXT`: the assertion ripr read and refused, and why, which
+/// human output labels `Not credited`. A reader whose good test left the
+/// finding open learns what to change in it.
+fn not_credited_line(finding: &Finding) -> Option<String> {
+    let refusal = finding
+        .evidence
+        .iter()
+        .find_map(|entry| entry.strip_prefix(crate::domain::ASSERTION_NOT_CREDITED_PREFIX))?;
+    Some(format!("not_credited={}", field(refusal)))
 }
 
 fn explain_header(finding: &Finding) -> String {
@@ -644,6 +905,23 @@ fn owner_line(finding: &Finding) -> Option<String> {
     (!name.is_empty()).then(|| format!("owner={}", field(name)))
 }
 
+/// Print `owner=` for `finding` unless the row directly before it had the same
+/// owner: consecutive findings on one owner print one `owner=` line, not one
+/// per row. The comparison uses the producer's full owner id (`path::name`),
+/// so a same-named function in another file, or a row with no owner in
+/// between, still gets its own line.
+fn push_owner_once(out: &mut String, finding: &Finding, last_owner: &mut Option<String>) {
+    let owner = finding.probe.owner.as_ref().map(|owner| owner.0.clone());
+    if owner.is_some()
+        && owner != *last_owner
+        && let Some(line) = owner_line(finding)
+    {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    *last_owner = owner;
+}
+
 /// `before=TEXT`: the changed expression as it read on the base side, when the
 /// producer recorded one that differs from the head expression in the record.
 fn before_line(finding: &Finding) -> Option<String> {
@@ -652,23 +930,28 @@ fn before_line(finding: &Finding) -> Option<String> {
         .then(|| format!("before={}", field(&clip(before))))
 }
 
+/// Most related tests an explain record lists in place of the context packet.
+pub(super) const MAX_EXPLAIN_TESTS: usize = 4;
+
 /// Whether `ripr context` still holds something this projection did not print.
-/// For a test-side gap with no concrete missing discriminator and at most one
-/// related test, the packet's remaining body is the same record, `before`,
-/// owner, observed inputs (printed as `seen=`), stage prose that restates
-/// `stages=` and producer-internal limitations, so `next=` is omitted and the
-/// agent writes the test instead of fetching it. The terminal is matched by its
-/// prefix; a reworded terminal keeps `next=` (fails closed). Any other finding keeps the
-/// pointer: the discriminator's reason, observed inputs, flow sink and extra
-/// related tests live only in the packet.
+/// For a test-side gap with no concrete missing discriminator whose related
+/// tests are all retained and number at most [`MAX_EXPLAIN_TESTS`], the
+/// packet's remaining body is the same record, `before`, owner, the related
+/// tests (printed as `tK=` rows), observed inputs (printed as `seen=`), stage
+/// prose that restates `stages=` and producer-internal limitations, so `next=`
+/// is omitted and the agent writes the test instead of fetching it (#18836:
+/// the packet was 57% of the agent loop's tokens and never the first step to
+/// carry an answer). The terminal is matched by its prefix; a reworded
+/// terminal keeps `next=` (fails closed). Any other finding keeps the pointer:
+/// the discriminator's reason, flow sink, and related tests beyond the cap or
+/// cut by the producer's display limit live only in the packet.
 fn context_adds_detail(finding: &Finding, terminal: &str) -> bool {
+    let retained = finding.related_tests.len();
+    let matched = finding.related_tests_total();
     !(terminal.starts_with("open=a test-side")
         && finding.activation.missing_discriminators.is_empty()
-        && finding
-            .related_tests_matched_total
-            .unwrap_or_default()
-            .max(finding.related_tests.len())
-            <= 1)
+        && matched <= retained
+        && retained <= MAX_EXPLAIN_TESTS)
 }
 
 /// Terminal `stop=` rendering for a finding that is not a current edit target:
@@ -729,12 +1012,14 @@ fn render_open_limited(
         "open=a static limit leaves reach unconfirmed, but a related test asserts too weakly to notice the change; not a confirmed gap, and tests may still help\n",
     );
     let mut tests: Vec<TestRef> = Vec::new();
+    let mut last_owner: Option<String> = None;
     for finding in open.iter().take(MIN_GAP_LINES) {
         let test_ref = triage::weak_assertion_row(finding)
             .map(|test| intern_test(&mut tests, &output.root, test));
         out.push_str(&gap_line(&output.root, finding, test_ref, false));
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_once(&mut out, finding, &mut last_owner);
     }
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
@@ -789,6 +1074,33 @@ fn limited_record_projects_missing(finding: &Finding) -> bool {
         && !finding.activation.missing_discriminators.is_empty()
 }
 
+/// A `weakly_exposed` arm whose match input is computed inside its owner,
+/// beside an exact pin on the owner (#15320).
+fn is_computed_arm_input(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput)
+}
+
+/// #15320: when several current findings carry the computed-arm-input limit,
+/// the one terminal `stop=` must be true for each record rather than name the
+/// selected finding's owner as if it were the only one.
+fn shared_computed_arm_stop(selected: Option<&Finding>, output: &CheckOutput) -> Option<String> {
+    if !selected.is_some_and(is_computed_arm_input) {
+        return None;
+    }
+    let count = output
+        .findings
+        .iter()
+        .filter(|finding| {
+            is_computed_arm_input(finding) && !finding.source_currentness.is_base_side()
+        })
+        .count();
+    (count > 1).then(|| {
+        format!(
+            "stop={count} findings are changed arms whose input is computed inside their function, so ripr cannot tell statically which arm a test selects. For each, make sure one exact assertion uses inputs that take that arm (add one if none does) and check that it fails on the base revision; further tests will not change these static results; static advisory, not runtime proof"
+        )
+    })
+}
+
 /// The fail-closed terminal state for a run whose remaining findings are all
 /// static- or preview-limited. Bounded records name each limited finding that
 /// carries a concrete discriminator (location, id, strongest related test),
@@ -808,22 +1120,41 @@ fn render_limited_records(
     terminal: &str,
     repair_command: Option<&str>,
 ) -> String {
-    // #13594: a record with `missing=-` names nothing to fix, so only a
-    // finding carrying a concrete producer discriminator earns one. The rest
-    // stay counted in `limits=` and reachable through the `next=` explain
-    // drill-in, which still names the first limited finding.
-    let records: Vec<&Finding> = limited
-        .iter()
-        .copied()
-        .filter(|finding| limited_record_projects_missing(finding))
-        .collect();
+    // #13594: `missing=` stays limited to a concrete producer discriminator.
+    // A limited finding without one still gets a row (so an agent learns it
+    // exists, not just a `limits=` count), but its `missing=` field is
+    // replaced by `limit=` (`gap_line`), and discriminator-bearing rows print
+    // first so the cap never drops the more actionable ones.
+    let mut records: Vec<&Finding> = limited.to_vec();
+    records.sort_by_key(|finding| !limited_record_projects_missing(finding));
+    // #15320: a computed-arm-input row names the exact test that pins the
+    // owner, the one its `stop=` line is about.
     let mut tests: Vec<TestRef> = Vec::new();
+    // Findings on one owner print one `owner=` line, not one per row.
+    let mut last_owner: Option<String> = None;
     for finding in records.iter().take(MIN_GAP_LINES) {
-        let test_ref =
-            strongest_test(finding).map(|test| intern_test(&mut tests, &output.root, test));
-        out.push_str(&gap_line(&output.root, finding, test_ref, true));
+        let test = if is_computed_arm_input(finding) {
+            finding.exact_owner_pin()
+        } else {
+            finding.headline_related_test()
+        };
+        let test_ref = test.map(|test| intern_test(&mut tests, &output.root, test));
+        let with_missing = limited_record_projects_missing(finding);
+        let row = if with_missing {
+            gap_line(&output.root, finding, test_ref, true)
+        } else {
+            limit_row(&output.root, finding, test_ref)
+        };
+        out.push_str(&row);
         out.push('\n');
         push_stage_rows(&mut out, finding);
+        push_owner_once(&mut out, finding, &mut last_owner);
+        // #17795: the producer's suggested test and verify command, the
+        // manual route human output prints for the same finding.
+        if let Some(line) = place_line(finding, &output.root) {
+            out.push_str(&super::terminal_safe(line));
+            out.push('\n');
+        }
     }
     for (index, test) in tests.iter().enumerate() {
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
@@ -911,8 +1242,9 @@ fn should_emit_stop(gaps: &[&Finding]) -> bool {
 /// current, `weakly_exposed` or `reachable_unrevealed`, not static-limited.
 /// Preview evidence is advisory, so it is never a counted `gaps=` entry. Like
 /// `gaps=`, membership is by class; explain's `open=` drill-in additionally
-/// needs a missing discriminator and a weak related test, so a preview
-/// finding without those counts here while explain ends in `stop=`.
+/// needs a missing discriminator and a related test with a weak assertion
+/// or a validated TypeScript packet. Other preview findings count here
+/// while explain ends in `stop=`.
 fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
     finding.is_candidate_actionable()
         && matches!(
@@ -921,6 +1253,11 @@ fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
         )
         && triage::is_preview_limited(finding)
         && !triage::is_static_limited(finding)
+        // #20570: with no `missing=` value, a finding whose existing tests
+        // ripr could not follow is a limit, not a listed gap to write a test
+        // for. It keeps its row, its class count and its `limits=` entry.
+        && !(existing_tests_not_followed(finding)
+            && finding.activation.missing_discriminators.is_empty())
 }
 
 /// How many listed records are gaps the static evidence cannot confirm
@@ -929,7 +1266,12 @@ fn is_unconfirmed_preview_gap(finding: &Finding) -> bool {
 /// path exactly, so the header never counts a record the body does not list
 /// and never reads `gaps=0` alone beside a listed gap. Zero whenever a
 /// confirmed gap is listed, because those paths print no limited records.
-fn unconfirmed_gap_count(triage: &HumanTriage<'_>, gaps: &[&Finding], incomplete: bool) -> usize {
+fn unconfirmed_gap_count(
+    triage: &HumanTriage<'_>,
+    gaps: &[&Finding],
+    incomplete: bool,
+    output: &CheckOutput,
+) -> usize {
     if !should_emit_stop(gaps) {
         return 0;
     }
@@ -940,10 +1282,27 @@ fn unconfirmed_gap_count(triage: &HumanTriage<'_>, gaps: &[&Finding], incomplete
     if incomplete {
         return 0;
     }
-    limited_record_findings(triage)
+    let limited = limited_record_findings(triage);
+    // #20302: a limit awaiting its first test is listed work too.
+    let awaiting = awaiting_test_findings(&limited, output);
+    limited
         .into_iter()
-        .filter(|finding| is_unconfirmed_preview_gap(finding))
+        .filter(|finding| {
+            is_unconfirmed_preview_gap(finding) || awaiting.iter().any(|row| row.id == finding.id)
+        })
         .count()
+}
+
+/// The limited records the completion verdict says still await a first test
+/// from this diff ([`CheckOutput::limits_awaiting_a_test`], #20302). The
+/// decision is the app's; this only keeps it to the rows this report lists.
+fn awaiting_test_findings<'a>(limited: &[&'a Finding], output: &CheckOutput) -> Vec<&'a Finding> {
+    let awaiting = output.limits_awaiting_a_test();
+    limited
+        .iter()
+        .copied()
+        .filter(|finding| awaiting.iter().any(|row| row.id == finding.id))
+        .collect()
 }
 
 /// The header's gap facts, each owned by the body path that prints it.
@@ -956,6 +1315,69 @@ struct HeaderCounts {
     unconfirmed: usize,
     /// A guided repair start the agent can run now (`repairable=1`).
     repairable: bool,
+}
+
+/// Bounded explicit-policy disclosure (#13185): the path that ran,
+/// reconciled counts, a few suppressed selectors, and expired/unmatched
+/// warnings. Emits nothing without `CheckOutput.suppression`, so default
+/// bytes stay unchanged.
+fn push_suppression_policy_disclosure(out: &mut String, output: &CheckOutput) {
+    let Some(suppression) = &output.suppression else {
+        return;
+    };
+    let original = output.findings.len();
+    let suppressed = suppression.suppressed.len();
+    let withheld = output.withheld_finding_ids();
+    let considered = output
+        .findings
+        .iter()
+        .filter(|finding| !withheld.contains(finding.id.as_str()))
+        .count();
+    let mut line = format!(
+        "policy={}|original={original}|considered={considered}|suppressed={suppressed}",
+        field(&suppression.policy_path),
+    );
+    let opt_out_only = output
+        .owner_opt_outs
+        .iter()
+        .filter(|opt_out| {
+            !suppression
+                .suppressed
+                .iter()
+                .any(|entry| entry.finding_id == opt_out.finding_id)
+        })
+        .count();
+    if opt_out_only > 0 {
+        line.push_str(&format!("|opt_out={opt_out_only}"));
+    }
+    out.push_str(&line);
+    out.push('\n');
+    for entry in suppression
+        .suppressed
+        .iter()
+        .take(MAX_SUPPRESSED_PREVIEW_LINES)
+    {
+        out.push_str(&format!(
+            "suppressed={}|selector={}\n",
+            field(&entry.finding_id),
+            field(&entry.selector),
+        ));
+    }
+    if suppression.suppressed.len() > MAX_SUPPRESSED_PREVIEW_LINES {
+        out.push_str(&format!(
+            "+{} more suppressed findings; `--format json` lists all\n",
+            suppression.suppressed.len() - MAX_SUPPRESSED_PREVIEW_LINES
+        ));
+    }
+    for warning in suppression.warnings.iter().take(MAX_POLICY_WARNING_LINES) {
+        out.push_str(&format!("policy_warning={}\n", field(warning)));
+    }
+    if suppression.warnings.len() > MAX_POLICY_WARNING_LINES {
+        out.push_str(&format!(
+            "+{} more policy warnings; `--format json` lists all\n",
+            suppression.warnings.len() - MAX_POLICY_WARNING_LINES
+        ));
+    }
 }
 
 fn header_line(output: &CheckOutput, considered: &[&Finding], counts: HeaderCounts) -> String {
@@ -1028,12 +1450,18 @@ fn terminal_line(
             }
         }
         NextActionCheckCase::StaticLimited => {
-            // #13238: the human surface's own Next step for this finding
-            // recommends adding a co-located test, so the terminal line must
-            // not claim nothing more is fixable; it names the documented
-            // route. The bounded records above carry the locations.
-            "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
-                .to_string()
+            // #13238: the terminal line must not claim nothing more is
+            // fixable. #17221: for a named unresolved edge it carries the
+            // shared human action (tests cannot close that limitation);
+            // otherwise it names the documented co-located-test route. The
+            // bounded records above carry the locations.
+            match shared_computed_arm_stop(triage.selected, output)
+                .or_else(|| triage.selected.and_then(unresolved_edge_stop))
+                .or_else(|| triage.selected.and_then(unreported_gap_stop))
+            {
+                Some(stop) => format!("{stop}\n"),
+                None => UNTRACED_LIMIT_STOP.to_string(),
+            }
         }
         NextActionCheckCase::PreviewAdvisory => {
             // #13277/#13599: whether a guided repair can start is the shared
@@ -1061,10 +1489,40 @@ fn terminal_line(
                     "done=preview-language evidence is advisory only; a related test appears to observe this change, so there is no test-side gap to fix; verify the assertion independently; static advisory, not runtime proof\n"
                         .to_string()
                 }
-                None => {
-                    "stop=preview-language evidence is advisory only and offers no guided repair route for this finding; an independent test-side improvement may still be possible; static advisory, not runtime proof\n"
-                        .to_string()
+                // #18721: for a Python finding with no repair card, a named
+                // analysis limit is the reason, not the language. Say so and
+                // give the same by-hand step as the human `Safe next action`
+                // (`python_preview_safe_action`), instead of hinting that a
+                // test-side improvement is waiting. A carded finding keeps its
+                // card route; TypeScript named limitations leave
+                // `static_limit_kind` unset (#7384) and keep this line.
+                None if triage.selected.is_some_and(existing_tests_not_followed) => {
+                    let stop = if triage
+                        .selected
+                        .is_some_and(|finding| finding.activation.missing_discriminators.is_empty())
+                    {
+                        UNFOLLOWED_TESTS_STOP
+                    } else {
+                        UNFOLLOWED_TESTS_CHECK_STOP
+                    };
+                    format!("{stop}\n")
                 }
+                None => match triage
+                    .selected
+                    .filter(|finding| {
+                        finding.language == Some(crate::domain::LanguageId::Python)
+                            && crate::output::python_repair_card::python_repair_card(finding)
+                                .is_none()
+                    })
+                    .and_then(|finding| finding.static_limit_kind.as_ref())
+                {
+                    Some(kind) => format!(
+                        "stop=an analysis limit ({}) keeps ripr from judging whether a test notices this preview-language change, so no guided repair is offered; check by hand whether a test observes it; static advisory, not runtime proof\n",
+                        super::evidence_lines::plain_static_limit(kind.as_str())
+                    ),
+                    None => "stop=preview-language evidence is advisory only and offers no guided repair route for this finding; an independent test-side improvement may still be possible; static advisory, not runtime proof\n"
+                        .to_string(),
+                },
             }
         }
         // #14423: on the base branch the empty range is the base compared
@@ -1074,7 +1532,11 @@ fn terminal_line(
             format!(
                 "stop=nothing was analyzed: HEAD is at the comparison base `{}`, so the diff is empty; to check the last commit run `{}`\n",
                 output.base.as_deref().unwrap_or_default(),
-                triage::last_commit_retry_command(output, Some("agent"))
+                triage::last_commit_retry_command(
+                    output,
+                    triage::last_commit_retry_is_committed(output),
+                    Some("agent")
+                )
             )
         }
         NextActionCheckCase::ScopeMissing => {
@@ -1166,62 +1628,6 @@ pub(super) fn explain_next_line(
 struct TestRef {
     key: (String, usize, String),
     line: String,
-}
-
-/// The related test an agent should open first (#13603): the relation
-/// confidence the producer already ranks rows by (`ripr context`, the human
-/// headline) leads, so a test that calls the changed function outranks one
-/// linked only by file location; oracle strength breaks ties within a
-/// confidence tier. A row without a recorded relation ranks with `Opaque`.
-fn strongest_test(finding: &Finding) -> Option<&RelatedTest> {
-    finding
-        .related_tests
-        .iter()
-        .filter(|test| test.is_contributing())
-        .min_by_key(|test| {
-            (
-                test.relation_confidence
-                    .map_or(RelationConfidence::Opaque.rank(), RelationConfidence::rank),
-                // #14454, #14483: within a confidence tier, a row whose
-                // assertion cannot observe the change is never the test to
-                // edit while another row can (the shared observation tier).
-                std::cmp::Reverse(test.observation_tier()),
-                strength_rank(&test.oracle_strength),
-            )
-        })
-}
-
-/// The related test a `done=` line names as the one that appears to notice
-/// the change: the strongest oracle leads, so a direct caller holding only a
-/// smoke check is never named as the noticer over a test that pins the value;
-/// relation confidence breaks ties (#13603 review). The shared observation
-/// tier leads (#14483), so a strong oracle on a test with no established path
-/// to the change is never named as the noticer while a reaching test is
-/// listed.
-fn noticing_test(finding: &Finding) -> Option<&RelatedTest> {
-    finding
-        .related_tests
-        .iter()
-        .filter(|test| test.is_contributing())
-        .min_by_key(|test| {
-            (
-                std::cmp::Reverse(test.observation_tier()),
-                strength_rank(&test.oracle_strength),
-                test.relation_confidence
-                    .map_or(RelationConfidence::Opaque.rank(), RelationConfidence::rank),
-            )
-        })
-}
-
-fn strength_rank(strength: &OracleStrength) -> u8 {
-    match strength {
-        OracleStrength::Strong => 0,
-        OracleStrength::Medium => 1,
-        OracleStrength::Weak => 2,
-        OracleStrength::Smoke => 3,
-        OracleStrength::None => 4,
-        OracleStrength::Unknown => 5,
-    }
 }
 
 /// Index (1-based) of `test` in the shared table, adding it on first use so a
@@ -1352,7 +1758,7 @@ fn twin_fold_key(root: &Path, finding: &Finding, value: &str) -> String {
     // word why the same assertion misses differently (the field row says
     // `missing_exact_assertion`, the predicate `observation_unconfirmed`);
     // the test's identity is what both rows must share.
-    let test = strongest_test(finding).map(|test| {
+    let test = finding.headline_related_test().map(|test| {
         format!(
             "{}:{} {} {} {:?}",
             repository_display_path(root, &test.file),
@@ -1420,7 +1826,7 @@ fn gap_row_key(root: &Path, finding: &Finding) -> String {
 /// The strongest related test's full `tN=` identity and the `stages=` row,
 /// compared unclipped by both row folds.
 fn test_and_stages_key(root: &Path, finding: &Finding) -> (Option<String>, String) {
-    let test = strongest_test(finding).map(|test| {
+    let test = finding.headline_related_test().map(|test| {
         format!(
             "{}:{} {} {} {:?} {:?}",
             repository_display_path(root, &test.file),
@@ -1438,11 +1844,35 @@ fn test_and_stages_key(root: &Path, finding: &Finding) -> (Option<String>, Strin
 }
 
 fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missing: bool) -> String {
-    let location = format!(
-        "{}:{}",
-        repository_display_path(root, &finding.probe.location.file),
-        finding.probe.location.line
-    );
+    gap_row(root, finding, test_ref, with_missing, None, true)
+}
+
+/// The `stop=` record for a limited finding that has no concrete
+/// discriminator: `limit=KIND` takes the place of `missing=`.
+fn limit_row(root: &Path, finding: &Finding, test_ref: Option<usize>) -> String {
+    let kind = finding
+        .static_limit_kind
+        .and_then(|kind| serde_json::to_value(kind).ok())
+        .and_then(|value| value.as_str().map(str::to_string));
+    gap_row(root, finding, test_ref, false, kind, false)
+}
+
+fn gap_row(
+    root: &Path,
+    finding: &Finding,
+    test_ref: Option<usize>,
+    with_missing: bool,
+    limit: Option<String>,
+    show_missing: bool,
+) -> String {
+    // In-root gap rows join to the JSON finding even when the producer
+    // joined a relative --root to its file. Folding still uses the original key.
+    let file = &finding.probe.location.file;
+    let shared = crate::analysis::finding_location_text(root, file);
+    let path = shared
+        .strip_prefix("./")
+        .map_or_else(|| repository_display_path(root, file), str::to_owned);
+    let location = format!("{path}:{}", finding.probe.location.line);
     // An open limited finding has no established missing discriminator; its
     // `missing` text is the limitation prose, which is not a value to assert.
     let owner_hint = unreferenced_owner_hint(finding);
@@ -1474,18 +1904,66 @@ fn gap_line(root: &Path, finding: &Finding, test_ref: Option<usize>, with_missin
         clip(missing)
     };
     let test = test_ref.map_or_else(|| "-".to_string(), |index| format!("t{index}"));
+    // A limited row with no concrete discriminator names the producer's limit kind (its serde spelling) instead of
+    // `missing=-`; with no kind named the row carries neither field, as
+    // `explain` prints `limit=` only for a named kind.
+    let gap = match (limit, show_missing) {
+        (Some(kind), _) => format!("limit={}|", field(&kind)),
+        (None, true) => format!("missing={}|", field(&missing)),
+        (None, false) => String::new(),
+    };
+    let expression = crate::output::flow_sink_line::wrapped_python_preview(finding)
+        .unwrap_or(&finding.probe.expression);
     format!(
-        "{}|{}|{}|missing={}|test={}|id={}",
+        "{}|{}|{}|{}test={}|id={}",
         finding.class.as_str(),
         field(&location),
         field(&clip(&crate::output::flow_sink_line::with_arm_result(
-            finding,
-            &finding.probe.expression
+            finding, expression
         ))),
-        field(&missing),
+        gap,
         test,
         finding.id
     )
+}
+
+/// The agent `stop=` line for a static limit whose producer named the
+/// unresolved edge: the shared human-surface action from
+/// [`crate::output::next_step::analyzer_limitation_guidance`], collapsed to
+/// one field (#17221). An owner exposed to another language carries its
+/// producer's step, which sends the reader to that language's tests instead of
+/// a same-language one (#21046). `None` keeps the generic co-located-test route.
+fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
+    let guidance =
+        crate::output::next_step::analyzer_limitation_guidance(finding).or_else(|| {
+            (finding.static_limit_kind
+                == Some(crate::domain::StaticLimitKind::CrossLanguageOracleVisibilityUnresolved))
+            .then(|| finding.recommended_next_step.clone())
+            .flatten()
+        })?;
+    Some(format!(
+        "stop={}; static advisory, not runtime proof",
+        field(guidance.trim_end_matches('.'))
+    ))
+}
+
+/// The agent `stop=` line for a current finding the producer did not report as
+/// a gap (`gap_evidence_unresolved`) because it could not follow an existing
+/// test's check: the producer's own step, which names the assertion to check
+/// first (#20570).
+fn unreported_gap_stop(finding: &Finding) -> Option<String> {
+    let withheld = finding.is_candidate_actionable()
+        && finding.class != ExposureClass::Exposed
+        && finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::GapEvidenceUnresolved);
+    let step = withheld.then(|| crate::output::next_step::reconcile_next_step(finding))?;
+    (!step.trim().is_empty()).then(|| {
+        format!(
+            "stop={}; static advisory, not runtime proof",
+            field(step.trim_end_matches('.'))
+        )
+    })
 }
 
 /// One line, `|`-safe: whitespace collapses and the field separator is

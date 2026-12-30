@@ -14,6 +14,8 @@
 //!   landings its rows cite;
 //! - a predicate that read no subject is `not_established`, never `pass`, and
 //!   `ready` needs all eight at `pass`;
+//! - a packet row that only owes execution is debt, not terminality: the
+//!   predicates whose descriptions promise a terminal row report `limited`;
 //! - the receipt is an output only. Nothing here reads a report directory.
 //!
 //! Hosted results (cargo-deny on the candidate, the hard-cut watch on the
@@ -67,7 +69,7 @@ const MAX_LISTED: usize = 12;
 
 const NON_CLAIMS: &[&str] = &[
     "Readiness is the start condition for the freeze. It does not create the candidate ref, activate the freeze, qualify, tag, sign or publish anything.",
-    "A packet row is the #2766 packet's recorded disposition, compared here with Git where Git can answer. A row marked final_candidate_execution_only still owes its proof on the exact candidate under #2769. A cited landing is checked for presence in the candidate's history, not for surviving a later revert.",
+    "A packet row is the #2766 packet's recorded disposition, compared here with Git where Git can answer. A row marked final_candidate_execution_only records execution still owed: the predicates whose descriptions promise a terminal row report `limited`, not `pass`, and the proof stays with the row's execution owner. A pre-pin obligation such as the reduced audit or freeze activation is not moved past the pin; candidate-repeating proof is qualified on the exact candidate under #2769. A cited landing is checked for presence in the candidate's history, not for surviving a later revert.",
     "Hosted check runs are operator-captured observations bound by head_sha. This command does not read GitHub and cannot establish that the public head or the control tip is the current remote head.",
     "A receipt describes the named candidate only. Any later commit on main needs a new run.",
 ];
@@ -316,23 +318,59 @@ fn short(sha: &str) -> &str {
     sha.get(..12).unwrap_or(sha)
 }
 
+/// Flatten one captured JSON document into check-run records. `gh api` writes
+/// one `check-runs` page per document, but `--paginate` concatenates the pages
+/// with no separator and a caller may also save them as one array. Accept a
+/// page, an array of check runs or pages, a single check run, and any
+/// concatenation of those documents; the caller refuses a record without the
+/// fields a predicate reads.
+fn check_run_records<'a>(value: &'a Value, records: &mut Vec<&'a Value>) -> Result<(), String> {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                check_run_records(item, records)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => match map.get("check_runs") {
+            Some(Value::Array(runs)) => {
+                records.extend(runs);
+                Ok(())
+            }
+            Some(_) => Err("`check_runs` is not an array".to_string()),
+            None => {
+                records.push(value);
+                Ok(())
+            }
+        },
+        _ => Err("expected an object or an array of objects".to_string()),
+    }
+}
+
 fn load_check_runs(paths: &[PathBuf], inputs: &mut Vec<Input>) -> Result<Vec<CheckRun>, String> {
     let mut runs = Vec::new();
     for path in paths {
         let bytes = std::fs::read(path)
             .map_err(|error| format!("--hosted-checks {}: {error}", path.display()))?;
-        let value: Value = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("--hosted-checks {}: {error}", path.display()))?;
-        let records = value
-            .get("check_runs")
-            .unwrap_or(&value)
-            .as_array()
-            .ok_or_else(|| {
-                format!(
-                    "--hosted-checks {}: expected the `check-runs` API response or an array of check runs",
-                    path.display()
-                )
-            })?;
+        // `gh api --paginate` emits one document per page with no separator, so
+        // parse the stream document by document instead of demanding one value.
+        let mut documents = Vec::new();
+        for document in serde_json::Deserializer::from_slice(&bytes).into_iter::<Value>() {
+            documents.push(
+                document.map_err(|error| format!("--hosted-checks {}: {error}", path.display()))?,
+            );
+        }
+        if documents.is_empty() {
+            return Err(format!(
+                "--hosted-checks {}: expected the `check-runs` API response, an array of check runs or pages, or concatenated pages",
+                path.display()
+            ));
+        }
+        let mut records = Vec::new();
+        for document in &documents {
+            check_run_records(document, &mut records)
+                .map_err(|error| format!("--hosted-checks {}: {error}", path.display()))?;
+        }
         for record in records {
             let field = |key: &str| record.get(key).and_then(Value::as_str).map(str::to_string);
             let (Some(id), Some(name), Some(head_sha), Some(status)) = (
@@ -390,7 +428,7 @@ fn judge_newest_run<'a>(
         predicate.lower(
             State::NotEstablished,
             format!(
-                "no `{name}` check run for {} was supplied; capture `gh api \"repos/<owner>/<repo>/commits/{sha}/check-runs?filter=all&per_page=100\"` (every page) and pass it with --hosted-checks",
+                "no `{name}` check run for {} was supplied; capture `gh api --paginate \"repos/<owner>/<repo>/commits/{sha}/check-runs?filter=all&per_page=100\"` (every page) and pass it with --hosted-checks",
                 short(sha)
             ),
         );
@@ -545,12 +583,28 @@ fn deny_observation(
     Ok(())
 }
 
-/// Require every named owner issue to have a terminal row in the packet read
-/// at the candidate.
-fn rows_terminal(
+/// What a predicate's description claims about the rows it reads.
+#[derive(Clone, Copy)]
+enum RowClaim {
+    /// The description promises a terminal row, so owed execution is debt.
+    Terminal,
+    /// The description measures the candidate's own state (the deny run, the
+    /// active admission packet); the row's recorded disposition is evidence,
+    /// not a terminality claim.
+    Disposition,
+}
+
+/// Read every named owner issue's row in the packet at the candidate. An
+/// `ExecutionOwed` row is never terminal: the roadmap says the
+/// `final_candidate_execution_only` disposition "neither passes that execution
+/// nor moves a pre-pin audit past the pin". A predicate whose description
+/// promises a terminal row therefore lowers to `limited`; a predicate that
+/// measures the candidate's own state keeps the row as evidence.
+fn rows_recorded(
     predicate: &mut Predicate,
     selection: Option<&SelectionProjection>,
     issues: &[u64],
+    claim: RowClaim,
 ) {
     let Some(selection) = selection else {
         predicate.lower(
@@ -570,9 +624,16 @@ fn rows_terminal(
             let label = format!("row `{}` (#{issue}): {}", row.claim_id, row.resolution);
             match row_cut_state(&row.resolution) {
                 RowCutState::Terminal => predicate.saw(label),
-                RowCutState::ExecutionOwed => predicate.saw(format!(
-                    "{label}; proof is owed on the exact candidate under #2769"
-                )),
+                RowCutState::ExecutionOwed => {
+                    let owed = format!("{label}; proof is owed on the exact candidate");
+                    match claim {
+                        RowClaim::Terminal => predicate.lower(
+                            State::Limited,
+                            format!("{owed}, so the row is not terminal"),
+                        ),
+                        RowClaim::Disposition => predicate.saw(owed),
+                    }
+                }
                 RowCutState::Pending => predicate.lower(State::Limited, label),
                 RowCutState::Hold => predicate.lower(State::Failed, label),
                 RowCutState::Unknown => predicate.lower(State::NotEstablished, label),
@@ -759,7 +820,12 @@ fn dependency_packet(
         "The dependency and advisory packet holds on the candidate",
         &[15068, 3787, 3811],
     );
-    rows_terminal(&mut predicate, selection, &[3787, 3811]);
+    rows_recorded(
+        &mut predicate,
+        selection,
+        &[3787, 3811],
+        RowClaim::Disposition,
+    );
     match git.blob(request.candidate, DENY_PATH)? {
         None => predicate.lower(
             State::Failed,
@@ -795,7 +861,7 @@ fn freeze_activation(
         "The hard-cut freeze is active on exactly the candidate",
         &[5391],
     );
-    rows_terminal(&mut predicate, selection, &[5391]);
+    rows_recorded(&mut predicate, selection, &[5391], RowClaim::Disposition);
     let Some(tip) = request.control_tip else {
         predicate.lower(
             State::NotEstablished,
@@ -899,7 +965,7 @@ fn row_predicate(
     selection: Option<&SelectionProjection>,
 ) -> Predicate {
     let mut predicate = Predicate::new(number, id, title, issues);
-    rows_terminal(&mut predicate, selection, issues);
+    rows_recorded(&mut predicate, selection, issues, RowClaim::Terminal);
     predicate.finish()
 }
 

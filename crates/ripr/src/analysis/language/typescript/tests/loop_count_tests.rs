@@ -442,6 +442,38 @@ fn a_method_owner_called_through_a_receiver_abstains() -> Result<(), String> {
     Ok(())
 }
 
+/// #18389: a method called straight on a call of a factory of its class runs
+/// the owner as a factory-built local does, so a counted mock handed to it
+/// abstains in both forms.
+#[test]
+fn a_method_owner_called_on_an_inline_factory_call_abstains() -> Result<(), String> {
+    let source = "export class Svc {\n  async retry<T>(fn: () => Promise<T>, attempts: number): Promise<T> {\n  for (let i = 0; i < attempts; i++) {\n    try {\n      return await fn();\n    } catch (error) {}\n  }\n  throw new Error(\"down\");\n  }\n}\nexport function makeSvc(): Svc { return new Svc(); }\n";
+    let test = |call: &str| {
+        format!(
+            "import {{ it, expect, vi }} from \"vitest\";\nimport {{ makeSvc }} from \"../src/retry\";\n\nit(\"x\", async () => {{\n  const fn = vi.fn(async () => {{ throw new Error(\"down\"); }});\n  {call}\n  expect(fn.mock.calls.length).toBe(2);\n}});\n"
+        )
+    };
+    for (label, call) in [
+        (
+            "loop-factory-local",
+            "const svc = makeSvc();\n  await expect(svc.retry(fn, 2)).rejects.toThrow(\"down\");",
+        ),
+        (
+            "loop-factory-inline",
+            "await expect(makeSvc().retry(fn, 2)).rejects.toThrow(\"down\");",
+        ),
+        (
+            "loop-factory-inline-multi-line",
+            "await expect(\n    makeSvc()\n      .retry(fn, 2),\n  ).rejects.toThrow(\"down\");",
+        ),
+    ] {
+        let finding = run(label, source, OLD, NEW, &test(call))?;
+        assert!(!finding.related_tests.is_empty(), "{label}: relates");
+        assert_abstains(label, &finding);
+    }
+    Ok(())
+}
+
 #[test]
 fn assignment_and_annotated_carriers_abstain() -> Result<(), String> {
     for (label, setup) in [
@@ -737,11 +769,97 @@ fn rejecting_callback_count_discriminates_exact_loop_bound() -> Result<(), Strin
             .evidence
             .iter()
             .any(|item| item.contains("typescript_loop_count_witness:")
-                && item.contains("retry.test.ts:8")
+                // #3922: the witness file renders the normalized path, so
+                // include the directory separator in the pinned spelling.
+                && item.contains("test/retry.test.ts:8")
                 && item.contains("old 2, new 1")),
         "{:?}",
         finding.evidence
     );
+    Ok(())
+}
+
+#[test]
+fn arithmetic_bounds_must_change_the_asserted_retry_count() -> Result<(), String> {
+    for (label, before, after, count) in [
+        ("literal", "attempts", "1", 1),
+        ("grouped", "attempts", "(attempts - 1)", 1),
+        ("reverse", "attempts", "3 - attempts", 1),
+        ("sum", "attempts", "attempts + attempts - 3", 1),
+        ("product", "attempts", "attempts * 2", 4),
+        ("grouped-product", "attempts", "(attempts + 1) * 2", 6),
+        ("precedence", "attempts", "attempts + 1 * 2", 4),
+        ("old-expression", "4 - attempts", "attempts + 1", 3),
+    ] {
+        let old = OLD.replace("attempts", before);
+        let new = OLD.replace("attempts", after);
+        let finding = run(
+            label,
+            &RETRY.replace(OLD, &old),
+            &old,
+            &new,
+            &retry_test(COUNTED),
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|entry| entry.contains(&format!("old 2, new {count}"))),
+            "{label}: {:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn arithmetic_alone_does_not_prove_a_loop_count() -> Result<(), String> {
+    for (label, expression) in [
+        ("equal", "attempts * 2 - 2"),
+        ("zero", "2 - attempts"),
+        ("unknown-name", "attempts + extra"),
+        ("loop-variable", "i + attempts"),
+        ("unsupported", "Math.max(1, attempts - 1)"),
+        ("division", "attempts / 2"),
+        ("over-budget", "(10000 + 1) - 10000"),
+    ] {
+        let new = OLD.replace("attempts", expression);
+        let finding = run(label, RETRY, OLD, &new, &retry_test(COUNTED))?;
+        assert_abstains(label, &finding);
+    }
+    // Both versions still call the mock twice. The update in the comment
+    // must not hide the real step of two.
+    let disguised = "  for (let i = 0; i < attempts * 2 /* ; i++) */ ; i += 2) {";
+    let finding = run(
+        "comment-update",
+        RETRY,
+        OLD,
+        disguised,
+        &retry_test(COUNTED),
+    )?;
+    assert_abstains("comment-update", &finding);
+    let new = OLD.replace("attempts", "attempts * 2");
+    for (label, source, test) in [
+        (
+            "wrong-pin",
+            RETRY.to_owned(),
+            COUNTED.replace("callCount(), 2", "callCount(), 4"),
+        ),
+        (
+            "early-exit",
+            RETRY.replace("lastError = error;", "lastError = error; break;"),
+            COUNTED.to_owned(),
+        ),
+    ] {
+        let finding = run(label, &source, OLD, &new, &retry_test(&test))?;
+        assert_abstains(label, &finding);
+    }
     Ok(())
 }
 

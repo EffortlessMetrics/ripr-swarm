@@ -54,12 +54,23 @@ suite('Document selector workspace-root glob escaping', () => {
 
   test('a root containing glob metacharacters still selects its own files', async () => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'ripr-glob-'));
-    const root = path.join(parent, 'proj[1]{a,b}');
-    fs.mkdirSync(path.join(root, 'src'), { recursive: true });
-    const file = path.join(root, 'src', 'lib.rs');
-    fs.writeFileSync(file, 'pub fn f() {}\n');
+    const rootName = 'proj[1]{a,b}';
+    const root = path.join(parent, rootName);
+    // Identical relative paths in distinct folders must stay distinct documents.
+    async function openRustFile(folder: string): Promise<vscode.TextDocument> {
+      const file = path.join(parent, folder, 'src', 'lib.rs');
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const contents = `// ${folder}\npub fn f() {}\n`;
+      fs.writeFileSync(file, contents);
+      const uri = vscode.Uri.file(file);
+      const doc = await vscode.workspace.openTextDocument(uri);
+      assert.strictEqual(doc.uri.toString(), uri.toString());
+      assert.strictEqual(doc.getText(), contents);
+      assert.strictEqual(doc.languageId, 'rust');
+      return doc;
+    }
     try {
-      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
+      const doc = await openRustFile(rootName);
       // The controller receives workspace folder URI fsPaths, not the raw
       // spelling returned by the OS temporary-directory API. On Windows VS
       // Code normalizes the drive letter in that URI before glob matching.
@@ -68,6 +79,10 @@ suite('Document selector workspace-root glob escaping', () => {
       const rust = selectors.find((selector) => selector.language === 'rust');
       assert.ok(rust, 'rust selector present');
       assert.ok(vscode.languages.match(rust, doc) > 0, 'escaped pattern selects the file');
+      for (const neighbor of ['proj1{a,b}', 'proj[1]a', 'proj1b', 'other']) {
+        const other = await openRustFile(neighbor);
+        assert.strictEqual(vscode.languages.match(rust, other), 0, `selector must exclude ${neighbor}`);
+      }
       const unescaped = { ...rust, pattern: `${workspaceRoot.replace(/\\/g, '/')}/**/*` };
       assert.strictEqual(vscode.languages.match(unescaped, doc), 0, 'unescaped root does not match (the defect)');
     } finally {

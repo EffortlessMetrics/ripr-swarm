@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 
 /// The refusal recorded for test `t` of `source`, read with the package's

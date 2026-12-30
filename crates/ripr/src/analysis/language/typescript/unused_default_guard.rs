@@ -15,6 +15,17 @@ use super::*;
 /// function or arrow declaration as-is, a class member inside a class body.
 const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
 
+/// What the edit does to the default value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DefaultEdit {
+    /// `ms = 500` becomes `ms = 1000`.
+    Moved,
+    /// `ms: number` becomes `ms = 1000` (#21843).
+    Added,
+    /// `ms = 1000` becomes `ms: number`.
+    Removed,
+}
+
 /// The one owner parameter whose default value the edit changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChangedDefault {
@@ -22,11 +33,27 @@ pub(crate) struct ChangedDefault {
     pub(crate) index: usize,
     /// The parameter as written before its default (`wcag2`, `{ a, b }`).
     pub(crate) name: String,
+    pub(crate) edit: DefaultEdit,
+    /// #14817: every earlier parameter binds a plain identifier and has no
+    /// default or one whose evaluation completes, so binding the earlier
+    /// arguments cannot throw before this default is read. A destructured
+    /// earlier parameter (`function f({ a }, b = 2)` called as
+    /// `f(undefined)`) or a throwing earlier default (`a = boom()`) is not.
+    pub(crate) earlier_bindings_complete: bool,
+}
+
+/// Default initializer text for every parameter, before and after the edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChangedDefaultBinding {
+    pub(crate) change: ChangedDefault,
+    pub(crate) old_defaults: Vec<Option<String>>,
+    pub(crate) new_defaults: Vec<Option<String>>,
 }
 
 /// `Some` when the old and new owner sources (the changed 0-based line
-/// `changed`, whose whole file line is `new_line`, replaced by `old_line`) differ only in the default value of one
-/// parameter of the owner's own signature, and the changed line lies inside
+/// `changed`, whose whole file line is `new_line`, replaced by `old_line`)
+/// differ only in the default value of one parameter of the owner's own
+/// signature, which may be there on one side only, and the changed line lies inside
 /// that parameter. Any other difference, a rest parameter at or before that
 /// position, or a parse failure yields `None`.
 pub(crate) fn changed_default_parameter(
@@ -36,6 +63,19 @@ pub(crate) fn changed_default_parameter(
     new_line: &str,
     old_line: &str,
 ) -> Option<ChangedDefault> {
+    changed_default_binding(file, owner_source, changed, new_line, old_line)
+        .map(|binding| binding.change)
+}
+
+/// Like [`changed_default_parameter`], but also returns each parameter's old
+/// and new default value text when present.
+pub(crate) fn changed_default_binding(
+    file: &Path,
+    owner_source: &str,
+    changed: usize,
+    new_line: &str,
+    old_line: &str,
+) -> Option<ChangedDefaultBinding> {
     if old_line.contains('\n') {
         return None;
     }
@@ -67,7 +107,7 @@ pub(crate) fn changed_default_parameter(
             return None;
         }
         if new.default != old.default {
-            if changed_param.is_some() || new.default.is_none() || old.default.is_none() {
+            if changed_param.is_some() {
                 return None;
             }
             changed_param = Some(index);
@@ -80,17 +120,61 @@ pub(crate) fn changed_default_parameter(
     if changed < param.first_line || changed > param.last_line || changed > new_params.body_line {
         return None;
     }
-    let ((new_start, new_end), (old_start, old_end)) =
-        (param.default_span?, old_params.params[index].default_span?);
+    let old_param = &old_params.params[index];
+    let (edit, (new_start, new_end), (old_start, old_end)) =
+        match (param.default_span, old_param.default_span) {
+            (Some(new), Some(old)) => (DefaultEdit::Moved, new, old),
+            // Between the name and the end of the parameter stand only its
+            // type, `?` and the default. The first two are erased at run time.
+            (Some(_), None) => (DefaultEdit::Added, param.tail_span, old_param.tail_span),
+            (None, Some(_)) => (DefaultEdit::Removed, param.tail_span, old_param.tail_span),
+            (None, None) => return None,
+        };
     if new_source.get(..new_start)? != old_source.get(..old_start)?
         || new_source.get(new_end..)? != old_source.get(old_end..)?
     {
         return None;
     }
-    Some(ChangedDefault {
-        index,
-        name: param.binding.clone(),
+    let earlier_bindings_complete = new_params.params[..index].iter().all(|earlier| {
+        binds_plain_identifier(&earlier.binding)
+            && earlier
+                .default
+                .as_deref()
+                .is_none_or(default_evaluation_completes)
+    });
+    Some(ChangedDefaultBinding {
+        change: ChangedDefault {
+            index,
+            name: param.binding.clone(),
+            edit,
+            earlier_bindings_complete,
+        },
+        old_defaults: old_params
+            .params
+            .iter()
+            .map(|param| param.default.clone())
+            .collect(),
+        new_defaults: new_params
+            .params
+            .iter()
+            .map(|param| param.default.clone())
+            .collect(),
     })
+}
+
+/// Whether a parameter as written (`a`, `a?: number`, `a: T`) binds one
+/// plain identifier rather than a destructuring pattern.
+fn binds_plain_identifier(binding: &str) -> bool {
+    let name = binding
+        .split([':', '?', '='])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_alphabetic() || first == '_' || first == '$')
+        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
 }
 
 /// Whether a call argument is definitely not `undefined`, so a default at
@@ -150,7 +234,7 @@ pub(crate) fn argument_is_definitely_defined(argument: &str) -> bool {
 /// The expression under trailing TypeScript casts (`x as T`,
 /// `x satisfies T`, `x!`), which do not change the runtime value. Only a
 /// plain type name, dotted, with optional `[]`, is read as the cast type.
-fn strip_type_casts(argument: &str) -> &str {
+pub(super) fn strip_type_casts(argument: &str) -> &str {
     let mut argument = argument;
     loop {
         let before = argument;
@@ -191,6 +275,76 @@ fn balanced_span(masked: &str, open: char, close: char) -> Option<usize> {
     None
 }
 
+/// #14817: whether evaluating `argument` before the call starts can be
+/// read as completing, so an owner call that omits a later parameter does
+/// run the owner. Only shapes whose evaluation cannot throw or run code
+/// count: a literal, a plain identifier, a negated number, a function or
+/// arrow value, and an array or object literal built only from those. A
+/// call (`f(boom())`), member access, `new`, `await` or any other shape
+/// refuses. An identifier read in its temporal dead zone is not modelled.
+pub(crate) fn argument_evaluation_completes(argument: &str) -> bool {
+    let argument = argument.trim();
+    !argument.is_empty()
+        && !argument.starts_with("...")
+        && one_expression_is(argument, expression_evaluation_completes)
+}
+
+/// Whether an earlier parameter's default value evaluates without reading
+/// any binding: the shapes `argument_evaluation_completes` accepts minus
+/// identifiers, since `a = b` before `b`, `a = a` or an undeclared name
+/// throws a ReferenceError before the changed default is read (#17056
+/// review).
+fn default_evaluation_completes(default: &str) -> bool {
+    let default = default.trim();
+    !default.is_empty()
+        && one_expression_is(default, |expression| {
+            evaluation_completes(expression, false)
+        })
+}
+
+fn expression_evaluation_completes(expression: &Expression<'_>) -> bool {
+    evaluation_completes(expression, true)
+}
+
+fn evaluation_completes(expression: &Expression<'_>, identifiers: bool) -> bool {
+    use oxc_ast::ast::{ArrayExpressionElement, ObjectPropertyKind};
+    use oxc_syntax::operator::UnaryOperator;
+    match expression.get_inner_expression() {
+        Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_)
+        | Expression::BigIntLiteral(_)
+        | Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_) => true,
+        Expression::Identifier(_) => identifiers,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::UnaryExpression(unary) => {
+            unary.operator == UnaryOperator::UnaryNegation
+                && matches!(
+                    unary.argument.get_inner_expression(),
+                    Expression::NumericLiteral(_) | Expression::BigIntLiteral(_)
+                )
+        }
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
+            ArrayExpressionElement::SpreadElement(_) => false,
+            ArrayExpressionElement::Elision(_) => true,
+            other => other
+                .as_expression()
+                .is_some_and(|value| evaluation_completes(value, identifiers)),
+        }),
+        Expression::ObjectExpression(object) => {
+            object.properties.iter().all(|property| match property {
+                ObjectPropertyKind::ObjectProperty(property) => {
+                    !property.computed && evaluation_completes(&property.value, identifiers)
+                }
+                ObjectPropertyKind::SpreadProperty(_) => false,
+            })
+        }
+        _ => false,
+    }
+}
+
 /// Whether the text parses as exactly one expression of the kind `accept`
 /// names (a `new` expression, a function or an arrow), with nothing after it.
 fn one_expression_is(argument: &str, accept: impl Fn(&Expression<'_>) -> bool) -> bool {
@@ -211,6 +365,8 @@ struct Param {
     default: Option<String>,
     /// Byte span of the default value in the unwrapped source.
     default_span: Option<(usize, usize)>,
+    /// Byte span from the end of the binding to the end of the parameter.
+    tail_span: (usize, usize),
     first_line: usize,
     last_line: usize,
 }
@@ -244,19 +400,23 @@ fn signature(file: &Path, source: &str) -> Option<Signature> {
                 return None;
             }
             let signature = reader.found?;
+            let unwrapped = |(start, end): (usize, usize)| {
+                Some((start.checked_sub(prefix_len)?, end.checked_sub(prefix_len)?))
+            };
             Some(Signature {
                 params: signature
                     .params
                     .into_iter()
-                    .map(|param| Param {
-                        default_span: param.default_span.and_then(|(start, end)| {
-                            Some((start.checked_sub(prefix_len)?, end.checked_sub(prefix_len)?))
-                        }),
-                        first_line: param.first_line.saturating_sub(prefix_lines),
-                        last_line: param.last_line.saturating_sub(prefix_lines),
-                        ..param
+                    .map(|param| {
+                        Some(Param {
+                            default_span: param.default_span.and_then(unwrapped),
+                            tail_span: unwrapped(param.tail_span)?,
+                            first_line: param.first_line.saturating_sub(prefix_lines),
+                            last_line: param.last_line.saturating_sub(prefix_lines),
+                            ..param
+                        })
                     })
-                    .collect(),
+                    .collect::<Option<Vec<_>>>()?,
                 body_line: signature.body_line.saturating_sub(prefix_lines),
             })
         })
@@ -322,6 +482,7 @@ impl SignatureReader<'_> {
                     let span = initializer.span();
                     (span.start as usize, span.end as usize)
                 }),
+                tail_span: (item.pattern.span().end as usize, item.span.end as usize),
                 first_line: self.line_of(item.span.start),
                 last_line: self.line_of(item.span.end.saturating_sub(1)),
             });

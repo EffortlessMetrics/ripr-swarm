@@ -12,10 +12,49 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
+
 const FIXTURE: &str = r#"pub const LIMIT: u32 = 10;
 
 pub fn price(amount: u32, threshold: u32) -> u32 {
     if amount >= threshold { amount - 10 } else { amount }
+}
+
+mod sealed {
+    pub trait Sealed { type Buffer; }
+    impl Sealed for u128 { type Buffer = u32; }
+}
+
+trait Number: sealed::Sealed {
+    type Output;
+    const N: usize = 3;
+    fn inherited(self, buf: &mut Self::Buffer) -> u32;
+    fn declared(self, buf: &mut Self::Output) -> u32;
+    // A trait signature cannot use `Self::N` as a length; the impl can.
+    fn defaulted(self, buf: [u8; 3]) -> u32;
+    const BITS: u32 = 3;
+    fn shadowed(self, buf: [u8; 128]) -> u32;
+}
+
+impl Number for u128 {
+    type Output = u32;
+    fn inherited(self, buf: &mut Self::Buffer) -> u32 {
+        if self != 71 { *buf + 4 } else { *buf }
+    }
+    fn declared(self, buf: &mut Self::Output) -> u32 {
+        if self != 72 { *buf + 4 } else { *buf }
+    }
+    // `N` is the trait's own default, not restated here.
+    fn defaulted(self, buf: [u8; Self::N]) -> u32 {
+        if self != 73 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) }
+    }
+    // `Self::BITS` here is the inherent `u128::BITS` (128), not the trait's 3.
+    fn shadowed(self, buf: [u8; Self::BITS as usize]) -> u32 {
+        if self != 74 { u32::from(buf[0]) + 4 } else { u32::from(buf[0]) }
+    }
 }
 
 pub struct Opaque(u32);
@@ -64,6 +103,10 @@ impl std::fmt::Display for Parser {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.max > 3 { write!(f, "big") } else { write!(f, "small") }
     }
+}
+
+pub fn write_size(n: usize, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    if n > 16 { write!(f, "big") } else { write!(f, "small") }
 }
 
 pub type Res<T> = std::result::Result<T, AppError>;
@@ -359,6 +402,14 @@ impl Machine {
     }
 }
 
+pub fn zero_long(out: &mut [u8], n: usize) {
+    if n > 66 { out[0] = 0; }
+}
+
+pub fn shout(text: &mut str, n: usize) {
+    if n > 77 { text.make_ascii_uppercase(); }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,6 +524,13 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         // A `Display::fmt` owner is observed by formatting the value
         // (`std::format!("{subject}")`): a test cannot build a `Formatter`.
         ("self.max > 3", Expect::StopsAtRiprTodo),
+        // A free helper writing through a `&mut Formatter` is refused by
+        // name: no test can fill in `let mut f: Formatter = todo!()` (#18827).
+        ("n > 16", Expect::Refused("formatter_parameter")),
+        ("self != 71", Expect::Refused("parameter_unsupported")),
+        ("self != 72", Expect::StopsAtRiprTodo),
+        ("self != 73", Expect::StopsAtRiprTodo),
+        ("self != 74", Expect::Refused("parameter_unsupported")),
     ]
     .map(|(needle, expect)| (FIXTURE, needle, expect));
     let cases_5471 = [
@@ -533,6 +591,16 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         (
             "(State::Running, Event::Fail) =>",
             Expect::WritesInput("Event::Fail;"),
+        ),
+        // The expected value of a `&mut [T]` or `&mut str` input is owned:
+        // a bare `let expected: [u8]` does not compile (#20570).
+        (
+            "n > 66",
+            Expect::WritesInput("let expected_out: std::vec::Vec<u8> = "),
+        ),
+        (
+            "n > 77",
+            Expect::WritesInput("let expected_text: std::string::String = "),
         ),
         // `#[derive(Default)]` beside an inherent `default(hits)`.
         (
@@ -621,12 +689,7 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
                     }
                 }
                 let binary = root.join(format!("stub_oracle{}", std::env::consts::EXE_SUFFIX));
-                let mut rustc = Command::new("rustc");
-                rustc
-                    .args(["--edition=2024", "--test", "--crate-name", "stub_oracle"])
-                    .arg(root.join("src/lib.rs"))
-                    .arg("-o")
-                    .arg(&binary);
+                let rustc = rustc_test_build("stub_oracle", &root.join("src/lib.rs"), &binary);
                 let build = run_bounded(rustc, &root, "rustc", Duration::from_mins(2))?;
                 assert!(
                     build.status.success(),
@@ -634,7 +697,7 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
                     String::from_utf8_lossy(&build.stderr),
                     std::fs::read_to_string(root.join("src/lib.rs")).unwrap_or_default()
                 );
-                let mut test = Command::new(&binary);
+                let mut test = built_test(&binary);
                 test.arg(&test_name);
                 let run = run_bounded(test, &root, "test", Duration::from_secs(30))?;
                 let text = format!(
@@ -707,6 +770,22 @@ fn out_of_line_parent_mod_cfg_refuses_stub() -> Result<(), String> {
 }
 
 /// The `ripr` binary under test.
+/// `rustc --test` of one file as crate `name` into `binary`.
+fn rustc_test_build(name: &str, file: &Path, binary: &Path) -> Command {
+    let mut rustc = Command::new("rustc");
+    rustc
+        .args(["--edition=2024", "--test", "--crate-name", name])
+        .arg(file)
+        .arg("-o")
+        .arg(binary);
+    rustc
+}
+
+/// The test binary [`rustc_test_build`] wrote.
+fn built_test(binary: &Path) -> Command {
+    Command::new(binary)
+}
+
 fn ripr_command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_ripr"))
 }
@@ -723,7 +802,7 @@ const ROUTE_GATED: &str = "#[cfg(feature = \"extra\")] pub fn clamp(n: u32, max:
 const ROUTE_PAIR: &str = "pub fn both(a: u32, b: u32) -> u32 {\n    if a > 10 && b > 20 { 1 } else { 0 }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn a_boundary() {\n        assert_eq!(both(9, 30), 0);\n        assert_eq!(both(10, 30), 0);\n        assert_eq!(both(11, 30), 1);\n    }\n}\n";
 const ROUTE_PARSE: &str = "pub fn read(s: &str) -> Result<u32, std::num::ParseIntError> {\n    let n: u32 = s.parse()?;\n    if n > 5 { Ok(n) } else { Ok(0) }\n}\n";
 const ROUTE_ZZ: &str =
-    "pub fn fee(n: u32, cap: u32) -> u32 {\n    if n >= cap { cap } else { n }\n}\n";
+    "pub fn fee(n: u32, cap: u32) -> u32 {\n    if n >= cap { 0 } else { n }\n}\n";
 
 fn route_crate(scratch: &Scratch) -> Result<(), String> {
     let root = &scratch.directory;
@@ -778,11 +857,14 @@ fn check_human(root: &Path, diff: &Path) -> Result<String, String> {
 }
 
 /// The command `check` printed under `Write a test for it:`, as arguments
-/// after `ripr`.
+/// after `ripr`. One line naming the stub's inputs may precede it (#20283).
 fn printed_stub_args(stdout: &str) -> Option<Vec<String>> {
     let mut lines = stdout.lines();
-    lines.find(|line| *line == "Write a test for it:")?;
-    let command = lines.next()?.trim();
+    lines.find(|line| STUB_HEADINGS.contains(line))?;
+    let mut command = lines.next()?;
+    if command.starts_with("  Inputs from the changed code: ") {
+        command = lines.next()?;
+    }
     let mut words = command.split_whitespace();
     (words.next() == Some("ripr")).then(|| words.map(str::to_string).collect())
 }
@@ -806,7 +888,7 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
         "the selected finding is the gated.rs change: {stdout}"
     );
     assert!(
-        !stdout.contains("Write a test for it:"),
+        !offers_stub(&stdout),
         "a refused stub must not be offered: {stdout}"
     );
     assert!(
@@ -828,7 +910,7 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
         "the selected finding is the pair.rs change: {stdout}"
     );
     assert!(
-        !stdout.contains("Write a test for it:"),
+        !offers_stub(&stdout),
         "an ambiguous location must not be offered: {stdout}"
     );
 
@@ -846,7 +928,7 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
         "the selected finding is the parse.rs change: {stdout}"
     );
     assert!(
-        !stdout.contains("Write a test for it:") && !stdout.contains("No test stub here"),
+        !offers_stub(&stdout) && !stdout.contains("No test stub here"),
         "another kind's seam must not answer for the finding: {stdout}"
     );
 
@@ -855,13 +937,13 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
     let stale = one_line_diff(
         &scratch,
         "src/zz.rs",
-        "    if n >= cap { cap } else { n }",
-        "    if n > cap { cap } else { n }",
+        "    if n >= cap { 0 } else { n }",
+        "    if n > cap { 0 } else { n }",
     )?;
     let stdout = check_human(&root, &stale)?;
     assert!(stdout.contains("src/zz.rs:2"), "{stdout}");
     assert!(
-        !stdout.contains("Write a test for it:") && !stdout.contains("No test stub here"),
+        !offers_stub(&stdout) && !stdout.contains("No test stub here"),
         "a patch that disagrees with the disk must not route: {stdout}"
     );
 
@@ -870,8 +952,8 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
     let zz = one_line_diff(
         &scratch,
         "src/zz.rs",
-        "    if n > cap { cap } else { n }",
-        "    if n >= cap { cap } else { n }",
+        "    if n > cap { 0 } else { n }",
+        "    if n >= cap { 0 } else { n }",
     )?;
     let stdout = check_human(&root, &zz)?;
     assert!(!stdout.contains("No test stub here"), "{stdout}");
@@ -903,6 +985,103 @@ fn check_prints_the_stub_route_only_when_the_printed_command_yields_a_stub() -> 
         .map_err(|error| format!("stub JSON: {error}: {stub_stdout}"))?;
     assert_eq!(document["owner"], "src/zz.rs::fee", "{stub_stdout}");
     assert_eq!(document["written"], false, "{stub_stdout}");
+    scratch.cleanup()
+}
+
+/// #17996 (#6689 items 8 and 13): the stale-diff guard compares the finding's
+/// expression with the resolved seam's text, not with the whole owner
+/// function. `n > cap` is not inside `n > capacity` and `a > 10` is not inside
+/// `b - a > 10`; both patches disagree with the disk and must not route. A
+/// hunk header one line off, whose text equals a seam of the function, still
+/// routes to that seam.
+#[test]
+fn stale_diff_guard_matches_the_seam_text_not_a_function_substring() -> Result<(), String> {
+    const CAPACITY: &str =
+        "pub fn fee(n: u32, capacity: u32) -> bool {\n    let _unused = 1;\n    n > capacity\n}\n";
+    const CHAIN: &str =
+        "pub fn chain(a: u32, b: u32) -> bool {\n    let _unused = 1;\n    b - a > 10\n}\n";
+    const SHIFTED: &str = "pub fn shifted(a: u32) -> bool {\n    let _unused = 1;\n    a > 10\n}\n";
+    // The same text five lines below the patch line does not vouch for it.
+    const DISTANT: &str = "pub fn distant(a: u32) -> bool {\n    let _unused = 1;\n    let _x = 2;\n    let _y = 3;\n    let _z = 4;\n    let _w = 5;\n    a > 10\n}\n";
+    // A disk line that only begins with the patch text: `a > 10` is not a
+    // node of `a > 10 + b`, and `+ b` continues the expression.
+    const PREFIX: &str =
+        "pub fn prefix(a: u32, b: u32) -> bool {\n    let _unused = 1;\n    a > 10 + b\n}\n";
+    // Whitespace inside a string literal is part of the value: the patch's
+    // `label == "a b"` is not the disk's `label == "a  b"` one line below,
+    // while the same literal one line below still routes (control below).
+    const LITERAL: &str =
+        "pub fn literal(label: &str) -> bool {\n    let _unused = 1;\n    label == \"a  b\"\n}\n";
+    const LITERAL_SAME: &str = "pub fn literal_same(label: &str) -> bool {\n    let _unused = 1;\n    label == \"a b\"\n}\n";
+    let scratch = Scratch::new()?;
+    let root = scratch.directory.clone();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"stub_guard\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub mod capacity;\npub mod chain;\npub mod distant;\npub mod literal;\npub mod literal_same;\npub mod prefix;\npub mod shifted;\n",
+    )
+    .map_err(|error| error.to_string())?;
+    for (file, text) in [
+        ("src/capacity.rs", CAPACITY),
+        ("src/chain.rs", CHAIN),
+        ("src/shifted.rs", SHIFTED),
+        ("src/distant.rs", DISTANT),
+        ("src/prefix.rs", PREFIX),
+        ("src/literal.rs", LITERAL),
+        ("src/literal_same.rs", LITERAL_SAME),
+    ] {
+        std::fs::write(root.join(file), text).map_err(|error| error.to_string())?;
+    }
+    for (file, old, new) in [
+        ("src/capacity.rs", "    n >= cap", "    n > cap"),
+        ("src/chain.rs", "    a >= 10", "    a > 10"),
+        ("src/distant.rs", "    a >= 10", "    a > 10"),
+        ("src/prefix.rs", "    a >= 10", "    a > 10"),
+        (
+            "src/literal.rs",
+            "    label == \"a\"",
+            "    label == \"a b\"",
+        ),
+    ] {
+        let diff = one_line_diff(&scratch, file, old, new)?;
+        let stdout = check_human(&root, &diff)?;
+        assert!(
+            stdout.contains(&format!("{file}:2")),
+            "the finding is the patch's line 2: {stdout}"
+        );
+        assert!(
+            !offers_stub(&stdout) && !stdout.contains("No test stub here"),
+            "{new}: text that is only a substring of the disk's seam must not route: {stdout}"
+        );
+    }
+    // Control: the patch's line 2 is one line off the disk's `a > 10` on line
+    // 3, the same seam text, so the route names the seam the resolver picks.
+    let diff = one_line_diff(&scratch, "src/shifted.rs", "    a >= 10", "    a > 10")?;
+    let stdout = check_human(&root, &diff)?;
+    let args = printed_stub_args(&stdout)
+        .ok_or_else(|| format!("a one-line-off hunk header still routes: {stdout}"))?;
+    assert!(
+        args.iter().any(|arg| arg == "src/shifted.rs:3"),
+        "the route names the seam's own line: {args:?}"
+    );
+    // Control for the literal case: the same literal bytes one line off route.
+    let diff = one_line_diff(
+        &scratch,
+        "src/literal_same.rs",
+        "    label == \"a\"",
+        "    label == \"a b\"",
+    )?;
+    let stdout = check_human(&root, &diff)?;
+    let args = printed_stub_args(&stdout)
+        .ok_or_else(|| format!("an equal literal one line off still routes: {stdout}"))?;
+    assert!(
+        args.iter().any(|arg| arg == "src/literal_same.rs:3"),
+        "the route names the literal seam's own line: {args:?}"
+    );
     scratch.cleanup()
 }
 
@@ -939,7 +1118,7 @@ fn check_prints_the_stub_refusal_for_a_field_construction_finding() -> Result<()
         stdout.contains("No test stub here: a parameter or the return type uses `impl Trait`"),
         "a refused field_construction stub prints its reason: {stdout}"
     );
-    assert!(!stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(!offers_stub(&stdout), "{stdout}");
     scratch.cleanup()
 }
 
@@ -993,6 +1172,63 @@ fn check_routes_a_continuation_line_finding_to_the_line_the_stub_targets() -> Re
         "the printed line needs no substitution: {stub_stdout}"
     );
     scratch.cleanup()
+}
+
+/// #20570 (rust-hex `decode_in_slice`): the changed `val(..)?` line holds no
+/// stub target, and the nearest one in the function is an unchanged
+/// `return Err(..)` that a test already pins. A stub for that line passes on
+/// the old and the new code alike, so `check` names it and gives the by-hand
+/// step instead of the command. With that test gone the neighbor is a real
+/// gap and the route is printed as before.
+#[test]
+fn check_prints_no_route_to_a_neighbor_line_tests_already_check() -> Result<(), String> {
+    const OWNER: &str = "#[derive(Debug, PartialEq)]\npub enum DecodeError {\n    Odd,\n    Bad(usize),\n}\n\nfn val(byte: u8, index: usize) -> Result<u8, DecodeError> {\n    if byte > 9 { Err(DecodeError::Bad(index)) } else { Ok(byte) }\n}\n\npub fn decode(data: &[u8]) -> Result<u8, DecodeError> {\n    if data.len() % 2 != 0 {\n        return Err(DecodeError::Odd);\n    }\n    let byte = val(data[0], 1)?;\n    Ok(byte)\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n";
+    const PINS_NEIGHBOR: &str = "\n    #[test]\n    fn odd_length_is_refused() {\n        assert_eq!(decode(&[1]), Err(DecodeError::Odd));\n    }\n";
+    const REACHES: &str = "\n    #[test]\n    fn even_length_decodes() {\n        assert_eq!(decode(&[1, 2]), Ok(1));\n    }\n}\n";
+    for (neighbor_test, neighbor_checked) in [(PINS_NEIGHBOR, true), ("", false)] {
+        let scratch = Scratch::new()?;
+        let root = scratch.directory.clone();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"stub_neighbor\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(
+            root.join("src/lib.rs"),
+            format!("{OWNER}{neighbor_test}{REACHES}"),
+        )
+        .map_err(|error| error.to_string())?;
+        let diff = scratch.directory.join("neighbor.diff");
+        std::fs::write(
+            &diff,
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -15 +15 @@\n-    let byte = val(data[0], 0)?;\n+    let byte = val(data[0], 1)?;\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let stdout = check_human(&root, &diff)?;
+        assert!(
+            stdout.contains("File: ./src/lib.rs:15"),
+            "the finding is on line 15: {stdout}"
+        );
+        let args = printed_stub_args(&stdout);
+        if neighbor_checked {
+            assert_eq!(args, None, "no command for a checked neighbor: {stdout}");
+            assert!(
+                stdout.contains(
+                    "No test stub here: the changed line has no spot a stub can target, and the nearest one in this function (src/lib.rs:13) is one existing tests already appear to check, so a stub there would not check your change\nWrite this test by hand: "
+                ),
+                "the refusal names the neighbor and the by-hand step follows: {stdout}"
+            );
+        } else {
+            let args = args.ok_or_else(|| format!("an open neighbor keeps its route: {stdout}"))?;
+            assert!(
+                args.iter().any(|arg| arg == "src/lib.rs:13"),
+                "the route names the neighbor gap: {args:?}"
+            );
+            assert!(!stdout.contains("already appear to check"), "{stdout}");
+        }
+        scratch.cleanup()?;
+    }
+    Ok(())
 }
 
 /// #8444: a continuation-line return_value finding gets a direct stub route on
@@ -1116,8 +1352,8 @@ fn printed_seam_id_route_yields_its_stub_past_the_seam_cap() -> Result<(), Strin
 }
 
 /// #14369 review: `ripr agent repair --phase before` still reads the capped
-/// workspace inventory, so a seam-id stub for a seam past the cap must not
-/// name a repair start that phase would refuse. Inside the cap the same seam
+/// workspace inventory, so a seam-id or `--at` (#14377) stub for a seam past
+/// the cap must not name a repair start that phase would refuse. Inside the cap the same seam
 /// keeps its pointer, and the pointed-to start runs.
 #[test]
 fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it()
@@ -1137,7 +1373,7 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
         ("src/a.rs", "pub fn small(n: u32) -> bool {\n    n < 3\n}\n"),
         (
             "src/zz.rs",
-            "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n",
+            "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n",
         ),
         (
             "tests/zz_tests.rs",
@@ -1206,6 +1442,28 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
         "no repair start the capped before phase would refuse: {capped}"
     );
 
+    // #14377: the `--at FILE:LINE` form of the same seam past the cap
+    // stands too, without a start the capped before phase would refuse.
+    let capped_at = stub_json(&["--at", "src/zz.rs:2"], Some("1"))?;
+    assert_eq!(capped_at["seam_id"], seam_id.as_str(), "{capped_at}");
+    assert!(
+        capped_at["text"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the --at stub itself stands past the cap: {capped_at}"
+    );
+    assert!(
+        capped_at["next_repair"].is_null(),
+        "no --at repair start the capped before phase would refuse: {capped_at}"
+    );
+    // Control: uncapped, the `--at` stub keeps the same start.
+    assert!(
+        at["next_repair"]["start_command"]
+            .as_str()
+            .is_some_and(|start| start.ends_with(&format!("--seam-id {seam_id} --phase before"))),
+        "an in-cap --at stub names its start: {at}"
+    );
+
     // Inside the cap the pointer is printed and its start runs.
     let uncapped = stub_json(&["--seam-id", &seam_id], None)?;
     let start = uncapped["next_repair"]["start_command"]
@@ -1222,6 +1480,93 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
         String::from_utf8_lossy(&started.stderr)
     );
     scratch.cleanup()
+}
+
+/// #20912: a repair starts from the committed test file, so once the stub is
+/// in that file its start command is refused, and `agent stub` names none.
+#[test]
+fn a_stub_in_its_file_names_no_repair_start() -> Result<(), String> {
+    const OWNER: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+    const INLINE: &str = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn small() {\n        assert_eq!(clamp_to(5), 5);\n    }\n}\n";
+    const INTEGRATION: &str = "use stub_in_file::clamp_to;\n\n#[test]\nfn small() {\n    assert_eq!(clamp_to(5), 5);\n}\n";
+    for (lib, integration, target) in [
+        (format!("{OWNER}{INLINE}"), None, "src/lib.rs"),
+        (OWNER.to_string(), Some(INTEGRATION), "tests/lib.rs"),
+    ] {
+        let scratch = Scratch::new()?;
+        let root = scratch.directory.clone();
+        let streams = scratch.directory.clone();
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(path, text).map_err(|error| error.to_string())
+        };
+        write(
+            "Cargo.toml",
+            "[package]\nname = \"stub_in_file\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        write("src/lib.rs", &lib)?;
+        if let Some(text) = integration {
+            write("tests/lib.rs", text)?;
+        }
+        git(&streams, &root, &["init", "-q"])?;
+        git(&streams, &root, &["add", "Cargo.toml", "src/lib.rs"])?;
+        if integration.is_some() {
+            git(&streams, &root, &["add", "tests/lib.rs"])?;
+        }
+        git(&streams, &root, &["commit", "-qm", "base"])?;
+        let run = |args: &[&str]| -> Result<Output, String> {
+            let mut command = ripr_command();
+            isolate_from_outer_repo(&mut command)
+                .args(["agent", args[0], "--root"])
+                .arg(&root)
+                .args(&args[1..]);
+            run_bounded(command, &streams, args[0], Duration::from_mins(2))
+        };
+        let stub = |extra: &[&str]| -> Result<String, String> {
+            let args = [&["stub", "--at", "src/lib.rs:2"], extra].concat();
+            let output = run(&args)?;
+            assert!(output.status.success(), "{output:?}");
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+
+        // Control: before the write the start is named.
+        let before = stub(&[])?;
+        assert!(before.contains("Next repair: "), "{before}");
+
+        for (pass, extra) in [("written", &["--write"][..]), ("already present", &[][..])] {
+            let human = stub(extra)?;
+            assert!(!human.contains("Next repair"), "{pass}: {human}");
+            // The command names the project, so it works from any directory.
+            let check = human
+                .lines()
+                .find_map(|line| line.strip_prefix("Then: fill it in, run it, and rerun `"))
+                .and_then(|rest| rest.strip_suffix("`."))
+                .ok_or_else(|| format!("{pass}: {human}"))?;
+            let named = check
+                .strip_prefix("ripr check --root ")
+                .ok_or_else(|| format!("{pass}: {check}"))?;
+            let named = std::fs::canonicalize(named.trim_matches('\''))
+                .map_err(|error| format!("{pass}: {named}: {error}"))?;
+            assert_eq!(
+                named,
+                std::fs::canonicalize(&root).map_err(|error| error.to_string())?,
+                "{pass}"
+            );
+        }
+        let present = stub(&["--json"])?;
+        git(&streams, &root, &["checkout", "-q", "--", target])?;
+        for json in [present, stub(&["--write", "--json"])?] {
+            let json: serde_json::Value =
+                serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            assert_eq!(json["state"], "ready", "{json}");
+            assert!(json.get("next_repair").is_none(), "{json}");
+        }
+        scratch.cleanup()?;
+    }
+    Ok(())
 }
 
 /// #10683: a weak-oracle boundary finding must not advertise a stub command
@@ -1250,7 +1595,7 @@ fn check_prints_no_stub_command_for_a_weak_oracle_boundary_finding() -> Result<(
         "the finding is on line 2: {stdout}"
     );
     assert!(
-        printed_stub_args(&stdout).is_none() && !stdout.contains("Write a test for it:"),
+        printed_stub_args(&stdout).is_none() && !offers_stub(&stdout),
         "a weak-oracle boundary must not print a stub command: {stdout}"
     );
     assert!(
@@ -1293,7 +1638,7 @@ fn check_routes_a_changed_constant_to_its_consumer() -> Result<(), String> {
     const LIB: &str = "//! caps\nconst CAP: u64 = 5_000;\n\npub fn billed(units: u64) -> u64 {\n    units.min(CAP) * 2\n}\n";
     let stdout =
         check_for_changed_line_two(LIB, "const CAP: u64 = 10_000;", "const CAP: u64 = 5_000;")?;
-    assert!(stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(offers_stub(&stdout), "{stdout}");
     assert!(
         stdout.contains("--at src/lib.rs:5 --kind return_value"),
         "the route names the consuming function's return value: {stdout}"
@@ -1336,7 +1681,7 @@ fn check_routes_a_changed_constant_past_attributes_and_char_literals() -> Result
 fn check_prints_no_route_when_the_constant_name_is_declared_twice() -> Result<(), String> {
     const LIB: &str = "//! caps\nconst N: usize = 4;\n\npub fn width<const N: usize>(a: [u8; N]) -> usize {\n    N * 2\n}\n";
     let stdout = check_for_changed_line_two(LIB, "const N: usize = 8;", "const N: usize = 4;")?;
-    assert!(!stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(!offers_stub(&stdout), "{stdout}");
     assert!(!stdout.contains("No test stub here"), "{stdout}");
     Ok(())
 }
@@ -1349,7 +1694,7 @@ fn check_prints_no_route_for_an_unconsumed_constant() -> Result<(), String> {
     let stdout =
         check_for_changed_line_two(LIB, "const CAP: u64 = 10_000;", "const CAP: u64 = 5_000;")?;
     assert!(stdout.contains("src/lib.rs:2"), "{stdout}");
-    assert!(!stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(!offers_stub(&stdout), "{stdout}");
     assert!(!stdout.contains("No test stub here"), "{stdout}");
     Ok(())
 }
@@ -1395,6 +1740,178 @@ fn bare_at_stubs_only_a_reported_gap() -> Result<(), String> {
     let document: serde_json::Value =
         serde_json::from_str(&stdout).map_err(|error| format!("stub JSON: {error}: {stdout}"))?;
     assert_eq!(document["owner"], "src/lib.rs::loose", "{stdout}");
+    scratch.cleanup()
+}
+
+/// #17744: `Formatter::align` is `None` unless the format spec names an
+/// alignment, so a stub that formats `{subject}` can never run a changed
+/// `Some(fmt::Alignment::Center) => ..` arm. The stub names the arm's flag
+/// and asks for a width; filled in, it passes on the source it was written
+/// for and fails once the arm's result is swapped.
+#[test]
+fn a_fmt_alignment_arm_stub_selects_its_arm() -> Result<(), String> {
+    const SOURCE: &str = "use std::fmt;
+
+pub struct B(pub u64);
+
+impl fmt::Display for B {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let s = self.0.to_string();
+        let pad = f.width().unwrap_or(0).saturating_sub(s.len());
+        let (l, r) = match f.align() {
+            Some(fmt::Alignment::Center) => (pad / 2, pad - pad / 2),
+            Some(fmt::Alignment::Right) => (pad, 0),
+            None => (0, pad + 1 - 1),
+            _ => (0, pad),
+        };
+        write!(f, \"{}{}{}\", \"-\".repeat(l), s, \"-\".repeat(r))
+    }
+}
+
+impl fmt::Debug for B {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lead = match f.align() {
+            Some(std::fmt::Alignment::Left) => 0,
+            _ => 1,
+        };
+        write!(f, \"{}{}\", \" \".repeat(lead), self.0)
+    }
+}
+
+pub struct Shadowed(pub u64);
+
+impl fmt::Display for Shadowed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lead = match f.align() {
+            Some(_) if self.0 > 9 => 2,
+            Some(fmt::Alignment::Center) => 3,
+            _ => 4,
+        };
+        write!(f, \"{}{}\", \" \".repeat(lead), self.0)
+    }
+}
+";
+    let scratch = Scratch::new()?;
+    let root = scratch.directory.clone();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"stub_align\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), SOURCE).map_err(|error| error.to_string())?;
+    let stub_text = |needle: &str| -> Result<String, String> {
+        let line = SOURCE
+            .lines()
+            .position(|text| text.contains(needle))
+            .map(|index| index + 1)
+            .ok_or_else(|| format!("source has `{needle}`"))?;
+        let mut stub = ripr_command();
+        stub.args(["agent", "stub", "--root"]).arg(&root).args([
+            "--at",
+            &format!("src/lib.rs:{line}"),
+            "--kind",
+            "match_arm",
+            "--json",
+        ]);
+        let output = run_bounded(stub, &root, "stub", Duration::from_mins(2))?;
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        assert!(
+            output.status.success(),
+            "{needle}: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let document: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|error| format!("{needle}: stub JSON: {error}: {stdout}"))?;
+        Ok(document["text"].as_str().unwrap_or_default().to_string())
+    };
+
+    // The arm's own pattern decides the flag; `Debug` keeps its `?`.
+    for (needle, call) in [
+        (
+            "Alignment::Center) => (pad",
+            "std::format!(\"{subject:^width$}\")",
+        ),
+        (
+            "Alignment::Right) =>",
+            "std::format!(\"{subject:>width$}\")",
+        ),
+        (
+            "Alignment::Left) =>",
+            "std::format!(\"{subject:<width$?}\")",
+        ),
+    ] {
+        let text = stub_text(needle)?;
+        assert!(
+            text.contains(&format!("assert_eq!({call}, expected);")),
+            "{needle}:\n{text}"
+        );
+        assert!(
+            text.contains("let width: usize = todo!("),
+            "{needle}:\n{text}"
+        );
+    }
+    // No alignment selects `None`, a wildcard arm names none, and an earlier
+    // `Some(_)` arm may take the value first: the plain spec stays.
+    for needle in ["None => (0, pad + 1", "Alignment::Center) => 3"] {
+        let text = stub_text(needle)?;
+        assert!(
+            text.contains("assert_eq!(std::format!(\"{subject}\"), expected);"),
+            "{needle}:\n{text}"
+        );
+        assert!(!text.contains("width"), "{needle}:\n{text}");
+    }
+
+    // Fill the `Center` stub in and run it against both versions of the arm.
+    let filled = stub_text("Alignment::Center) => (pad")?
+        .lines()
+        .map(|line| {
+            let binding = line.trim_start();
+            if binding.starts_with("let subject:") {
+                "let subject: B = B(357);".to_string()
+            } else if binding.starts_with("let width:") {
+                "let width: usize = 6;".to_string()
+            } else if binding.starts_with("let expected:") {
+                "let expected: &str = \"-357--\";".to_string()
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !filled.contains("= todo!("),
+        "every fill-in is replaced:\n{filled}"
+    );
+    let swapped = SOURCE.replace("(pad / 2, pad - pad / 2)", "(pad - pad / 2, pad / 2)");
+    assert_ne!(swapped, SOURCE);
+    for (label, source, passes) in [("as written", SOURCE, true), ("swapped", &swapped, false)] {
+        let file = root.join(format!("{}.rs", label.replace(' ', "_")));
+        std::fs::write(
+            &file,
+            // The stub text carries its own `#[cfg(test)] mod`.
+            format!("{source}\n{filled}\n"),
+        )
+        .map_err(|error| error.to_string())?;
+        let binary = root.join(format!(
+            "stub_align_{}{}",
+            label.replace(' ', "_"),
+            std::env::consts::EXE_SUFFIX
+        ));
+        let rustc = rustc_test_build("stub_align", &file, &binary);
+        let build = run_bounded(rustc, &root, "rustc", Duration::from_mins(2))?;
+        assert!(
+            build.status.success(),
+            "{label}: the filled stub must compile:\n{}",
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = run_bounded(built_test(&binary), &root, "test", Duration::from_secs(30))?;
+        assert_eq!(
+            run.status.success(),
+            passes,
+            "{label}: {}",
+            String::from_utf8_lossy(&run.stdout)
+        );
+    }
     scratch.cleanup()
 }
 
@@ -1446,6 +1963,92 @@ fn write_keeps_a_crlf_owner_file_crlf() -> Result<(), String> {
     Ok(())
 }
 
+/// #17162: an appended `existing_integration_file` stub (and the separator
+/// before it) takes the integration file's line ending. A CRLF file, with or
+/// without a final newline, gains no lone LF; an LF file stays LF.
+#[test]
+fn write_keeps_an_existing_integration_file_line_endings() -> Result<(), String> {
+    const OWNER: &str = "pub fn price(amount: u32, limit: u32) -> u32 {\n    if amount >= limit { amount - 10 } else { amount }\n}\n";
+    const BODY: &str =
+        "use stub_existing::price;\n\n#[test]\nfn price_runs() {\n    let _ = price(1, 2);\n}\n";
+    let cases = [
+        ("crlf", true, true),
+        ("crlf_no_final_newline", true, false),
+        ("lf", false, true),
+        ("lf_no_final_newline", false, false),
+    ];
+    for (label, crlf, final_newline) in cases {
+        let mut existing = if crlf {
+            BODY.replace('\n', "\r\n")
+        } else {
+            BODY.to_string()
+        };
+        if !final_newline {
+            existing.truncate(existing.trim_end().len());
+        }
+        let scratch = Scratch::new()?;
+        let root = scratch.directory.clone();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"stub_existing\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(root.join("src/lib.rs"), OWNER).map_err(|error| error.to_string())?;
+        std::fs::create_dir(root.join("tests")).map_err(|error| error.to_string())?;
+        std::fs::write(root.join("tests/price.rs"), &existing)
+            .map_err(|error| error.to_string())?;
+        let output = run_bounded(
+            ripr_stub_write(&root, "src/lib.rs:2"),
+            &root,
+            "stub",
+            Duration::from_mins(2),
+        )?;
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        assert!(
+            output.status.success(),
+            "{label}: {stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let document: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|error| format!("{label}: stub JSON: {error}: {stdout}"))?;
+        assert_eq!(
+            document["placement"]["kind"], "existing_integration_file",
+            "{label}: precondition: the stub must append to the existing file: {stdout}"
+        );
+        let written =
+            std::fs::read(root.join("tests/price.rs")).map_err(|error| error.to_string())?;
+        assert!(
+            written.starts_with(existing.as_bytes()) && written.len() > existing.len(),
+            "{label}: stub was not appended: {}",
+            String::from_utf8_lossy(&written)
+        );
+        let lone_lf = written
+            .iter()
+            .enumerate()
+            .filter(|(index, byte)| **byte == b'\n' && (*index == 0 || written[index - 1] != b'\r'))
+            .count();
+        let expected_lone = if crlf {
+            0
+        } else {
+            written.iter().filter(|b| **b == b'\n').count()
+        };
+        assert_eq!(
+            lone_lf,
+            expected_lone,
+            "{label}: mixed line endings in {}",
+            String::from_utf8_lossy(&written)
+        );
+        assert_eq!(
+            written.contains(&b'\r'),
+            crlf,
+            "{label}: line ending family changed: {}",
+            String::from_utf8_lossy(&written)
+        );
+        scratch.cleanup()?;
+    }
+    Ok(())
+}
+
 /// #6689 items 1–2: refusal hints keep the requested family and never route
 /// the caller to a nearer seam of another family.
 const KIND_REFUSAL_SOURCE: &str = "pub fn plain(n: u8) -> u8 {\n    if n > 3 { n } else { 0 }\n}\n\npub fn fallible(input: &str) -> Result<u8, E> {\n    if input.is_empty() {\n        return Err(E::Bad);\n    }\n    Ok(1)\n}\n\n#[derive(Debug, PartialEq)]\npub enum E { Bad }\n";
@@ -1473,6 +2076,39 @@ fn kind_refusal_command(root: &Path, at: &str, kind: Option<&str>) -> Command {
         stub.args(["--kind", kind]);
     }
     stub
+}
+
+/// The location and write selectors share the same refusal even when the
+/// checkout spells line breaks with two bytes or the same owner has another
+/// boundary that would produce a valid test for a different input.
+#[test]
+fn same_boundary_output_refuses_write_with_lf_and_crlf() -> Result<(), String> {
+    let fixture = "// pad\npub fn cap(x: u32) -> u32 {\n    if x > 200 { return 0; }\n    if x > 120 { 120 } else { x }\n}\n";
+    for source in [fixture.to_string(), fixture.replace('\n', "\r\n")] {
+        let scratch = kind_refusal_crate(&source)?;
+        let mut stub = kind_refusal_command(&scratch.directory, "src/lib.rs:4", Some("predicate"));
+        stub.arg("--write");
+        let output = run_bounded(stub, &scratch.directory, "boundary", Duration::from_mins(2))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let (envelope, prose) = split_refusal_envelope(&stdout, &stderr)?;
+        if output.status.code() != Some(3)
+            || envelope
+                .pointer("/refusal/kind")
+                .and_then(serde_json::Value::as_str)
+                != Some("same_boundary_output")
+            || envelope.get("state").and_then(serde_json::Value::as_str) != Some("refused")
+            || !prose.contains("same value")
+            || std::fs::read(scratch.directory.join("src/lib.rs")).map_err(|e| e.to_string())?
+                != source.as_bytes()
+        {
+            return Err(format!(
+                "unexpected boundary write result: {} {envelope} {prose}",
+                output.status
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// #7390: under `--json` a not-found refusal puts the typed `rust_test_stub`
@@ -1680,6 +2316,99 @@ fn ambiguous_at_files_refuse_with_disambiguation_and_no_write() -> Result<(), St
     scratch.cleanup()
 }
 
+/// RIPR-SPEC-0122 (#22054): the new line is identical for both edits. The old line alone
+/// determines which seam to suggest, including when it is the second one.
+#[test]
+fn check_offers_only_the_comparison_with_an_old_condition() -> Result<(), String> {
+    let line = "    if age >= 21 && total > 50 { 1 } else { 0 }";
+    let scratch = kind_refusal_crate(&format!(
+        "pub fn eligible(age: u32, total: u32) -> u32 {{\n{line}\n}}\n"
+    ))?;
+    let root = &scratch.directory;
+    let mut ids = Vec::new();
+    for (old, was, input) in [
+        (line.replace("21", "18"), "age >= 18", "age = 18"),
+        (line.replace("50", "55"), "total > 55", "total = 55"),
+    ] {
+        let diff = one_line_diff(&scratch, "src/lib.rs", &old, line)?;
+        let check = check_human(root, &diff)?;
+        let block = check
+            .split_once("Write a test for it:\n")
+            .ok_or_else(|| format!("no unique advice: {check}"))?
+            .1;
+        assert!(!check.contains("Choose a test-stub spot"), "{check}");
+        assert!(
+            check.contains("no repair start offered") && !check.contains("will not pick one"),
+            "{check}"
+        );
+        assert_eq!(
+            check
+                .lines()
+                .filter(|line| line.trim_start().starts_with("ripr agent stub "))
+                .count(),
+            1,
+            "{check}"
+        );
+        let mut lines = block.lines();
+        let preview = format!("Inputs from the changed code: {input}");
+        assert_eq!(
+            lines.next().map(str::trim),
+            Some(preview.as_str()),
+            "{check}"
+        );
+        let command = lines.next().ok_or("missing stub command")?;
+        assert!(!command.contains("--at "), "{command}");
+        let (id, quoted) = command
+            .split_once("--seam-id ")
+            .and_then(|(_, arg)| arg.split_once(" --was "))
+            .ok_or_else(|| format!("missing explicit selector: {command}"))?;
+        assert_eq!(
+            quoted,
+            if cfg!(windows) {
+                format!("\"{was}\"")
+            } else {
+                format!("'{was}'")
+            }
+        );
+        let mut stub = ripr_command();
+        stub.args(["agent", "stub", "--root"])
+            .arg(root)
+            .args(["--seam-id", id, "--was", was]);
+        let actual = run_bounded(stub, root, "changed-stub", Duration::from_mins(2))?;
+        assert!(
+            actual.status.success(),
+            "{}",
+            String::from_utf8_lossy(&actual.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&actual.stdout)
+                .lines()
+                .any(|l| l == preview)
+        );
+        ids.push(id.to_string());
+    }
+    assert_ne!(ids[0], ids[1]);
+    // Adding the whole guard gives both comparisons an old side. Only
+    // the second needs --was because the first's own limit already works.
+    let guard = "    if age >= 21 && total > 50 { return 1; } 0";
+    std::fs::write(
+        root.join("src/lib.rs"),
+        format!("pub fn eligible(age: u32, total: u32) -> u32 {{\n{guard}\n}}\n"),
+    )
+    .map_err(|error| error.to_string())?;
+    let diff = one_line_diff(&scratch, "src/lib.rs", "    0", guard)?;
+    let check = check_human(root, &diff)?;
+    assert!(
+        check.contains("Choose a test-stub spot") && !offers_stub(&check),
+        "{check}"
+    );
+    for id in ids {
+        assert!(check.contains(&format!("--seam-id {id}")), "{check}");
+    }
+    assert_eq!(check.matches("--was false").count(), 1, "{check}");
+    scratch.cleanup()
+}
+
 #[test]
 fn limited_journey_check_names_ambiguous_stub_seams() -> Result<(), String> {
     let scratch = kind_refusal_crate(
@@ -1694,7 +2423,7 @@ fn limited_journey_check_names_ambiguous_stub_seams() -> Result<(), String> {
     )?;
     let stdout = check_human(&root, &diff)?;
     assert!(stdout.contains("src/lib.rs:2"), "{stdout}");
-    assert!(!stdout.contains("Write a test for it:"), "{stdout}");
+    assert!(!offers_stub(&stdout), "{stdout}");
     // #10192: preserve the ambiguity and offer explicit, runnable selectors.
     let seam_ids = stdout
         .lines()
@@ -1868,7 +2597,7 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        text.contains("Tests cannot close this static-analysis limitation"),
+        text.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{text}"
     );
     assert!(text.contains("entry `outer` -> owner `inner`"), "{text}");
@@ -1876,7 +2605,7 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
         text.contains("restricted-visibility helper `inner` behind public entry point `outer`"),
         "{text}"
     );
-    assert!(!text.contains("Write a test for it:"), "{text}");
+    assert!(!offers_stub(&text), "{text}");
     let mut check_json = ripr_command();
     check_json
         .args(["check", "--root"])
@@ -1898,8 +2627,8 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
     assert_eq!(finding["classification"], "no_static_path", "{report}");
     assert_eq!(
         finding["static_limitation"]["first_unresolved_edge"],
-        "entry `outer` -> owner `inner` through a transitive Rust helper path",
-        "canonical edge is stable: {report}"
+        "entry `outer` -> owner `inner` through a transitive Rust helper path; helper chain from the owner stops at `inner`: callee `inner` is not a unique function in the workspace",
+        "the edge keeps its entry and owner and names the stop (#18010): {report}"
     );
     let evidence = finding["evidence"].as_array().ok_or("missing evidence")?;
     assert!(evidence.iter().any(|line| line.as_str() == Some("limitation_helper_boundary: restricted-visibility helper `inner` behind public entry point `outer`; candidate path only")), "{report}");
@@ -1918,7 +2647,8 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
     );
     let explanation = String::from_utf8_lossy(&output.stdout);
     assert!(
-        explanation.contains("Tests cannot close this static-analysis limitation"),
+        explanation
+            .contains("Tests through the public API cannot close this static-analysis limitation"),
         "{explanation}"
     );
     assert!(
@@ -1931,14 +2661,15 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
 #[test]
 fn limited_journey_hidden_predicate_ambiguity_keeps_identity_and_refuses_stale_bytes()
 -> Result<(), String> {
-    const SOURCE: &str = "pub fn pair(a: u32, b: u32) -> bool {\n    a >= 10 && b > 20\n}\n";
+    const SOURCE: &str =
+        "pub fn pair(a: u32, b: u32) -> bool {\n    a >= 10 && b > 20 && b.is_power_of_two()\n}\n";
     let scratch = kind_refusal_crate(SOURCE)?;
     let root = &scratch.directory;
     let diff = one_line_diff(
         &scratch,
         "src/lib.rs",
-        "    a > 10 && b > 20",
-        "    a >= 10 && b > 20",
+        "    a > 10 && b > 20 && b.is_power_of_two()",
+        "    a >= 10 && b > 20 && b.is_power_of_two()",
     )?;
     let stdout = check_human(root, &diff)?;
     assert!(
@@ -2073,7 +2804,7 @@ fn limited_journey_hidden_predicate_ambiguity_keeps_identity_and_refuses_stale_b
     std::fs::write(&diff, format!("{previous}diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -2 +2 @@\n-    n + 1\n+    n + 2\n")).map_err(|error| error.to_string())?;
     let stale = check_human(root, &diff)?;
     assert!(
-        stale.contains("kind: predicate"),
+        stale.contains("- ./src/lib.rs:2 ("),
         "the stale control must retain its hidden subject: {stale}"
     );
     assert!(
@@ -2190,7 +2921,7 @@ fn same_line_match_arms_use_parser_spans_for_ambiguity() -> Result<(), String> {
             serde_json::from_slice(&selected.stdout).map_err(|error| error.to_string())?;
         assert_eq!(ready["state"], "ready");
         assert_eq!(ready["owner"], "src/lib.rs::classify");
-        assert_eq!(ready["test_name"], "classify_match_arm_discriminator");
+        assert_eq!(ready["test_name"], "classify_match_arm_test");
         assert_eq!(ready["written"], false);
 
         std::fs::write(root.join("src/lib.rs"), SOURCE).map_err(|error| error.to_string())?;
@@ -2250,7 +2981,7 @@ fn kind_not_found_refusal_preserves_the_requested_probe_family() -> Result<(), S
         serde_json::from_slice(&predicate.stdout).map_err(|error| error.to_string())?;
     assert_eq!(document["state"], "ready");
     assert_eq!(document["owner"], "src/lib.rs::plain");
-    assert_eq!(document["test_name"], "plain_boundary_discriminator");
+    assert_eq!(document["test_name"], "plain_boundary_test");
     assert_eq!(document["written"], false);
 
     let refused = run_bounded(
@@ -2286,7 +3017,7 @@ fn kind_not_found_refusal_preserves_the_requested_probe_family() -> Result<(), S
     scratch.cleanup()
 }
 
-const STRONGLY_GRIPPED_CLAMP: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 100 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 100);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 100);\n    }\n}\n";
+const STRONGLY_GRIPPED_CLAMP: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn at_boundary_clamps() {\n        assert_eq!(clamp_to(100), 0);\n        assert_eq!(clamp_to(99), 99);\n        assert_eq!(clamp_to(500), 0);\n    }\n}\n";
 
 /// #7290: `ripr agent stub --at --kind` still yields a ready scaffold for a
 /// seam inventory classifies `strongly_gripped`, and both JSON and human
@@ -2299,7 +3030,7 @@ fn at_kind_stub_discloses_strongly_gripped_classification() -> Result<(), String
     let root = &scratch.directory;
     assert_eq!(
         STRONGLY_GRIPPED_CLAMP.lines().nth(1),
-        Some("    if x >= 100 { 100 } else { x }")
+        Some("    if x >= 100 { 0 } else { x }")
     );
 
     let json = run_bounded(
@@ -2322,10 +3053,14 @@ fn at_kind_stub_discloses_strongly_gripped_classification() -> Result<(), String
     let warnings = document["warnings"]
         .as_array()
         .ok_or_else(|| format!("warnings must be an array: {document}"))?;
-    assert_eq!(warnings.len(), 1, "{document}");
-    let warning = warnings[0]
-        .as_str()
-        .ok_or_else(|| format!("warning must be a string: {document}"))?;
+    // The command names no old condition, which has its own warning (#21814).
+    let (boundary, others): (Vec<_>, Vec<_>) = warnings
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .partition(|warning| warning.contains("--was"));
+    assert_eq!(boundary.len(), 1, "{document}");
+    assert_eq!(others.len(), 1, "{document}");
+    let warning = others[0];
     assert!(
         warning.contains("is strongly_gripped")
             && warning.contains("existing tests already discriminate it"),
@@ -2577,7 +3312,7 @@ fn kind_not_found_without_a_matching_family_suggests_no_other_seams() -> Result<
             serde_json::from_slice(&ready.stdout).map_err(|error| error.to_string())?;
         assert_eq!(document["state"], "ready");
         assert_eq!(document["owner"], "src/lib.rs::plain");
-        assert_eq!(document["test_name"], "plain_boundary_discriminator");
+        assert_eq!(document["test_name"], "plain_boundary_test");
         assert_eq!(document["written"], false);
     }
 
@@ -3062,6 +3797,14 @@ fn git(scratch: &Path, repo: &Path, args: &[&str]) -> Result<(), String> {
             "commit.gpgsign=false",
             "-c",
             "core.hooksPath=/dev/null",
+            // Since Git 2.47 a commit detaches `git maintenance run --auto`,
+            // which creates and deletes `.git/objects/maintenance.lock` after
+            // the commit returns. `fixture_files` snapshots `.git`, so keep
+            // fixture commits from leaving that running (#3742, #16575).
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args);
     let output = run_bounded(git, scratch, "git", Duration::from_secs(30))?;
@@ -3092,7 +3835,7 @@ fn check_prints_no_stub_route_when_it_analyzed_other_bytes_than_the_disk() -> Re
     let lib = root.join("src/lib.rs");
     let source = |op: &str| {
         format!(
-            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n }}\n}}\n"
+            "pub fn fee(n: u32, cap: u32) -> u32 {{\n    if n {op} cap {{ cap }} else {{ n + 1 }}\n}}\n"
         )
     };
     std::fs::write(&lib, source(">")).map_err(|error| error.to_string())?;
@@ -3115,7 +3858,7 @@ fn check_prints_no_stub_route_when_it_analyzed_other_bytes_than_the_disk() -> Re
     // Clean tree: HEAD is the disk, so the route is offered.
     let clean = check(&root, &[])?;
     assert!(clean.contains("src/lib.rs:2"), "{clean}");
-    assert!(clean.contains("Write a test for it:"), "{clean}");
+    assert!(offers_stub(&clean), "{clean}");
 
     // An uncommitted edit with a forced committed-history read: HEAD was
     // analyzed, the disk differs. `--committed` is load-bearing: the
@@ -3124,7 +3867,7 @@ fn check_prints_no_stub_route_when_it_analyzed_other_bytes_than_the_disk() -> Re
     let dirty = check(&root, &["--committed"])?;
     assert!(dirty.contains("src/lib.rs:2"), "{dirty}");
     assert!(
-        !dirty.contains("Write a test for it:") && !dirty.contains("No test stub here"),
+        !offers_stub(&dirty) && !dirty.contains("No test stub here"),
         "a route over other bytes must not be offered: {dirty}"
     );
     scratch.cleanup()
@@ -3168,7 +3911,10 @@ pub mod extra {
         .position(|text| text.contains("amount >= LIMIT"))
         .map(|index| index + 1)
         .ok_or_else(|| "fixture has `amount >= LIMIT`".to_string())?;
-    let stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+    let mut stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+    // #13383: the selector emitted by check must share classified placement,
+    // while the generated placeholder still fails as an unfinished test.
+    stub.args(["--kind", "predicate"]);
     let output = run_bounded(stub, &root, "stub", Duration::from_mins(2))?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -3371,12 +4117,20 @@ fn existing_target_scratch(
 #[test]
 fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), String> {
     let other = "\n[[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+    // The fourth field leaves the root package out of `default-members`
+    // (#17235): the printed run must name it with `-p` or Cargo looks for
+    // the target in the default member instead.
     let cases = [
-        ("2015", other.to_string(), false),
-        ("2015", format!("autotests = true\n{other}"), true),
-        ("2018", other.to_string(), true),
+        ("2015", other.to_string(), false, false),
+        ("2015", format!("autotests = true\n{other}"), true, false),
+        ("2018", other.to_string(), true, false),
+        ("2015", other.to_string(), false, true),
+        // #17260: an edition inherited from `[workspace.package]` resolves
+        // to 2015 the same way, so the unrelated `[[test]]` turns discovery
+        // off and the undiscovered tests/discount.rs is not a target.
+        ("workspace 2015", other.to_string(), false, false),
     ];
-    for (edition, tail, registered) in cases {
+    for (edition, tail, registered, outside_defaults) in cases {
         let scratch = existing_target_scratch(
             &tail,
             "src/lib.rs",
@@ -3389,11 +4143,40 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
         let text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
         std::fs::write(
             &manifest,
-            text.replace("edition = \"2024\"", &format!("edition = \"{edition}\"")),
+            match edition.strip_prefix("workspace ") {
+                Some(inherited) => text
+                    .replace("edition = \"2024\"", "edition.workspace = true")
+                    .replace(
+                        "\n[workspace]\n",
+                        &format!(
+                            "\n[workspace]\n\n[workspace.package]\nedition = \"{inherited}\"\n"
+                        ),
+                    ),
+                None => text.replace("edition = \"2024\"", &format!("edition = \"{edition}\"")),
+            },
         )
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("tests/other.rs"), "#[test]\nfn unrelated() {}\n")
             .map_err(|error| error.to_string())?;
+        if outside_defaults {
+            let text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
+            std::fs::write(
+                &manifest,
+                text.replace(
+                    "\n[workspace]\n",
+                    "\n[workspace]\nmembers = [\"tools\"]\ndefault-members = [\"tools\"]\n",
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::create_dir_all(root.join("tools/src")).map_err(|error| error.to_string())?;
+            std::fs::write(
+                root.join("tools/Cargo.toml"),
+                "[package]\nname = \"tools\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+            )
+            .map_err(|error| error.to_string())?;
+            std::fs::write(root.join("tools/src/lib.rs"), "").map_err(|error| error.to_string())?;
+        }
+        let mut registered_run = None;
         if !registered {
             let human = ripr_stub(root, "src/lib.rs:2");
             let out = run_bounded(human, root, "human-stub", Duration::from_mins(2))?;
@@ -3405,9 +4188,25 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
                     ),
                 "{edition}: {text}"
             );
+            // #16061: the line names the `[[test]]` entry that makes the
+            // placed file build and the command that runs it afterwards.
+            for expected in [
+                "\n  [[test]]\n  name = \"discount_boundary\"\n  path = \"tests/discount_boundary.rs\"\n",
+                "Then run it: cargo test --manifest-path ",
+            ] {
+                assert!(text.contains(expected), "{edition}: {expected:?} in {text}");
+            }
+            registered_run = text
+                .lines()
+                .find_map(|line| line.strip_prefix("Then run it: "))
+                .map(ToString::to_string);
+            let selects_package = registered_run
+                .as_deref()
+                .is_some_and(|run| run.contains(" -p stub_existing "));
+            assert_eq!(selects_package, outside_defaults, "{edition}: {text}");
         }
         let document = stub_json(root, "src/lib.rs:2")?;
-        let case = format!("{edition} {tail}: {document}");
+        let case = format!("{edition} {tail} outside_defaults={outside_defaults}: {document}");
         let placed = if registered {
             "tests/discount.rs"
         } else {
@@ -3434,6 +4233,42 @@ fn legacy_edition_discovery_fails_closed_and_controls_register() -> Result<(), S
             );
         } else {
             assert!(document["run_command"].is_null(), "{case}");
+            // #16061: a 2015 integration file is its own crate root and names
+            // the library only after `extern crate`.
+            assert!(
+                document["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("extern crate stub_existing;\n")),
+                "{case}"
+            );
+            // #16061: following the printed registration makes the placed
+            // stub build and run under the printed command.
+            let run = registered_run
+                .ok_or_else(|| format!("{case}: the human stub printed no registered run line"))?;
+            let manifest_text =
+                std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
+            std::fs::write(
+                &manifest,
+                format!(
+                    "{manifest_text}\n[[test]]\nname = \"discount_boundary\"\npath = \"tests/discount_boundary.rs\"\n"
+                ),
+            )
+            .map_err(|error| error.to_string())?;
+            let out = run_bounded(
+                cargo_from_run_command(&run, root)?,
+                root,
+                "cargo-test-registered",
+                Duration::from_mins(2),
+            )?;
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                text.contains("not yet implemented: ripr:"),
+                "{case}: {run}: {text}"
+            );
         }
         scratch.cleanup()?;
     }
@@ -3714,7 +4549,7 @@ impl Scratch {
     fn new() -> Result<Self, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         Self::create(
-            std::env::temp_dir(),
+            fixture_temp_dir(),
             &format!(
                 "ripr-agent-stub-compiles-{}-{}",
                 std::process::id(),
@@ -3762,7 +4597,7 @@ impl Drop for Scratch {
 
 fn unused_scratch_probe(label: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    std::env::temp_dir().join(format!(
+    fixture_temp_dir().join(format!(
         "ripr-agent-stub-temp-root-{label}-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
@@ -3934,4 +4769,14 @@ fn run_bounded(
         stdout: read_bounded_stream(&stdout)?,
         stderr: read_bounded_stream(&stderr)?,
     })
+}
+
+/// The two headings `check` prints above a stub command.
+const STUB_HEADINGS: [&str; 2] = [
+    "Write a test for it:",
+    "If no existing test covers it, start one:",
+];
+
+fn offers_stub(screen: &str) -> bool {
+    STUB_HEADINGS.iter().any(|heading| screen.contains(heading))
 }

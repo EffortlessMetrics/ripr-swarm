@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use serde_json::json;
 
@@ -12,6 +13,37 @@ fn normalizes_legacy_presence_labels() {
         normalize_receipt_lifecycle_state("not_attempted"),
         RECEIPT_NOT_APPLICABLE
     );
+}
+
+#[test]
+fn unknown_or_blank_receipt_state_fails_closed_to_missing() {
+    // #18303: no pass-through of non-canonical tokens.
+    for raw in [
+        "Verified",
+        "verified",
+        "zz_unmapped_token",
+        "",
+        "   ",
+        "\t\n",
+    ] {
+        assert_eq!(
+            normalize_receipt_lifecycle_state(raw),
+            RECEIPT_MISSING,
+            "`{raw:?}` must fail closed to receipt_missing"
+        );
+    }
+    // Control: known spellings remain case-insensitive and trimmed.
+    assert_eq!(normalize_receipt_lifecycle_state(" Found "), RECEIPT_FOUND);
+    assert_eq!(normalize_receipt_lifecycle_state("STALE"), RECEIPT_STALE);
+    assert_eq!(
+        receipt_lifecycle_state_from_receipt_value(&json!({"receipt_state": "Verified"})),
+        RECEIPT_MISSING
+    );
+    assert_eq!(
+        receipt_lifecycle_state_from_receipt_value(&json!({"summary": {"receipt_state": "  "}})),
+        RECEIPT_MISSING
+    );
+    assert!(!receipt_lifecycle_state_is_present("zz_unmapped_token"));
 }
 
 #[test]
@@ -71,6 +103,7 @@ fn canonical_receipt_write_value(verify_status: &str) -> Value {
 
 #[test]
 fn canonical_receipt_write_artifact_is_found_not_missing() -> Result<(), String> {
+    let _cwd = crate::testing::cwd_lock::hold_cwd();
     let rendered = crate::app::receipt::write_receipt(&crate::app::receipt::ReceiptWriteOptions {
         canonical_gap_id: "gap:5a536229e5ed368b".to_string(),
         packet_id: None,

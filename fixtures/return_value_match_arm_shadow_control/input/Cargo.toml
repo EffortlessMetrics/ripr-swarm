@@ -1,0 +1,8 @@
+[package]
+name = "return_value_match_arm_shadow_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "return_value_match_arm_shadow_control_fixture"
+path = "src/lib.rs"

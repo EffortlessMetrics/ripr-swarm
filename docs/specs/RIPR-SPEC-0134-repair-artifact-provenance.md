@@ -236,7 +236,8 @@ after movement succeeds but discloses `historical_noncurrent`.
   modules, the producer packages a publish stage of the admitted commit
   (#14198, a temporary uploadability bridge) together with its path
   dependencies, and an entry under `crates/ripr/src` may instead be exactly the
-  inline-test strip of its committed blob. Such an archive is accepted only
+  publish-stage transform of its committed blob (inline test modules stripped
+  and, since #20334, unpublished comments blanked). Such an archive is accepted only
   with all of: a dirty Cargo VCS record, the `.ripr-publish-stage` marker
   naming the admitted commit, at least one stripped entry and no strippable
   entry left unstripped; any other difference is refused (#15204). Exact-version
@@ -642,3 +643,17 @@ capabilities and check the same route before durable start and credential use.
 No installed environment, account permission, native execution or publication
 is inferred from this source policy. Exact mappings and invocation are in
 [RELEASE_PUBLICATION_ROUTES.md](../RELEASE_PUBLICATION_ROUTES.md).
+
+### Execution-start recording
+
+The selected environment job may record the canonical execution start on the
+authorized issue after current workflow, retained-input, channel-route and
+authenticated control-account checks. The observer must independently find
+exactly one complete, unedited start for the same authorization, envelope,
+tag and run. Any successful POST response must identify that same comment.
+An uncertain response permits only reconciliation against the exact attempted
+bytes. A subsequent attempt may resume its retained start without posting.
+
+The checkpoint supplies no publishing capability. Workflow exclusion,
+per-operation intents, terminal records, native execution and independent
+artifact readback have their own evidence requirements.

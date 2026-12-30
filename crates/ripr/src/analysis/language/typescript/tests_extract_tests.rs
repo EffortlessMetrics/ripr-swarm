@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Focused extraction tests for active Jest/Vitest declaration forms.
 
 use super::*;
@@ -384,7 +385,15 @@ test.sequential("serial", () => {
     assert_eq!(tests[0].local_name, "focused");
     assert_eq!(tests[1].local_name, "parallel");
     assert_eq!(tests[2].local_name, "serial");
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![1, 0, 0]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -491,7 +500,15 @@ describe.concurrent.each([[1], [2]])("parallel %i", () => {
     assert_eq!(tests[0].describe_names, vec!["amount %i".to_string()]);
     assert_eq!(tests[1].name, "parallel %i adds");
     assert_eq!(tests[1].describe_names, vec!["parallel %i".to_string()]);
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![0, 1]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -559,7 +576,15 @@ describe.sequential.concurrent("mixed suite flags", () => {
     assert_eq!(tests[1].local_name, "repeated concurrent");
     assert_eq!(tests[2].local_name, "mixed execution flags");
     assert_eq!(tests[3].name, "mixed suite flags nested active");
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![1, 0, 0, 0]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 #[test]
@@ -634,10 +659,11 @@ test.only("discount boundary", () => {
         params: Vec::new(),
         exported_as_default: false,
         class_default_export: false,
-        default_object_member: false,
+        default_object_keys: Vec::new(),
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,
@@ -684,7 +710,7 @@ test("chained mock registration", () => {
         tests[0]
             .mocks_in_file
             .iter()
-            .any(|mock| mock == "../src/pricing"),
+            .any(|mock| mock.specifier() == "../src/pricing"),
         "a registration chained after jest.mock(...) must be collected, got {:?}",
         tests[0].mocks_in_file
     );
@@ -732,7 +758,15 @@ suite("totals", function () {
             "totals focused normalizes",
         ]
     );
-    assert!(tests.iter().all(|test| test.assertions.len() == 1));
+    // #17986: the file holds a focused registration, so only the focused
+    // tests keep their assertions.
+    let kept: Vec<usize> = tests.iter().map(|test| test.assertions.len()).collect();
+    assert_eq!(kept, vec![0, 0, 1]);
+    assert!(
+        tests
+            .iter()
+            .all(|test| test.assertions.is_empty() == test.conditional_registration.is_some())
+    );
 }
 
 /// `node:test` / Vitest options objects sit between the title and the
@@ -1309,15 +1343,25 @@ fn skipped_describe_registrations_are_not_a_partial_extraction() {
     }
 }
 
+/// The tests that keep an assertion, by name.
+fn credited_names(tests: &[TypeScriptTest]) -> Vec<&str> {
+    tests
+        .iter()
+        .filter(|test| !test.assertions.is_empty())
+        .map(|test| test.local_name.as_str())
+        .collect()
+}
+
 /// RIPR-SPEC-0243 rule 17 (#9497): a `node:test` callback that calls
 /// `t.skip()` / `t.todo()` ends skipped or todo however its assertions would
 /// have gone, so it registers no discriminator. Negative: the same body
 /// without the call, a `skip` on another receiver, and a callback with no
-/// context parameter stay extracted.
+/// context parameter keep their assertion.
 #[test]
-fn context_skip_and_todo_withdraw_the_test_but_other_receivers_do_not() {
+fn context_skip_and_todo_take_the_credit_but_other_receivers_do_not() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("skips", (t) => {
     t.skip("not ready");
     assert.equal(price(150), 130);
@@ -1343,7 +1387,7 @@ test("no context", () => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(
         names,
         ["plain", "other receiver", "longer name", "no context"],
@@ -1352,9 +1396,10 @@ test("no context", () => {
 }
 
 #[test]
-fn context_skip_in_a_comment_string_or_nested_subtest_does_not_withdraw_the_test() {
+fn context_skip_in_a_comment_string_or_nested_subtest_keeps_the_credit() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("comment", (t) => {
     // t.skip() when CI
     assert.equal(price(150), 130);
@@ -1377,17 +1422,18 @@ test("real skip", (t) => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(names, ["comment", "string", "parent"], "{tests:?}");
 }
 
-/// Rule 17 is textual by contract: only the `t.skip(` / `t.todo(` spelling
-/// withdraws a test. Computed (`t["skip"]`) and optional-chained (`t?.skip()`)
-/// calls are not matched; changing that must be a deliberate, AST-precise edit.
+/// Rule 17 reads the call from the syntax tree (#21749): a literal member name
+/// (`t["skip"]`) and an optional chain (`t?.skip()`) end the test like
+/// `t.skip()`. A name known only at run time is not read.
 #[test]
-fn context_skip_through_computed_or_optional_access_is_not_matched() {
+fn context_skip_through_literal_or_optional_access_takes_the_credit() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("computed", (t) => {
     t["skip"]("x");
     assert.equal(price(150), 130);
@@ -1396,16 +1442,21 @@ test("optional", (t) => {
     t?.skip();
     assert.equal(price(150), 130);
 });
+test("dynamic", (t) => {
+    t[method]("x");
+    assert.equal(price(150), 130);
+});
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
-    assert_eq!(names, ["computed", "optional"], "{tests:?}");
+    let names = credited_names(&tests);
+    assert_eq!(names, ["dynamic"], "{tests:?}");
 }
 
 #[test]
 fn bare_parameter_callbacks_attribute_a_nested_subtest_skip_to_the_subtest() {
     let source = r#"
 import test from "node:test";
+import assert from "node:assert/strict";
 test("async parent", async t => {
     await t.test("sub", t => {
         t.skip();
@@ -1424,7 +1475,7 @@ test("own skip", async t => {
 });
 "#;
     let tests = extract_tests(Path::new("test/price.test.js"), source);
-    let names: Vec<&str> = tests.iter().map(|test| test.local_name.as_str()).collect();
+    let names = credited_names(&tests);
     assert_eq!(names, ["async parent", "plain parent"], "{tests:?}");
 }
 
@@ -2082,6 +2133,122 @@ fn tap_named_test_binding_registers_callback_equal_assertions() {
 }
 
 #[test]
+fn tap_esm_test_members_require_an_intact_runner_and_callback() {
+    let body = "ctx.equal(value(), 1); ctx.end();";
+    for header in [
+        "import runner from 'tap';",
+        "import * as runner from 'tap';",
+    ] {
+        let check = |source: String| extract_tests(Path::new("test.mjs"), &source);
+        let register = format!("runner.test('works', ctx => {{ {body} }});");
+        let actual = check(format!("{header} {register}"));
+        assert_eq!(actual.len(), 1, "{header}");
+        assert_eq!(actual[0].assertions.len(), 1, "{header}");
+        assert_eq!(actual[0].assertions[0].oracle_kind, OracleKind::ExactValue);
+        for change in [
+            format!("const other = runner; {register}"),
+            format!("runner.test = () => {{}}; {register}"),
+            format!("describe('suite', () => {{ const runner = {{test() {{}}}}; {register} }});"),
+            register.replace("runner.test(", "runner.test.only("),
+            register.replace("runner.test(", "runner("),
+            register.replace("'works',", "'works', {skip: true},"),
+        ] {
+            assert!(
+                check(format!("{header} {change}")).is_empty(),
+                "{header} {change}"
+            );
+        }
+        let unfinished = check(format!("{header} {}", register.replace("ctx.end();", "")));
+        assert_eq!(unfinished.len(), 1);
+        assert!(unfinished[0].assertions.is_empty());
+    }
+    for header in [
+        "import runner from 'other';",
+        "import { same as runner } from 'tap';",
+    ] {
+        let source = format!("{header} runner.test('x', ctx => {{ {body} }});");
+        assert!(
+            extract_tests(Path::new("test.mjs"), &source).is_empty(),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn tap_member_registrations_withhold_a_runner_reachable_through_another_test() {
+    let last = "runner.test('later', ctx => { ctx.equal(value(), 1); ctx.end(); });";
+    for header in [
+        "import runner from 'tap';",
+        "import * as runner from 'tap';",
+    ] {
+        for earlier in [
+            "runner.test('first', t => { t.parent.test = () => {}; t.end(); });",
+            "runner.test('first', t => { changeRunner(t); t.end(); });",
+            "runner.test('first', function(t) { this.parent.test = () => {}; t.end(); });",
+            "runner.test('first', function(t) { arguments[0].parent.test = () => {}; t.end(); });",
+            "import other from 'tap/lib/tap.js'; other.test = () => {};",
+            "import {test as other} from 'tap'; other('first', t => { t.parent.test = () => {}; t.end(); });",
+        ] {
+            let source = format!("{header} {earlier} {last}");
+            assert!(
+                extract_tests(Path::new("test.mjs"), &source)
+                    .iter()
+                    .all(|test| test.name != "later"),
+                "{source}"
+            );
+        }
+        let source = format!(
+            "{header} runner.test('first', t => {{ t.same(value(), 1); t.end(); }}); {last}"
+        );
+        let tests = extract_tests(Path::new("test.mjs"), &source);
+        assert_eq!(tests.len(), 2, "{source}");
+        assert_eq!(tests[0].assertions.len(), 1);
+        assert_eq!(tests[0].assertions[0].oracle_strength, OracleStrength::Weak);
+        assert_eq!(tests[1].assertions.len(), 1);
+        assert_eq!(
+            tests[1].assertions[0].oracle_strength,
+            OracleStrength::Strong
+        );
+    }
+}
+
+#[test]
+fn tap_same_and_bare_throws_keep_weak_runner_scoped_evidence() {
+    for (header, register) in [
+        ("const { test } = require('tap');", "test"),
+        ("const test = require('tap').test;", "test"),
+        ("import { test } from 'tap';", "test"),
+        ("import runner from 'tap';", "runner.test"),
+        ("import * as runner from 'tap';", "runner.test"),
+    ] {
+        let source = format!(
+            "{header} {register}('x', ctx => {{ ctx.same(value(), {{ count: 1 }}); ctx.throws(() => fail()); ctx.throws(function () {{ fail(); }}); ctx.end(); }});"
+        );
+        let tests = extract_tests(Path::new("test.js"), &source);
+        assert_eq!(tests.len(), 1, "{source}: {tests:?}");
+        let assertions = &tests[0].assertions;
+        assert_eq!(assertions.len(), 3, "{source}: {assertions:?}");
+        assert_eq!(assertions[0].oracle_kind, OracleKind::RelationalCheck);
+        assert_eq!(
+            assertions[0].observed_expression.as_deref(),
+            Some("value()")
+        );
+        assert_eq!(assertions[1].oracle_kind, OracleKind::BroadError);
+        assert_eq!(assertions[2].oracle_kind, OracleKind::BroadError);
+        assert!(
+            assertions
+                .iter()
+                .all(|a| a.oracle_strength == OracleStrength::Weak)
+        );
+    }
+
+    let source = "import test from 'ava'; test('other', t => { t.same(value(), 1); });";
+    let tests = extract_tests(Path::new("test.mjs"), source);
+    assert_eq!(tests.len(), 1);
+    assert!(tests[0].assertions.is_empty());
+}
+
+#[test]
 fn tap_registration_keeps_namespace_and_binding_refusals() {
     for prelude in [
         "const test = require('tap');",
@@ -2113,7 +2280,14 @@ fn tap_callback_assertion_profile_keeps_completion_and_receiver_fences() {
         "setTimeout(() => t.equal(value(), 1), 0); t.end();",
         "t.end(); t.equal(value(), 1);",
         "t.equal(value(), 1);",
-        "t.same(value(), 1); t.end();",
+        "t.same(value(), 1, {skip: true}); t.end();",
+        "t.same(...values); t.end();",
+        "t.end(); t.same(value(), 1);",
+        "t.same = () => {}; t.same(value(), 1); t.end();",
+        "t.throws(Error); t.end();",
+        "t.throws(async () => value()); t.end();",
+        "t.throws(function* () { value(); }); t.end();",
+        "t.throws(() => value(), {message: 'x'}); t.end();",
         "t.equal(value(), 1, {skip: true}); t.end();",
         "t.plan(0); t.equal(value(), 1); t.end();",
         "eval('t.equal = () => {}'); t.equal(value(), 1); t.end();",
@@ -2121,6 +2295,7 @@ fn tap_callback_assertion_profile_keeps_completion_and_receiver_fences() {
         "`${eval('t.equal = () => true')}`; t.equal(value(), 1); t.end();",
         "with ({ t: { equal() {} } }) { t.equal(value(), 1); } t.end();",
         "expect(value()).toBe(1); t.end();",
+        "t.skip(); t.equal(value(), 1); t.end();",
     ] {
         let source = format!("const {{ test }} = require('tap'); test('x', t => {{ {body} }});");
         let tests = extract_tests(Path::new("test.cjs"), &source);
@@ -2132,7 +2307,6 @@ fn tap_callback_assertion_profile_keeps_completion_and_receiver_fences() {
         "test.each([1])('x', t => { t.equal(value(), 1); t.end(); });",
         "test('x', { skip: true }, t => { t.equal(value(), 1); t.end(); });",
         "test('x', { todo: true }, t => { t.equal(value(), 1); t.end(); });",
-        "test('x', t => { t.skip(); t.equal(value(), 1); t.end(); });",
     ] {
         let source = format!("const {{ test }} = require('tap'); {registration}");
         assert!(
@@ -2197,7 +2371,6 @@ fn tap_options_aliases_do_not_credit_skipped_callbacks() {
     let prefix = "const { test } = require('tap'); ";
     for registration in [
         "test('x', async t => { t.equal(value(), 1); }, async t => {});",
-        "test('x', {__proto__: {skip: true}}, async t => { t.equal(value(), 1); });",
         "let name = 'x'; test(name, async t => { t.equal(value(), 1); });",
         "test(name, async t => { t.equal(value(), 1); }); const name = 'x';",
         "const name = {name: 'x', skip: true}; test(name, async t => { t.equal(value(), 1); });",
@@ -2212,6 +2385,11 @@ fn tap_options_aliases_do_not_credit_skipped_callbacks() {
             "{source}: {tests:?}"
         );
     }
+    // An inherited `skip: true` switches the registration off like its own.
+    let inherited = format!(
+        "{prefix}test('x', {{__proto__: {{skip: true}}}}, async t => {{ t.equal(value(), 1); }});"
+    );
+    assert!(extract_tests(Path::new("test.js"), &inherited).is_empty());
     // Lexical blocks are outside the extraction walk: this is an empty
     // registration preservation control, not proof that the tap guard ran.
     let shadow = format!(
@@ -2250,10 +2428,113 @@ fn every_dynamic_load_callee_records_its_literal_specifier() {
     ] {
         assert_eq!(specifiers_of(load), ["../src/a".to_string()], "{load}");
     }
-    // Controls: a non-literal argument and a callee outside the list record
-    // nothing.
-    for load in ["require(name)", "jest.requireMock('../src/a')"] {
-        assert!(specifiers_of(load).is_empty(), "{load}");
+    // A load whose whole argument is not one plain literal may name any
+    // module, so it records the fail-closed `*` entry (#13750); a literal
+    // with import attributes keeps its specifier.
+    for load in [
+        "module.require(name)",
+        "globalThis.require(name)",
+        "import.meta.require(name)",
+        "process.mainModule.require(name)",
+        "[...require(name)]",
+        "jest.requireActual(name)",
+        "vi.importActual(name)",
+        "require(name)",
+        "await import(`../src/${name}`)",
+        "require('../src/' + name)",
+        "require()",
+    ] {
+        assert_eq!(
+            specifiers_of(load),
+            [super::tests_extract::NON_LITERAL_LOAD.to_string()],
+            "{load}"
+        );
+    }
+    assert_eq!(
+        specifiers_of("await import('../src/a', { with: { type: 'json' } })"),
+        ["../src/a".to_string()]
+    );
+    for call in [
+        "logger.require(message)",
+        "logger . require (message)",
+        "logger?.require(message)",
+    ] {
+        let source = format!("it('logs', () => {{ {call}; }});");
+        let tests = extract_tests(file, &source);
+        assert_eq!(tests.len(), 1, "{call}");
+        assert!(
+            tests[0].dynamic_load_specifiers_in_file.is_empty(),
+            "{call}"
+        );
+    }
+    for call in [
+        "const loader = import.meta; loader.require(path);",
+        "const loader = module; loader.require(path);",
+        "const loader = { require }; loader.require(path);",
+        "const m = loader.require(path);",
+        "loader.require(path).default.extend();",
+    ] {
+        let source = format!("it('loads', () => {{ {call} }});");
+        let tests = extract_tests(file, &source);
+        assert_eq!(tests.len(), 1, "{call}");
+        assert!(
+            tests[0]
+                .dynamic_load_specifiers_in_file
+                .iter()
+                .any(|s| s == super::tests_extract::NON_LITERAL_LOAD),
+            "{call}"
+        );
+    }
+    let imported = "import loader from './loader'; it('loads', () => { loader.require(path); });";
+    let tests = extract_tests(file, imported);
+    assert_eq!(tests.len(), 1);
+    assert!(
+        tests[0]
+            .dynamic_load_specifiers_in_file
+            .iter()
+            .any(|s| s == super::tests_extract::NON_LITERAL_LOAD)
+    );
+    // Control: a callee outside the list records nothing.
+    assert!(specifiers_of("jest.requireMock('../src/a')").is_empty());
+}
+
+/// #13750 / #18624 review: an inline Node `createRequire` load is recorded
+/// only when the callee is the imported factory and the base is the current
+/// module. A parameter, block, loop-header or `case` binding of the same name
+/// shadows the import.
+#[test]
+fn inline_node_loader_records_only_the_imported_factory_binding() {
+    let file = Path::new("tests/utils.test.ts");
+    let specifiers_of = |invoke: &str| -> Vec<String> {
+        let source = format!(
+            "import {{ createRequire as load }} from 'node:module';\nimport {{ it, expect }} from 'vitest';\n{invoke}\nit('loads', () => {{\n  expect(1).toBe(1);\n}});\n"
+        );
+        let tests = extract_tests(file, &source);
+        assert_eq!(tests.len(), 1, "{invoke}: {tests:?}");
+        tests
+            .iter()
+            .flat_map(|test| test.dynamic_load_specifiers_in_file.iter().cloned())
+            .collect()
+    };
+    for invoke in [
+        "load(import.meta.url)('../src/a');",
+        "describe('setup', () => { load(import.meta.url)('../src/a'); });",
+        "beforeEach(() => load(import.meta.url)('../src/a'));",
+        "for (const other of [1]) { load(import.meta.url)('../src/a'); }",
+    ] {
+        assert_eq!(specifiers_of(invoke), ["../src/a".to_string()], "{invoke}");
+    }
+    for invoke in [
+        "((load) => load(import.meta.url)('../src/a'))(localFactory);",
+        "{ const load = localFactory; load(import.meta.url)('../src/a'); }",
+        "for (const load of [localFactory]) { load(import.meta.url)('../src/a'); }",
+        "for (const load in { localFactory }) { load(import.meta.url)('../src/a'); }",
+        "for (let load = localFactory; load; load = null) { load(import.meta.url)('../src/a'); }",
+        "switch (mode) { case 1: const load = localFactory; case 2: load(import.meta.url)('../src/a'); }",
+        "const path = '../src/a'; load(import.meta.url)(path);",
+        "load('/some/other/file.js')('../src/a');",
+    ] {
+        assert!(specifiers_of(invoke).is_empty(), "{invoke}");
     }
 }
 
@@ -2470,4 +2751,49 @@ fn an_unused_closure_in_a_deno_callback_is_masked_for_reach() {
     );
     assert_eq!(tests.len(), 1);
     assert!(tests[0].reach_body_text.is_none());
+}
+
+#[test]
+fn an_unindexed_vitest_registration_alias_in_a_wrapper_is_disclosed() {
+    let file = Path::new("test/wrapper.test.ts");
+    let source = r#"import { describe as suite, it as vIt } from 'vitest';
+const group = (name, define) => suite(name, () => {
+    const register = (label, body) => {
+        if (label === 'disabled') { vIt.skip(label, () => {}); return; }
+        vIt(label, () => body({ check: Boolean }));
+    };
+    define(register);
+});
+group('suite', it => { it('active', t => t.check(true)); });"#;
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    let gap = detect_partial_test_extraction(file, source, &tests);
+    assert_eq!(gap.as_ref().map(|gap| gap.sample_line), Some(5));
+    assert!(gap.is_some_and(|gap| gap.snippet.contains("vIt(label")));
+    for control in [
+        source.replace(
+            "it as vIt } from 'vitest'",
+            "} from 'vitest'; import { it as vIt } from './fake'",
+        ),
+        source.replace("vIt(label, () => body", "vIt.skip(label, () => body"),
+        source.replace(
+            "vIt(label, () => body",
+            "vIt(label, { skip: true }, () => body",
+        ),
+        source.replace(
+            "const register = (label, body)",
+            "const register = (label, body, vIt)",
+        ),
+        source.replace(
+            "vIt(label, () => body({ check: Boolean }));",
+            "vIt(() => label, false);",
+        ),
+        "import { it as vIt } from 'vitest'; vIt('indexed', () => {});".to_string(),
+    ] {
+        let tests = extract_tests(file, &control);
+        assert!(
+            detect_partial_test_extraction(file, &control, &tests).is_none(),
+            "{control}"
+        );
+    }
 }

@@ -1,0 +1,10 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -32,6 +32,6 @@
+ 
+ impl LevelFilter {
+     pub fn to_level(&self) -> Option<Level> {
+-        Level::from_usize(*self as usize)
++        Level::from_usize((*self as usize).min(4))
+     }
+ }

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::super::model::RustIndex;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,11 +9,8 @@ const LIB: &str = "pub fn discount(q: u32) -> u32 { q }\n";
 const MANIFEST: &str = "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n";
 
 fn fixture(name: &str, extra: &[(&str, &str)]) -> Result<(PathBuf, Vec<PathBuf>), String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-stray-{name}-{stamp}"));
+    let stamp = crate::testing::unique_temp_suffix();
+    let root = crate::testing::checkout_temp_dir().join(format!("ripr-stray-{name}-{stamp}"));
     let mut files = Vec::new();
     let mut manifest = MANIFEST.to_string();
     let mut sources: Vec<(&str, &str)> = vec![
@@ -252,7 +250,11 @@ fn leaf_addition_that_links_a_withheld_file_rebuilds_like_fresh() -> Result<(), 
             .collect()
     };
     let core = load(&files)?;
-    let cached = crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &core, &[])?;
+    let cached = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &core,
+        &[],
+    )?;
     assert!(
         outside(&cached.index, HAY),
         "premise: withheld before the addition"
@@ -266,8 +268,11 @@ fn leaf_addition_that_links_a_withheld_file_rebuilds_like_fresh() -> Result<(), 
     let target = load(&all)?;
     let reused =
         crate::analysis::facts::reuse_cached_index_with_loaded_files(cached, &root, &target, &[])?;
-    let fresh =
-        crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &target, &[])?;
+    let fresh = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &target,
+        &[],
+    )?;
     let _ = fs::remove_dir_all(&root);
     assert!(
         !outside(&fresh.index, HAY),
@@ -291,8 +296,11 @@ fn leaf_addition_that_only_mentions_a_withheld_file_rebuilds_like_fresh() -> Res
             })
             .collect()
     };
-    let cached =
-        crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &load(&files)?, &[])?;
+    let cached = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &load(&files)?,
+        &[],
+    )?;
     assert!(outside(&cached.index, HAY), "premise: withheld before");
     // A bare mention links nothing, but it is doubt: the file is kept.
     fs::write(root.join("src/note.rs"), "// see rust-library.rs\n")
@@ -302,8 +310,11 @@ fn leaf_addition_that_only_mentions_a_withheld_file_rebuilds_like_fresh() -> Res
     let target = load(&all)?;
     let reused =
         crate::analysis::facts::reuse_cached_index_with_loaded_files(cached, &root, &target, &[])?;
-    let fresh =
-        crate::analysis::facts::build_analysis_index_from_loaded_files(&root, &target, &[])?;
+    let fresh = crate::analysis::facts::build_extensible_analysis_index_from_loaded_files(
+        &root,
+        &target,
+        &[],
+    )?;
     let _ = fs::remove_dir_all(&root);
     assert!(!outside(&fresh.index, HAY), "premise: a mention is doubt");
     assert_eq!(outside(&reused.index, HAY), outside(&fresh.index, HAY));

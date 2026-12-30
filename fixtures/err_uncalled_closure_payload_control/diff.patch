@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,7 +7,7 @@ pub enum PayError {
+ pub fn pay(amount: u32) -> Result<u32, PayError> {
+     let _retry = || -> Result<u32, PayError> {
+         return Err(
+-            PayError::Code(7),
++            PayError::Code(8),
+         );
+     };
+     if amount > 1000 {

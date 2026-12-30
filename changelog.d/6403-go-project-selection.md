@@ -1,2 +1,2 @@
-<!-- section: Added -->
-- Select bounded Go package operands with an explicit module and workspace. Diff checks now report incomplete package scope when Go project inputs change (#6403).
+<!-- section: Internal / CI -->
+- Added a crate-internal Go package selector that picks the literal package directories of one module from a bounded worktree. It has no production caller, so `ripr` output is unchanged (#6403).

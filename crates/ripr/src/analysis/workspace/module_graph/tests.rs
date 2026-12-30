@@ -1,5 +1,53 @@
 use super::*;
 
+thread_local! {
+    pub(super) static MANIFEST_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn scoped_check_parses_virtual_and_member_manifests_once_for_compiled_files() -> Result<(), String>
+{
+    let root = fixture(
+        "manifest-parses",
+        &[
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers=['member']\nresolver='2'\n",
+            ),
+            ("member/Cargo.toml", MANIFEST),
+            ("member/src/lib.rs", "pub mod one;\npub mod two;\n"),
+            ("member/src/one.rs", "pub fn one(x: u32) -> u32 { x + 2 }\n"),
+            ("member/src/two.rs", "pub fn two(x: u32) -> u32 { x + 2 }\n"),
+        ],
+    )?;
+    eprintln!("Scoped check fixture at {}", root.display());
+    let mut diff = String::new();
+    for name in ["one", "two"] {
+        let path = format!("member/src/{name}.rs");
+        diff.push_str(&format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-pub fn {name}(x: u32) -> u32 {{ x + 1 }}\n+pub fn {name}(x: u32) -> u32 {{ x + 2 }}\n"
+        ));
+    }
+    let patch = root.join("change.diff");
+    std::fs::write(&patch, diff).map_err(|error| error.to_string())?;
+    MANIFEST_PARSES.set(0);
+    let output = crate::check_workspace(crate::CheckInput {
+        root: root.clone(),
+        base: Some("HEAD".to_owned()),
+        diff_file: Some(patch),
+        ..Default::default()
+    })?;
+    assert_eq!(output.summary.changed_rust_files, 2);
+    assert_eq!(output.summary.probes, 2);
+    assert_eq!(output.summary.no_static_path, 2);
+    assert_eq!(
+        MANIFEST_PARSES.get(),
+        2,
+        "one parse per manifest in the module walk"
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
 #[test]
 fn shared_prefix_len_matches_the_component_comparison() {
     let paths = [
@@ -61,10 +109,7 @@ fn workspace_listing_reads_a_root_given_as_the_current_directory() -> Result<(),
 }
 
 fn fixture(name: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-module-graph-{name}-{stamp}"));
     for (path, text) in files {
         let path = root.join(path);
@@ -100,13 +145,15 @@ fn read_ahead_holds_at_most_its_pending_limit() -> Result<(), String> {
     let root = fixture("read-ahead-limit", &files)?;
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-    let mut unbounded = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut unbounded = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert!(unbounded.find(&root, &[path("src/m00.rs")]).is_some());
     assert!(
         unbounded.read_ahead.len() > 2,
         "fixture control: the default limit reads more than two siblings ahead"
     );
-    let mut bounded = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut bounded = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     bounded.pending_read_ahead_limit = 2;
     assert!(bounded.find(&root, &[path("src/m00.rs")]).is_some());
     assert!(
@@ -152,7 +199,8 @@ fn walk_serves_a_stored_scan_instead_of_parsing_the_file() -> Result<(), String>
         }
         let package = lexical(&normalize(&root));
         let target = lexical(&normalize(&root.join("src/forged.rs")));
-        let mut walk = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+        let mut walk = PackageWalk::new(&root, &package)
+            .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
         let origin = walk.find(&root, &[target]);
         std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
         Ok(origin)
@@ -204,7 +252,8 @@ fn read_ahead_leaves_completeness_to_the_files_the_walk_expands() -> Result<(), 
     std::fs::write(root.join("src/zz.rs"), [0xff_u8, 0xfe]).map_err(|error| error.to_string())?;
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-    let mut walk = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut walk = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         walk.find(&root, &[path("src/a.rs")]),
         Some(Origin::Production)
@@ -327,6 +376,92 @@ fn another_packages_path_edge_and_unknown_macros_block_the_orphan_verdict() -> R
     assert_eq!(
         context.module_graph_orphans,
         BTreeSet::from([PathBuf::from("b/src/stray.rs")])
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_non_utf8_file_in_another_package_leaves_the_orphan_verdict() -> Result<(), String> {
+    // #20777: rustc refuses a source file that is not UTF-8, so `b`'s
+    // broken test declares nothing and cannot compile `a`'s `stray.rs`.
+    // Before the fix the escaping scan read it as unreadable and left every
+    // verdict in the workspace unknown.
+    let root = fixture(
+        "non-utf8-elsewhere",
+        &[
+            ("a/Cargo.toml", MANIFEST),
+            ("a/src/lib.rs", ""),
+            ("a/src/stray.rs", ""),
+            ("b/Cargo.toml", MANIFEST),
+            ("b/src/lib.rs", ""),
+            ("b/tests/t.rs", ""),
+        ],
+    )?;
+    let control = evidence_for(&root, &["a/src/stray.rs"]);
+    assert_eq!(
+        control.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("a/src/stray.rs")]),
+        "fixture control: nothing compiles `a/src/stray.rs`"
+    );
+    std::fs::write(root.join("b/tests/t.rs"), b"\xFF\xFE#[path]")
+        .map_err(|error| error.to_string())?;
+    assert!(
+        matches!(
+            read_source(&root, &lexical(&normalize(&root.join("b/tests/t.rs")))),
+            SourceRead::NotUtf8
+        ),
+        "fixture control: `b/tests/t.rs` reads as not UTF-8"
+    );
+    let context = evidence_for(&root, &["a/src/stray.rs"]);
+    assert_eq!(
+        context.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("a/src/stray.rs")]),
+        "a non-UTF-8 file elsewhere declares nothing"
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_head_file_deleted_from_the_worktree_is_scanned_from_head() -> Result<(), String> {
+    // #20777: under a committed-source overlay, `b/src/lib.rs` exists at
+    // `HEAD` but was deleted from the working tree. The listing reads it
+    // from `HEAD` instead of refusing every orphan verdict, so its `HEAD`
+    // text decides: a plain lib leaves `a/src/stray.rs` an orphan, and a
+    // lib that mounts it through `#[path]` keeps it compiled.
+    let root = fixture(
+        "deleted-at-head",
+        &[
+            ("a/Cargo.toml", MANIFEST),
+            ("a/src/lib.rs", ""),
+            ("a/src/stray.rs", ""),
+            ("b/Cargo.toml", MANIFEST),
+        ],
+    )?;
+    let committed = |head_lib: &'static [u8]| {
+        let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+            &root,
+            [("b/src/lib.rs", Some(head_lib))],
+        );
+        assert_eq!(
+            overlay.committed_paths_missing_on_disk(),
+            vec!["b/src/lib.rs".to_owned()],
+            "fixture control: `b/src/lib.rs` exists only at `HEAD`"
+        );
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            evidence_for(&root, &["a/src/stray.rs"])
+        })
+    };
+    let plain = committed(b"pub fn f() {}\n");
+    assert_eq!(
+        plain.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("a/src/stray.rs")]),
+        "the deleted `HEAD` lib declares nothing"
+    );
+    let mounting = committed(b"#[path = \"../../a/src/stray.rs\"]\nmod stray;\n");
+    assert!(
+        mounting.module_graph_orphans.is_empty(),
+        "the deleted `HEAD` lib compiles `a/src/stray.rs`: {:?}",
+        mounting.module_graph_orphans
     );
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
@@ -642,23 +777,33 @@ fn declarers_in_skipped_dirs_ancestors_and_head_only_manifests_are_asked() -> Re
         context.module_graph_orphans,
         BTreeSet::from([PathBuf::from("b/src/stray.rs"), PathBuf::from("stray.rs")])
     );
-    // A manifest that exists only at `HEAD` is invisible to the listing,
-    // so no verdict is issued.
-    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
-        &root,
-        [(
-            "c/Cargo.toml",
-            Some(b"[package]\nname='c'\nversion='0.1.0'\nedition='2021'\n".as_slice()),
-        )],
-    );
-    let committed =
+    // A manifest that exists only at `HEAD` is listed from `HEAD` (#20777)
+    // and read through the committed-source view: a plain one compiles
+    // neither orphan, and one whose `[lib]` names `b/src/stray.rs` compiles
+    // it.
+    let committed = |manifest: &'static [u8]| {
+        let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+            &root,
+            [("c/Cargo.toml", Some(manifest))],
+        );
         crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
             evidence_for(&root, &candidates)
-        });
+        })
+    };
+    let plain = committed(b"[package]\nname='c'\nversion='0.1.0'\nedition='2021'\n");
+    assert_eq!(
+        plain.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("b/src/stray.rs"), PathBuf::from("stray.rs")])
+    );
+    let declaring = committed(
+        b"[package]\nname='c'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='../b/src/stray.rs'\n",
+    );
     assert!(
-        committed.module_graph_orphans.is_empty(),
-        "{:?}",
-        committed.module_graph_orphans
+        !declaring
+            .module_graph_orphans
+            .contains(Path::new("b/src/stray.rs")),
+        "the `HEAD` manifest compiles `b/src/stray.rs`: {:?}",
+        declaring.module_graph_orphans
     );
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
@@ -935,7 +1080,8 @@ fn evidence_target_does_not_scan_the_production_module_tree() -> Result<(), Stri
     let root = fixture("evidence-first-scans", &wide_package_refs(&files))?;
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-    let mut walk = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut walk = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         walk.find(&root, &[path("tests/it.rs")]),
         Some(Origin::Evidence)
@@ -950,7 +1096,8 @@ fn evidence_target_does_not_scan_the_production_module_tree() -> Result<(), Stri
         "production root must stay unexpanded after an evidence-only hit"
     );
 
-    let mut benches = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut benches = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         benches.find(&root, &[path("benches/hot.rs")]),
         Some(Origin::Evidence)
@@ -961,7 +1108,8 @@ fn evidence_target_does_not_scan_the_production_module_tree() -> Result<(), Stri
         "a benches/*.rs hit must not expand the production tree: {scanned} scans"
     );
 
-    let mut examples = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut examples = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         examples.find(&root, &[path("examples/demo.rs")]),
         Some(Origin::Evidence)
@@ -972,7 +1120,8 @@ fn evidence_target_does_not_scan_the_production_module_tree() -> Result<(), Stri
         "an examples/*.rs hit must not expand the production tree: {scanned} scans"
     );
 
-    let mut production = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut production = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         production.find(&root, &[path("src/m00.rs")]),
         Some(Origin::Production)
@@ -995,13 +1144,15 @@ fn evidence_first_walk_keeps_orphan_and_origin_verdicts_byte_identical() -> Resu
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
 
-    let mut production_first = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut production_first = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         production_first.find(&root, &[path("src/missing.rs")]),
         None,
         "exhaust production then evidence so origins are the pre-reorder baseline"
     );
-    let mut evidence_first = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut evidence_first = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         evidence_first.find(&root, &[path("tests/it.rs")]),
         production_first.reached.get(&path("tests/it.rs")).copied()
@@ -1071,7 +1222,8 @@ fn evidence_path_escape_falls_back_to_the_production_walk() -> Result<(), String
     let root = fixture("evidence-first-escape", &wide_package_refs(&files))?;
     let package = lexical(&normalize(&root));
     let path = |relative: &str| lexical(&normalize(&root.join(relative)));
-    let mut walk = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut walk = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         walk.find(&root, &[path("tests/it.rs")]),
         Some(Origin::Evidence)
@@ -1086,7 +1238,8 @@ fn evidence_path_escape_falls_back_to_the_production_walk() -> Result<(), String
         "production must win when both phases reach the file"
     );
 
-    let mut baseline = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut baseline = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(baseline.find(&root, &[path("src/missing.rs")]), None);
     assert_eq!(
         walk.reached.get(&path("tests/it.rs")).copied(),
@@ -1096,7 +1249,8 @@ fn evidence_path_escape_falls_back_to_the_production_walk() -> Result<(), String
         walk.reached.get(&path("src/m00.rs")).copied(),
         baseline.reached.get(&path("src/m00.rs")).copied()
     );
-    let mut leftover = PackageWalk::new(&root, &package).ok_or("fixture has no package")?;
+    let mut leftover = PackageWalk::new(&root, &package)
+        .map_err(|reason| format!("fixture has no package: {reason:?}"))?;
     assert_eq!(
         leftover.find(&root, &[path("tests/it.rs")]),
         Some(Origin::Evidence)
@@ -1192,4 +1346,307 @@ fn ambiguous_name_only_test_dual_layout_is_not_an_evidence_root() -> Result<(), 
     );
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     std::fs::remove_dir_all(sole_file).map_err(|error| error.to_string())
+}
+
+/// #17734: the cache-key text names each resolved link, where it lands and
+/// what kind of target it is, and nothing for a workspace without links.
+#[cfg(unix)]
+#[test]
+fn symlink_identity_follows_each_link_and_its_target() -> Result<(), String> {
+    let root = fixture(
+        "symlink-identity",
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", ""),
+            ("docs/notes.txt", ""),
+            ("docs/more/notes.txt", ""),
+            ("target/debug/out.txt", ""),
+        ],
+    )?;
+    let link = |name: &str, target: &str| {
+        let path = root.join(name);
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(root.join(target), &path).map_err(|error| error.to_string())
+    };
+    let none = workspace_symlink_identity(&root);
+    link("alias", "docs")?;
+    let docs = workspace_symlink_identity(&root);
+    link("alias", "docs/more")?;
+    let retargeted = workspace_symlink_identity(&root);
+    link("alias", "docs/notes.txt")?;
+    let file = workspace_symlink_identity(&root);
+    link("alias", "docs")?;
+    let back = workspace_symlink_identity(&root);
+    link("other", "docs")?;
+    let moved_only = {
+        std::fs::remove_file(root.join("alias")).map_err(|error| error.to_string())?;
+        workspace_symlink_identity(&root)
+    };
+    // Build output is listed too: the manifest inventory reads it.
+    link("target/debug/latest", "docs")?;
+    let in_target = workspace_symlink_identity(&root);
+    std::fs::remove_file(root.join("other")).map_err(|error| error.to_string())?;
+    std::fs::remove_file(root.join("target/debug/latest")).map_err(|error| error.to_string())?;
+    link("dangling", "missing")?;
+    let dangling = workspace_symlink_identity(&root);
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(none, None);
+    assert_eq!(dangling, None, "a dangling link aliases nothing");
+    assert_eq!(docs.as_deref(), Some("alias\0in\0docs\0dir"));
+    assert_eq!(retargeted.as_deref(), Some("alias\0in\0docs/more\0dir"));
+    assert_eq!(file.as_deref(), Some("alias\0in\0docs/notes.txt\0file"));
+    assert_eq!(back, docs);
+    assert_eq!(moved_only.as_deref(), Some("other\0in\0docs\0dir"));
+    assert_eq!(
+        in_target.as_deref(),
+        Some("other\0in\0docs\0dir\ntarget/debug/latest\0in\0docs\0dir")
+    );
+    Ok(())
+}
+
+/// #17938 review: on Unix `a\b` is one directory name and `a/b` two, so a
+/// link retargeted from one to the other must change the identity. Two
+/// non-UTF-8 names that read alike lossily must not share one either.
+#[cfg(unix)]
+#[test]
+fn symlink_identity_keeps_backslash_and_non_utf8_names_apart() -> Result<(), String> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let root = fixture(
+        "symlink-identity-spelling",
+        &[
+            ("Cargo.toml", MANIFEST),
+            ("src/lib.rs", ""),
+            ("a/b/notes.txt", ""),
+            ("a\\b/notes.txt", ""),
+        ],
+    )?;
+    let link = |target: &Path| {
+        let path = root.join("alias");
+        let _ = std::fs::remove_file(&path);
+        std::os::unix::fs::symlink(target, &path).map_err(|error| error.to_string())
+    };
+    link(&root.join("a/b"))?;
+    let two_components = workspace_symlink_identity(&root);
+    link(&root.join("a\\b"))?;
+    let one_component = workspace_symlink_identity(&root);
+    // APFS refuses a file name that is not valid UTF-8 (EILSEQ).
+    let raw = if cfg!(target_vendor = "apple") {
+        None
+    } else {
+        let first = root.join(OsStr::from_bytes(b"raw\xff"));
+        let second = root.join(OsStr::from_bytes(b"raw\xfe"));
+        std::fs::create_dir_all(&first).map_err(|error| error.to_string())?;
+        std::fs::create_dir_all(&second).map_err(|error| error.to_string())?;
+        link(&first)?;
+        let first_raw = workspace_symlink_identity(&root);
+        link(&second)?;
+        Some((first_raw, workspace_symlink_identity(&root)))
+    };
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(two_components.as_deref(), Some("alias\0in\0a/b\0dir"));
+    assert_eq!(one_component.as_deref(), Some("alias\0in\0a%5Cb\0dir"));
+    if let Some((first_raw, second_raw)) = raw {
+        assert_eq!(first_raw.as_deref(), Some("alias\0in\0raw%FF\0dir"));
+        assert_eq!(second_raw.as_deref(), Some("alias\0in\0raw%FE\0dir"));
+    }
+    Ok(())
+}
+
+/// The spelling splits only on real separators and escapes everything a
+/// component could use to imitate one, including the escape itself.
+#[test]
+fn symlink_identity_spelling_is_unambiguous_for_separators_and_escapes() {
+    assert_eq!(symlink_identity_spelling(Path::new("a/b")), "a/b");
+    assert_eq!(symlink_identity_spelling(Path::new("/a/b")), "/a/b");
+    assert_eq!(symlink_identity_spelling(Path::new("a b/c")), "a b/c");
+    assert_eq!(symlink_identity_spelling(Path::new("a%5Cb")), "a%255Cb");
+    assert_ne!(
+        symlink_identity_spelling(Path::new("a%2Fb")),
+        symlink_identity_spelling(Path::new("a/b"))
+    );
+}
+
+const SHADOWING_MANIFEST: &str = "[package]\nname='a'\nversion='0.1.0'\nedition='2021'\n[[test]]\nname='gate'\npath='checks/gate.rs'\n";
+
+#[test]
+fn module_a_built_target_shares_with_a_shadowed_tree_keeps_its_escaping_edges() -> Result<(), String>
+{
+    // #19642 review (Devin): `a/src/bridge/mod.rs` is loaded by `a`'s
+    // library and by the shadowed `a/tests/gate/main.rs`. The library
+    // compiles it, so its `#[path]` into `b` still compiles `b/src/price.rs`
+    // and that file is no orphan.
+    let files = |lib: &'static str| {
+        [
+            ("Cargo.toml", "[workspace]\nmembers=['a','b']\n"),
+            ("a/Cargo.toml", SHADOWING_MANIFEST),
+            ("a/src/lib.rs", lib),
+            (
+                "a/src/bridge/mod.rs",
+                "#[path = \"../../../b/src/price.rs\"]\nmod price;\n",
+            ),
+            (
+                "a/tests/gate/main.rs",
+                "#[path = \"../../src/bridge/mod.rs\"]\nmod bridge;\n",
+            ),
+            ("a/checks/gate.rs", ""),
+            ("b/Cargo.toml", MANIFEST),
+            ("b/src/lib.rs", ""),
+            ("b/src/price.rs", ""),
+            ("b/src/stray.rs", ""),
+        ]
+    };
+    let root = fixture("shadowed-shared-bridge", &files("mod bridge;\n"))?;
+    let context = evidence_for(&root, &["b/src/price.rs", "b/src/stray.rs"]);
+    assert_eq!(
+        context.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("b/src/stray.rs")])
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    // Control: without the library's `mod bridge;` only the unbuilt root
+    // names the bridge, and nothing compiles the file it loads.
+    let root = fixture("shadowed-only-bridge", &files(""))?;
+    let context = evidence_for(&root, &["b/src/price.rs", "b/src/stray.rs"]);
+    assert_eq!(
+        context.module_graph_orphans,
+        BTreeSet::from([
+            PathBuf::from("b/src/price.rs"),
+            PathBuf::from("b/src/stray.rs")
+        ])
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn shadowed_tree_walk_reads_nothing_outside_the_workspace() -> Result<(), String> {
+    // #19642 review (Devin): Cargo never builds the shadowed root, so the
+    // file it names above the workspace is no input of any build. Judging
+    // the tree must not read or probe it (the report bundle's input
+    // boundary refuses a run that does), and the tree is left unjudged.
+    let outer = fixture(
+        "shadowed-outside-path",
+        &[
+            ("ws/Cargo.toml", SHADOWING_MANIFEST),
+            ("ws/src/lib.rs", ""),
+            (
+                "ws/tests/gate/main.rs",
+                "#[path = \"../../../old_fixture.rs\"]\nmod old;\n",
+            ),
+            // The built target names the outside file too. Judging the
+            // shadowed tree is no reason to read it either.
+            (
+                "ws/checks/gate.rs",
+                "#[path = \"../../old_fixture.rs\"]\nmod outside;\n",
+            ),
+            ("old_fixture.rs", "#[test]\nfn t() {}\n"),
+        ],
+    )?;
+    let root = outer.join("ws");
+    let boundary = crate::analysis::input_boundary::Boundary::new(&root)?;
+    let shadowed_root = Path::new("tests/gate/main.rs");
+    assert!(
+        loaded_files_in_shadowed_test_root_trees(&root, [shadowed_root].into_iter()).is_empty(),
+        "a tree that leaves the workspace is not judged"
+    );
+    boundary.verify()?;
+    // Control: the same root with its target inside the workspace has a tree.
+    std::fs::write(
+        root.join("tests/gate/main.rs"),
+        "#[path = \"../sub/old_fixture.rs\"]\nmod old;\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(root.join("tests/sub")).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("tests/sub/old_fixture.rs"), "").map_err(|error| error.to_string())?;
+    let inside = Path::new("tests/sub/old_fixture.rs");
+    let trees =
+        loaded_files_in_shadowed_test_root_trees(&root, [shadowed_root, inside].into_iter());
+    assert_eq!(trees, vec![BTreeSet::from([shadowed_root, inside])]);
+    for tree in &trees {
+        assert!(shadowed_tree_files_running_tests_load(&root, tree).is_empty());
+    }
+    boundary.verify()?;
+    // The same tree judged from inside the workspace, as `--root .` does:
+    // the tree holds the walked spellings only, so no manifest above the
+    // root is probed for a canonical alias.
+    {
+        let _cwd = crate::testing::cwd_lock::hold_cwd();
+        let previous = std::env::current_dir().map_err(|error| error.to_string())?;
+        std::env::set_current_dir(&root).map_err(|error| error.to_string())?;
+        let relative_boundary = crate::analysis::input_boundary::Boundary::new(Path::new("."));
+        let relative_trees = loaded_files_in_shadowed_test_root_trees(
+            Path::new("."),
+            [shadowed_root, inside].into_iter(),
+        );
+        let verdict = relative_boundary.and_then(|boundary| boundary.verify());
+        std::env::set_current_dir(previous).map_err(|error| error.to_string())?;
+        assert_eq!(relative_trees, trees);
+        verdict?;
+    }
+    // Control: the boundary does see an outside read when one happens.
+    let _ = read_module(&root, &lexical(&normalize(&outer.join("old_fixture.rs"))));
+    assert!(boundary.verify().is_err());
+    drop(boundary);
+    std::fs::remove_dir_all(outer).map_err(|error| error.to_string())
+}
+
+/// jiff #803: a benchmark crate keeps its harness and modules under `src/`.
+/// Its library is empty, so only the `[[bench]]` root compiles the modules.
+#[test]
+fn a_module_only_a_declared_bench_compiles_is_benchmark_code() -> Result<(), String> {
+    const BENCH: &str = "[package]\nname='tree'\nversion='0.1.0'\nedition='2021'\n[lib]\nbench=false\n[[bench]]\nname='tree'\nharness=false\npath='src/bench.rs'\n";
+    let case = |name: &str, files: &[(&str, &str)]| -> Result<(bool, bool), String> {
+        let root = fixture(name, files)?;
+        let date = Path::new("src/date.rs");
+        let mut context = super::super::cargo_targets::context_for_files(&root, [date]);
+        apply_module_graph_evidence(&root, &mut context, [date]);
+        let seeds = super::super::source_role::seeds_diff_probes(date, &context);
+        let orphan = context.module_graph_orphans.contains(date);
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+        Ok((seeds, orphan))
+    };
+    let bench = ("src/bench.rs", "mod date;\nfn main() { date::run(); }\n");
+    let date = ("src/date.rs", "pub fn run() -> u8 { 1 }\n");
+    let manifest = ("Cargo.toml", BENCH);
+    let empty = ("src/lib.rs", "// intentionally empty\n");
+    assert_eq!(
+        case("bench-module", &[manifest, empty, bench, date])?,
+        (false, false)
+    );
+    for (name, files) in [
+        // The library compiles the module too.
+        (
+            "bench-shared",
+            vec![manifest, ("src/lib.rs", "pub mod date;\n"), bench, date],
+        ),
+        // The library may compile it through a macro ripr cannot read.
+        (
+            "bench-macro",
+            vec![manifest, ("src/lib.rs", "modules! { date }\n"), bench, date],
+        ),
+        // The build script may be what compiles it.
+        (
+            "bench-build",
+            vec![manifest, empty, bench, date, ("build.rs", "fn main() {}\n")],
+        ),
+        // Another package compiles it as production.
+        (
+            "bench-outside",
+            vec![
+                manifest,
+                empty,
+                bench,
+                date,
+                ("other/Cargo.toml", MANIFEST),
+                (
+                    "other/src/lib.rs",
+                    "#[path = \"../../src/date.rs\"]\npub mod date;\n",
+                ),
+            ],
+        ),
+    ] {
+        assert_eq!(case(name, &files)?, (true, false), "{name}");
+    }
+    Ok(())
 }

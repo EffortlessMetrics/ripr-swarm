@@ -75,6 +75,7 @@ pub(crate) fn complete_finding() -> Finding {
             "typescript_package_confidence: high".to_string(),
             "typescript_verify_command: jest tests/discount.test.ts".to_string(),
             "typescript_oracle_observed: applyDiscount(100, 100)".to_string(),
+            "typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".to_string(),
             "typescript_oracle_expected: 90".to_string(),
             "typescript_oracle_confidence: high".to_string(),
             "typescript_oracle_evidence_ref: tests/discount.test.ts:5".to_string(),
@@ -120,6 +121,7 @@ pub(crate) fn complete_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -128,6 +130,84 @@ pub(crate) fn complete_finding() -> Finding {
 /// #5531: the capability table has no repo-mode `repair_routing` cell for
 /// TypeScript or JavaScript, so a repo-scoped finding projects no gap
 /// record even though the identical diff-scoped finding does.
+/// RIPR-SPEC-0026/0088: the TypeScript-family packet projection preserves
+/// the producer language instead of collapsing JavaScript into TypeScript.
+#[test]
+fn gap_record_preserves_typescript_family_language() -> Result<(), String> {
+    for (language, wire) in [
+        (LanguageId::TypeScript, "typescript"),
+        (LanguageId::JavaScript, "javascript"),
+    ] {
+        let mut finding = complete_finding();
+        finding.language = Some(language);
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("{wire} finding must project a record"))?;
+        assert_eq!(record.language, wire);
+    }
+    Ok(())
+}
+
+#[test]
+fn packet_call_requires_a_unique_witness_for_the_selected_expression_and_callable() {
+    let mut finding = complete_finding();
+    finding
+        .evidence
+        .retain(|line| !line.starts_with("typescript_repair_witness: "));
+    for proof in [
+        None,
+        Some("another = applyDiscount(100, 100)"),
+        Some("applyDiscount = applyDiscount(50, 100)"),
+    ] {
+        let mut input = finding.clone();
+        if let Some(proof) = proof {
+            input
+                .evidence
+                .push(format!("typescript_repair_witness: {proof}"));
+        }
+        assert!(typescript_gap_record_for(&input).is_none(), "{proof:?}");
+    }
+    let mut duplicate = complete_finding();
+    duplicate
+        .evidence
+        .push("typescript_repair_witness: applyDiscount = applyDiscount(100, 100)".into());
+    assert!(typescript_gap_record_for(&duplicate).is_none());
+}
+
+/// A declaration proof belongs to the oracle's own test. When the packet
+/// row is a different test file, the proof (and any alias it names) is not in
+/// scope where the agent edits, so the call-based packet is withheld.
+#[test]
+fn packet_call_requires_the_proof_from_the_packet_target_file() {
+    let finding = complete_finding();
+    assert!(typescript_gap_record_for(&finding).is_some());
+    for (reference, alias) in [
+        ("tests/other.test.ts:5", None),
+        ("tests/other.test.ts:5", Some("d")),
+    ] {
+        let mut input = finding.clone();
+        for line in &mut input.evidence {
+            if line.starts_with("typescript_oracle_evidence_ref: ") {
+                *line = format!("typescript_oracle_evidence_ref: {reference}");
+            }
+        }
+        if let Some(alias) = alias {
+            input.evidence.retain(|line| {
+                !line.starts_with("typescript_repair_witness: ")
+                    && !line.starts_with("typescript_oracle_observed: ")
+            });
+            input.evidence.extend([
+                format!("typescript_oracle_observed: {alias}(100, 100)"),
+                format!("typescript_repair_witness: {alias} = {alias}(100, 100)"),
+                format!("typescript_repair_callable: {alias}"),
+            ]);
+        }
+        assert!(
+            typescript_gap_record_for(&input).is_none(),
+            "{reference} {alias:?}"
+        );
+    }
+}
+
 #[test]
 fn repo_scoped_finding_projects_no_gap_record() {
     for language in [LanguageId::TypeScript, LanguageId::JavaScript] {
@@ -390,6 +470,7 @@ fn validator_parity_missing_oracle_expected_returns_none() {
 fn bare_throw_finding(discriminator: &str) -> Finding {
     let mut finding = complete_finding();
     finding.probe.family = ProbeFamily::ErrorPath;
+    finding.probe.owner = Some(SymbolId("typescript:src/parse.ts::parse".to_string()));
     finding.evidence.retain(|line| {
         !line.starts_with("typescript_oracle_expected:")
             && !line.starts_with("typescript_boundary_parameters: ")
@@ -397,6 +478,9 @@ fn bare_throw_finding(discriminator: &str) -> Finding {
     for line in finding.evidence.iter_mut() {
         if line.starts_with("typescript_oracle_observed: ") {
             *line = "typescript_oracle_observed: () => parse('abcdefghijklmnop')".to_string();
+        } else if line.starts_with("typescript_repair_witness: ") {
+            *line =
+                "typescript_repair_witness: parse = () => parse('abcdefghijklmnop')".to_string();
         } else if line.starts_with("missing_discriminator: ") {
             *line = format!("missing_discriminator: {discriminator}");
         }
@@ -426,6 +510,68 @@ fn bare_tothrow_error_variant_projects_a_complete_packet() -> Result<(), String>
     let shape = route.assertion_shape.as_deref().unwrap_or_default();
     if shape != "expect(() => parse('abcdefghijklmnop')).toThrow(TooLongError)" {
         return Err(format!("assertion shape must pin the variant: {shape}"));
+    }
+    Ok(())
+}
+
+/// #17346: the packet's own shape runs under the related test's assertion
+/// library. AVA has no `expect`, and the observed value is already a function.
+#[test]
+fn a_pinned_throw_packet_is_spelled_for_the_related_tests_library() -> Result<(), String> {
+    for (oracle, expected) in [
+        (
+            "t.throws(() => parse(-1), { message: \"neg\" })",
+            "t.throws(() => parse(-1), expected)",
+        ),
+        (
+            "assert.throws(() => parse(-1), { message: \"neg\" })",
+            "assert.throws(() => parse(-1), expected)",
+        ),
+        (
+            "expect(() => parse(-1)).toThrow(\"neg\")",
+            "expect(() => parse(-1)).toThrow(expected)",
+        ),
+        // A promise never throws, so the synchronous form would always fail.
+        // These are the texts the analyzer renders for such assertions.
+        (
+            "t.throwsAsync(...)",
+            "await t.throwsAsync(() => parse(-1), expected)",
+        ),
+        (
+            "assert.rejects(...)",
+            "await assert.rejects(() => parse(-1), expected)",
+        ),
+        (
+            "expect(...).rejects.toBe(...)",
+            "await expect(() => parse(-1)).rejects.toThrow(expected)",
+        ),
+        (
+            "await expect(...).rejects.toThrow()",
+            "await expect(() => parse(-1)).rejects.toThrow(expected)",
+        ),
+    ] {
+        let mut finding = bare_throw_finding("throws TypeError matching 'neg'");
+        for line in finding.evidence.iter_mut() {
+            if line.starts_with("typescript_oracle_observed: ") {
+                *line = "typescript_oracle_observed: () => parse(-1)".to_string();
+            } else if line.starts_with("typescript_repair_witness: ") {
+                *line = "typescript_repair_witness: parse = () => parse(-1)".to_string();
+            }
+        }
+        finding
+            .evidence
+            .push("typescript_oracle_expected: \"neg\"".to_string());
+        finding.related_tests[0].oracle_kind = OracleKind::ExactErrorVariant;
+        finding.related_tests[0].oracle = Some(oracle.to_string());
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("`{oracle}` must project a record"))?;
+        validate_agent_gap_record_packet(&record)?;
+        let shape = record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.as_deref())
+            .unwrap_or_default();
+        assert_eq!(shape, expected, "{oracle}");
     }
     Ok(())
 }
@@ -770,7 +916,7 @@ fn projected_receipt_command_is_canonical_receipt_write() -> Result<(), String> 
         format!(
             "ripr receipt write --gap gap:typescript:typescript_preview:a1b2c3d4 \
                  --verify-command {} --status not_run \
-                 --out target/ripr/receipts/gap-typescript-typescript_preview-a1b2c3d4.json",
+                 --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Aa1b2c3d4.json'",
             "'jest tests/discount.test.ts'"
         )
     );
@@ -820,9 +966,16 @@ fn must_not_change_includes_preview_clause_via_shared_function() {
 fn boundary_finding(observed: &str, expected: &str, discriminator: &str) -> Finding {
     let mut finding = complete_finding();
     finding.id = "probe:src_auth.ts:typescript_preview:23e9836b".to_string();
-    finding
-        .evidence
-        .retain(|line| !line.starts_with("typescript_boundary_parameters: "));
+    finding.evidence.retain(|line| {
+        !line.starts_with("typescript_boundary_parameters: ")
+            && !line.starts_with("typescript_repair_witness: ")
+    });
+    if let Some(subject) = parse_static_call_expression(observed) {
+        finding.evidence.push(format!(
+            "typescript_repair_witness: {} = {observed}",
+            subject.callee
+        ));
+    }
     finding.probe.owner = Some(SymbolId("typescript:src/auth.ts::login".to_string()));
     for line in finding.evidence.iter_mut() {
         if line.starts_with("typescript_oracle_observed: ") {
@@ -938,26 +1091,10 @@ fn undecidable_argument_binding_keeps_observed_shape_and_validator_pass() -> Res
     Ok(())
 }
 
-/// A callee that does not resolve to the owner is never judged.
 #[test]
-fn non_owner_callee_is_not_judged_for_reachability() -> Result<(), String> {
+fn a_different_selected_callee_cannot_supply_the_packet() {
     let finding = boundary_finding("helper('alice')", "'session-for-alice'", "user.length == 3");
-    let record =
-        typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
-    let route = record
-        .repair_route
-        .as_ref()
-        .ok_or_else(|| "repair route must be present".to_string())?;
-    assert_eq!(
-        route.assertion_shape.as_deref(),
-        Some("expect(helper('alice')).toBe(expected)")
-    );
-    if let Err(error) = validate_agent_gap_record_packet(&record) {
-        return Err(format!(
-            "a non-owner callee must not be judged for reachability; got: {error}"
-        ));
-    }
-    Ok(())
+    assert!(typescript_gap_record_for(&finding).is_none());
 }
 
 #[test]
@@ -1114,6 +1251,119 @@ fn target_shape_unwraps_a_wrapper_around_the_owner_call() {
             shape: "expect(format(total)).toBe(expected)".to_string(),
         }
     );
+}
+
+#[test]
+fn nested_owner_packet_withholds_without_callable_shape_evidence() -> Result<(), String> {
+    for call in [
+        // The inner hits the first slot but could be missing later
+        // required arguments. The outer can instead supply extra args.
+        "discount(90, discount(100))",
+        // The outer hits the first slot but its extra argument might
+        // not belong to the owner. Keep this non-ready as well.
+        "discount(100, discount(90))",
+        "discount(unknown, discount(100))",
+        "discount(getTotal(), discount(100))",
+        "discount(90, getTier(), discount(100))",
+        "discount(90, discount(100), discount(100))",
+        "discount(90, discount(100), wrapper(discount(100)))",
+        "discount(90, wrapper(discount(100)))",
+        "discount(90, (discount(100)))",
+        #[cfg(feature = "lang-typescript")]
+        "discount<number>(90, discount(100))",
+        #[cfg(feature = "lang-typescript")]
+        "discount /* outer */ (90, discount(100))",
+        #[cfg(feature = "lang-typescript")]
+        "(discount)(90, discount(100))",
+        #[cfg(feature = "lang-typescript")]
+        "(discount(90, discount(100)))",
+        #[cfg(feature = "lang-typescript")]
+        "discount(90, (() => discount(100))())",
+        #[cfg(feature = "lang-typescript")]
+        "price(90, price(100))",
+        #[cfg(feature = "lang-typescript")]
+        "Math.max(discount<number>(90, discount(100)), 90)",
+        #[cfg(feature = "lang-typescript")]
+        "discount(90, { immediate: (function () { return discount(100); })() })",
+    ] {
+        let mut finding = boundary_finding(call, "90", "total == 100");
+        finding.probe.owner = Some(SymbolId("typescript:src/price.ts::discount".to_string()));
+        finding
+            .evidence
+            .push(boundary_input_fact("total", 0, "100", 100));
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| "preview record must project".to_string())?;
+        let callee = if call.starts_with("price(") {
+            "price"
+        } else {
+            "discount"
+        };
+        let placeholder =
+            format!("expect({callee}(/* boundary input for total == 100 */)).toBe(expected)");
+        assert_eq!(
+            record
+                .repair_route
+                .as_ref()
+                .and_then(|route| route.assertion_shape.as_deref()),
+            Some(placeholder.as_str()),
+            "{call}"
+        );
+        let error = validate_agent_gap_record_packet(&record)
+            .err()
+            .ok_or_else(|| {
+                "an unverified nested call must not produce a ready packet".to_string()
+            })?;
+        assert!(error.contains("do not replay the nested call"), "{error}");
+        assert!(error.contains("total == 100"), "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nested_owner_packet_guard_leaves_ordinary_multi_argument_calls_alone() {
+    let fact = TypeScriptBoundaryInputFact {
+        parameter: "total".to_string(),
+        index: 0,
+        operand: "100".to_string(),
+        value: 100,
+    };
+    for (call, expected) in [
+        ("discount(90, getTier())", "discount(100, getTier())"),
+        #[cfg(feature = "lang-typescript")]
+        (
+            "discount(90, () => discount(100))",
+            "discount(100, () => discount(100))",
+        ),
+        #[cfg(feature = "lang-typescript")]
+        (
+            "discount(90, { deferred: () => discount(100) })",
+            "discount(100, { deferred: () => discount(100) })",
+        ),
+        #[cfg(feature = "lang-typescript")]
+        (
+            "discount(90, [() => discount(100)])",
+            "discount(100, [() => discount(100)])",
+        ),
+        (
+            "discount(90, other.discount(100))",
+            "discount(100, other.discount(100))",
+        ),
+        (
+            "discount(90, wrapper('discount(100)'))",
+            "discount(100, wrapper('discount(100)'))",
+        ),
+        ("Math.max(discount(100), 100)", "discount(100)"),
+    ] {
+        let target = typescript_target_assertion_shape_with_boundary_input(
+            &ProbeFamily::Predicate,
+            call,
+            Some("total == 100"),
+            Some("discount"),
+            Some(&fact),
+        );
+        assert_eq!(target.shape(), format!("expect({expected}).toBe(expected)"));
+        assert!(target.packet_ineligibility_reason().is_none(), "{target:?}");
+    }
 }
 
 #[test]
@@ -1785,6 +2035,7 @@ fn parameter_pair_shape(
         Some("discount"),
         None,
         fact,
+        None,
     )
 }
 
@@ -2040,4 +2291,282 @@ fn malformed_parameter_pair_facts_do_not_parse() {
         .evidence
         .push(boundary_parameters_fact("amount", 0, "threshold", 1));
     assert!(typescript_boundary_parameters_fact(&finding).is_none());
+}
+
+/// #21888: after `value === 'z'` becomes `value === null`, only `'z'` and
+/// `null` tell the versions apart, so the packet must not ask for one more
+/// check of `login('a')`. Without the analysis fact, or where the argument may
+/// be one of the two, the shape is unchanged.
+#[test]
+fn an_argument_that_misses_a_keyword_boundary_gets_no_complete_packet() -> Result<(), String> {
+    let fact = |index: usize, keyword: &str| {
+        Some(format!(
+            "typescript_boundary_keyword: parameter=value;index={index};operand={keyword};replaced='z'"
+        ))
+    };
+    for (observed, keyword, fact, misses) in [
+        ("login('a')", "null", fact(0, "null"), true),
+        ("login(3)", "undefined", fact(0, "undefined"), true),
+        ("login(false)", "true", fact(0, "true"), true),
+        ("login({})", "null", fact(0, "null"), true),
+        ("login(1.5)", "null", fact(0, "null"), true),
+        ("await login('a')", "null", fact(0, "null"), true),
+        ("login(/* c */ 'a')", "null", fact(0, "null"), true),
+        ("!login('a')", "null", fact(0, "null"), true),
+        ("login('a') === false", "null", fact(0, "null"), true),
+        ("login('a') !== true", "null", fact(0, "null"), true),
+        ("login('a')!", "null", fact(0, "null"), true),
+        ("login('a') as boolean", "null", fact(0, "null"), true),
+        (
+            "login('a') satisfies boolean",
+            "null",
+            fact(0, "null"),
+            true,
+        ),
+        ("login('z') as boolean", "null", fact(0, "null"), false),
+        // The call behind a result local is not in the finding.
+        ("result", "null", fact(0, "null"), false),
+        ("login('z')", "null", fact(0, "null"), false),
+        ("!login('z')", "null", fact(0, "null"), false),
+        ("login(null) === false", "null", fact(0, "null"), false),
+        ("login(nan)", "null", fact(0, "null"), false),
+        ("login(inf)", "null", fact(0, "null"), false),
+        ("login([null][0])", "null", fact(0, "null"), false),
+        ("login('a', null)", "null", fact(1, "null"), false),
+        ("login(undefined)", "null", fact(0, "null"), false),
+        ("login()", "null", fact(0, "null"), false),
+        ("login(...['a'])", "null", fact(0, "null"), false),
+        ("login(...names, 'a')", "null", fact(1, "null"), false),
+        // A comma inside an earlier argument moves the positions.
+        ("login(/a,b/, 'tag', 'z')", "null", fact(2, "null"), false),
+        (
+            "login(m as Map<A, B>, 'a', 'z')",
+            "null",
+            fact(2, "null"),
+            false,
+        ),
+        (
+            "login(`${a ? `p,q` : ''}`, 'y', 'z')",
+            "null",
+            fact(2, "null"),
+            false,
+        ),
+        ("login('a/b', 'c')", "null", fact(1, "null"), true),
+        ("login('a')", "null", None, false),
+    ] {
+        let mut finding = boundary_finding(observed, "'x'", &format!("value == {keyword}"));
+        // `boundary_finding` writes the producer's witness for a bare call only.
+        if observed.contains("login") && parse_static_call_expression(observed).is_none() {
+            finding
+                .evidence
+                .push(format!("typescript_repair_witness: login = {observed}"));
+        }
+        finding.evidence.extend(fact);
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| format!("no record for {observed}"))?;
+        let shape = record
+            .repair_route
+            .as_ref()
+            .and_then(|route| route.assertion_shape.clone())
+            .ok_or_else(|| format!("no shape for {observed}"))?;
+        let wanted = if misses {
+            format!("expect(login(/* boundary input for value == {keyword} */)).toBe(expected)")
+        } else {
+            let call = observed
+                .trim_start_matches('!')
+                .trim_end_matches(" === false");
+            format!("expect({call}).toBe(expected)")
+        };
+        assert_eq!(shape, wanted);
+        assert_eq!(
+            validate_agent_gap_record_packet(&record).is_err(),
+            misses,
+            "{observed} {keyword}"
+        );
+    }
+    Ok(())
+}
+
+/// #20482: `login('abc')` has the boundary's length, but the changed
+/// comparison reads a local `login` computes itself, so the packet that
+/// [`observed_input_hitting_boundary_keeps_observed_shape_and_validator_pass`]
+/// accepts is refused.
+#[test]
+fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<(), String> {
+    let mut finding = boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+    finding
+        .evidence
+        .push("typescript_boundary_local: user".to_string());
+    let record =
+        typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
+    let shape = record
+        .repair_route
+        .as_ref()
+        .and_then(|route| route.assertion_shape.as_deref());
+    assert_eq!(
+        shape,
+        Some("expect(login(/* boundary input for user.length == 3 */)).toBe(expected)")
+    );
+    match validate_agent_gap_record_packet(&record) {
+        Ok(()) => Err("a computed local must fail the packet closed".to_string()),
+        Err(error) if error.contains("boundary operand `user`") => Ok(()),
+        Err(error) => Err(format!("the reason must name the local: {error}")),
+    }
+}
+
+/// #22023: the exact check ripr can read is named before one it cannot.
+#[test]
+fn a_readable_check_on_a_computed_local_is_the_blocker_that_is_named() {
+    let blocker = |checks: Option<&str>| {
+        let mut finding =
+            boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+        finding.evidence.extend([
+            "actionability_category: incomplete_repair_packet".to_string(),
+            "typescript_boundary_local: user".to_string(),
+            "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at test/a.test.ts:4".to_string(),
+        ]);
+        finding
+            .evidence
+            .extend(checks.map(|checks| format!("typescript_boundary_local_checks: {checks}")));
+        typescript_advisory_blocker(&finding)
+    };
+    for (checks, expected) in [
+        (
+            Some("1 at a.ts:9"),
+            "; the exact check it can read is at `a.ts:9`",
+        ),
+        (
+            Some("2 at a.ts:9, a.ts:4"),
+            "; the exact checks it can read are at `a.ts:9` and `a.ts:4`",
+        ),
+        (
+            Some("5 at a.ts:9, a.ts:4, a.ts:2"),
+            "; the exact checks it can read are at `a.ts:9`, `a.ts:4`, `a.ts:2` and 2 more",
+        ),
+        (
+            Some("2 at a, b/c.ts:9, a, b/c.ts:4"),
+            "; the exact checks it can read are at `a, b/c.ts:9` and `a, b/c.ts:4`",
+        ),
+        (None, "the test at `test/a.test.ts:4` covers"),
+        (Some("0 at a.ts:9"), "the test at `test/a.test.ts:4` covers"),
+        (Some("unread"), "the test at `test/a.test.ts:4` covers"),
+    ] {
+        let text = blocker(checks).unwrap_or_default();
+        assert!(text.contains(expected), "{checks:?}: {text}");
+    }
+}
+
+/// #22023: the surfaces that send the reader to the existing tests first do so
+/// for a readable check on a computed local, and only because of it.
+#[test]
+fn a_readable_check_on_a_computed_local_counts_as_an_existing_check() {
+    use crate::output::gap_vocabulary::existing_check_unread;
+    let mut finding = boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+    assert!(!existing_check_unread(&finding));
+    finding
+        .evidence
+        .push("typescript_boundary_local_checks: 1 at a.ts:9".to_string());
+    assert!(existing_check_unread(&finding));
+}
+
+// ──────────────────────────────────────────────────────────────────────
+// #22328: structural evidence from a sibling related test, not only the
+// target row's own oracle.
+// ──────────────────────────────────────────────────────────────────────
+
+fn projection_shape(finding: &Finding) -> Option<String> {
+    typescript_gap_record_for(finding)
+        .and_then(|record| record.repair_route)
+        .and_then(|route| route.assertion_shape)
+}
+
+fn sibling_related_test(line: usize, name: &str, oracle: &str) -> RelatedTest {
+    RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/discount.test.ts"),
+        line,
+        oracle_strength: OracleStrength::Weak,
+        oracle_kind: OracleKind::ExactValue,
+        oracle: Some(oracle.to_string()),
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    }
+}
+
+#[test]
+fn sibling_to_contain_promotes_to_equal_when_target_compares_a_wrapped_primitive() {
+    let mut finding = complete_finding();
+    let baseline = projection_shape(&finding);
+    finding
+        .related_tests
+        .push(sibling_related_test(10, "h", "expect(...).toContain(...)"));
+    assert_eq!(
+        baseline.as_deref(),
+        Some("expect(applyDiscount(100, 100)).toBe(expected)"),
+        "baseline shape"
+    );
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(applyDiscount(100, 100)).toEqual(expected)")
+    );
+}
+
+#[test]
+fn sibling_object_matchers_promote_to_equal_for_the_boundary_call() {
+    for oracle in [
+        "expect(...).toMatchObject(...)",
+        "expect(...).toHaveProperty(...)",
+        "expect(...).toEqual(...)",
+    ] {
+        let mut finding = complete_finding();
+        finding
+            .related_tests
+            .push(sibling_related_test(10, "struct", oracle));
+        assert_eq!(
+            projection_shape(&finding).as_deref(),
+            Some("expect(applyDiscount(100, 100)).toEqual(expected)"),
+            "{oracle}"
+        );
+    }
+}
+
+#[test]
+fn sibling_local_to_contain_promotes_to_equal_on_the_local() {
+    let mut finding = complete_finding();
+    finding.evidence.retain(|line| {
+        !line.starts_with("typescript_oracle_observed: ")
+            && !line.starts_with("typescript_repair_witness: ")
+    });
+    finding
+        .evidence
+        .push("typescript_oracle_observed: made".to_string());
+    finding
+        .evidence
+        .push("typescript_repair_witness: applyDiscount = made".to_string());
+    finding.related_tests.push(sibling_related_test(
+        10,
+        "local",
+        "expect(...).toContain(...)",
+    ));
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(made).toEqual(expected)")
+    );
+}
+
+#[test]
+fn primitive_return_without_structural_siblings_keeps_to_be() {
+    let mut finding = complete_finding();
+    finding.related_tests.push(sibling_related_test(
+        10,
+        "other",
+        "expect(...).toBeGreaterThan(...)",
+    ));
+    assert_eq!(
+        projection_shape(&finding).as_deref(),
+        Some("expect(applyDiscount(100, 100)).toBe(expected)")
+    );
 }

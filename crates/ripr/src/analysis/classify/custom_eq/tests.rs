@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::custom_eq"))]
 use super::*;
 
 #[test]

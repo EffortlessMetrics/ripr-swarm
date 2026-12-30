@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_pin"))]
 //! #11738: the memoized exit record types give every owner the drop answer
 //! the direct parse gave, and an owner text is parsed once per scope.
 

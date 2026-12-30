@@ -28,21 +28,17 @@ fn render_selected(
     format: ExplainFormat,
     finding: &crate::domain::Finding,
     config: &RiprConfig,
-    context_command: &str,
+    commands: output::human::ExplainCommands<'_>,
     root: &Path,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
     suppressed: bool,
 ) -> String {
     match format {
         ExplainFormat::Human => output::human::render_finding_with_context_command_and_files(
-            finding,
-            config,
-            context_command,
-            root,
-            files,
+            finding, config, commands, root, files,
         ),
         ExplainFormat::Agent => {
-            output::human::render_finding_agent(finding, root, context_command, suppressed)
+            output::human::render_finding_agent(finding, root, commands.context, suppressed)
         }
     }
 }
@@ -161,9 +157,12 @@ pub(crate) fn explain_finding_with_config_navigation_mode_and_progress(
                 format,
                 finding,
                 config,
-                &context_command,
+                output::human::ExplainCommands {
+                    context: &context_command,
+                    full_record: &navigation.full_record_command(),
+                },
                 &output.root,
-                output.source_value_files(finding),
+                output::human::shown_value_files(&output.value_origins, finding).as_deref(),
                 output.suppression.as_ref().is_some_and(|outcome| {
                     outcome
                         .suppressed
@@ -408,7 +407,10 @@ pub(crate) fn no_finding_matched_fresh_run(
         if !worktree
             && committed_history
             && selector.contains(':')
-            && crate::analysis::working_tree_has_tracked_changes(root)
+            && crate::analysis::working_tree_has_tracked_changes(
+                root,
+                crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+            )
         {
             message.push_str(&format!(
                 ". Uncommitted tracked edits exist in this repository and are not analyzed without `--worktree`; if the finding came from uncommitted edits, retry `{retry_command}` (or list worktree finding ids with `{worktree_list_command}`)"
@@ -416,6 +418,18 @@ pub(crate) fn no_finding_matched_fresh_run(
         }
         message
     };
+    // #16522: when HEAD is the comparison base the analyzed range is empty, so
+    // the same-scope listing above names zero ids. Reuse `ripr check`'s one
+    // owner of the empty-range last-commit retry instead of leaving that dead
+    // end; the explicit root rides on the owner's command, and `--committed`
+    // keeps the retry on committed history when the working tree is dirty
+    // (an explicit `--base` alone would read the working tree instead).
+    if committed_history && !worktree && crate::output::human::last_commit_retry_applies(output) {
+        message.push_str(&format!(
+            ". HEAD is at the comparison base, so this range is empty and the committed listing names no ids; if the change under review is the last commit, list its finding ids with `{}`",
+            crate::output::human::last_commit_retry_command(output, true, Some("json"))
+        ));
+    }
     // #14077: one cause clause from facts the run holds. When it already
     // names the other finding lines of the same file, the #14384 hint
     // would repeat it; otherwise the hint adds where this scope's findings
@@ -881,7 +895,10 @@ pub(crate) fn explain_finding_from_artifact_with_navigation_mode(
                 format,
                 finding,
                 config,
-                &context_command,
+                output::human::ExplainCommands {
+                    context: &context_command,
+                    full_record: &navigation.full_record_command(),
+                },
                 // The artifact was identity-verified against this root; the
                 // location renders against it like every fresh route (#5996).
                 &input.root,

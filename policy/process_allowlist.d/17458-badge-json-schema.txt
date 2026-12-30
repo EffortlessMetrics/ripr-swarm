@@ -1,0 +1,2 @@
+crates/ripr/tests/badge_json_schema.rs|Command::new|1|cli-tests|#17458: the badge schema tests run the worktree-built binary (CARGO_BIN_EXE_ripr) with `check --format badge-json`, `badge-plus-json`, `repo-badge-json` and `repo-badge-plus-json` against an isolated temporary fixture repository; no shell, network or mutation outside that temporary path.
+crates/ripr/tests/badge_json_schema.rs|use std::process::Command|1|cli-tests|#17458: imports Command for the worktree-built ripr binary spawned by the badge schema tests.

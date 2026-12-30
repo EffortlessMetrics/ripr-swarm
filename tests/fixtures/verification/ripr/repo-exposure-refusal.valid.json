@@ -1,0 +1,28 @@
+{
+  "schema_version": "0.5",
+  "scope": "repo",
+  "run_status": "refused",
+  "limitations": [
+    {
+      "category": "base_unresolvable",
+      "repair_route": "analysis/base-resolution",
+      "message": "check: base revision \"no-such-rev\" does not resolve to a commit in ."
+    }
+  ],
+  "metrics": {
+    "seams_total": 0,
+    "headline_eligible": 0,
+    "strongly_gripped": 0,
+    "weakly_gripped": 0,
+    "ungripped": 0,
+    "reachable_unrevealed": 0,
+    "activation_unknown": 0,
+    "propagation_unknown": 0,
+    "observation_unknown": 0,
+    "discrimination_unknown": 0,
+    "opaque": 0,
+    "intentional": 0,
+    "suppressed": 0
+  },
+  "seams": []
+}

@@ -1,0 +1,7 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn dbl(qty: u32) -> u32 {
+-    qty * 2
++    qty * 3
+ }

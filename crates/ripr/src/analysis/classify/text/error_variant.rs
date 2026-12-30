@@ -145,6 +145,253 @@ fn turbofish_err_open(text: &str) -> Option<usize> {
     None
 }
 
+/// #21698: `text` without the spellings that name a type or value but compare
+/// nothing: the type arguments of a std constructor or container
+/// (`Ok::<u64, Error>(3)`, `Result::<u64, Error>::Ok(3)`,
+/// `collect::<Result<_, Error>>()`, `size_of::<Error>()`) and the tuple or
+/// array elements an immediate projection discards (`(3, Error::Empty).0`).
+/// `None` when nothing changes.
+///
+/// The RIPR-SPEC-0106 matching reads the enum and variant from an assertion's
+/// spelling, so each of these read as a comparison against the changed error.
+/// Type arguments of an `Err(..)` or `Some(..)` construction stay: there the
+/// compared value is, or may hold, the error itself (`Err::<_, Error>(want)`).
+/// Type arguments of other names stay too (`"x".parse::<Error>()` picks the
+/// compared value's type), as do const arguments in braces.
+pub(in crate::analysis) fn compared_value_text(text: &str) -> Option<String> {
+    let mut current = text.to_string();
+    while let Some((start, end)) = annotation_type_arguments(&current) {
+        current.replace_range(start..end, "");
+    }
+    while let Some((start, end, element)) = discarding_projection(&current) {
+        current.replace_range(start..end, &element);
+    }
+    (current != text).then_some(current)
+}
+
+/// The byte range (`::<..>` or `<..>`) of the first type argument list that
+/// only annotates, with the whitespace around it. A turbofish is always one.
+/// A bare `<` may compare (`Kind::Vec < k`), so it counts only where it
+/// touches a type name that no non-std path qualifies. Either way the list
+/// must read as types.
+fn annotation_type_arguments(text: &str) -> Option<(usize, usize)> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let mut chars = masked.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !continues_identifier(ch) {
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !continues_identifier(next) {
+                break;
+            }
+            end = at + next.len_utf8();
+            chars.next();
+        }
+        // Whether the name is a type, whose `<..>` needs no `::`.
+        let is_type = match &masked[start..end] {
+            "Result" | "Option" | "Vec" | "VecDeque" | "Box" | "PhantomData" | "HashMap"
+            | "HashSet" | "BTreeMap" | "BTreeSet" => true,
+            "Ok" | "None" | "size_of" | "align_of" => false,
+            _ => continue,
+        };
+        let after_name = masked[end..].trim_start();
+        let (arguments, turbofish) = match after_name.strip_prefix("::") {
+            Some(rest) => (rest.trim_start(), true),
+            None => (after_name, false),
+        };
+        let touching_type =
+            is_type && masked[end..].starts_with('<') && std_or_unqualified(&masked[..start]);
+        if !(turbofish || touching_type) || !arguments.starts_with('<') {
+            continue;
+        }
+        let Some(length) = type_argument_length(arguments) else {
+            continue;
+        };
+        let from = masked.len() - arguments.len();
+        if !reads_as_type_arguments(&text[from..from + length]) {
+            continue;
+        }
+        let after = arguments[length..].trim_start();
+        // `Result::<T, E>::Err(x)` and `Option::<T>::Some(x)` construct the
+        // compared error itself.
+        let constructs_error = after.strip_prefix("::").is_some_and(|member| {
+            let member = member.trim_start();
+            ["Err", "Some"].iter().any(|name| {
+                member
+                    .strip_prefix(name)
+                    .is_some_and(|rest| !rest.starts_with(continues_identifier))
+            })
+        });
+        if !constructs_error {
+            return Some((end, masked.len() - after.len()));
+        }
+    }
+    None
+}
+
+/// Whether the path before a name, if any, starts at a standard library
+/// root: `std::result::Result<..>` names the std type, `Kind::Vec` a variant.
+fn std_or_unqualified(before: &str) -> bool {
+    let mut rest = before.trim_end();
+    let mut root = None;
+    while let Some(head) = rest.strip_suffix("::") {
+        let head = head.trim_end();
+        let parent = head.trim_end_matches(continues_identifier);
+        root = Some(&head[parent.len()..]);
+        rest = parent.trim_end();
+    }
+    // An empty root is a leading `::`, or a `<..>::` qualifier.
+    matches!(root, None | Some("std" | "core" | "alloc"))
+}
+
+/// Whether `arguments` (`<..>`) parses as a list of types, with no macro and
+/// no call. `Fn(..)` sugar is the one parenthesis after a name in a type.
+fn reads_as_type_arguments(arguments: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(arguments);
+    let calls = masked.match_indices('(').any(|(open, _)| {
+        let before = masked[..open].trim_end();
+        let name = &before[before.trim_end_matches(continues_identifier).len()..];
+        !matches!(name, "" | "Fn" | "FnMut" | "FnOnce" | "fn" | "dyn" | "impl")
+    });
+    !calls
+        && !masked.contains('!')
+        && crate::analysis::syntax::parse_clean_source_file(&format!("type T = P{arguments};"))
+            .is_some()
+}
+
+/// The byte length of the balanced `<..>` that `text` opens with, or `None`
+/// when it does not close or holds a braced const argument (a value).
+fn type_argument_length(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' if previous != '-' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            '{' => return None,
+            _ => {}
+        }
+        previous = ch;
+    }
+    None
+}
+
+/// The first `(a, b).N` or `[a, b][N]` literal projection in `text`: the byte
+/// range it spans and the one element it keeps.
+fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    for (open, ch) in masked.char_indices() {
+        if !matches!(ch, '(' | '[') {
+            continue;
+        }
+        // After a name or a closing bracket this is a call or an index, not a
+        // tuple or array literal. `vec![..]` is the one macro read.
+        let before = masked[..open].trim_end();
+        let macro_array = ch == '['
+            && before
+                .strip_suffix("vec!")
+                .is_some_and(|head| !head.ends_with(continues_identifier));
+        if !macro_array
+            && before.chars().next_back().is_some_and(|c| {
+                continues_identifier(c) || matches!(c, ')' | ']' | '}' | '>' | '!')
+            })
+        {
+            continue;
+        }
+        let Some(close) = closing_bracket(&masked, open) else {
+            continue;
+        };
+        let rest = &masked[close + 1..];
+        let trimmed = rest.trim_start();
+        let (index, used) = if ch == '(' {
+            let Some(field) = trimmed.strip_prefix('.') else {
+                continue;
+            };
+            let field = field.trim_start();
+            let digits = field.len() - field.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            (&field[..digits], masked.len() - field.len() + digits)
+        } else {
+            let Some(inner) = trimmed.strip_prefix('[') else {
+                continue;
+            };
+            let Some(stop) = inner.find(']') else {
+                continue;
+            };
+            (inner[..stop].trim(), masked.len() - inner.len() + stop + 1)
+        };
+        let Ok(index) = index.parse::<usize>() else {
+            continue;
+        };
+        let Some(element) = literal_element(&text[open..=close], index) else {
+            continue;
+        };
+        let start = if macro_array {
+            before.len() - "vec!".len()
+        } else {
+            open
+        };
+        return Some((start, used, element));
+    }
+    None
+}
+
+/// The byte offset of the bracket that closes the one at `open`.
+fn closing_bracket(masked: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, ch) in masked[open..].char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(open + at);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Element `index` of the tuple or array `literal`, as the parser splits it,
+/// so a generic comma or a comparison cannot move an element. `None` when the
+/// text does not parse as one, repeats (`[x; n]`) or carries an attribute.
+fn literal_element(literal: &str, index: usize) -> Option<String> {
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast};
+
+    if literal.contains("#[") {
+        return None;
+    }
+    let source = format!("fn f() {{ let _ = {literal}; }}");
+    let parse = crate::analysis::syntax::parse_clean_source_file(&source)?;
+    let value = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?
+        .initializer()?;
+    let element = match value {
+        ast::Expr::TupleExpr(tuple) => tuple.fields().nth(index),
+        ast::Expr::ArrayExpr(array)
+            if !array
+                .syntax()
+                .children_with_tokens()
+                .any(|child| child.kind() == SyntaxKind::SEMICOLON) =>
+        {
+            array.exprs().nth(index)
+        }
+        _ => None,
+    }?;
+    Some(element.syntax().text().to_string())
+}
+
 /// #7063: whether some spelling of the error variant `variant_path`
 /// (`ConfigError::MissingEquals`) in `text` carries a payload, a `(..)` or
 /// `{ .. }` right after the path. A changed construction that carries one may
@@ -247,6 +494,104 @@ fn depth_zero_without_pipe(text: &str) -> bool {
         }
     }
     depth == 0
+}
+
+/// The enclosing `Err(..)` / `Err::<T, E>(..)` construction of a changed
+/// payload line (#18602).
+///
+/// rustfmt puts a long payload on its own line:
+///
+/// ```text
+/// return Err(
+///     PayError::Code(8),
+/// );
+/// ```
+///
+/// A change confined to `PayError::Code(8),` leaves no `Err(` on the changed
+/// line, so the RIPR-SPEC-0106 sibling-variant gate had no variant to bind
+/// and any exact error pin on another variant confirmed it. This returns the
+/// text of the innermost `Err` call in `body` that opens on an earlier line,
+/// still covers `line`, names one exact variant, and whose variant the
+/// changed line itself begins with. A payload computed by a `match`, block
+/// or conversion, or a later line inside the payload, gets `None`, so the
+/// caller keeps its existing reading.
+///
+/// `body` is the owner's source text starting at `body_start_line`; `line`
+/// and `body_start_line` are 1-based file lines.
+pub(in crate::analysis) fn enclosing_err_construction(
+    body: &str,
+    body_start_line: usize,
+    line: usize,
+    changed_text: &str,
+) -> Option<String> {
+    use ra_ap_syntax::{AstNode, ast};
+
+    let offset = line.checked_sub(body_start_line)?;
+    // Byte offset where the changed line starts: just past the `offset`-th
+    // newline. A call opens on an earlier line exactly when it starts before
+    // this byte, and covers the changed line when it ends at or after it.
+    // Computing it once keeps the lookup linear in the body size instead of
+    // rescanning the body from byte zero for both ends of every call.
+    let line_start = body.match_indices('\n').nth(offset.checked_sub(1)?)?.0 + 1;
+    let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
+    let call = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::CallExpr::cast)
+        .filter(|call| {
+            let range = call.syntax().text_range();
+            usize::from(range.start()) < line_start && usize::from(range.end()) >= line_start
+        })
+        .filter(|call| {
+            call.expr()
+                .is_some_and(|callee| callee_is_err(&callee.syntax().text().to_string()))
+        })
+        .min_by_key(|call| call.syntax().text_range().len())?;
+    let text = call.syntax().text().to_string();
+    let variant = exact_error_variant(&text)?;
+    changed_text
+        .trim()
+        .strip_prefix(variant.as_str())
+        .is_some_and(|rest| !rest.starts_with(continues_identifier))
+        .then_some(text)
+}
+
+/// #18602: a call spelled over several lines (`Err(\n    E::V(8),\n)`) in
+/// the one-line form a test writes (`Err(E::V(8))`): whitespace runs collapse
+/// to one space, none is kept inside a bracket's edge, and a trailing comma
+/// before a closing bracket is dropped. Text holding a string or char literal
+/// only has its whitespace runs collapsed, so a literal's brackets and commas
+/// are never rewritten.
+pub(in crate::analysis) fn one_line_call_text(text: &str) -> String {
+    let squashed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.contains(['"', '\'']) {
+        return squashed;
+    }
+    let mut out = String::with_capacity(squashed.len());
+    for character in squashed.chars() {
+        if matches!(character, ')' | ']' | '}') {
+            while out.ends_with(' ') || out.ends_with(',') {
+                out.pop();
+            }
+        }
+        if character == ' ' && (out.ends_with('(') || out.ends_with('[') || out.ends_with('{')) {
+            continue;
+        }
+        out.push(character);
+    }
+    out
+}
+
+/// `Err`, `Result::Err`, `std::result::Result::Err` or `core::..` spelled as
+/// a callee, with or without a turbofish.
+fn callee_is_err(callee: &str) -> bool {
+    let squashed: String = callee.split_whitespace().collect();
+    let path = squashed.split("::<").next().unwrap_or_default();
+    matches!(
+        path,
+        "Err" | "Result::Err" | "std::result::Result::Err" | "core::result::Result::Err"
+    )
 }
 
 #[cfg(test)]

@@ -65,8 +65,8 @@ pub(in crate::analysis) enum MacroSites {
     Parsed {
         definitions: Vec<(String, String)>,
         /// (macro name, masked arguments, item position, statement position,
-        /// qualified path)
-        invocations: Vec<(String, String, bool, bool, bool)>,
+        /// qualified path, start offset)
+        invocations: Vec<(String, String, bool, bool, bool, u32)>,
     },
 }
 
@@ -110,7 +110,9 @@ impl MacroSites {
                 .map(|tree| mask_comments_and_strings(&tree.syntax().text().to_string()))
                 .unwrap_or_default();
             let item_position = node.parent().is_some_and(|parent| {
-                ast::SourceFile::can_cast(parent.kind()) || ast::ItemList::can_cast(parent.kind())
+                ast::SourceFile::can_cast(parent.kind())
+                    || ast::ItemList::can_cast(parent.kind())
+                    || ast::MacroItems::can_cast(parent.kind())
             });
             let statement_position = node.parent().is_some_and(|parent| {
                 ast::MacroStmts::can_cast(parent.kind())
@@ -127,6 +129,7 @@ impl MacroSites {
                     item_position,
                     statement_position,
                     qualified,
+                    call.syntax().text_range().start().into(),
                 ));
             }
         }
@@ -147,7 +150,7 @@ impl MacroSites {
                 invocations,
             } => invocations
                 .iter()
-                .any(|(macro_name, _, item_position, _, qualified)| {
+                .any(|(macro_name, _, item_position, _, qualified, _)| {
                     if !item_position {
                         return false;
                     }
@@ -158,8 +161,47 @@ impl MacroSites {
         }
     }
 
+    /// Whether an item- or statement-position macro invocation may splice an
+    /// item the scan does not read. Standard expression macros keep ordinary
+    /// assertions and formatting from closing the read, unless the file itself
+    /// may have rebound that macro name; every other macro in either position
+    /// is unknown because its expansion can contain a `use` item.
+    pub(in crate::analysis) fn may_splice_items(&self) -> bool {
+        match self {
+            Self::Unparsed { has_macro_rules } => *has_macro_rules,
+            Self::Parsed {
+                definitions,
+                invocations,
+            } => invocations.iter().any(|invocation| {
+                // Read by position, so a field added at the end changes nothing here.
+                let macro_name = &invocation.0;
+                let (item_position, statement_position) = (invocation.2, invocation.3);
+                let qualified = invocation.4;
+                if !item_position && !statement_position {
+                    return false;
+                }
+                let trusted_unqualified_std = !qualified
+                    && STD_EXPRESSION_MACROS.contains(&macro_name.as_str())
+                    && !definitions.iter().any(|(defined, _)| defined == macro_name);
+                !trusted_unqualified_std
+            }),
+        }
+    }
+
     /// Whether the file's macro invocations may define an item named `name`.
     pub(in crate::analysis) fn may_define(&self, name: &str) -> bool {
+        self.may_define_beside(name, None)
+    }
+
+    /// [`Self::may_define`] without the invocation starting at
+    /// `own_invocation`: the owner-macro invocation that generates the owner
+    /// itself (RIPR-SPEC-0197, #9478) defines the owner, not a rival of it.
+    /// Every other invocation still counts.
+    pub(in crate::analysis) fn may_define_beside(
+        &self,
+        name: &str,
+        own_invocation: Option<u32>,
+    ) -> bool {
         let name = name.strip_prefix("r#").unwrap_or(name);
         if name.is_empty() {
             return false;
@@ -171,37 +213,40 @@ impl MacroSites {
                 invocations,
             } => (definitions, invocations),
         };
-        invocations.iter().any(
-            |(macro_name, arguments, item_position, statement_position, _qualified)| {
-                let mentions_name = contains_as_whole_word(arguments, name);
-                let bare_item_argument =
-                    *item_position && passes_name_as_bare_argument(arguments, name);
-                let declares_in_arguments = declares_item_named(arguments, name);
-                let local = definitions
-                    .iter()
-                    .filter(|(defined, _)| defined == macro_name)
-                    .collect::<Vec<_>>();
-                if local.is_empty() {
-                    // An unread expansion can only receive the name through its
-                    // arguments. An item-position call defines items for the
-                    // whole file, so a bare name is enough there. A
-                    // statement-position call (#8467) counts only when its
-                    // arguments spell an item declaration of the name: a
-                    // bare mention or a call is ordinary expression use.
-                    // A std expression macro defines no item; a body fragment
-                    // (the helper-hop fallback source) parses its statement
-                    // macros at "item position".
-                    let spelled_statement_item = *statement_position && declares_in_arguments;
-                    return (bare_item_argument || spelled_statement_item)
-                        && !STD_EXPRESSION_MACROS.contains(&macro_name.as_str());
-                }
-                local.iter().any(|(_, definition)| {
-                    declares_item_named(definition, name)
-                        || mentions_name && declares_item_through_binder(definition)
-                        || declares_in_arguments && forwards_arguments_verbatim(definition)
-                })
-            },
-        )
+        invocations
+            .iter()
+            .filter(|invocation| Some(invocation.5) != own_invocation)
+            .any(
+                |(macro_name, arguments, item_position, statement_position, _qualified, _start)| {
+                    let mentions_name = contains_as_whole_word(arguments, name);
+                    let bare_item_argument =
+                        *item_position && passes_name_as_bare_argument(arguments, name);
+                    let declares_in_arguments = declares_item_named(arguments, name);
+                    let local = definitions
+                        .iter()
+                        .filter(|(defined, _)| defined == macro_name)
+                        .collect::<Vec<_>>();
+                    if local.is_empty() {
+                        // An unread expansion can only receive the name through its
+                        // arguments. An item-position call defines items for the
+                        // whole file, so a bare name is enough there. A
+                        // statement-position call (#8467) counts only when its
+                        // arguments spell an item declaration of the name: a
+                        // bare mention or a call is ordinary expression use.
+                        // A std expression macro defines no item; a body fragment
+                        // (the helper-hop fallback source) parses its statement
+                        // macros at "item position".
+                        let spelled_statement_item = *statement_position && declares_in_arguments;
+                        return (bare_item_argument || spelled_statement_item)
+                            && !STD_EXPRESSION_MACROS.contains(&macro_name.as_str());
+                    }
+                    local.iter().any(|(_, definition)| {
+                        declares_item_named(definition, name)
+                            || mentions_name && declares_item_through_binder(definition)
+                            || declares_in_arguments && forwards_arguments_verbatim(definition)
+                    })
+                },
+            )
     }
 }
 
@@ -232,6 +277,22 @@ pub(in crate::analysis) fn macro_may_define_item_named(source: &str, name: &str)
         || std::rc::Rc::new(MacroSites::scan(source)),
     )
     .may_define(name)
+}
+
+/// Whether the file invokes an item- or statement-position macro whose
+/// expansion may splice items, riding the same per-file scan memo as
+/// [`macro_may_define_item_named`].
+pub(in crate::analysis) fn macro_may_splice_items(source: &str) -> bool {
+    if !source.contains('!') {
+        return false;
+    }
+    crate::analysis::syntax::run_memo::memoize(
+        crate::analysis::syntax::run_memo::Product::MacroSites,
+        0,
+        source,
+        || std::rc::Rc::new(MacroSites::scan(source)),
+    )
+    .may_splice_items()
 }
 
 /// Whether the file invokes an item- or statement-position macro whose body
@@ -277,7 +338,8 @@ fn passes_name_as_bare_argument(masked_arguments: &str, name: &str) -> bool {
             _ => {}
         }
     }
-    let word_edge = |c: Option<char>| c.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+    let word_edge =
+        |c: Option<char>| c.is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'));
     top_level.match_indices(name).any(|(at, _)| {
         let end = at + name.len();
         let before = top_level[..at].trim_end();
@@ -306,7 +368,7 @@ fn follows_item_keyword(before: &str) -> bool {
     let ends_on_word = before
         .chars()
         .next_back()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_');
     ends_on_word
         && tokens.last().is_some_and(|last| {
             ITEM_KEYWORDS.contains(last)
@@ -388,7 +450,8 @@ fn declares_item_named(masked: &str, name: &str) -> bool {
 /// (`use other::name;`, `use other::{a, name};`). A rename (`name as x`) binds
 /// the new name and a mid-path segment (`use name::x;`) binds `x`.
 fn imports_name(masked: &str, name: &str) -> bool {
-    let word_edge = |c: Option<char>| c.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+    let word_edge =
+        |c: Option<char>| c.is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'));
     masked.match_indices("use").any(|(at, _)| {
         if !word_edge(masked[..at].chars().next_back())
             || !word_edge(masked[at + 3..].chars().next())
@@ -421,17 +484,16 @@ fn declares_item_through_binder(masked: &str) -> bool {
         .any(|needle| {
             squeezed.match_indices(&needle).any(|(at, _)| {
                 needle.starts_with(' ')
-                    || squeezed[..at]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|before| !(before.is_ascii_alphanumeric() || before == '_'))
+                    || squeezed[..at].chars().next_back().is_none_or(|before| {
+                        !(crate::analysis::is_name_letter(before) || before == '_')
+                    })
             })
         })
 }
 
 fn identifier_tokens(masked: &str) -> Vec<&str> {
     masked
-        .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .filter(|token| !token.is_empty())
         .collect()
 }

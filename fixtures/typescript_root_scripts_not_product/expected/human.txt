@@ -1,0 +1,12 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_root_scripts_not_product/input
+config: <cwd>/fixtures/typescript_root_scripts_not_product/input/ripr.toml
+
+Summary: 0 changed behaviors checked
+
+Analysis outcome: limitations below (analysis incomplete)
+  Zero findings is not a clean result because the analyzed scope is incomplete.
+  Limitation: some files were not fully analyzed during language analysis; affected items: 1; 1 changed JavaScript file(s) were skipped by the preview adapter's generated or excluded-path rules: scripts/rollup/createRollupConfig.js; recovery: declare hand-written files — Not analyzed by the TypeScript/JavaScript preview adapter: scripts/rollup/createRollupConfig.js. It skips generated files, vendored, dependency, build-output and cache directories, docs sites, tool configuration scripts and the root `scripts/` directory; if one of these is hand-written, declare its exact repository-relative path in `[languages.typescript] handwritten_files` and re-run the analysis.
+
+No findings reported: the analysis was incomplete, so this is not a clean result.

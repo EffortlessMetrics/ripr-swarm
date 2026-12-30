@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   changed behavior: field_construction changed at src/price.ts:4: `total = total * qty;`
   related test: tests/price.test.ts:4 price
   oracle: relational_check (weak)
-  suggested assertion shape: Add an exact field/object assertion for the constructed value.
+  suggested assertion shape: No related test call enters `coupon === 'HALF'`: observed `price` calls: `(2)`. Add a test input that exercises the changed behavior.
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection

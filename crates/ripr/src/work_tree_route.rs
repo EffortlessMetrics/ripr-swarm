@@ -175,12 +175,14 @@ pub(crate) fn bare_root_work_tree_route(root: &Path) -> Result<String, String> {
         Err(_) => absolute_command_root_display(root)?,
     };
     let repository = shell_arg(&bound);
-    let add = format!("git --git-dir={} worktree add <path>", shell_arg(&bound));
+    let add = format!("git --git-dir={repository} worktree add <path>");
     require_single_line_command(&add)?;
     match bare_head(root) {
         BareHead::Resolves => Ok(format!(
             "Check out a work tree from it with `{add}` (`<path>` is the new work-tree \
-             directory; the command works from any directory)"
+             directory; the command works from any directory). Git uses the final directory name \
+             as the branch name. For a name with spaces, quote the path and choose a new branch \
+             with `git --git-dir={repository} worktree add -b <branch> <path>`"
         )),
         BareHead::Empty => Ok(format!(
             "This bare repository has no commits yet, so there is nothing to check out: \

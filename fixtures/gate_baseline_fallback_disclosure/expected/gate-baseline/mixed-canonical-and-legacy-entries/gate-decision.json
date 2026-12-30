@@ -4,6 +4,7 @@
     {
       "baseline_match_kind": "legacy_path_line_class",
       "canonical_gap_id": "gap:delta000000000008",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::apply_surcharge:predicate_boundary:predicate:amount==surcharge_floor",
       "decision": "advisory",
       "evidence": {
         "assertion_shape": "assert_eq!(apply_surcharge(/* boundary input for amount == surcharge_floor */), /* expected */)",
@@ -68,6 +69,7 @@
     },
     {
       "canonical_gap_id": "gap:gamma000000000007",
+      "check_gap_id": "gap:rust:src/pricing.rs:pricing::discounted_total:predicate_boundary:predicate:amount==discount_threshold",
       "decision": "advisory",
       "evidence": {
         "assertion_shape": "assert_eq!(discounted_total(/* boundary input for amount == discount_threshold */), /* expected */)",
@@ -168,7 +170,7 @@
         "content_hash": "sha256:60f01ca172ea9069188d070f3df56c2a911ec87888d4f00574ac91cbd435df10"
       },
       "pr_guidance": {
-        "content_hash": "sha256:adfb3086effeeb74641df7f45f29a0bef87323ce77fb5d14831d8a49935f6bd9"
+        "content_hash": "sha256:ba737446842459575a27ec3cd7461c523cd7e915c3d48d79b47bfd9a99b6f367"
       }
     }
   },

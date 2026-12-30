@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 
 fn scopes(source: &str, fn_line: usize, fn_name: &str) -> NameScopes {
@@ -78,7 +79,12 @@ mod tests {
         imports_of(tests, "draw"),
         vec![UseBinding::Renamed(strings(&["crate", "a", "snap"]))]
     );
-    assert_eq!(imports_of(tests, "alloc"), vec![UseBinding::Opaque]);
+    // #20440: a plain `extern crate` binds its crate path, as `use alloc;`
+    // does; the raw spelling is read under the plain name.
+    assert_eq!(
+        imports_of(tests, "alloc"),
+        vec![UseBinding::Path(strings(&["alloc"]))]
+    );
     assert_eq!(tests.globs, vec![Some(strings(&["crate", "a", "other"]))]);
     assert!(tests.defines.contains("limit") && tests.defines.contains("helper"));
     assert!(tests.value_items.contains("limit"));
@@ -247,7 +253,8 @@ mod tests {
 }
 
 /// Segments come from the syntax tree: spacing around `::` does not
-/// matter, and a leading `::` or `extern crate` binds opaquely.
+/// matter, and a leading `::`, a renamed `extern crate` or one with an
+/// attribute binds opaquely (#20440).
 #[test]
 fn use_paths_are_read_through_the_syntax_tree() {
     let source = "\
@@ -255,11 +262,13 @@ mod tests {
     use crate :: b :: render;
     use ::other::render as other_render;
     extern crate dep as a;
+    #[macro_use]
+    extern crate mac;
     use ::glob::*;
     fn t() {}
 }
 ";
-    let found = scopes(source, 6, "t");
+    let found = scopes(source, 8, "t");
     let tests = &found.scopes[1];
     assert_eq!(
         imports_of(tests, "render"),
@@ -267,6 +276,7 @@ mod tests {
     );
     assert_eq!(imports_of(tests, "other_render"), vec![UseBinding::Opaque]);
     assert_eq!(imports_of(tests, "a"), vec![UseBinding::Opaque]);
+    assert_eq!(imports_of(tests, "mac"), vec![UseBinding::Opaque]);
     assert_eq!(tests.globs, vec![None]);
 }
 
@@ -379,6 +389,19 @@ fn opaque_macro_calls_in_a_generated_body_may_declare() {
         "fn t() { helpers::bind!(); owner(1); }"
     ));
     assert!(expansion_declares_items("fn t() { bind!(); owner(1); }"));
+    // #21380: a closure parameter no call resolves through rebinds no callee.
+    assert!(!expansion_declares_items(
+        "fn t() { let n = owner(1).map(|v| v.to_string()); assert_eq!(n, None); }"
+    ));
+    assert!(expansion_declares_items(
+        "fn t() { let n = pick().map(|owner| owner(1)); }"
+    ));
+    assert!(expansion_declares_items(
+        "fn t() { let n = pick().map(|owner| apply(owner)); }"
+    ));
+    assert!(expansion_declares_items(
+        "fn t() { let n = pick().map(|owner| { assert_eq!(owner (1), 2) }); }"
+    ));
     assert!(expansion_declares_items(
         "fn t() { std::assert_eq!(1, 1); }"
     ));
@@ -449,4 +472,55 @@ fn function_type_parameters_refuse_module_name_borrowing() {
             .first()
             .is_some_and(|scope| scope.defines.contains("helpers") && !scope.defines.contains("N"))
     }));
+}
+
+/// #14087 shape C: an item-position macro invocation records the names its
+/// definition or input may declare or import; a std expression macro, an
+/// expression-position call and an unrelated definition record nothing.
+#[test]
+fn item_position_macros_record_the_names_they_may_emit() {
+    let source = "\
+mod tests {
+    macro_rules! def { () => { fn render() {} use crate::b::fast; } }
+    macro_rules! quiet { () => { fn other() {} } }
+    macro_rules! local { ($name:ident) => { fn $name() { use crate::b::inner; fn nested() {} } } }
+    macro_rules! matched { (fn $name:ident) => { use crate::b::lifted; } }
+    macro_rules! shaped { () => { fn a(x: impl Iterator<Item = u8>) -> [u8; 3] { use crate::b::sig; } type F = fn(); use crate::b::kept; fn b() -> impl Iterator<Item = u8> where u8: Copy { use crate::b::ret; } use crate::b::after; } }
+    shaped!();
+    macro_rules! grouped { (fn $n:ident) => { use crate::b::{ga, gb}; } }
+    grouped!(fn y);
+    macro_rules! pointer { () => { type G = fn() -> u8; use crate::b::{pa, pb}; extern \"C\" { fn ffi(); } } }
+    pointer!();
+    macro_rules! meta { ($fn:item) => { $fn extern \"C\" { fn mffi(); } } }
+    meta!(struct Z;);
+    matched!(fn ignored);
+    def!();
+    quiet!();
+    local!(made);
+    handed!(slow);
+    fn probe() {
+        assert_eq!(render(1), 1);
+        let n = len!(render);
+        empty!();
+    }
+}
+";
+    let found = scopes(source, 19, "probe");
+    let module = &found.scopes[1];
+    for name in [
+        "render", "fast", "other", "slow", "made", "lifted", "kept", "after", "ga", "gb", "pa",
+        "pb", "ffi", "mffi",
+    ] {
+        assert!(module.macro_binds.contains(name), "{name}");
+    }
+    // Items inside a generated function's body stay local to that body.
+    for name in ["inner", "nested", "sig", "ret"] {
+        assert!(!module.macro_binds.contains(name), "{name}");
+    }
+    assert!(!module.macro_binds_any);
+    // The body's macros: `assert_eq!` is std, `len!(..)` is an expression, and
+    // `empty!()` is an unseen macro with no input.
+    let body = &found.scopes[0];
+    assert!(body.macro_binds_any);
+    assert!(!body.macro_binds.contains("render"));
 }

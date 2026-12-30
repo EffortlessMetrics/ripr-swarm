@@ -1321,26 +1321,66 @@ fn resolve_ripr_binary(explicit: Option<&str>) -> Result<PathBuf, String> {
 /// Scratch directory outside the checkout. `.cargo/config.toml` forces TMPDIR
 /// into the repository, and `ripr` resolves its root by walking up to the
 /// nearest workspace `Cargo.toml`, so a scratch dir inside the checkout would
-/// not be a separate repository (nor a non-Git directory).
+/// not be a separate repository (nor a non-Git directory). A Unix host has
+/// `/tmp`; a Windows host has no such shared directory, so the per-user
+/// local application directory and the system temporary directory are the
+/// candidates there. An automatic candidate inside another Git work tree is
+/// refused for the same reason: `ripr` would resolve that work tree as the
+/// root of the scratch repository. An explicitly named scratch directory is
+/// the caller's own choice and is honoured wherever it is outside the
+/// checkout.
 fn scratch_base(root: &Path) -> Result<PathBuf, String> {
     let name = format!("ripr-user-text-{}", std::process::id());
-    let mut candidates = Vec::new();
-    if let Some(explicit) = std::env::var_os("RIPR_USER_TEXT_SCRATCH") {
-        candidates.push(PathBuf::from(explicit));
-    }
-    candidates.push(std::env::temp_dir());
-    if cfg!(unix) {
-        candidates.push(PathBuf::from("/tmp"));
-    }
-    for candidate in candidates {
-        let Ok(absolute) = std::path::absolute(&candidate) else {
-            continue;
+    if let Some(explicit) = explicit_scratch(std::env::var_os("RIPR_USER_TEXT_SCRATCH")) {
+        let Ok(absolute) = std::path::absolute(explicit) else {
+            return Err(
+                "no scratch directory outside the checkout; set RIPR_USER_TEXT_SCRATCH".to_string(),
+            );
         };
         if !absolute.starts_with(root) {
             return Ok(absolute.join(name));
         }
     }
+    let mut candidates = Vec::new();
+    candidates.push(std::env::temp_dir());
+    if cfg!(unix) {
+        candidates.push(PathBuf::from("/tmp"));
+    }
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(local).join("Temp"));
+        }
+        if let Some(system) = std::env::var_os("SystemRoot") {
+            candidates.push(PathBuf::from(system).join("Temp"));
+        }
+    }
+    for candidate in candidates {
+        let Ok(absolute) = std::path::absolute(&candidate) else {
+            continue;
+        };
+        if absolute.starts_with(root) || inside_git_work_tree(&absolute) {
+            continue;
+        }
+        return Ok(absolute.join(name));
+    }
     Err("no scratch directory outside the checkout; set RIPR_USER_TEXT_SCRATCH".to_string())
+}
+
+/// Whether `path` sits inside a Git work tree, which `ripr` would resolve as
+/// the root of the scratch repository rather than the scratch itself.
+fn inside_git_work_tree(path: &Path) -> bool {
+    path.ancestors()
+        .any(|ancestor| ancestor.join(".git").exists())
+}
+
+/// The explicitly named scratch directory, if there is one. An empty value
+/// names no directory at all, so it leaves the automatic candidates in
+/// charge instead of refusing the run.
+fn explicit_scratch(explicit: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    match explicit {
+        Some(value) if !value.is_empty() => Some(PathBuf::from(value)),
+        _ => None,
+    }
 }
 
 fn scan_live(bin: &Path, root: &Path, counts: &mut Counts) -> Result<Vec<String>, String> {
@@ -2022,6 +2062,93 @@ mod tests {
         counts
     }
 
+    /// An explicitly named scratch directory that is empty names no directory,
+    /// so the automatic candidates stay in charge instead of the run being
+    /// refused.
+    #[test]
+    fn an_empty_explicit_scratch_names_no_directory() {
+        assert_eq!(explicit_scratch(None), None);
+        assert_eq!(explicit_scratch(Some(std::ffi::OsString::new())), None);
+        assert_eq!(
+            explicit_scratch(Some(std::ffi::OsString::from("scratch"))),
+            Some(PathBuf::from("scratch"))
+        );
+    }
+
+    /// The scratch directory has to sit outside the checkout, because `ripr`
+    /// resolves its root by walking up to the nearest workspace manifest. The
+    /// repository's own `.cargo/config.toml` forces the temporary directory
+    /// into the checkout, so a host with no candidate outside it has no
+    /// scratch at all and the check cannot run.
+    #[test]
+    fn scratch_base_sits_outside_the_checkout() -> Result<(), Box<dyn std::error::Error>> {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let checkout = manifest
+            .parent()
+            .and_then(Path::parent)
+            .ok_or("the repository root is not reachable from the crate manifest")?;
+        let scratch = scratch_base(checkout)?;
+        assert!(
+            !scratch.starts_with(checkout),
+            "the scratch directory {} is inside the checkout {}",
+            scratch.display(),
+            checkout.display()
+        );
+        assert!(
+            !inside_git_work_tree(&scratch),
+            "the scratch directory {} is inside a Git work tree",
+            scratch.display()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn relocated_driver_resolves_the_built_ripr() -> Result<(), Box<dyn std::error::Error>> {
+        const DRIVER: &str = "xtask-driver-14762";
+        let image = std::env::current_exe()?;
+        let binary = format!("ripr{}", std::env::consts::EXE_SUFFIX);
+        if image.file_stem() == Some(std::ffi::OsStr::new(DRIVER)) {
+            // The copied test image exercises the real resolver with no sibling ripr.
+            let path = fs::canonicalize(resolve_ripr_binary(None)?)?;
+            assert!(path.is_file(), "resolved path is not a file: {path:?}");
+            assert!(path.starts_with(fs::canonicalize("target")?));
+            assert_eq!(path.file_name(), Some(std::ffi::OsStr::new(&binary)));
+            assert!(!image.with_file_name(binary).exists());
+            assert_eq!(
+                resolve_ripr_binary(Some("absent-ripr")),
+                Err("--ripr absent-ripr is not a file".to_string())
+            );
+            fs::write("resolution-checked", [])?;
+            return Ok(());
+        }
+
+        let root = crate::test_support::scratch("user-text-driver")?;
+        let drivers = root.join("target/ripr/drivers");
+        fs::create_dir_all(&drivers)?;
+        let driver = drivers.join(format!("{DRIVER}{}", std::env::consts::EXE_SUFFIX));
+        fs::copy(image, &driver)?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\n[package]\nname = 'ripr'\nversion = '0.0.0'\nedition = '2021'\n",
+        )?;
+        fs::create_dir(root.join("src"))?;
+        fs::write(root.join("src/main.rs"), "fn main() {}\n")?;
+        let output = Command::new(driver)
+            .args([
+                "--exact",
+                "user_text::tests::relocated_driver_resolves_the_built_ripr",
+            ])
+            .current_dir(&root)
+            .env("CARGO_TARGET_DIR", root.join("target"))
+            .env("CARGO_NET_OFFLINE", "true")
+            .output()?;
+        assert!(output.status.success(), "{output:?}");
+        // A mistyped test filter also exits successfully.
+        assert!(root.join("resolution-checked").is_file());
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     #[test]
     fn cargo_artifact_json_names_the_ripr_executable() -> Result<(), String> {
         // #14762: the build's own answer, not the running image's directory.
@@ -2086,7 +2213,7 @@ mod tests {
             "ripr agent repair --seam-id 2377 --phase before",
             "ripr explain probe:src_lib.rs:predicate:9aa6fca0",
             "ripr explain repo-probe:src_lib.rs:predicate:9aa6fca0",
-            "a test such as discount_boundary_discriminator in tests/t.rs",
+            "a test such as discount_boundary_test in tests/t.rs",
             "Static exposure: weak (severity: warning)",
         ] {
             assert!(

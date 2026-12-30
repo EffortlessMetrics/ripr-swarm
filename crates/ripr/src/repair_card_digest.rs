@@ -100,7 +100,7 @@ pub(crate) fn repair_card_semantic_digest(card: &RepairCardV1) -> Result<String,
             .next_action
             .as_ref()
             .map(|command| RepairCardDigestCommandRef {
-                command_id: &command.command_id,
+                command_id: command.command_id.as_str(),
                 role: &command.role,
             }),
         canonical_next_action: card.canonical_next_action.as_ref().map(|action| {
@@ -108,7 +108,9 @@ pub(crate) fn repair_card_semantic_digest(card: &RepairCardV1) -> Result<String,
                 schema_version: action.schema_version().to_string(),
                 producer: action.producer().as_str().to_string(),
                 action_class: action.action_class().as_str().to_string(),
-                command_id: action.command().map(|command| command.command_id.clone()),
+                command_id: action
+                    .command()
+                    .map(|command| command.command_id.as_str().to_string()),
                 command_role: action.command().map(|command| {
                     serde_json::to_value(command.role)
                         .ok()

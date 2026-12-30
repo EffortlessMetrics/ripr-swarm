@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::camel_case_words;
 
 /// #10695: spoken gap/route names keep acronyms and digits intact and

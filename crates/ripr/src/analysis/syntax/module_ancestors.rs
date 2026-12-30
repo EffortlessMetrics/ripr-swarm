@@ -30,8 +30,20 @@ const MAX_ENCLOSING_FILES: usize = 8;
 /// `tests/it.rs` is a module file).
 pub(crate) fn enclosing_module_files(
     file: &Path,
+    tree_of: impl FnMut(&Path) -> Option<ast::SourceFile>,
+    confirms_root: impl Fn(&Path) -> bool,
+) -> Option<Vec<ast::SourceFile>> {
+    enclosing_module_files_where(file, tree_of, confirms_root, |_| true)
+}
+
+/// Follow the same confirmed chain, requiring each declaration that can mount
+/// the child to satisfy `accepts`. Its syntax also carries the parent file's
+/// inner attributes. A sibling declaration cannot supply the child's scope.
+pub(crate) fn enclosing_module_files_where(
+    file: &Path,
     mut tree_of: impl FnMut(&Path) -> Option<ast::SourceFile>,
     confirms_root: impl Fn(&Path) -> bool,
+    accepts: impl Fn(&ast::Module) -> bool,
 ) -> Option<Vec<ast::SourceFile>> {
     let mut enclosing = Vec::new();
     let mut current = file.to_path_buf();
@@ -90,6 +102,9 @@ pub(crate) fn enclosing_module_files(
         let Some((parent, tree)) = declaring.pop() else {
             break;
         };
+        if !default_declarations(&tree, &child).all(|module| accepts(&module)) {
+            return None;
+        }
         reached_by_stem = parent.parent() != declaring_directory(&current);
         enclosing.push(tree);
         current = parent;
@@ -198,15 +213,23 @@ fn names_module_at_top_level(tree: &ast::SourceFile, name: &str) -> bool {
 /// Whether the file's own top level declares `mod name;` with no attribute
 /// that may move it to another path.
 fn declares_at_top_level(tree: &ast::SourceFile, name: &str) -> bool {
-    tree.items().any(|item| {
+    default_declarations(tree, name).next().is_some()
+}
+
+fn default_declarations<'a>(
+    tree: &'a ast::SourceFile,
+    name: &'a str,
+) -> impl Iterator<Item = ast::Module> + 'a {
+    tree.items().filter_map(move |item| {
         let ast::Item::Module(module) = item else {
-            return false;
+            return None;
         };
-        module.item_list().is_none()
+        (module.item_list().is_none()
             && module
                 .name()
                 .is_some_and(|ident| ident.text().trim_start_matches("r#") == name)
-            && !module.attrs().any(|attr| may_move_module(&attr))
+            && !module.attrs().any(|attr| may_move_module(&attr)))
+        .then_some(module)
     })
 }
 

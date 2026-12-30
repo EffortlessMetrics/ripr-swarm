@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::{bracket_assigns_member_named, replacement_call_names_member};
 
 #[test]
@@ -30,7 +31,10 @@ fn a_replacement_call_must_name_the_member_as_its_second_argument() {
         "t.mock.method (c, `apply`);",
         "jest.replaceProperty(c, 'apply', fake);",
     ] {
-        assert!(replacement_call_names_member(body, "apply"), "{body}");
+        assert!(
+            replacement_call_names_member(body, "apply", false),
+            "{body}"
+        );
     }
     for body in [
         // Another member, the name as the object, a non-literal member.
@@ -42,6 +46,9 @@ fn a_replacement_call_must_name_the_member_as_its_second_argument() {
         "text.replace('apply', 'x');",
         "c.apply(1, 2);",
     ] {
-        assert!(!replacement_call_names_member(body, "apply"), "{body}");
+        assert!(
+            !replacement_call_names_member(body, "apply", false),
+            "{body}"
+        );
     }
 }

@@ -33,6 +33,12 @@ const CONTROLS: &[&str] = &[
     "workflow_contracts::inventory_contract::runner_migration_requires_every_active_control",
 ];
 
+// Added after the frozen consolidation baseline; never attribute new cases to it.
+const ADDED_WORKFLOW_CASES: &[&str] = &[
+    "workflow_contracts::workflow_action_pins::compiler_setups_use_the_build_pin_or_a_named_exception",
+    "workflow_contracts::workflow_action_pins::pin_contract_rejects_raw_rustup_compiler_setup",
+];
+
 const RETIRED_CACHE: &[&str] = &[
     "admission_scope_cannot_remove_the_main_push_cache_writer",
     "broadening_saves_is_not_a_trusted_default_scope_writer",
@@ -47,10 +53,14 @@ const CURRENT_CACHE: &[&str] = &[
     "current_source_restores_opportunistically_and_recomputes_required_proof",
     "ordinary_warmer_cannot_return",
     "neither_gate_nor_shard_can_broaden_write_authority",
+    "evidence_reader_cannot_save_or_leave_the_gates_domain",
     "missing_changed_or_duplicate_cache_domains_refuse",
     "hit_or_miss_never_substitutes_for_compilation_or_tests",
     "supervised_test_selection_remains_mandatory",
     "absent_proof_or_rebound_caller_is_not_cache_continuity",
+    // #13964: the reusable gate disables incremental compilation on every route.
+    "reusable_gate_disables_incremental_compilation_for_every_route",
+    "incremental_setting_must_apply_to_the_reusable_job",
 ];
 
 const RETIRED_RUNNER: &[&str] = &[
@@ -70,6 +80,12 @@ const CURRENT_RUNNER: &[&str] = &[
     "retired_inventory_authority_cannot_return",
     "hosted_execution_cannot_be_disabled_or_rebound",
     "hosted_jobs_require_admission_docs_and_cancellation_guards",
+];
+
+// #5074 adds two checks without changing the frozen migration baseline.
+const CURRENT_GOLDEN_ORDERING: &[&str] = &[
+    "golden_gate_precedes_the_two_unweakened_lint_modes",
+    "swapped_or_unguarded_steps_do_not_satisfy_the_contract",
 ];
 
 fn mapping() -> Result<Mapping, String> {
@@ -171,7 +187,18 @@ fn validate(cases: &[Case], actual: &BTreeSet<(String, bool)>) -> Result<(), Str
             false,
         )
     }));
-    expected.extend(CONTROLS.iter().map(|name| ((*name).to_string(), false)));
+    expected.extend(CURRENT_GOLDEN_ORDERING.iter().map(|name| {
+        (
+            format!("workflow_contracts::golden_ordering::{name}"),
+            false,
+        )
+    }));
+    expected.extend(
+        CONTROLS
+            .iter()
+            .chain(ADDED_WORKFLOW_CASES)
+            .map(|name| ((*name).to_string(), false)),
+    );
     if &expected != actual {
         return Err(format!(
             "native inventory mismatch: missing {:?}; extra {:?}",
@@ -219,9 +246,16 @@ fn missing_native_case_is_refused() -> Result<(), String> {
         .iter()
         .find(|case| !case.linux_only && case.old_binary != "hosted_cache_continuity")
         .ok_or("no portable baseline case")?;
-    let mut actual = native_inventory()?;
-    assert!(actual.remove(&(first.new_test.clone(), first.ignored)));
-    assert!(validate(&cases, &actual).is_err());
+    let actual = native_inventory()?;
+    for case in std::iter::once((first.new_test.clone(), first.ignored)).chain(
+        ADDED_WORKFLOW_CASES
+            .iter()
+            .map(|name| ((*name).to_string(), false)),
+    ) {
+        let mut missing = actual.clone();
+        assert!(missing.remove(&case));
+        assert!(validate(&cases, &missing).is_err());
+    }
     Ok(())
 }
 
@@ -232,10 +266,17 @@ fn changed_ignore_state_is_refused() -> Result<(), String> {
         .iter()
         .find(|case| !case.linux_only && case.old_binary != "hosted_cache_continuity")
         .ok_or("no portable baseline case")?;
-    let mut actual = native_inventory()?;
-    assert!(actual.remove(&(first.new_test.clone(), first.ignored)));
-    actual.insert((first.new_test.clone(), !first.ignored));
-    assert!(validate(&cases, &actual).is_err());
+    let actual = native_inventory()?;
+    for (name, ignored) in std::iter::once((first.new_test.clone(), first.ignored)).chain(
+        ADDED_WORKFLOW_CASES
+            .iter()
+            .map(|name| ((*name).to_string(), false)),
+    ) {
+        let mut changed = actual.clone();
+        assert!(changed.remove(&(name.clone(), ignored)));
+        changed.insert((name, !ignored));
+        assert!(validate(&cases, &changed).is_err());
+    }
     Ok(())
 }
 

@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0258"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/committed_snapshot_tests.rs::commonjs_jest_presets_follow_the_wrapper_receiver",
+]

@@ -1,7 +1,8 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::domain::DiscriminatorShape;
 use crate::domain::{MissingDiscriminatorFact, OracleKind, OracleStrength, RelatedTestMissSupport};
-use crate::output::perl_preview_card::tests::sample_perl_finding as sample_finding;
+use crate::output::perl_gap_record_projection::tests::complete_perl_finding as sample_finding;
 use std::path::PathBuf;
 
 #[test]
@@ -173,6 +174,7 @@ fn typescript_script_preview_related_test_controls() {
             observed_sink: None,
             oracle_alignment: None,
             alignment_reason: None,
+            superseded_alignment_reason: None,
         }
     }
 
@@ -330,6 +332,7 @@ fn typescript_strong_oracle_preview_keeps_at_threshold_related_test() {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
     };
 
     let selected = typescript_script_preview_related_test(&finding);
@@ -508,30 +511,18 @@ fn headline_anchors_on_the_first_row_that_can_observe_the_change() {
         headline_related_test_for_finding(&rust).map(|t| t.name.as_str()),
         Some("c")
     );
-    // The tier reads only the recorded miss, never the relation: a row
-    // linked by file location may still reach the owner through a helper.
-    // `no_assertion` ranks with the observing rows (a reaching test is
-    // where the missing assertion goes), ahead of `assertion_not_observing`.
+    // A same-file row with no assertion and a contradicted assertion
+    // are navigation evidence. Neither supplies the headline.
     let mut located = rust.clone();
     located.related_tests[1].relation_reason = Some(RelationReason::SameTestFile);
     located.related_tests[1].miss = Some(RelatedTestMiss::NoAssertion);
     located.related_tests[2].miss = Some(RelatedTestMiss::AssertionNotObserving);
-    assert_eq!(
-        headline_related_test_for_finding(&located).map(|t| t.name.as_str()),
-        Some("b")
-    );
-    // An unknown-edge miss ranks with the observing rows too.
+    assert!(headline_related_test_for_finding(&located).is_none());
     let mut unknown = rust.clone();
     unknown.related_tests[2].miss = Some(RelatedTestMiss::ObservationUnconfirmed);
-    assert_eq!(
-        headline_related_test_for_finding(&unknown).map(|t| t.name.as_str()),
-        Some("c")
-    );
+    assert!(headline_related_test_for_finding(&unknown).is_none());
     rust.related_tests.truncate(2);
-    assert_eq!(
-        headline_related_test_for_finding(&rust).map(|t| t.name.as_str()),
-        Some("b")
-    );
+    assert!(headline_related_test_for_finding(&rust).is_none());
     let stamped = python_finding(rows.clone(), vec![changed_stamp("tests/test_b.py", 2)]);
     assert_eq!(
         headline_related_test_for_finding(&stamped).map(|t| t.name.as_str()),
@@ -1057,6 +1048,7 @@ mod perl_packet {
             analysis_outcome: None,
             partial_scope: None,
             unlinked_python_tests: None,
+            outside_root_changes: None,
             file_fact_cache: None,
             owner_opt_outs: Vec::new(),
             analyzed_revisions: None,
@@ -1227,7 +1219,7 @@ mod perl_packet {
                 ),
                 crate::domain::DiagnosticWitness::from_finding(finding),
                 crate::output::preview_actionability::preview_actionability_for(finding),
-                crate::output::perl_preview_card::perl_preview_card_json(finding),
+                crate::output::perl_gap_record_projection::perl_preview_projection_json(finding),
                 crate::output::next_step::reconcile_next_step(finding),
                 finding
                     .oracle_related_tests()
@@ -1311,6 +1303,7 @@ mod python_production {
             analysis_outcome: None,
             partial_scope: None,
             unlinked_python_tests: None,
+            outside_root_changes: None,
             file_fact_cache: None,
             owner_opt_outs: Vec::new(),
             analyzed_revisions: None,
@@ -1520,4 +1513,63 @@ mod python_production {
         assert!(explained_rows > 0, "matrix should explain at least one row");
         Ok(())
     }
+}
+
+/// #17145: an exposed finding whose headline abstains must not say that no
+/// discriminating test exists; a non-exposed one keeps the abstention text.
+#[test]
+fn abstaining_headline_does_not_deny_an_observer_for_an_exposed_finding() {
+    let rows = vec![
+        python_row("tests/test_a.py", "test_alpha", 10),
+        python_row("tests/test_b.py", "test_beta", 20),
+    ];
+    let mut finding = python_finding(rows, Vec::new());
+    finding.class = crate::domain::ExposureClass::Exposed;
+    let exposed = finding.missing_related_test_headline();
+    assert!(
+        exposed.starts_with("Observing test not singled out:"),
+        "{exposed}"
+    );
+    assert!(
+        !exposed.contains("No discriminating test identified"),
+        "{exposed}"
+    );
+    assert!(
+        exposed.contains("(2 matched before the display limit)"),
+        "{exposed}"
+    );
+    assert!(
+        exposed.contains("do not say which test observes the change"),
+        "{exposed}"
+    );
+    assert!(
+        !exposed.contains("related tests observe the change"),
+        "{exposed}"
+    );
+
+    // Location-only rows: the exposed text must not claim an observer either.
+    let mut named = python_row("tests/test_c.py", "test_gamma", 30);
+    named.relation_reason = Some(crate::domain::RelationReason::OwnerNamedTest);
+    let mut located = python_finding(vec![named], Vec::new());
+    located.class = crate::domain::ExposureClass::Exposed;
+    let location_only = located.missing_related_test_headline();
+    assert!(
+        location_only.starts_with("Observing test not singled out:"),
+        "{location_only}"
+    );
+    assert!(
+        location_only.contains("only name or file matches"),
+        "{location_only}"
+    );
+    assert!(
+        !location_only.contains("do not say which test observes"),
+        "{location_only}"
+    );
+
+    finding.class = crate::domain::ExposureClass::WeaklyExposed;
+    let weak = finding.missing_related_test_headline();
+    assert!(
+        weak.starts_with("No discriminating test identified:"),
+        "{weak}"
+    );
 }

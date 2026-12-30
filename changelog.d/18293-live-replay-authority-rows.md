@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- `schema-producer-sweep --live-replay` now runs producers for the badge, repo-exposure-summary, cache-export and cache-status authority rows, and a sweep test pins every other `Corpus::Authority` row to its named integration test in the audit doc (#18293).

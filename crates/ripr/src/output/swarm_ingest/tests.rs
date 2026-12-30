@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 
 fn render_value(json: &str) -> Result<Value, String> {
@@ -267,6 +268,39 @@ fn ingest_flags_existing_absolute_edit_via_filesystem_resolution() -> Result<(),
     std::fs::write(root.join("src").join("pricing.py"), "def x(): pass")
         .map_err(|error| format!("write fixture: {error}"))?;
     let edited = root.join("src").join("pricing.py");
+    let edited_json = serde_json::to_string(&edited.to_string_lossy())
+        .map_err(|error| format!("encode edited path: {error}"))?;
+    let value = render_value_with_root(
+        &root,
+        &forbidden_edit_repro_json(&format!(r#"["tests/test_pricing.py", {edited_json}]"#)),
+    )?;
+    assert_forbidden_edit_witness(&value, &[edited.to_string_lossy().as_ref()]);
+    assert_eq!(
+        value["evidence"]["edited_files_outside_root"],
+        serde_json::json!([])
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| format!("remove root: {error}"))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn ingest_flags_existing_absolute_edit_spelled_with_a_trailing_dot() -> Result<(), String> {
+    // Win32 drops a trailing dot from a path component, so `src.\pricing.py`
+    // names `src\pricing.py`. The lexical spelling keeps `src.`, which is no
+    // root-relative forbidden entry, so only filesystem resolution anchors the
+    // edit under the root (#5984). `canonicalize` answers on Windows with the
+    // verbatim, backslash-separated form; read without folding the separators
+    // that form named no absolute path, the ingest fell back to the lexical
+    // spelling and passed a forbidden edit as closed (#19665).
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ingest-trailing-dot-{}",
+        crate::testing::unique_temp_suffix()
+    ));
+    std::fs::create_dir_all(root.join("src")).map_err(|error| format!("create root: {error}"))?;
+    std::fs::write(root.join("src").join("pricing.py"), "def x(): pass")
+        .map_err(|error| format!("write fixture: {error}"))?;
+    let edited = root.join("src.").join("pricing.py");
     let edited_json = serde_json::to_string(&edited.to_string_lossy())
         .map_err(|error| format!("encode edited path: {error}"))?;
     let value = render_value_with_root(

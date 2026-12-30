@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 //! Tests for the check-artifact write/load/identity gate (RIPR-SPEC-0140).
 //!
 //! The `--diff` file paths are exercised without spawning processes; the
@@ -1071,11 +1072,63 @@ fn worktree_artifact_fails_closed_when_worktree_drifts() -> Result<(), String> {
         .map_err(|err| format!("re-dirty lib.rs: {err}"))?;
         require_err_containing(
             load_findings_for_reuse(&path, &input, &config, None),
-            &["cannot be reused", "identity mismatch", "diff_bytes_hash"],
-        )
+            &[
+                "cannot be reused",
+                "identity mismatch",
+                "diff_bytes_hash",
+                "Use `--worktree`",
+                "original `--base` value (HEAD)",
+                "`--write-artifact` followed by a new, unused file path",
+            ],
+        )?;
+
+        // An edit and an upgrade can coincide. Keep both build identities
+        // without promoting artifact-supplied instructions to commands.
+        let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
+        let mut artifact: CheckArtifactV2 =
+            serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        let current = build_identity_at_load(&input, &config, &artifact.identity, &path)?;
+        for version in ["0.10.0+older", "ripr check --write-artifact"] {
+            artifact.analyzer_version = version.to_owned();
+            let message = verify_identity(&artifact, &current, &path)
+                .err()
+                .ok_or("expected a mixed identity mismatch")?;
+            assert!(message.contains("diff_bytes_hash, analyzer_version"));
+            assert!(message.contains(crate::build_identity::cache_identity()));
+            assert_eq!(message.contains(version), version == "0.10.0+older");
+            let remedy = crate::domain::RefusalRemedy::from_prose(&message);
+            assert_eq!(remedy.kind.as_str(), "flags");
+            assert_eq!(remedy.retry_stated, Some(true));
+            assert!(remedy.command.is_none());
+            assert_eq!(remedy.flags, ["--worktree", "--base", "--write-artifact"]);
+        }
+        Ok(())
     })();
     let _ = std::fs::remove_dir_all(&dir);
     result
+}
+
+#[test]
+fn worktree_drift_needs_a_destination_before_it_can_offer_a_command() {
+    for (base, expected) in [
+        (Some("main"), "original `--base` value (main)"),
+        (None, "default base selection"),
+        (Some("ripr_check"), "identity.diff_source.worktree.base"),
+        (Some("`ripr check`"), "identity.diff_source.worktree.base"),
+    ] {
+        let message = worktree_drift_recovery(base);
+        let remedy = crate::domain::RefusalRemedy::from_prose(&message);
+        assert!(message.contains(expected), "{message}");
+        assert!(!message.contains("HEAD"));
+        assert_eq!(remedy.kind.as_str(), "flags");
+        assert!(remedy.command.is_none() && remedy.tool.is_none());
+        let mut flags = vec!["--worktree"];
+        if base.is_some() {
+            flags.push("--base");
+        }
+        flags.push("--write-artifact");
+        assert_eq!(remedy.flags, flags);
+    }
 }
 
 #[test]

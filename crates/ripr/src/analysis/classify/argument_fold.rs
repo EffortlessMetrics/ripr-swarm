@@ -11,13 +11,16 @@
 
 mod parse_helper;
 
-use super::value_transfer::{EvalOutcome, ExactInputs, TypedValue, evaluate_initializer};
+use super::value_transfer::{
+    EvalOutcome, ExactInputs, TypedValue, evaluate_initializer, fold_literal_integer,
+};
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::FunctionSummary;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
-use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::{parse_clean_source_file, parse_clean_source_file_memoized};
 use crate::analysis::value_resolution::{NamedConstant, named_constant};
 use ra_ap_syntax::{
-    AstNode,
+    AstNode, SyntaxNode,
     ast::{self, HasName},
 };
 
@@ -32,18 +35,91 @@ pub(super) struct FoldScope<'a> {
     /// Exact input owned by a current registered property receipt. Ordinary
     /// `String::new()` calls never establish this value on their own.
     property_singleton: Option<(&'a str, &'a str)>,
+    pub(super) index: Option<&'a RustIndex>,
+}
+
+/// The integer that the constant `name` holds which `owner` reads: one that
+/// its own module declares, as any other may be imported from elsewhere.
+pub(super) fn constant_of_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    name: &str,
+) -> Option<String> {
+    let source = &index.files().get(&owner.file)?.data().source;
+    if !declared_beside(source, owner, name) {
+        return None;
+    }
+    named_constant(source, name).value().map(str::to_string)
+}
+
+/// Whether `source` declares the constant `name` in the module that holds
+/// `owner`, or in the `impl` block that does.
+pub(super) fn declared_beside(source: &str, owner: &FunctionSummary, name: &str) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let file = parse.tree();
+    let line_of = |at: usize| {
+        source
+            .get(..at)
+            .map_or(0, |above| above.matches('\n').count() + 1)
+    };
+    let function = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .find(|function| {
+            let line = function
+                .fn_token()
+                .map_or(0, |token| line_of(usize::from(token.text_range().start())));
+            (owner.start_line..=owner.end_line).contains(&line)
+                && function
+                    .name()
+                    .is_some_and(|own| own.text() == owner.name.as_str())
+        });
+    function.is_some_and(|function| {
+        file.syntax()
+            .descendants()
+            .filter(|node| {
+                let own = ast::Const::cast(node.clone())
+                    .and_then(|item| item.name())
+                    .or_else(|| ast::Static::cast(node.clone())?.name());
+                own.is_some_and(|own| own.text() == name)
+            })
+            .filter_map(|item| item.parent())
+            .any(|scope| {
+                let around = function.syntax().ancestors().skip(1);
+                let holds = |node: &SyntaxNode| {
+                    ast::SourceFile::can_cast(node.kind())
+                        || ast::ItemList::can_cast(node.kind())
+                        || ast::AssocItemList::can_cast(node.kind())
+                };
+                let mut around = around.filter(holds);
+                let first = around.next();
+                let of_the_block = first
+                    .as_ref()
+                    .is_some_and(|node| ast::AssocItemList::can_cast(node.kind()));
+                first.as_ref() == Some(&scope)
+                    || (of_the_block && around.next().as_ref() == Some(&scope))
+            })
+    })
 }
 
 impl<'a> FoldScope<'a> {
-    /// The scope of `test`'s own file in `index`.
+    /// The scope of `test`'s own file in `index`. A doc example is its own
+    /// crate, so its declarations come from its synthetic source, never from
+    /// the file that holds the comment (#19478).
     pub(super) fn of_test(test: &TestSummary, index: &'a RustIndex) -> Self {
         Self {
-            file_source: index
-                .files()
-                .get(&test.file)
-                .map(|facts| facts.data().source.as_ref()),
+            file_source: index.doctest_source(test).or_else(|| {
+                index
+                    .files()
+                    .get(&test.file)
+                    .map(|facts| facts.data().source.as_ref())
+            }),
             test_line: test.start_line,
             property_singleton: index.proptest_singleton_value(test),
+            index: Some(index),
         }
     }
 
@@ -53,7 +129,14 @@ impl<'a> FoldScope<'a> {
             file_source: Some(file_source),
             test_line,
             property_singleton: None,
+            index: None,
         }
+    }
+
+    /// The integer that the constant `name` of the file `owner` lives in holds
+    /// (#21321).
+    pub(super) fn owner_constant(self, owner: &FunctionSummary, name: &str) -> Option<String> {
+        constant_of_owner(self.index?, owner, name)
     }
 
     /// The closed empty-string profile passes its typed singleton by shared
@@ -83,6 +166,48 @@ impl<'a> FoldScope<'a> {
             return None;
         };
         self.sees_declaration(&masked, at).then_some(value)
+    }
+
+    /// The test's file source, when the scope knows it.
+    pub(super) fn file_source(self) -> Option<&'a str> {
+        self.file_source
+    }
+
+    /// Whether the one `const` of the file named `name` has the literal
+    /// initializer zero (#19595).
+    pub(super) fn zero_const(self, name: &str) -> bool {
+        self.const_value(name)
+            .is_some_and(|value| value.trim_start_matches('0').is_empty())
+    }
+
+    /// Whether the one `const`/`static` of the file named `name` has a
+    /// closed literal fold to zero (`= 1 - 1;`, #19988), under the same
+    /// single-declaration and visibility guards as [`Self::const_value`].
+    pub(super) fn folded_const_is_zero(self, name: &str) -> bool {
+        let Some(source) = self.file_source else {
+            return false;
+        };
+        if !is_const_like(name) || file_imports(source, name) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(source);
+        let [at] = [
+            declaration_offsets(&masked, "const", name),
+            declaration_offsets(&masked, "static", name),
+        ]
+        .concat()[..] else {
+            return false;
+        };
+        if !self.sees_declaration(&masked, at) {
+            return false;
+        }
+        let Some(initializer) = masked[at..]
+            .split_once('=')
+            .map(|(_, rest)| rest.split(';').next().unwrap_or(rest))
+        else {
+            return false;
+        };
+        fold_literal_integer(initializer).as_deref() == Some("0")
     }
 
     /// The decimal value the one nullary free function `fn name() -> u64 { 1000 }`
@@ -367,7 +492,7 @@ fn is_decimal(text: &str) -> bool {
 }
 
 /// `LIMIT`, `MAX_ORDER`: an upper-case constant name.
-fn is_const_like(name: &str) -> bool {
+pub(super) fn is_const_like(name: &str) -> bool {
     name.starts_with(|ch: char| ch.is_ascii_uppercase())
         && name
             .chars()

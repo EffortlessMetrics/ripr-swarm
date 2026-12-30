@@ -1,0 +1,16 @@
+[[extend]]
+id = "RIPR-SPEC-0020"
+tests = [
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::explicit_ledger_binds_to_the_producer_directory",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::mixed_guidance_root_survives_a_change_of_directory",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::mixed_action_requires_complete_receipt_and_declared_root",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::saved_mixed_action_binds_guidance_file_bytes",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::mixed_selection_requires_the_original_typescript_ledger",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::saved_mixed_summary_rechecks_the_guidance_range",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::moved_typescript_package_does_not_hide_current_python_gap",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::nested_python_verify_keeps_its_project_directory",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::python_ledger_reaches_first_action_and_ci_panel",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::python_ledger_rejects_unusable_inputs",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::saved_direct_python_check_binds_input_and_test_bytes",
+  "crates/ripr/tests/first_pr_check_output_currentness/python_first_action.rs::saved_python_start_tracks_ledger_and_test_bytes",
+]

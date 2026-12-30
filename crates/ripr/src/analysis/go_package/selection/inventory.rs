@@ -1,7 +1,12 @@
-use super::{Limits, Path, SelectionError, is_project_file};
+use super::{Limits, Path, SelectionError};
 use crate::analysis::workspace::is_ignored_dir_name;
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, open, openat, statat};
 use std::{collections::BTreeMap, fs::File, io::Read};
+
+/// Every non-source input the selector reads and digests.
+fn is_project_file(name: &str) -> bool {
+    matches!(name, "go.mod" | "go.work" | "go.sum" | "go.work.sum")
+}
 
 // Open each descendant relative to its already-open parent. Never follow a
 // replaced directory or a symlink leaf. A replaced FIFO cannot block open.

@@ -94,17 +94,17 @@ the five root-bearing fields named above.
 
 - Two Unix tests render the actual brief JSON with a nonempty seam selection
   and literal expected command strings. They separately pin the `next`
-  inspect and verify commands and the `next` snapshot commands, including preparation,
+  inspect and verify commands and the `next` snapshot commands, including
   redirect targets, and workflow artifact filenames.
 
 ## Test Mapping
 
-- `crates/ripr/src/output/agent_brief.rs::tests::agent_brief_next_commands_preserve_literal_backslash_unix_root`
-- `crates/ripr/src/output/agent_brief.rs::tests::agent_brief_next_snapshot_commands_preserve_literal_backslash_unix_root`
+- `crates/ripr/src/output/agent_brief/tests.rs::agent_brief_next_commands_preserve_literal_backslash_unix_root`
+- `crates/ripr/src/output/agent_brief/tests.rs::agent_brief_next_snapshot_commands_preserve_literal_backslash_unix_root`
 
-- `crates/ripr/src/output/agent_brief.rs::tests::agent_brief_json_renders_ranked_seam_summary`
+- `crates/ripr/src/output/agent_brief/tests.rs::agent_brief_json_renders_ranked_seam_summary`
   (redirect-anchor pin, unchanged)
-- `crates/ripr/src/output/agent_brief.rs::tests::agent_brief_json_renders_loaded_config_and_empty_file_scope`
+- `crates/ripr/src/output/agent_brief/tests.rs::agent_brief_json_renders_loaded_config_and_empty_file_scope`
   (inspect-packet pin, unchanged)
 
 ## Acceptance Examples
@@ -114,7 +114,7 @@ Rendered on a Unix host with root `/tmp/team\repo` (excerpt):
 ```json
 {
   "next": {
-    "before_snapshot_command": "mkdir -p '/tmp/team\\repo/target/ripr/workflow' && ripr check --root '/tmp/team\\repo' --mode draft --format repo-exposure-json > '/tmp/team\\repo/target/ripr/workflow/before.repo-exposure.json'",
+    "before_snapshot_command": "ripr check --root '/tmp/team\\repo' --mode draft --format repo-exposure-json > '/tmp/team\\repo/target/ripr/workflow/before.repo-exposure.json'",
     "verify_after_edit": "ripr agent verify --root '/tmp/team\\repo' --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json"
   }
 }

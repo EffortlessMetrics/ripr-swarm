@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use std::sync::Mutex as StdMutex;
 
@@ -131,6 +132,94 @@ fn progress_default_is_off_only_for_machine_formats_on_a_non_terminal() {
             row.terminal
         );
     }
+}
+
+/// A terminal reached through `TERM=dumb` or a CI system is not an
+/// interactive terminal for progress: its viewer keeps every carriage-return
+/// redraw. A real terminal with an ordinary `TERM` stays interactive, and a
+/// pipe never becomes one.
+#[test]
+fn stderr_interactive_excludes_dumb_terminals_and_ci_pseudo_terminals() {
+    // (is_terminal, TERM, CI, TF_BUILD, interactive)
+    type Row = (
+        bool,
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<&'static str>,
+        bool,
+    );
+    let table: [Row; 14] = [
+        (true, None, None, None, true),
+        (true, Some("xterm-256color"), None, None, true),
+        (true, Some("dumb"), None, None, false),
+        (true, Some(" dumb "), None, None, false),
+        (true, Some("dumb-emacs-ansi"), None, None, true),
+        (true, Some("xterm"), Some("true"), None, false),
+        (true, Some("xterm"), Some("1"), None, false),
+        (true, Some("xterm"), Some("woodpecker"), None, false),
+        (true, Some("xterm"), Some("false"), None, true),
+        (true, Some("xterm"), Some("0"), None, true),
+        (true, Some("xterm"), Some(""), None, true),
+        (true, Some("xterm"), None, Some("True"), false),
+        (false, Some("xterm"), None, None, false),
+        (false, None, Some("false"), None, false),
+    ];
+    for (terminal, term, ci, tf_build, interactive) in table {
+        assert_eq!(
+            stderr_interactive_with(terminal, term, ci, tf_build),
+            interactive,
+            "terminal={terminal} TERM={term:?} CI={ci:?} TF_BUILD={tf_build:?}"
+        );
+    }
+    // A CI pseudo-terminal now silences a machine format the way a pipe does.
+    let ci_terminal = stderr_interactive_with(true, Some("xterm"), Some("true"), None);
+    assert!(progress_silenced_with(false, None, None, true, ci_terminal));
+    assert!(!progress_silenced_with(
+        false,
+        None,
+        Some("1"),
+        true,
+        ci_terminal
+    ));
+}
+
+/// Every production progress sink takes its terminal decision from
+/// [`stderr_interactive`], so `TERM=dumb` and CI pseudo-terminals get plain
+/// lines on every command, not only the one that was fixed.
+#[test]
+fn every_stderr_progress_sink_uses_the_shared_interactive_decision() {
+    let sites = [
+        ("cli/commands.rs", include_str!("../commands.rs")),
+        (
+            "cli/commands/check.rs",
+            include_str!("../commands/check.rs"),
+        ),
+        (
+            "cli/commands/context.rs",
+            include_str!("../commands/context.rs"),
+        ),
+        (
+            "cli/commands/explain.rs",
+            include_str!("../commands/explain.rs"),
+        ),
+        (
+            "cli/commands/pilot.rs",
+            include_str!("../commands/pilot.rs"),
+        ),
+    ];
+    let mut calls = 0;
+    for (name, source) in sites {
+        for (index, _) in source.match_indices("CliProgressSink::for_stderr(") {
+            calls += 1;
+            let tail = &source[index..];
+            let args = tail.split(')').next().unwrap_or_default();
+            assert!(
+                args.contains("stderr_interactive("),
+                "{name}: a progress sink must pass stderr_interactive(), not a raw terminal check: {args}"
+            );
+        }
+    }
+    assert_eq!(calls, 5, "expected the five production progress sinks");
 }
 use std::sync::atomic::AtomicU64;
 
@@ -551,6 +640,22 @@ fn held_success_then_user_fixable_refusal_prints_no_failed_line_but_unflagged_dr
         sink.emit(event(AnalysisProgressStage::Completed));
     }
     assert!(control.text().contains("ripr progress: failed [diff]"));
+}
+
+#[test]
+fn suppress_held_failure_drops_without_emitting_failed_line() {
+    let suppressed = Buffer::new();
+    {
+        let sink =
+            CliProgressSink::with_writer(Box::new(suppressed.clone()), false, non_tty_policy());
+        sink.hold_success_terminal();
+        sink.emit(event(AnalysisProgressStage::BuildingOutput));
+        sink.emit(event(AnalysisProgressStage::Completed));
+        sink.suppress_held_failure();
+    }
+    let text = suppressed.text();
+    assert!(!text.contains("failed"), "#17037: got {text:?}");
+    assert!(!text.contains("completed"), "#17037: got {text:?}");
 }
 
 #[test]
@@ -1266,30 +1371,11 @@ fn heartbeat_after_notice_starts_a_new_in_place_line() {
     );
 }
 
-/// Restores any previous stderr owner so this control cannot steal
-/// `for_stderr` from a parallel command test for the rest of the process.
-struct ActiveStderrOwnerGuard {
-    previous: Option<Weak<SinkInner>>,
-}
-
-impl ActiveStderrOwnerGuard {
-    fn install(sink: &CliProgressSink) -> Self {
-        let previous = lock_active_stderr_sink().replace(Arc::downgrade(&sink.inner));
-        Self { previous }
-    }
-}
-
-impl Drop for ActiveStderrOwnerGuard {
-    fn drop(&mut self) {
-        *lock_active_stderr_sink() = self.previous.take();
-    }
-}
-
 #[test]
 fn shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink() {
     let buffer = Buffer::new();
     let sink = CliProgressSink::with_writer(Box::new(buffer.clone()), true, tty_immediate_policy());
-    let _owner = ActiveStderrOwnerGuard::install(&sink);
+    sink.install_as_stderr_notice_owner();
     sink.emit(event(AnalysisProgressStage::Analyzing));
     eprintln!("{LONG_UNAVAILABLE_NOTICE}");
     sink.emit(event(AnalysisProgressStage::BuildingOutput));
@@ -1310,6 +1396,62 @@ fn shadowed_eprintln_finishes_the_open_tty_row_through_the_active_sink() {
         buffer.text().contains("ripr: second notice"),
         "try_emit_notice must use the sink writer"
     );
+}
+
+/// Pins that a concurrent `for_stderr` install cannot steal the active stderr
+/// owner between another test's install and its shadowed `eprintln!` (#16463).
+#[test]
+fn parallel_stderr_owner_install_blocks_until_drop() -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+    use std::time::Duration;
+
+    let buffer = Buffer::new();
+    let sink = CliProgressSink::with_writer(Box::new(buffer.clone()), true, tty_immediate_policy());
+    sink.install_as_stderr_notice_owner();
+    sink.emit(event(AnalysisProgressStage::Analyzing));
+
+    let peer_started = Arc::new(AtomicBool::new(false));
+    let peer_installed = Arc::new(AtomicBool::new(false));
+    let barrier = Arc::new(Barrier::new(2));
+    let peer = thread::spawn({
+        let peer_started = Arc::clone(&peer_started);
+        let peer_installed = Arc::clone(&peer_installed);
+        let barrier = Arc::clone(&barrier);
+        move || {
+            peer_started.store(true, Ordering::Release);
+            barrier.wait();
+            let _other_owner = CliProgressSink::for_stderr(false, non_tty_policy());
+            peer_installed.store(true, Ordering::Release);
+        }
+    });
+
+    while !peer_started.load(Ordering::Acquire) {
+        thread::yield_now();
+    }
+    barrier.wait();
+    thread::sleep(Duration::from_millis(50));
+    assert!(
+        !peer_installed.load(Ordering::Acquire),
+        "a second owner install must block while the first sink is active"
+    );
+
+    eprintln!("{LONG_UNAVAILABLE_NOTICE}");
+    assert!(
+        buffer.text().contains(LONG_UNAVAILABLE_NOTICE),
+        "shadowed eprintln must stay on the active owner while a peer install is blocked: {:?}",
+        buffer.text()
+    );
+
+    drop(sink);
+    peer.join()
+        .map_err(|err| format!("peer stderr-owner thread: {err:?}"))?;
+    assert!(
+        peer_installed.load(Ordering::Acquire),
+        "peer install must finish after the first owner drops"
+    );
+    Ok(())
 }
 
 // Probe child for `stderr_progress_is_captured_in_test_builds`: the real

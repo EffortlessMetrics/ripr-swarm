@@ -9,7 +9,7 @@ Issues: #588, #593
 This repo is large enough that repo-scoped RIPR scans must be treated as
 build-heavy operations. The cache implementation issue (#588) made the compact
 repo seam cache limit configurable with
-`RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS`, but the local workflow issue (#593)
+`RIPR_REPO_SEAM_CACHE_LIMIT`, but the local workflow issue (#593)
 still needs durable guardrails so agents and CI do not repeat expensive scans or
 produce multi-GB artifacts by default.
 
@@ -34,7 +34,7 @@ duplicate.
 - Run at most one build-heavy repo-scoped RIPR scan at a time in local agent
   batches. Parallel agents should consume the generated receipt or ledger
   instead of starting another scan.
-- Raise `RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS` only for the command that needs
+- Raise `RIPR_REPO_SEAM_CACHE_LIMIT` only for the command that needs
   the cache write, and only after checking disk headroom.
 - Keep temporary large outputs under `target/ripr/` when possible. Delete
   ad-hoc files such as `repo-exposure*.json` or `exposure.json` after
@@ -52,7 +52,7 @@ Then run the narrow command once, with the cache limit scoped to that process
 when needed:
 
 ```powershell
-powershell -Command '$env:RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS = "200000"; cargo xtask badge-basis; $code = $LASTEXITCODE; Remove-Item Env:\RIPR_COMPACT_REPO_SEAM_CACHE_MAX_SEAMS; exit $code'
+powershell -Command '$env:RIPR_REPO_SEAM_CACHE_LIMIT = "200000"; cargo xtask badge-basis; $code = $LASTEXITCODE; Remove-Item Env:\RIPR_REPO_SEAM_CACHE_LIMIT; exit $code'
 ```
 
 If a full exposure dump is explicitly requested for debugging, write it under

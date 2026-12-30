@@ -1,0 +1,1 @@
+crates/ripr/tests/python_runpy_module_entry.rs|Command::new|1|python-runpy-module-entry|#17248: runs the built ripr binary's `check --format json` over a temp Python repository to read how runpy module-entry tests relate to the changed entry lines; never runs Python; no network or credential operation.

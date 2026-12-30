@@ -1,0 +1,29 @@
+{
+  "subject_id": "authored-py-pytest-route-routers",
+  "origin": "authored",
+  "version_label": "authored@2b7f2112",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "pyproject.toml",
+      "sha256": "014ce98056a74a112e3871a2dd1abcc020cdf99a19453668423e8f810c8a3463"
+    },
+    {
+      "path": "routeapps/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "routeapps/main.py",
+      "sha256": "b1496f13e3315d0dbde73b936e185df187d3d21d78d32bb3198641190f656595"
+    },
+    {
+      "path": "routeapps/routes.py",
+      "sha256": "21a9da3542068785fac623f8f54725765dd578c3311e331754dfb4262dde91cc"
+    },
+    {
+      "path": "tests/test_items.py",
+      "sha256": "32d30519ada2dae9eef8e9446cd31480c39525fc79874bb972c4c53a18dbdcd6"
+    }
+  ]
+}

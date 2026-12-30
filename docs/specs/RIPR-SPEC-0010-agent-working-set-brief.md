@@ -49,8 +49,8 @@ renders an `inspect_static_limitation` packet rather than a repair packet
 (#6775). Both surfaces apply the same configured-off policy.
 
 The expanded packet may also carry the shared repair-loop handoff: a
-`next.before_snapshot_command` that prepares its artifact directories before
-the initial snapshot, an after-snapshot command, a verify command that writes
+`next.before_snapshot_command` for the initial snapshot, an after-snapshot
+command, a verify command that writes
 the verify artifact, and a seam-scoped receipt command when the envelope
 selects exactly one actionable seam. A packet's `suggested_test_command` is a
 proposed Cargo name filter, not evidence that the named test already exists or
@@ -258,7 +258,7 @@ The brief should use schema version `0.2`:
         "discriminate": "weak"
       },
       "recommended_test": {
-        "name": "discounted_total_boundary_discriminator",
+        "name": "discounted_total_boundary_test",
         "file": "tests/pricing.rs",
         "reason": "place the new targeted test next to the nearest strong related test"
       },
@@ -292,14 +292,14 @@ The brief should use schema version `0.2`:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],
   "next": {
-    "inspect_packet": "mkdir -p target/ripr/workflow && ripr check --root . --mode draft --format agent-seam-packets-json > target/ripr/workflow/agent-seam-packets.json",
-    "before_snapshot_command": "mkdir -p target/ripr/workflow && ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/before.repo-exposure.json",
-    "after_snapshot_command": "mkdir -p target/ripr/workflow && ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/after.repo-exposure.json",
+    "inspect_packet": "ripr check --root . --mode draft --format agent-seam-packets-json > target/ripr/workflow/agent-seam-packets.json",
+    "before_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/before.repo-exposure.json",
+    "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/after.repo-exposure.json",
     "verify_after_edit": "ripr agent verify --root . --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json > target/ripr/workflow/agent-verify.json",
     "write_receipt": "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id f3c9e4d21a0b7c88 --json --out target/ripr/reports/agent-receipt.json"
   },
@@ -344,9 +344,17 @@ Field contract:
   commands are identical for every seam, so schema `0.2` states them once under
   `next` instead of repeating them per seam (#13673).
 - `next.before_snapshot_command` and `next.after_snapshot_command` — the
-  commands that capture static evidence before and after a focused test. Each
-  redirects into `target/ripr/workflow` and carries a `mkdir -p` prefix for
-  that directory, so each runs verbatim in a fresh checkout (#4592, #7289).
+  commands that capture static evidence before and after a focused test. Each,
+  like `next.inspect_packet`, is one plain command with one redirect into
+  `target/ripr/workflow`, with no `mkdir -p` or `&&` (#20656). A shell
+  redirect creates no parent directories, so the brief creates that directory
+  under the analyzed root and each command runs when pasted first in a fresh
+  checkout (#4592, #7289).
+- When `top_seams` is empty, every `next` command (`inspect_packet`,
+  `before_snapshot_command`, `after_snapshot_command`, `verify_after_edit`)
+  is `null`: no seam names a packet to inspect or a focused test whose effect
+  the snapshot pair would measure. `warnings[]` carries the route instead,
+  such as the diff-first `ripr check` for preview-language code (#17072).
 - `next.write_receipt` — optional handoff command that narrows the verify JSON
   to the selected seam. It records review metadata but does not run tests.
 - `warnings[]` — advisory warnings, such as hidden seams due to configured
@@ -403,7 +411,7 @@ high-confidence `changed_line_intersects_seam` reason:
         "seam_id": "f3c9e4d21a0b7c88"
       },
       "verification": {
-        "suggested_test_command": "cargo test discounted_total_boundary_discriminator"
+        "suggested_test_command": "cargo test discounted_total_boundary_test"
       }
     }
   ],
@@ -506,6 +514,8 @@ counted in one warning per reason, so a large diff cannot flood `warnings`:
   "limits": { "requested": 3, "returned": 0, "default": 3, "hard_cap": 10,
               "cap_omitted_seams": 0, "omitted_by_policy": 2, "static_limited_omitted_seams": 0 },
   "top_seams": [],
+  "next": { "inspect_packet": null, "before_snapshot_command": null,
+            "after_snapshot_command": null, "verify_after_edit": null },
   "warnings": [
     "1 matching seam was hidden because configured severity is off",
     "1 matching seam was hidden by a reasoned suppression"
@@ -528,15 +538,17 @@ focused next action without reading the full repo report:
 - when any seam is named, one top-level `value_basis` note, in one of two
   wordings. While a changed line reaches every named seam, it says
   `expression` and `arm_result` are read from the changed code, so a new test
-  asserts what that code does now; that an input whose behavior did not
+  asserts what the change is meant to do, and the code doing otherwise is
+  reported instead of asserted (#20247); that an input whose behavior did not
   change keeps its value; and that `candidate_values` are inputs or values to
   assert, not all of one kind (#15361). For any other named seam (a seam
   asked for by its ID, a repository fallback after a comment-only or an
   unrelated change, a seam chosen for its owner, its test or its file), it
   says the values are the current source's behavior, that a seam counts as
   changed code there only where its `why_now.reason` is
-  `changed_line_intersects_seam`, and the same two things about what to
-  assert (#15361 review). Each note says no more: it is spent against the
+  `changed_line_intersects_seam`, that a test asserts what the code is
+  meant to do and reports code that does otherwise (#20247), and the same
+  about `candidate_values` (#15361 review). Each note says no more: it is spent against the
   brief's byte ceiling;
 - RIPR stage evidence summary;
 - recommended test placement when available;
@@ -567,7 +579,10 @@ required.
 
 - JSON on stdout for `--json`.
 - A future human summary may be added after the JSON contract is implemented.
-- No files are written by default.
+- No files are written by default, apart from the analysis cache.
+- When the brief selects a seam, it creates the empty `target/ripr/workflow`
+  directory under the analyzed root, so the `next` redirects have a parent.
+  A failure is reported in `warnings` and does not fail the brief (#20656).
 - No source files are edited.
 
 ## Non-Goals
@@ -892,7 +907,10 @@ start artifacts remain byte-identical, and refusal envelopes remain unchanged.
 Production-path nonempty fixtures with max-seams 1 cover 1,000 contiguous and
 isolated lines plus multiple files, semantic expansion and final-byte counts.
 Literal unit controls cover Unicode/path punctuation and integer boundaries.
-Shared schema controls reject mixed, missing and unknown profiles and malformed
-pairs; deliberate dropped/merged-range controls challenge the semantic oracle.
+The schema requires exactly two nonnegative integers per pair and rejects
+mixed, missing and unknown profiles. The producer emits pairs with `start <= end`.
+The CLI test checks endpoint order within each pair and preserves overlap
+between pairs during expansion. Dropped or incorrectly merged ranges fail the
+full-document comparison.
 No truncation, token dependency, runtime authority change, universal byte/token
 savings, provider cost, or complete journey improvement is claimed.

@@ -7,19 +7,17 @@ pub(crate) use ripr_contract::path_identity::{
     host_paths_case_insensitive, path_identity_key, path_identity_key_on,
 };
 
-/// The location text a human report shows for a finding file (#15473).
-///
-/// [`crate::analysis::finding_location_text`] spells a root-relative file
-/// `./<path>`, which JSON, MCP, LSP and selectors keep as the identity.
-/// A reader who ran `ripr` from a directory below the analysis root (the
-/// implicit root walk moved up from `py/` to the repository root) cannot paste
-/// that `./` form: it names nothing under the invocation directory. When the
-/// invocation directory is strictly inside the root, the human spelling is
-/// relative to the invocation directory (`../crates/core/src/lib.rs`). At the
-/// root, with a relative root, or for a file outside the root, the text is the
-/// shared location text byte for byte.
+pub(crate) use crate::path_text::{human_path, human_path_text, strip_windows_verbatim_prefix};
+
+/// Show an in-root human location from the invocation directory (#15473, #15566).
+/// At the root or outside it, retain the shared finding spelling.
 pub(crate) fn human_location_text(root: &Path, file: &Path) -> String {
     let shared = crate::analysis::finding_location_text(root, file);
+    // A producer may supply an already-relative path outside the root prefix.
+    // Its fallback can also start with "./", which is not a root marker here.
+    if file.is_relative() && !file.starts_with(root) {
+        return shared;
+    }
     match invocation_depth_below(root) {
         Some(depth) => relative_to_invocation_dir(&shared, depth),
         None => shared,
@@ -30,22 +28,69 @@ pub(crate) fn human_location_text(root: &Path, file: &Path) -> String {
 /// invocation directory sits below the root.
 fn relative_to_invocation_dir(shared: &str, depth: usize) -> String {
     match shared.strip_prefix("./") {
-        Some(rest) if depth > 0 => format!("{}{rest}", "../".repeat(depth)),
+        // Only undo the literal-percent escape. A name containing the text
+        // `%0A` must stay on one line, and a non-UTF-8 byte keeps its escape.
+        Some(rest) if depth > 0 => format!("{}{}", "../".repeat(depth), rest.replace("%25", "%")),
         _ => shared.to_string(),
     }
 }
 
 /// Components between the root and the process working directory, or `None`
-/// unless the working directory is strictly below an absolute root.
+/// unless the working directory is strictly below the resolved analysis root.
 fn invocation_depth_below(root: &Path) -> Option<usize> {
-    if !root.is_absolute() {
+    Some(invocation_dir_below(root)?.components().count())
+}
+
+/// The process working directory relative to the resolved analysis root, or
+/// `None` unless it is strictly below that root.
+fn invocation_dir_below(root: &Path) -> Option<PathBuf> {
+    if root == Path::new(".") {
         return None;
     }
     let cwd = std::fs::canonicalize(std::env::current_dir().ok()?).ok()?;
     let root = std::fs::canonicalize(root).ok()?;
     let below = cwd.strip_prefix(root).ok()?;
-    let depth = below.components().count();
-    (depth > 0).then_some(depth)
+    (below != Path::new("")).then(|| below.to_path_buf())
+}
+
+/// The directory a printed command must enter so that it runs from
+/// `<root>/<run_dir>` when pasted where `ripr` ran, by the same rule as
+/// [`human_location_text`] (#20823). `run_dir` is root-relative with `/`
+/// separators, and `None` for the root itself. The result is `None` when the
+/// invocation directory is already the right one.
+pub(crate) fn human_run_dir(root: &Path, run_dir: Option<&str>) -> Option<String> {
+    match invocation_dir_below(root) {
+        Some(below) => run_dir_from(&below, run_dir.unwrap_or_default()),
+        None => run_dir.map(ToString::to_string),
+    }
+}
+
+/// Pure core of [`human_run_dir`]: `below` is the invocation directory
+/// relative to the root.
+fn run_dir_from(below: &Path, run_dir: &str) -> Option<String> {
+    let mut from = below.components().peekable();
+    let mut to = Path::new(run_dir).components().peekable();
+    while from.peek().is_some() && from.peek() == to.peek() {
+        from.next();
+        to.next();
+    }
+    let steps = from
+        .map(|_| "..".to_string())
+        .chain(to.map(|part| part.as_os_str().to_string_lossy().into_owned()))
+        .collect::<Vec<_>>();
+    (!steps.is_empty()).then(|| steps.join("/"))
+}
+
+/// Anchor an output or default-artifact path to a resolved command root
+/// (#17768): an absolute path is kept, a relative one is root-relative (the
+/// `check` / `rerun` contract). A root of `.` (or empty) keeps the typed
+/// spelling so printed paths stay short.
+pub(crate) fn anchor_under_root(root: &Path, out: &Path) -> std::path::PathBuf {
+    if out.is_absolute() || root.as_os_str().is_empty() || root == Path::new(".") {
+        out.to_path_buf()
+    } else {
+        root.join(out)
+    }
 }
 
 /// Render a path with stable slash separators for JSON and Markdown output.
@@ -386,7 +431,7 @@ fn strip_case_insensitive_root(root: &Path, file: &Path) -> Option<PathBuf> {
 ///
 /// Case drift is ASCII-only by design (it only decides whether a display
 /// prefix is stripped; a miss keeps the full spelling).
-fn strip_windows_root_prefix_text(root_text: &str, file_text: &str) -> Option<String> {
+pub(crate) fn strip_windows_root_prefix_text(root_text: &str, file_text: &str) -> Option<String> {
     // Both sides must be absolute: a relative file whose first segments
     // happen to equal a UNC server/share (or a drive-relative `C:foo`
     // shape) must keep its spelling, not lose real components.
@@ -430,27 +475,9 @@ fn windows_absolute_segments(path_text: &str) -> Option<Vec<String>> {
     )
 }
 
-/// Reduce a verbatim prefix to its plain form: `//?/X:` becomes `X:`,
-/// `//?/UNC/server/share` becomes `//server/share`. Any other `//?/` form
-/// (and non-verbatim text) is returned unchanged.
-pub(crate) fn strip_windows_verbatim_prefix(unified: &str) -> Option<String> {
-    let rest = unified.strip_prefix("//?/")?;
-    let bytes = rest.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return Some(rest.to_string());
-    }
-    // Byte-level compare: `rest[..4]` could split a UTF-8 sequence. A
-    // successful match means the first four bytes are ASCII, so `rest[4..]`
-    // is a char boundary.
-    if bytes.len() > 4 && bytes[..4].eq_ignore_ascii_case(b"UNC/") {
-        return Some(format!("//{}", &rest[4..]));
-    }
-    None
-}
-
 /// Whether the path text is absolute on the named host. Lossy conversion is
 /// safe here: rootedness depends on ASCII separators and drive letters only.
-fn is_absolute_on(root_text: &str, windows: bool) -> bool {
+pub(crate) fn is_absolute_on(root_text: &str, windows: bool) -> bool {
     if !windows {
         return root_text.starts_with('/');
     }
@@ -519,39 +546,6 @@ fn normalize_output_leaf(path: &Path) -> PathBuf {
         }
     }
     out
-}
-
-/// Render a path for human CLI display (`ripr init`, `ripr doctor`) with one
-/// separator convention on the running host (#4378). See
-/// [`human_path_text`].
-pub(crate) fn human_path(path: &Path) -> String {
-    human_path_text(&path.to_string_lossy(), cfg!(windows))
-}
-
-/// Human display rule for path text, pure over the host so both answers are
-/// testable anywhere (#4378).
-///
-/// On Windows `\` is a separator: every `\` renders as `/` and a verbatim
-/// prefix renders as its plain spelling, so a forward-slash argv prefix and a
-/// joined suffix never mix separators in one path. Both reducible verbatim
-/// forms fold here at the shared owner (#8754): `\\?\` before `<drive>:` and
-/// `\\?\UNC\server\share`, whose plain spellings (`C:...` and
-/// `\\server\share`) every shell accepts. Other verbatim forms
-/// (`\\?\Volume{..}`, unknown device prefixes) have no plain spelling, so
-/// they render exactly as given — one disclosed exception owned here, not a
-/// per-call-site policy. On Unix `\` is an ordinary filename character, so
-/// the text is returned unchanged; rewriting it would name a different file.
-pub(crate) fn human_path_text(text: &str, windows: bool) -> String {
-    if !windows {
-        return text.to_string();
-    }
-    let unified = text.replace('\\', "/");
-    match strip_windows_verbatim_prefix(&unified) {
-        Some(plain) => plain,
-        // A verbatim form with no plain spelling renders exactly as given.
-        None if unified.starts_with("//?/") => text.to_string(),
-        None => unified,
-    }
 }
 
 /// A valid user-supplied alias can resolve to non-UTF-8 filesystem bytes.

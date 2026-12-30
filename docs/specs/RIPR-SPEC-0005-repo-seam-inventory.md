@@ -101,6 +101,13 @@ fail closed to a name-only relation even when the path is the owner's), and
 neither the file nor the test body declares, imports, renames or globs `krate`.
 A foreign crate, a shadowing module, a renamed crate and a test module child
 keep the refusal above.
+A bare tuple-constructor head (`Wrap(4).doubled()`) is not the owner's type
+when the owner's `impl` is not a root item of the test's file and that file
+declares its own root `struct`, `enum` or `union` of the name (#18930): a
+root item shadows any glob import, so the head is the file's type and the
+test never runs the owner. A file that also names the type in a non-glob
+`use` keeps the existing reading, since such an import can only sit in a
+nested module. The rule only withholds the direct relation.
 Bare generic annotations retain function-pointer, associated-type and
 const-expression arguments; punctuation inside those arguments cannot truncate
 the type or hide a qualified trailing path.
@@ -139,7 +146,7 @@ A before/after pair with different inclusion policy is not comparable.
 Classified cache reuse binds the effective typed producer-consumed configuration
 through the same canonical identity as repo-exposure artifacts. Changing an oracle
 strength while retaining identical raw configuration text, including absent text,
-invalidates full, compact and count facts. Content-read, fingerprint-rebuilt and
+invalidates full classified and count facts. Content-read, fingerprint-rebuilt and
 current-input export keys agree on that identity. Raw configuration text remains
 an additional conservative invalidator; parser file facts remain oracle-policy-independent.
 
@@ -194,9 +201,12 @@ not restore the disproven relation.
 
 Full evidence carries the indexed test target. Compact evidence intentionally
 omits target details and preserves the five stage states and contradiction count.
-Classified full and compact cache generations change with these semantics.
-Persisted entries also bind the producing analyzer's source identity and compiled
-language feature set. Equal numeric generations do not authorize reuse between
+Classified full cache generations change with these semantics.
+Persisted entries also bind the producing analyzer's source identity, its
+compiled language features and the availability reported by its linked
+`ripr-contract`. Entries written without the linked component must recompute
+because a dependency can enable a language independently of the analyzer.
+Equal numeric generations do not authorize reuse between
 different repair builds or language configurations. Admission checks that identity
 inside file-fact envelopes, classified envelopes, shard manifests and individual
 shards, even if old bytes are copied into a current key's location. A matching
@@ -225,6 +235,13 @@ CR shifts nothing while each CRLF pair before the seam shifts the hashed
 coordinate by one. The stored raw offset keeps rendering, span geometry and
 placement indexed to the actual file bytes; only the ID reads the normalized
 coordinate.
+When two seams of one file, owner and kind start at the same origin (a
+one-line `a > 0 && b < 3` condition and its first comparison `a > 0`), the
+one with the shortest expression keeps the origin-only coordinate. Each
+enclosing seam hashes `origin+extent`, where the extent counts the
+non-whitespace characters of its expression, so both seams stay in the
+inventory with distinct IDs (#16996). A seam that shares no origin never uses
+the extended form, so its ID is unchanged.
 5. **Hash**: a deterministic hash (e.g. FxHash) of the concatenation of the
 above fields, encoded as a fixed-length lowercase hex string.
 
@@ -270,6 +287,18 @@ produce `weakly_gripped`; the seam classifies `activation_unknown` and keeps
 its missing-discriminator guidance. A seam with established activation and
 the same evidence stays `weakly_gripped`.
 
+When the repository report has a Rust owner call or error constructor,
+it finds argument boundaries in code and reads the values from the
+original source. A comma or closing parenthesis inside a character, byte,
+string, raw string or comment (including nested block comments) belongs
+to that text. In `over(/* ,10, */ "", 11)` the second input is `11`.
+In `Err(Fault::Bad(')', "before"))` the message remains part of the
+payload. A test matching `Fault::Bad(_, _)` leaves that message unchecked
+(#21770). A quoted left operand followed by a comment and `<` still
+starts a comparison. When checking the value of a bare call, the report
+requires that call to fill the entire operand. Reading an input alone
+does not establish that the test distinguishes a change at that input.
+
 Repository activation and equality pairing read a whole decimal integer
 argument with a primitive integer suffix (`100i32`, `-100i64`, `1_00u32`)
 through the same literal-value reader used by diff boundaries. The source
@@ -292,8 +321,8 @@ evidence stage, including value-insensitive direct-call activation. An unused
 The older unsuffixed ordinary rows and general resolver are unchanged. An
 off-boundary value, opaque input or shadowed library name cannot borrow the exact
 boundary's strong grade.
-Full, sharded and compact classified cache generations change with this
-reader; old classifications cannot satisfy a warm read (#10839).
+Full and sharded classified cache generations change with this reader; old
+classifications cannot satisfy a warm read (#10839).
 
 ### Owner Opt-Outs (#14139, #15000)
 
@@ -365,7 +394,43 @@ what test is missing and why:
   diff-mode rule, `weak` when something could run the owner unseen (a
   doctest or caller names it, a trait impl, a test macro, an unresolved
   transitive path) and `no` otherwise, so the seam never reads
-  `strongly_gripped` from them (#5335)
+  `strongly_gripped` from them (#5335). For any function, a mention on a
+  line that starts with a plain `//` (with no `*/`, `"` or `\` before the
+  mention and no `\` continuation above, which could make the line code
+  inside a block doc comment), or on a doc-comment line directly after one
+  opening backtick (`` /// See `kb()` ``, `` [`crate::kb()`] ``; a backtick is
+  not a Rust token, so such a name is never code, in or out of a doctest),
+  names nothing that can run (#19141 for a free function, #21271 for a method).
+  Docs pulled in with `include_str!` may call any function, except that when
+  every such doc in a file is exactly `include_str!("literal")` and ripr can read
+  the file, its text counts like a source (`#[doc = include_str!("../README.md")]`,
+  #21271): a README that never spells the name calls nothing.
+  For a free function, a primitive-type spelling with no call
+  paren where a type stands (`-> f32`, `as f32`, `x: f32 =`, `Vec<f32>`,
+  `f32::MAX`) does not name a function called `f32`; a call in any position
+  (`x < f32()`), any turbofish (`f32::<T>`), a spelling with a comment
+  directly before or after it, every other doc-line mention (prose without
+  the backtick as much as a doctest call), a string or block-comment line
+  that does not start with `//`, a comment trailing code and every other position still count (#19141). A
+  test whose name or file matches
+  the owner keeps that proximity relation even when it also captures a call
+  to a wrapper seam's converted callee: the callee call runs the callee, not
+  the wrapper, so it must not lift a proximity test onto the callee-only
+  `weak` reach path (#5335). Only a test with no name or file signal relates
+  as `seam_callee_call`, and a call whose explicit qualifier names a
+  different module than the wrapper's callee does not count as that callee.
+  In diff mode, when every naming of the owner sits in the body of another
+  production function, that function counts as what could run the owner only if
+  something could run it: a chain of such callers that ends in functions no
+  source names, or that only call each other, reads `no` (#21356). The chain
+  is given up, and reach stays `weak`, at a naming anywhere else, at a caller
+  named `main`, run by a foreign trait, with an attribute other than the inert
+  built-ins or with a foreign ABI, at an item declared in a caller's body, at
+  a naming in a macro other than the standard ones that run their arguments in
+  place, and past 32 functions. A `self.name(..)` call in a type that declares
+  its own inherent `name` does not name another type's method. The reach
+  sentence names the functions through which a test can enter. The repo
+  inventory keeps `weak` for such an owner.
 - activate evidence: does any test supply the triggering input?
 - propagate evidence: does the test observe the changed state downstream?
 - observe evidence: does the test assert on the visible sink?
@@ -470,6 +535,18 @@ bring is the standard one (#14390). The exemption holds only while the
 manifest proves the aliased crate is the standard one, so a Cargo-renamed
 `core`, an `alloc` alias (which has no such proof) and an alias of any other
 crate (`extern crate other as std;`) still refuse.
+
+`#[macro_use] extern crate std;` or `#[macro_use] extern crate core;` (the
+`no_std` crate's `std` feature gate) is not a macro-binding site either: the
+macros it imports are the standard ones the prelude supplies (#17106). The
+same holds for `#[macro_use] extern crate alloc;`, gated or not, because the
+`alloc` root exports only the standard `vec!` and `format!` (#20652). The
+manifest must prove the root is the standard crate, so a dependency renamed to
+`core` or `alloc`, an `alloc as std` alias and any other crate keep the
+refusal. A binding site in an integration test, bench or
+example root that Cargo's automatic discovery makes a crate stays in that
+crate, as a binary root's does: no crate can depend on such a target, so a
+wrapper macro there cannot rebind an assertion macro in the library's tests.
 
 ### Constructor-field observation linkage
 
@@ -630,7 +707,12 @@ headline seam-native unresolved-gap count.
 
 ## Test Mapping
 
-Tests for this spec will be added as the implementation work items land:
+The inventory tests check identity across line endings and traversal order.
+
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::inventory_seam_ids_are_stable_across_crlf_and_lf_line_endings`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::given_same_files_in_different_walk_order_when_repo_inventory_runs_then_seam_ids_are_stable`
+
+The original work items grouped tests by concern.
 
 - `analysis/repo-seam-model-v1`: unit tests for `SeamId` stability,
 `SeamKind` round-trips, `RequiredDiscriminator` construction.
@@ -638,6 +720,9 @@ Tests for this spec will be added as the implementation work items land:
 against fixture repos.
 - `analysis/test-grip-evidence-v1`: tests that evidence attaches to the
   correct seam and cites the correct related tests.
+- `rust_repo_argument_punctuation` in the evidence promotion honesty corpus
+  checks the live boundary value after a raw string, a false boundary value
+  in a nested comment and a wildcard over a payload following `')'`.
 - `analysis/test-grip-evidence` owner-result field facts: a weak direct
   owner-result field observation completes the producer-owned missing
   `field_value` fact after known activation; exact field equality stays
@@ -694,12 +779,15 @@ value grip.
 - `analysis/repo-ripr-classification-v1`: tests for `SeamGripClass`
 classification rules and headline mapping.
 - Weak grip requires established activation:
-  `seam_classification.rs::given_activation_unknown_then_weak_evidence_is_activation_unknown_not_weak_grip`
+  `crates/ripr/src/analysis/seam_classification/tests.rs::given_activation_unknown_then_weak_evidence_is_activation_unknown_not_weak_grip`
   pins both directions of the rule, and
   `test_grip_evidence/tests.rs::boundary_with_unobserved_activation_is_activation_unknown_and_keeps_its_hint`
   pins it end to end from source.
 
 ## Implementation Mapping
+
+- `crates/ripr/src/analysis/seams.rs` defines seam evidence.
+- `crates/ripr/src/analysis/seam_inventory.rs` builds the inventory.
 
 Planned implementation work items (historical; retired from `.ripr/goals/active.toml` in #1701):
 

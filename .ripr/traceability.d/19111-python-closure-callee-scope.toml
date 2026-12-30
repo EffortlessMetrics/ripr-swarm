@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_closure_argument.rs::expression_local_callee_keeps_the_observed_argument",
+  "crates/ripr/tests/python_closure_argument.rs::outer_closure_still_ignores_the_argument_outside_the_shadow",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/closure_argument.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+]

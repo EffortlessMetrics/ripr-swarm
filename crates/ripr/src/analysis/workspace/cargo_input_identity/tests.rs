@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::workspace"))]
 use super::*;
 
 #[derive(Clone)]
@@ -426,7 +427,7 @@ fn cargo_input_identity_covers_ancestor_home_legacy_and_absence() -> Result<(), 
     let paths = configuration_paths(&member, Some(&home));
     let snapshot = || {
         let mut identity = Vec::new();
-        append_configuration_files(&mut identity, paths.clone())
+        append_configuration_files(&mut identity, paths.clone(), None)
             .ok_or("configuration identity unavailable")?;
         Ok::<_, String>(identity)
     };
@@ -468,11 +469,11 @@ fn cargo_input_identity_refuses_unreadable_and_oversized_configuration() -> Resu
     let path = root.join("config.toml");
     let paths = BTreeSet::from([path.clone()]);
     std::fs::write(&path, vec![b' '; MAX_CONFIG_BYTES + 1]).map_err(|error| error.to_string())?;
-    assert!(append_configuration_files(&mut Vec::new(), paths.clone()).is_none());
+    assert!(append_configuration_files(&mut Vec::new(), paths.clone(), None).is_none());
     std::fs::remove_file(&path).map_err(|error| error.to_string())?;
     std::fs::create_dir(&path).map_err(|error| error.to_string())?;
     assert!(
-        append_configuration_files(&mut Vec::new(), paths).is_none(),
+        append_configuration_files(&mut Vec::new(), paths, None).is_none(),
         "a directory cannot be treated as absent configuration"
     );
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())

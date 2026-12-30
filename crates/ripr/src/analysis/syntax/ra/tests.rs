@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 
 #[test]
@@ -77,7 +78,6 @@ fn early_error() -> Result<(), String> {
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// #14882 review: the expect-test comparison's snapshot ceiling must not
 /// restore credit to a compared value that is still an unfilled
@@ -398,7 +398,7 @@ fn parser_symbol_id_keeps_raw_byte_files_distinct() -> Result<(), Box<dyn Error>
 }
 
 fn temp_dir(name: &str) -> Result<PathBuf, Box<dyn Error>> {
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let stamp = crate::testing::unique_temp_suffix();
     let dir = std::env::temp_dir().join(format!("ripr-{name}-{stamp}"));
     fs::create_dir_all(&dir)?;
     Ok(dir)
@@ -1444,4 +1444,29 @@ fn expect_test_comparison_line_recognizes_supported_spellings() {
     ] {
         assert!(!super::is_expect_test_comparison_line(line), "{line}");
     }
+}
+
+#[test]
+fn a_function_is_parsed_once_for_the_bindings_of_all_its_names() {
+    let lets: String = (0..200)
+        .map(|at| format!("    let bound_once_{at} = {at};\n"))
+        .collect();
+    let body = format!("fn many(p: u32) {{\n{lets}    let p = p; fn nested() {{}}\n}}");
+    let before = super::super::nesting::nesting_parse_calls();
+    for at in 0..200 {
+        assert_eq!(
+            fn_name_binding_count(&body, &format!("bound_once_{at}")),
+            Some(1)
+        );
+    }
+    assert_eq!(super::super::nesting::nesting_parse_calls(), before + 1);
+
+    assert_eq!(fn_name_binding_count(&body, "p"), Some(2));
+    assert_eq!(fn_name_binding_count(&body, "absent"), Some(0));
+    assert_eq!(fn_name_binding_count(&body, "many"), Some(0));
+    // A pattern after the site does not bind there; an item does.
+    let site = body.find("let p").unwrap_or(0);
+    assert_eq!(fn_name_binding_count_before(&body, "p", site), Some(1));
+    assert_eq!(fn_name_binding_count_before(&body, "nested", site), Some(1));
+    assert_eq!(fn_name_binding_count("fn broken( {", "p"), None);
 }

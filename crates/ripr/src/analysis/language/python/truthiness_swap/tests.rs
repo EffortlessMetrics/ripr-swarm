@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 
 #[test]
@@ -153,7 +154,17 @@ fn plain_read_statements_are_a_closed_allow_list() {
     assert!(has_fstring("s = f'{d}'"));
     assert!(has_fstring("print(Rf\"{d}\")"));
     assert!(!has_fstring("s = 'if'") && !has_fstring("buf = b'a'"));
-    assert!(has_unicode_name("\u{ff58} = 0") && !has_unicode_name("x = 'a'"));
+    for (text, name, aliases) in [
+        ("\u{ff58} = 0", "x", true),
+        ("x = 'a'", "x", false),
+        ("\u{e9}tage(None)", "x", false),
+        ("\u{e9}tage(None)", "e\u{301}tage", true),
+        ("e\u{301}tage(None)", "e\u{301}tage", false),
+        ("日付(None)", "日付", false),
+        ("\u{fb01}t(None)", "fit", true),
+    ] {
+        assert_eq!(unicode_name_may_alias(text, name), aliases, "{text} {name}");
+    }
     assert!(calls_through_a_result("RUNNERS[0](0)"));
     assert!(calls_through_a_result("make()(0)"));
     assert!(!calls_through_a_result("assert pick(1)[0] == 1"));
@@ -412,9 +423,114 @@ fn self_attr_compound_truthiness_swap_stays_exposed_when_the_attr_is_rewritten()
     Ok(())
 }
 
-// #11890 step (a): a compound with two swapped operands is not a single-test swap.
 #[test]
-fn compound_truthiness_swap_stays_exposed_when_two_operands_differ() -> Result<(), String> {
+fn self_attr_swap_refuses_dynamic_writes_in_the_class() -> Result<(), String> {
+    let tests = ADDR_TESTS.lines().take(4).collect::<Vec<_>>().join("\n");
+    for statement in [
+        "setattr(self, 'port', 0)",
+        "key = 'port'\n        setattr(self, key, 0)",
+        "object.__setattr__(self, 'port', 0)",
+        "self.__dict__['port'] = 0",
+        "key = 'port'\n        self.__dict__[key] = 0",
+        "state = self.__dict__\n        state['port'] = 0",
+        "state: dict = vars(self)\n        state.update(port=0)",
+        "vars(self).update({'port': 0})",
+        "vars(self).update(port=0)",
+        "self.__dict__ = {'port': 0}",
+        "dict.update(vars(self), port=0)",
+        "del self.__dict__['port']",
+    ] {
+        for source in [
+            ADDR_SOURCE.replace("self.port = port", &format!("self.port = port\n        {statement}")),
+            ADDR_SOURCE.replace("out = self.host", &format!("{statement}\n        out = self.host")),
+            ADDR_SOURCE.replace("self.port = port", &format!("self.port = port\n        self.reset()\n\n    def reset(self):\n        {statement}")),
+        ] {
+            let finding = addr_finding(&source, &tests)?;
+            assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{source}");
+            assert!(!discriminator_names_self_port_zero(&finding), "{source}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn self_attr_swap_keeps_reads_and_writes_to_other_fields() -> Result<(), String> {
+    for statement in [
+        "setattr(self, 'other', 0)",
+        "self.__dict__['other'] = 0",
+        "seen = self.__dict__['port']",
+        "seen = vars(self).get('port')",
+        "vars(self).update(other=0)",
+        "vars(self).update({'other': 0})",
+    ] {
+        let source = ADDR_SOURCE.replace(
+            "self.port = port",
+            &format!("self.port = port\n        {statement}"),
+        );
+        let finding = addr_finding(&source, ADDR_TESTS)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{statement}");
+        assert!(discriminator_names_self_port_zero(&finding), "{statement}");
+    }
+    Ok(())
+}
+
+#[test]
+fn operator_namespace_mutations_withhold_only_possible_port_writes() -> Result<(), String> {
+    let default_only = ADDR_TESTS.lines().take(4).collect::<Vec<_>>().join("\n");
+    for (statement, writes_port) in [
+        ("operator.setitem(self.__dict__, 'port', 0)", true),
+        ("operator.setitem(vars(self), 'port', 0)", true),
+        ("operator.__setitem__(vars(self), 'port', 0)", true),
+        (
+            "key = 'port'\n        operator.setitem(vars(self), key, 0)",
+            true,
+        ),
+        ("operator.delitem(self.__dict__, 'port')", true),
+        ("operator.__delitem__(vars(self), 'port')", true),
+        ("operator.ior(vars(self), {'port': 0})", true),
+        ("operator.__ior__(self.__dict__, {'port': 0})", true),
+        ("operator.setitem(self.__dict__, 'other', 0)", false),
+        (
+            "self.other = 1\n        operator.delitem(vars(self), 'other')",
+            false,
+        ),
+        ("operator.ior(vars(self), {'other': 0})", false),
+        ("seen = operator.getitem(vars(self), 'port')", false),
+        ("seen = operator.getitem(self.__dict__, 'port')", false),
+        ("operator.setitem(vars(self).copy(), 'port', 0)", false),
+        ("operator.setitem({}, 'port', 0)", false),
+    ] {
+        // Deleting the instance value reveals the class default of zero.
+        let source = format!("import operator\n\n\n{ADDR_SOURCE}")
+            .replace("class Addr:", "class Addr:\n    port = 0")
+            .replace(
+                "self.port = port",
+                &format!("self.port = port\n        {statement}"),
+            );
+        let tests = if writes_port {
+            &default_only
+        } else {
+            ADDR_TESTS
+        };
+        let finding = addr_finding(&source, tests)?;
+        assert_eq!(
+            finding.class == ExposureClass::WeaklyExposed,
+            !writes_port,
+            "{statement}"
+        );
+        assert_eq!(
+            discriminator_names_self_port_zero(&finding),
+            !writes_port,
+            "{statement}"
+        );
+    }
+    Ok(())
+}
+
+// Two swapped operands are not a single-test swap (#11890); the whole-condition
+// reading (#20393) finds that both calls give either condition one result.
+#[test]
+fn two_swapped_operands_no_call_separates_are_weakly_exposed() -> Result<(), String> {
     let source = concat!(
         "def pick(x, y, d):\n",
         "    if x is not None and y is not None:\n",
@@ -436,7 +552,7 @@ fn compound_truthiness_swap_stays_exposed_when_two_operands_differ() -> Result<(
         "src/lib.py",
         "tests/test_lib.py",
     )?;
-    assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 

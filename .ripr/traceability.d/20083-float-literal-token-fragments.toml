@@ -1,0 +1,14 @@
+# Registers the float-literal token reading (#20083) under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/float_literal_token_fragments.rs::a_pin_that_shares_only_a_digit_run_with_a_float_literal_is_not_exposed",
+  "crates/ripr/tests/float_literal_token_fragments.rs::a_pin_of_a_returned_float_literal_stays_exposed",
+  "crates/ripr/tests/float_literal_token_fragments.rs::an_integer_return_keeps_its_token_reading",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]
+fixtures = [
+  "fixtures/rust_float_pin_digit_run_not_credited",
+]

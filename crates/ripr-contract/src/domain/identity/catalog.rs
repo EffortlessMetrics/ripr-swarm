@@ -582,8 +582,8 @@ pub const PRODUCTION_RECORDS: &[IdentityRecord] = &[
     },
     IdentityRecord {
         kind: IdentityKind::CommandId,
-        canonical_type: "domain::command_spec::CommandSpec.command_id",
-        owner_path: "crates/ripr-contract/src/domain/command_spec.rs",
+        canonical_type: "domain::operational_identity::CommandId",
+        owner_path: "crates/ripr-contract/src/domain/operational_identity.rs",
         owner_issue: "#1617/#1754/#4808",
         portability: PortabilityClass::Portable,
         semantic_inputs: &[
@@ -661,8 +661,8 @@ pub const PRODUCTION_RECORDS: &[IdentityRecord] = &[
     },
     IdentityRecord {
         kind: IdentityKind::ReceiptId,
-        canonical_type: "(agent/repair evidence receipt; typed wrapper is #4808)",
-        owner_path: "crates/ripr/src/app/repair_attempt.rs",
+        canonical_type: "domain::operational_identity::ReceiptId",
+        owner_path: "crates/ripr-contract/src/domain/operational_identity.rs",
         owner_issue: "#1941/#4808",
         portability: PortabilityClass::SnapshotBound,
         semantic_inputs: &[

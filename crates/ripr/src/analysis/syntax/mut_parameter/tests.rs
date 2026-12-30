@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::mut_parameter_unwritten_at;
 
 /// serde's `format_u8` shape: the write sits in an earlier arm.

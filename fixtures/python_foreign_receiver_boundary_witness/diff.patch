@@ -1,0 +1,11 @@
+diff --git a/src/elig.py b/src/elig.py
+--- a/src/elig.py
++++ b/src/elig.py
+@@ -1,6 +1,6 @@
+ class Eligible:
+     def check(self, x):
+-        return x > 3
++        return x >= 3
+ 
+ 
+ class Other:

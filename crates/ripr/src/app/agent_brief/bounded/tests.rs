@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::super::tests::classified;
 use super::*;
 
@@ -148,8 +149,23 @@ fn bounded_counts_every_policy_omission_and_keeps_unmatched_hunk_seam() -> Resul
             SeamGripClass::Ungripped,
         ),
     )?;
+    // #18050: two strongly gripped seams (off by default) are counted
+    // apart from the configured-off weak ones on the streaming path too.
+    for (offset, line) in [(1, 600), (2, 601)] {
+        sink.observe(
+            total + offset,
+            classified(
+                "src/changed.rs",
+                line,
+                &format!("changed::strong_{line}"),
+                &format!("n > {line}"),
+                SeamGripClass::StronglyGripped,
+            ),
+        )?;
+    }
     let selection = sink.selection()?;
-    assert_eq!(selection.omitted_by_policy, total);
+    assert_eq!(selection.omitted_by_policy, total + 2);
+    assert_eq!(selection.omitted_strongly_gripped, 2);
     assert_eq!(selection.omitted_static_limited, 0);
     assert_eq!(selection.returned, 1);
     assert_eq!(
@@ -518,5 +534,215 @@ fn without_a_first_stage_match_nothing_is_skipped() -> Result<(), String> {
     assert_eq!(wide, narrow);
     assert_eq!(wide_sel, narrow_sel);
     assert_eq!(wide_warn, narrow_warn);
+    Ok(())
+}
+
+fn stage_seams() -> (ClassifiedSeam, ClassifiedSeam) {
+    (
+        classified(
+            "src/changed.rs",
+            10,
+            "changed::edited",
+            "n > 10",
+            SeamGripClass::WeaklyGripped,
+        ),
+        classified(
+            "src/changed.rs",
+            500,
+            "changed::neighbour",
+            "n > 500",
+            SeamGripClass::Ungripped,
+        ),
+    )
+}
+
+#[test]
+fn a_stopped_second_stage_keeps_only_the_first_stage_head() -> Result<(), String> {
+    // #12940: the changed-line seam comes from the first stage; the same-file
+    // seam from a second stage that then ran out of budget.
+    let config = crate::config::tests_only_parse("")?;
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/changed.rs", 10)]);
+    let run = |stop: bool| -> Result<(usize, Vec<AgentBriefWhyNowReason>, Vec<String>), String> {
+        let mut sink =
+            BoundedAgentBrief::new(&working_set, 10, AgentBriefPolicy::from_config(&config))?;
+        let (edited, neighbour) = stage_seams();
+        sink.observe(0, edited)?;
+        crate::analysis::ScopedEvidenceConsumer::begin_second_stage(&mut sink);
+        sink.observe(1, neighbour)?;
+        if stop {
+            crate::analysis::ScopedEvidenceConsumer::second_stage_stopped(&mut sink, 7);
+            assert_eq!(sink.second_stage_stopped(), Some(7));
+        } else {
+            assert_eq!(sink.second_stage_stopped(), None);
+        }
+        let selection = sink.selection()?;
+        Ok((
+            selection.returned,
+            selection
+                .top_seams
+                .iter()
+                .map(|item| item.why_now.reason)
+                .collect(),
+            selection.warnings.clone(),
+        ))
+    };
+    let (returned, reasons, _) = run(false)?;
+    assert_eq!(returned, 2, "control: a finished stage keeps both");
+    assert_eq!(
+        reasons,
+        vec![
+            AgentBriefWhyNowReason::ChangedLineIntersectsSeam,
+            AgentBriefWhyNowReason::SameFileSeam
+        ]
+    );
+    let (returned, reasons, warnings) = run(true)?;
+    assert_eq!(returned, 1);
+    assert_eq!(
+        reasons,
+        vec![AgentBriefWhyNowReason::ChangedLineIntersectsSeam]
+    );
+    assert!(
+        warnings
+            .iter()
+            .all(|warning| !warning.contains("omitted by the brief cap")),
+        "{warnings:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_stopped_second_stage_after_an_unmatched_first_stage_selects_nothing() -> Result<(), String> {
+    // No first-stage seam matched, so nothing the run saw is a head of the
+    // complete selection; the no-match warnings must not claim the whole
+    // inventory was searched either.
+    let config = crate::config::tests_only_parse("")?;
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/changed.rs", 10)]);
+    let mut sink =
+        BoundedAgentBrief::new(&working_set, 10, AgentBriefPolicy::from_config(&config))?;
+    crate::analysis::ScopedEvidenceConsumer::begin_second_stage(&mut sink);
+    let (_, neighbour) = stage_seams();
+    sink.observe(0, neighbour)?;
+    crate::analysis::ScopedEvidenceConsumer::second_stage_stopped(&mut sink, 3);
+    let selection = sink.selection()?;
+    assert_eq!(selection.returned, 0);
+    assert!(
+        selection
+            .warnings
+            .iter()
+            .all(|warning| !warning.contains("No seams matched")),
+        "{:?}",
+        selection.warnings
+    );
+    Ok(())
+}
+
+#[test]
+fn a_second_stage_seam_never_evicts_a_first_stage_candidate_a_stop_restores() -> Result<(), String>
+{
+    // #12940 (Devin review on #17108): a first-stage seam can rank below a
+    // second-stage one, for example a changed owner reached through a related
+    // test. With one slot, the outranking second-stage seam must not evict it,
+    // or a budget stop would restore nothing although the first stage had a
+    // pick. Here the first stage holds the same-file seam and the second stage
+    // the changed-line seam, which ranks ahead of it.
+    let config = crate::config::tests_only_parse("")?;
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/changed.rs", 10)]);
+    let run = |stop: bool| -> Result<Vec<AgentBriefWhyNowReason>, String> {
+        let mut sink =
+            BoundedAgentBrief::new(&working_set, 1, AgentBriefPolicy::from_config(&config))?;
+        let (edited, neighbour) = stage_seams();
+        sink.observe(0, neighbour)?;
+        crate::analysis::ScopedEvidenceConsumer::begin_second_stage(&mut sink);
+        sink.observe(1, edited)?;
+        if stop {
+            crate::analysis::ScopedEvidenceConsumer::second_stage_stopped(&mut sink, 4);
+        }
+        let selection = sink.selection()?;
+        Ok(selection
+            .top_seams
+            .iter()
+            .map(|item| item.why_now.reason)
+            .collect())
+    };
+    assert_eq!(
+        run(false)?,
+        vec![AgentBriefWhyNowReason::ChangedLineIntersectsSeam],
+        "control: a finished stage shows the higher-ranked seam in the one slot"
+    );
+    assert_eq!(run(true)?, vec![AgentBriefWhyNowReason::SameFileSeam]);
+    Ok(())
+}
+
+/// #20321: the functions listed as fully judged are the changed ones no
+/// unjudged seam sits in, and nothing whose span was not resolved.
+#[test]
+fn only_changed_functions_without_an_unjudged_seam_are_listed_as_judged() -> Result<(), String> {
+    let config = RiprConfig::default();
+    let file = "src/changed.rs";
+    let owner = |line, name: &str| AgentBriefChangedOwner::new(file, line, name);
+    let judged_with = |unjudged: &[usize]| -> Result<(usize, Vec<String>), String> {
+        let working_set =
+            AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new(file, 10)])
+                .with_enclosing_owners(vec![
+                    owner(10, "changed::fixed").with_owner_lines((8, 14)),
+                    // A second changed line of the same function adds no row.
+                    owner(12, "changed::fixed").with_owner_lines((8, 14)),
+                    owner(32, "changed::outer").with_owner_lines((30, 40)),
+                    owner(32, "changed::inner").with_owner_lines((31, 33)),
+                    owner(50, "changed::no_span"),
+                ]);
+        let mut brief =
+            BoundedAgentBrief::new(&working_set, 10, AgentBriefPolicy::from_config(&config))?;
+        for (ordinal, line) in unjudged.iter().enumerate() {
+            brief.observe(
+                ordinal,
+                classified(
+                    file,
+                    *line,
+                    "changed::seam",
+                    "n > 0",
+                    SeamGripClass::ActivationUnknown,
+                ),
+            )?;
+        }
+        let selection = brief.selection()?;
+        Ok((
+            selection.omitted_static_limited,
+            selection
+                .fully_judged_changed_functions
+                .iter()
+                .map(|function| function.owner.clone())
+                .collect(),
+        ))
+    };
+    // Line 100 is in no changed function: every resolved one is judged.
+    assert_eq!(
+        judged_with(&[100])?,
+        (
+            1,
+            vec![
+                "changed::fixed".to_string(),
+                "changed::outer".to_string(),
+                "changed::inner".to_string()
+            ]
+        )
+    );
+    // Both ends of a span count as inside it, the lines beside it do not.
+    for line in [8, 14] {
+        let (_, judged) = judged_with(&[line])?;
+        assert_eq!(judged, ["changed::outer", "changed::inner"], "{line}");
+    }
+    for line in [7, 15] {
+        let (_, judged) = judged_with(&[line])?;
+        assert_eq!(judged.len(), 3, "{line}");
+    }
+    // A nested function and its outer one never vouch for each other.
+    for line in [32, 38] {
+        let (_, judged) = judged_with(&[100, line])?;
+        assert_eq!(judged, ["changed::fixed"], "{line}");
+    }
     Ok(())
 }

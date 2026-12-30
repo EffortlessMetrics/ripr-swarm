@@ -14,6 +14,9 @@
   "observed_classifications": [
     "propagation_unknown"
   ],
+  "stop_reasons": [
+    "proc_macro_opaque"
+  ],
   "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 2,

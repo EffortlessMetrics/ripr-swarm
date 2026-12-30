@@ -1,0 +1,24 @@
+{
+  "id": "rust_module_const_clamp_other_caller_equal_input_stays_weak",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/module_const_clamp_other_caller_equal_input",
+  "vector": "clamp_over_a_module_const_value_agrees_at_the_asserted_input_with_another_caller",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

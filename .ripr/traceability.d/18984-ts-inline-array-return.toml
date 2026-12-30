@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_inline_array_return.rs::inline_guarded_array_pin_matches_the_braced_return",
+  "crates/ripr/tests/typescript_inline_array_return.rs::inline_guard_needs_a_changed_literal_length_and_the_old_result",
+]

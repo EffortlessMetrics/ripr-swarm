@@ -1,0 +1,2 @@
+crates/ripr/tests/ci_summary_code_span_breakout.rs|Command::new|1|ci-summary-code-span-breakout|#17514: runs the built ripr binary's `reports ci-summary` over a temp root of crafted report JSON to check that repository text stays inside one code span; no shell, network, or user-repository mutation.
+crates/ripr/tests/ci_summary_code_span_breakout.rs|use std::process::Command|1|ci-summary-code-span-breakout|#17514: imports Command only for the bounded binary invocation described above.

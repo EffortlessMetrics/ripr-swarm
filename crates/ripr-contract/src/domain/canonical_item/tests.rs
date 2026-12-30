@@ -87,3 +87,21 @@ fn content_hash_gap_accepts_either_hex_case_and_keeps_the_spelling() {
         CanonicalItemId::from_canonical_gap_id("gap:67f9714ba37b3967"),
     );
 }
+
+#[test]
+fn parse_errors_name_the_refused_value_and_the_field() {
+    let wrong = CanonicalItemId::from_gap_id_alias(" probe:rust:x ")
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(
+        wrong.as_deref(),
+        Some("value `probe:rust:x` is not a gap_id alias; canonical items use `gap:` ids")
+    );
+    let empty = CanonicalItemId::from_canonical_gap_id("  ")
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!(
+        empty.as_deref(),
+        Some("canonical item id must not be empty")
+    );
+}

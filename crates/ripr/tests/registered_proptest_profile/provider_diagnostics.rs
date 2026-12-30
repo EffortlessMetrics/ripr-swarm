@@ -196,3 +196,80 @@ fn offline_metadata_diagnosis_is_scoped_and_recovers_without_purging_diff_cache(
     }
     Ok(())
 }
+
+/// The fault applies to exactly one registry metadata request: the full query
+/// and the host-only query that follows its refusal. Refusing only the first
+/// would be a recovery, not a failure. Every later request, including a
+/// verifier's independent confirmation, runs real Cargo.
+#[cfg(unix)]
+#[test]
+fn classified_key_and_evidence_share_the_first_provider_outcome()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = Fixture::new()?;
+    let controls = fixture.0.join("target/provider-control");
+    std::fs::create_dir_all(&controls)?;
+    let wrapper = controls.join("cargo");
+    std::fs::write(
+        &wrapper,
+        r#"#!/bin/sh
+if [ "$*" = "metadata --offline --locked --format-version 1 --manifest-path Cargo.toml" ]; then
+    printf 'metadata\n' >> target/provider-control/calls
+    if [ -f target/provider-control/fail-once ]; then
+        mv target/provider-control/fail-once target/provider-control/fail-host
+        exit 101
+    fi
+fi
+case "$*" in
+    *--filter-platform*)
+        if [ -f target/provider-control/fail-host ]; then
+            rm target/provider-control/fail-host
+            exit 101
+        fi
+        ;;
+esac
+PATH=$RIPR_PROVIDER_REAL_PATH
+export PATH
+exec cargo "$@"
+"#,
+    )?;
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755))?;
+    fixture.1.metadata_bin = Some(controls.clone());
+    let cache = fixture.0.join("target/repository-cache");
+    let pass = |label, fail_once| -> Result<_, Box<dyn std::error::Error>> {
+        std::fs::write(controls.join("calls"), "")?;
+        if fail_once {
+            std::fs::write(controls.join("fail-once"), "")?;
+        }
+        let (value, trace) = report(&fixture, label, None, Some(&cache))?;
+        let seam = boundary(&value)?;
+        let calls = std::fs::read_to_string(controls.join("calls"))?;
+        assert_eq!(
+            calls.lines().count(),
+            if fail_once { 1 } else { 2 },
+            "{label}: {trace}"
+        );
+        Ok((seam, trace))
+    };
+    let (failed, _) = pass("fail-once", true)?;
+    assert_eq!(failed["related_tests_total"], 0);
+    assert!(
+        failed["evidence_record"]
+            .to_string()
+            .contains("exited unsuccessfully"),
+        "{failed}"
+    );
+    let (healthy, recovered) = pass("recovered", false)?;
+    assert!(!recovered.contains("status=cache_hit"), "{recovered}");
+    assert_eq!(healthy["grip_class"], "strongly_gripped");
+    assert_eq!(healthy["related_tests"][0]["name"], "exact_boundary");
+    for (label, fail_once, expected) in [
+        ("healthy-hit", false, healthy),
+        ("failed-hit", true, failed),
+    ] {
+        let (actual, trace) = pass(label, fail_once)?;
+        assert!(trace.contains("status=cache_hit"), "{label}: {trace}");
+        assert_eq!(actual, expected, "{label}");
+    }
+    Ok(())
+}

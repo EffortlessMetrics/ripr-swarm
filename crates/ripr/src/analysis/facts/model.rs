@@ -121,6 +121,19 @@ impl WorkspaceRootAuthority {
         seam_file: &Path,
         test_source_digest: &str,
     ) -> bool {
+        self.validates_target_digest_with_pass(test_file, seam_file, test_source_digest, None)
+    }
+
+    /// [`validates_target_digest`] with optional pass-scoped filesystem capture
+    /// (#4292): distinct admitted paths stat once per pass and are recaptured
+    /// at publication.
+    pub(crate) fn validates_target_digest_with_pass(
+        &self,
+        test_file: &Path,
+        seam_file: &Path,
+        test_source_digest: &str,
+        pass: Option<&EvidencePassFilesystemCurrentness>,
+    ) -> bool {
         let Some(file) = self.files.get(test_file) else {
             return false;
         };
@@ -133,8 +146,8 @@ impl WorkspaceRootAuthority {
         // One admission observes each shared directory once: the test and the
         // seam usually sit in one package, so their ancestor chains overlap.
         let mut observed = ObservedEntries::default();
-        let test_current = self.current_file_is_current(test_file, file, &mut observed);
-        let seam_current = self.current_file_is_current(seam_file, seam, &mut observed);
+        let test_current = self.current_file_is_current(test_file, file, &mut observed, pass);
+        let seam_current = self.current_file_is_current(seam_file, seam, &mut observed, pass);
         test_current && seam_current && test_source_digest == file.source_digest
     }
 
@@ -143,15 +156,29 @@ impl WorkspaceRootAuthority {
         path: &Path,
         authority: &WorkspaceFileAuthority,
         observed: &mut ObservedEntries,
+        pass: Option<&EvidencePassFilesystemCurrentness>,
     ) -> bool {
-        let fingerprint = filesystem_fingerprint(&self.root, path, observed);
+        let fingerprint = match pass {
+            Some(pass) => pass.fingerprint_for(self, path),
+            None => filesystem_fingerprint(&self.root, path, observed, true),
+        };
         if let Ok(cache) = self.current_files.lock()
             && let Some((cached_fingerprint, valid)) = cache.get(path)
             && cached_fingerprint == &fingerprint
         {
             return *valid;
         }
-        let valid = authority.valid
+        let valid = self.file_matches_index(path, authority);
+        if let Ok(mut cache) = self.current_files.lock() {
+            cache.insert(path.to_path_buf(), (fingerprint, valid));
+        }
+        valid
+    }
+
+    /// Whether `path` still resolves inside the root, holds the indexed text
+    /// and belongs to the indexed package.
+    fn file_matches_index(&self, path: &Path, authority: &WorkspaceFileAuthority) -> bool {
+        authority.valid
             && self.root.join(path).canonicalize().is_ok_and(|full| {
                 // Read through the committed-source seam: in committed-history
                 // mode the index holds `HEAD` bytes for dirty paths, so the
@@ -163,20 +190,104 @@ impl WorkspaceRootAuthority {
                         .is_some_and(|bytes| {
                             // `source_digest` hashes the indexed text, so the
                             // re-read bytes go through the same decode (BOM
-                            // dropped, non-UTF-8 lossy) before comparing.
+                            // dropped, non-UTF-8 lossy) and the same reading
+                            // of function locals before comparing.
                             let indexed = super::build::rust_source_text(&bytes);
-                            source_digest(indexed.text.as_bytes()) == authority.source_digest
+                            let read = crate::analysis::syntax::text_as_read(&indexed.text);
+                            source_digest(read.as_bytes()) == authority.source_digest
                         })
                     && matches!(
                         resolve_package_identity(&self.root, path),
                         PackageIdentity::Known(ref identity)
                             if identity == &authority.package_identity
                     )
-            });
-        if let Ok(mut cache) = self.current_files.lock() {
-            cache.insert(path.to_path_buf(), (fingerprint, valid));
+            })
+    }
+
+    /// Whether the pass admitted `path` as current and its bytes, location and
+    /// package still are. Answers a fingerprint that moved without the file
+    /// changing: an entry created beside it moves its directory's ctime
+    /// (#20747).
+    fn admitted_file_is_unchanged(&self, path: &Path) -> bool {
+        let admitted_valid = self
+            .current_files
+            .lock()
+            .is_ok_and(|cache| cache.get(path).is_some_and(|(_, valid)| *valid));
+        admitted_valid
+            && self
+                .files
+                .get(path)
+                .is_some_and(|authority| self.file_matches_index(path, authority))
+    }
+}
+
+/// Pass-scoped filesystem metadata: each distinct admitted path pays one stat
+/// walk during evaluation and the same paths are recaptured before publication
+/// (#4292).
+pub(crate) struct EvidencePassFilesystemCurrentness {
+    observed: Mutex<ObservedEntries>,
+    initial_fingerprints: Mutex<BTreeMap<PathBuf, String>>,
+}
+
+impl EvidencePassFilesystemCurrentness {
+    pub(crate) fn new() -> Self {
+        Self {
+            observed: Mutex::new(ObservedEntries::default()),
+            initial_fingerprints: Mutex::new(BTreeMap::new()),
         }
-        valid
+    }
+
+    pub(crate) fn tracked_path_count(&self) -> usize {
+        self.initial_fingerprints
+            .lock()
+            .map(|map| map.len())
+            .unwrap_or(0)
+    }
+
+    pub(crate) fn fingerprint_for(
+        &self,
+        authority: &WorkspaceRootAuthority,
+        path: &Path,
+    ) -> String {
+        if let Ok(map) = self.initial_fingerprints.lock()
+            && let Some(cached) = map.get(path)
+        {
+            return cached.clone();
+        }
+        let fingerprint = match self.observed.lock() {
+            Ok(mut observed) => filesystem_fingerprint(&authority.root, path, &mut observed, false),
+            Err(_) => filesystem_fingerprint(
+                &authority.root,
+                path,
+                &mut ObservedEntries::default(),
+                false,
+            ),
+        };
+        if let Ok(mut map) = self.initial_fingerprints.lock() {
+            map.entry(path.to_path_buf())
+                .or_insert_with(|| fingerprint.clone());
+        }
+        fingerprint
+    }
+
+    /// Recapture every admitted path. The error names the first file that
+    /// changed, or none when the capture itself could not be read back.
+    pub(crate) fn verify_terminal_generation(
+        &self,
+        authority: &WorkspaceRootAuthority,
+    ) -> Result<(), Option<PathBuf>> {
+        let initial = match self.initial_fingerprints.lock() {
+            Ok(initial) => initial.clone(),
+            Err(_) => return Err(None),
+        };
+        let mut observed = ObservedEntries::default();
+        for (path, before) in initial {
+            let after = filesystem_fingerprint(&authority.root, &path, &mut observed, false);
+            if before != after && !authority.admitted_file_is_unchanged(&path) {
+                return Err(Some(path));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -196,7 +307,19 @@ struct ObservedEntries {
     root_ancestors: Option<(String, bool)>,
 }
 
-fn filesystem_fingerprint(root: &Path, relative: &Path, observed: &mut ObservedEntries) -> String {
+/// `ancestor_entries` records the entries above `root` so an unchanged chain can
+/// skip `canonicalize`. A pass-scoped capture (#4292) passes `false`: those
+/// entries sit outside the workspace and their ctime moves whenever an unrelated
+/// sibling is created or removed beside the root (parallel fixture workspaces,
+/// editor temp files), which spuriously failed the terminal recapture and
+/// withdrew repair targets. The resolved path still joins the fingerprint, so a
+/// retargeted or renamed ancestor still changes it.
+fn filesystem_fingerprint(
+    root: &Path,
+    relative: &Path,
+    observed: &mut ObservedEntries,
+    ancestor_entries: bool,
+) -> String {
     let mut fingerprint = String::new();
     let source = root.join(relative);
     append_metadata_fingerprint(&mut fingerprint, &source);
@@ -223,7 +346,10 @@ fn filesystem_fingerprint(root: &Path, relative: &Path, observed: &mut ObservedE
     // Where the path resolves, through every symlink in the chain: a link
     // retargeted further along (`a -> b`, `b` moved outside the root) leaves
     // the source entry and the followed file unchanged (#5478).
-    match resolves_to_itself(root, relative, plain, observed) {
+    match ancestor_entries
+        .then(|| resolves_to_itself(root, relative, plain, observed))
+        .flatten()
+    {
         Some(ancestors) => {
             fingerprint.push_str("=>itself;");
             fingerprint.push_str(ancestors);
@@ -382,7 +508,9 @@ enum PackageIdentity {
 }
 
 fn resolve_package_identity(root: &Path, relative: &Path) -> PackageIdentity {
-    resolve_package_identity_with_reader(root, relative, |path| std::fs::read(path))
+    resolve_package_identity_with_reader(root, relative, |path| {
+        crate::bounded_input::read_repository_file_bytes(path)
+    })
 }
 
 fn resolve_package_identity_with_reader<F>(
@@ -531,6 +659,17 @@ pub struct ModuleDeclarationFact {
     /// never grants exclusivity.
     #[serde(default)]
     pub cfg_guard: Option<(String, bool)>,
+    /// True when the declaration sits outside the item tree (a function body,
+    /// `const` initializer block, or other expression context). Libtest cannot
+    /// collect `#[test]` items in a module loaded only through such edges.
+    #[serde(default)]
+    pub block_level: bool,
+    /// For a block-level declaration, the inline modules that enclose the
+    /// block, outermost first (`mod a { fn f() { #[path = "x.rs"] mod x; } }`
+    /// gives `["a"]`). rustc reads the literal below the directory those
+    /// modules own, not beside the declaring file (#19984). Empty otherwise.
+    #[serde(default)]
+    pub block_inline: Vec<String>,
 }
 
 /// The `#[path]` target shape of one out-of-line module declaration (#3533).
@@ -602,6 +741,9 @@ pub struct SourceRoleProvenanceEdge {
     pub line: usize,
     /// Whether this edge structurally requires a test build.
     pub requires_test: bool,
+    /// True for a `mod` / `#[path] mod` declaration outside the item tree.
+    #[serde(default)]
+    pub block_level: bool,
 }
 
 /// The composition edge kind of one provenance entry (#3533).
@@ -704,6 +846,27 @@ impl SourceText {
             }
             SourceTextInner::Owned(text) => text,
         }
+    }
+
+    /// The exact parser-owned range in this retained file allocation. Equal
+    /// text from another allocation or an owned/lexical reconstruction carries
+    /// no source-span authority.
+    pub(crate) fn range_in(&self, source: &Arc<str>) -> Option<std::ops::Range<usize>> {
+        let SourceTextInner::Shared {
+            source: home,
+            start,
+            len,
+        } = &self.inner
+        else {
+            return None;
+        };
+        if !Arc::ptr_eq(home, source) {
+            return None;
+        }
+        let start = *start as usize;
+        let end = start.checked_add(*len as usize)?;
+        source.get(start..end)?;
+        Some(start..end)
     }
 
     /// The shared allocation, for mechanism pins that prove children reuse
@@ -1090,23 +1253,43 @@ impl FunctionSourceRole {
 /// parser-backed file is a real "no binding" result, not missing data.
 ///
 /// Scanner-equivalent granularity, deliberately (see
-/// `analysis::extract::shadow`): `line` is the 0-based line of the `let`
-/// token RELATIVE TO the function body start, and `name` is one whole-word
-/// identifier token extracted from the binding's pattern text with the same
-/// ASCII word class the shared lexical authority
-/// (`extract::shadow::pattern_contains_word`) uses. No scope extents, no
-/// columns: a binding defeats uses at and after its own body-relative line.
+/// `analysis::extract::shadow`): `line` is the body-relative line holding
+/// the binding's closing `;`, `shadow_after_offset` is the byte offset in
+/// the stored function body (anchored at the `fn` keyword) immediately after
+/// that `;`, and `name` is one identifier the binding's pattern actually
+/// binds. A call at or after `shadow_after_offset` may be shadowed; calls in
+/// the initializer are not.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LetBindingFact {
-    /// 0-based line of the `let` token relative to the enclosing function's
-    /// body start (the same body-relative line math the lexical shadow
-    /// scanners use).
+    /// Body-relative line of the `let` statement's closing `;` (same line
+    /// basis as `FunctionSummary::start_line`).
     pub line: usize,
-    /// One whole-word identifier from the binding's pattern (`x` for
-    /// `let mut x = ..`, `a` and `b` for `let (a, b) = ..`). Extracted with
-    /// the lexical authority's whole-word semantics so the fact-derived and
-    /// lexical shadow decisions stay equivalent.
+    /// One identifier bound by the `let` pattern (`x` for `let mut x = ..`;
+    /// `value` for `let Config { score: value } = ..`).
     pub name: String,
+    /// Byte offset in the stored function body immediately after this `let`
+    /// statement's closing `;`. Zero means a legacy fact, or a renaming `use`
+    /// inside a macro argument, which holds from its block's first line
+    /// (#20180): callers fall back to `line`-only shadow rules.
+    #[serde(default)]
+    pub shadow_after_offset: u32,
+    /// Where a scoped pattern binding stops shadowing: a closure or function
+    /// parameter, a `for` pattern, a match arm, or `if let` / `while let`.
+    /// Such a fact starts at its scope (`line`, `shadow_after_offset`) and is
+    /// recorded only when the scope calls the name. `None` is a `let`
+    /// statement or renaming `use`, which holds through the rest of the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_end: Option<BindingScopeEnd>,
+}
+
+/// The exclusive end of a scoped [`LetBindingFact`], on the same line and
+/// offset basis as the fact's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BindingScopeEnd {
+    /// Last body-relative line the scope reaches.
+    pub line: usize,
+    /// Byte offset in the stored function body where the scope ends.
+    pub offset: u32,
 }
 
 /// The item container a function is declared in, read from the parser
@@ -1128,7 +1311,13 @@ pub enum FunctionContainer {
     /// A `fn` in an inherent `impl <self_ty>` block.
     Inherent { self_ty: String },
     /// A `fn` in an `impl <trait_path> for <self_ty>` block.
-    TraitImpl { trait_path: String, self_ty: String },
+    TraitImpl {
+        trait_path: String,
+        self_ty: String,
+        /// Generic parameters on the impl block (`<T: Render>`), when present.
+        #[serde(default)]
+        impl_generics: Option<String>,
+    },
     /// A `fn` in a `trait <trait_name>` block: a default method when it has
     /// a body, a required-method declaration when it does not.
     Trait { trait_name: String },

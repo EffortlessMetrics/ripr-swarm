@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = ["crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::method_placement_requires_a_call_on_the_changed_owner"]
+code = ["crates/ripr/src/analysis/language/python/related_tests.rs"]

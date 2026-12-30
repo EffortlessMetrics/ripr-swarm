@@ -198,10 +198,13 @@ fn doctor_tip_keeps_explicit_rust_and_drops_only_the_default() -> Result<(), Str
         // Without a ripr.toml there is no file to edit, so doctor prints no
         // tip; it must not name a Rust-keeping list either.
         ("config-free", None, None),
+        // #17356: a ripr.toml without an `enabled` list keeps project
+        // detection, so the detected Python is already enabled and there is
+        // nothing to tip; it must not name a Rust-keeping list either.
         (
             "table-without-enabled",
             Some("[languages]\n\n[analysis]\nmode = \"fast\"\n"),
-            Some("enabled = [\"python\"]"),
+            None,
         ),
     ];
     for (label, config, expected) in cases {
@@ -225,6 +228,15 @@ fn doctor_tip_keeps_explicit_rust_and_drops_only_the_default() -> Result<(), Str
             }
             if !stdout.lines().any(|line| line == "Root: .") {
                 return Err(format!("{label}: a root run keeps `Root: .`:\n{stdout}"));
+            }
+            if label == "table-without-enabled"
+                && !stdout
+                    .lines()
+                    .any(|line| line == "- Detected languages: python (preview)")
+            {
+                return Err(format!(
+                    "{label}: detected Python stays enabled without a list:\n{stdout}"
+                ));
             }
             match (expected, tip_line(&stdout)) {
                 (Some(expected), Some(tip)) if tip.contains(&format!("Set `{expected}`")) => {}

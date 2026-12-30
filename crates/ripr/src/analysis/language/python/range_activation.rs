@@ -3,7 +3,7 @@
 use super::arm_activation::builtin_names_intact;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::boundary::{
-    CallRow, resolve_operand, strong_owner_call_rows_with_gaps, unrebound_constants,
+    CallRow, resolve_operand, strong_owner_call_rows_as_written, unrebound_constants,
 };
 use super::guard_activation::name_rebound_in_owner;
 use super::module_constants::mentions_identifier;
@@ -26,7 +26,7 @@ pub(super) fn changed_range_limit(
         return None;
     }
     let constants = unrebound_constants(owner, candidates);
-    let (rows, gaps) = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
+    let (rows, gaps) = strong_owner_call_rows_as_written(owner, &constants, candidates, focus);
     let witnessed = !gaps
         && !source.is_empty()
         && builtin_names_intact(owner, source, &["range"])
@@ -79,8 +79,15 @@ pub(super) fn changed_range_limit(
                         }
                         read(new, row).zip(read(old, row))
                     };
-                    closed_test_body(owner, test, row, &rows, |row| modeled(row).is_some())
-                        && matches!(modeled(row), Some((new, old))
+                    closed_test_body(
+                        owner,
+                        test,
+                        row,
+                        &rows,
+                        None,
+                        |row| modeled(row).is_some(),
+                        |_| false,
+                    ) && matches!(modeled(row), Some((new, old))
                             if new != old && (expected == new || expected == old))
                 })
         });
@@ -100,7 +107,6 @@ fn asserted_expectation<'a>(
     candidates: &'a [PythonRelatedCandidate<'a>],
     focus: &PythonAssertionFocus,
 ) -> Option<(i128, &'a PythonTest)> {
-    use rustpython_parser::ast::{self, Expr, Mod, Stmt};
     let selected = candidates.iter().find(|candidate| {
         candidate.test.file == row.file
             && select_relevant_assertion(&candidate.test.assertions, Some(focus))
@@ -114,10 +120,23 @@ fn asserted_expectation<'a>(
     if candidate.test.constant_rebinding.assigns_attribute("range") {
         return None;
     }
-    let Ok(Mod::Module(module)) = super::source_facts::parse_module_result(
-        std::path::Path::new("<range-assertion>"),
-        &row.text,
-    ) else {
+    direct_pin(&row.text, candidate.test, |value, expected| {
+        direct_integer_pin(owner, value, expected)
+    })
+    .map(|expected| (expected, candidate.test))
+}
+
+/// Read a direct equality assertion on the bounded call excerpt. The caller
+/// decides which value and expectation pairs it can establish.
+pub(super) fn direct_pin<T>(
+    text: &str,
+    test: &PythonTest,
+    pin: impl Fn(&rustpython_parser::ast::Expr, &rustpython_parser::ast::Expr) -> Option<T>,
+) -> Option<T> {
+    use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+    let Ok(Mod::Module(module)) =
+        super::source_facts::parse_module_result(std::path::Path::new("<owner-assertion>"), text)
+    else {
         return None;
     };
     let pair = match module.body.as_slice() {
@@ -132,7 +151,7 @@ fn asserted_expectation<'a>(
             };
             (compare.left.as_ref(), right)
         }
-        [Stmt::Expr(statement)] if candidate.test.framework == super::PythonFramework::Unittest => {
+        [Stmt::Expr(statement)] if test.framework == super::PythonFramework::Unittest => {
             let Expr::Call(assertion) = statement.value.as_ref() else {
                 return None;
             };
@@ -153,9 +172,7 @@ fn asserted_expectation<'a>(
         }
         _ => return None,
     };
-    direct_integer_pin(owner, pair.0, pair.1)
-        .or_else(|| direct_integer_pin(owner, pair.1, pair.0))
-        .map(|expected| (expected, candidate.test))
+    pin(pair.0, pair.1).or_else(|| pin(pair.1, pair.0))
 }
 
 fn direct_integer_pin(
@@ -277,12 +294,14 @@ pub(super) fn plain_argument(value: &rustpython_parser::ast::Expr) -> bool {
 
 /// No unrelated assertion, branch, exceptional expression or opaque call may
 /// prevent the selected assertion, or force the test to fail on both versions.
-fn closed_test_body(
+pub(super) fn closed_test_body(
     owner: &PythonOwner,
     test: &PythonTest,
     row: &CallRow,
     rows: &[CallRow],
+    unittest_method: Option<&str>,
     modeled: impl Fn(&CallRow) -> bool,
+    other_assertion_passes: impl Fn(usize) -> bool,
 ) -> bool {
     use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
     let source = dedent(&test.body_text);
@@ -303,6 +322,19 @@ fn closed_test_body(
             Some(crate::domain::OwnerKind::Method | crate::domain::OwnerKind::ClassMethod)
         ),
     );
+    let mut positional = function.args.posonlyargs.iter().chain(&function.args.args);
+    let mut receiver = positional.next().map(|arg| arg.def.arg.as_str());
+    // TestCase supplies just the instance. A decorator can change how
+    // the method binds, and a second required argument prevents entry.
+    if unittest_method.is_some()
+        && (!test.decorators.is_empty()
+            || receiver.is_none()
+            || positional
+                .chain(&function.args.kwonlyargs)
+                .any(|arg| arg.default.is_none()))
+    {
+        return false;
+    }
     let mut selected = 0;
     for statement in &function.body {
         let local = super::source_utils::line_for_range_start(&parsed, statement.range());
@@ -313,15 +345,35 @@ fn closed_test_body(
         else {
             return false;
         };
+        // A direct unittest pin (including a sibling) must use the method's
+        // original receiver. A literal assignment can have replaced it.
+        if let Some(method) = unittest_method
+            && let Stmt::Expr(expr) = statement
+            && let Expr::Call(call) = expr.value.as_ref()
+        {
+            let Expr::Attribute(attr) = call.func.as_ref() else {
+                return false;
+            };
+            if attr.attr.as_str() != method
+                || !matches!(attr.value.as_ref(), Expr::Name(name) if Some(name.id.as_str()) == receiver)
+            {
+                return false;
+            }
+        }
         if line == row.line {
             selected += 1;
             continue;
         }
         match statement {
+            Stmt::Assert(_) if other_assertion_passes(line) => {}
+            Stmt::Expr(_) if unittest_method.is_some() && other_assertion_passes(line) => {}
             Stmt::Assign(assign) => {
                 let [Expr::Name(name)] = assign.targets.as_slice() else {
                     return false;
                 };
+                if Some(name.id.as_str()) == receiver {
+                    receiver = None;
+                }
                 if !literal(&assign.value)
                     || names
                         .iter()
@@ -381,7 +433,7 @@ fn dedent(source: &str) -> String {
         .join("\n")
 }
 
-fn owner_source_slice(owner: &PythonOwner, source: &str) -> Option<String> {
+pub(super) fn owner_source_slice(owner: &PythonOwner, source: &str) -> Option<String> {
     if owner.start_line == 0 || owner.end_line < owner.start_line {
         return None;
     }
@@ -408,9 +460,9 @@ pub(super) fn loop_context_limit(
     new_line: &str,
     old_line: Option<&str>,
     sole_line_replacement: bool,
-    compound_loop_edit: bool,
+    loop_edit: LoopEdit,
 ) -> Option<PythonStaticLimit> {
-    if compound_loop_edit {
+    if loop_edit != LoopEdit::None {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::UnsupportedSyntax,
             evidence: "static_limit unsupported_syntax: combined loop-header and owner edits lack an old-body witness".to_string(),
@@ -439,7 +491,55 @@ pub(super) fn loop_context_limit(
     })
 }
 
-pub(super) type CompoundLoopOwners = std::collections::BTreeSet<crate::domain::SymbolId>;
+/// What a multi-line diff does to the loop headers of one owner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum LoopEdit {
+    /// No changed header shares the owner with other changed lines.
+    #[default]
+    None,
+    /// Headers were added, removed or moved, and none became another header.
+    /// Strong oracle credit stands; a claimed gap does not (#21212).
+    AddedOrMoved,
+    /// A header was replaced, so a sibling edit may cancel its difference
+    /// (#12948). Neither credit nor a gap stands.
+    Replaced,
+}
+
+pub(super) type CompoundLoopOwners = std::collections::BTreeMap<crate::domain::SymbolId, LoopEdit>;
+
+/// The changed header texts of one owner, by side.
+#[derive(Default)]
+struct HeaderTexts {
+    added: Vec<String>,
+    removed: Vec<String>,
+    /// A line inside a multi-line header changed, so its texts are partial.
+    partial: bool,
+}
+
+impl HeaderTexts {
+    fn push(side: &mut Vec<String>, partial: &mut bool, text: &str) {
+        if starts_loop_header(text) {
+            side.push(text.trim().to_string());
+        } else {
+            *partial = true;
+        }
+    }
+
+    fn edit(mut self) -> LoopEdit {
+        self.added.retain(|text| {
+            let moved = self.removed.iter().position(|old| old == text);
+            if let Some(index) = moved {
+                self.removed.swap_remove(index);
+            }
+            moved.is_none()
+        });
+        if self.partial || !(self.added.is_empty() || self.removed.is_empty()) {
+            LoopEdit::Replaced
+        } else {
+            LoopEdit::AddedOrMoved
+        }
+    }
+}
 
 /// Bind header edits to the narrowest source owner before quiet-line filtering.
 /// Old-side coordinates are read only against reconstructed old facts; a
@@ -451,17 +551,18 @@ pub(super) fn compound_loop_owners(
     old_source: Option<&str>,
     old_owners: &[PythonOwner],
 ) -> CompoundLoopOwners {
-    let mut affected = std::collections::BTreeSet::new();
+    let mut affected = std::collections::BTreeMap::<_, HeaderTexts>::new();
     if matches!((changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
         ([added], [removed]) if added.line == removed.line)
     {
-        return affected;
+        return CompoundLoopOwners::new();
     }
     for added in &changed.added_lines {
         if let Some(owner) = super::owner_for_changed_line(&changed.path, added.line, owners)
             && (starts_loop_header(&added.text) || owner_header_at_line(owner, source, added.line))
         {
-            affected.insert(owner.symbol_id());
+            let texts = affected.entry(owner.symbol_id()).or_default();
+            HeaderTexts::push(&mut texts.added, &mut texts.partial, &added.text);
         }
     }
     if let Some(old_source) = old_source {
@@ -483,7 +584,8 @@ pub(super) fn compound_loop_owners(
                     && owner.qualified_name == old_owner.qualified_name
                     && owner.owner_kind == old_owner.owner_kind
             }) {
-                affected.insert(owner.symbol_id());
+                let texts = affected.entry(owner.symbol_id()).or_default();
+                HeaderTexts::push(&mut texts.removed, &mut texts.partial, &removed.text);
             }
         }
     } else {
@@ -493,11 +595,15 @@ pub(super) fn compound_loop_owners(
             if starts_loop_header(&old.text)
                 && let Some(owner) = super::owner_for_changed_line(&changed.path, line, owners)
             {
-                affected.insert(owner.symbol_id());
+                // Without the old source the other old headers are unknown.
+                affected.entry(owner.symbol_id()).or_default().partial = true;
             }
         }
     }
     affected
+        .into_iter()
+        .map(|(owner, texts)| (owner, texts.edit()))
+        .collect()
 }
 
 fn starts_loop_header(line: &str) -> bool {

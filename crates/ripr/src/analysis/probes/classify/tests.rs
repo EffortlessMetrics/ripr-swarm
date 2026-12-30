@@ -1,10 +1,11 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::super::super::rust_index::{FileFacts, ProbeShapeFact, ProbeShapeKind, RustIndex};
 use super::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// #15274: one changed arm of an inline tail `if` is found with its old
-/// text; a condition edit, two changed arms, swapped arms, an `else if`
+/// text; a condition-only edit, two changed arms, swapped arms, an `else if`
 /// and a unit function are not arm edits.
 #[test]
 fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<(), String> {
@@ -24,6 +25,18 @@ fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<()
     };
     assert_eq!(arm.removed, "Some(x)");
     assert_eq!(source(new).get(arm.range.clone()), Some("None"));
+    if edit.condition_changed {
+        return Err("value-only edit reported a changed condition".into());
+    }
+    let simultaneous = inline_tail_if_arm_edit(
+        &source("if x > 5 { None } else { Some(0) }"),
+        2,
+        "if x > 2 { Some(x) } else { Some(0) }",
+    )
+    .ok_or("the simultaneous condition-and-arm edit was not found")?;
+    if !simultaneous.condition_changed || simultaneous.changed_arms.len() != 1 {
+        return Err("simultaneous edit must include the condition and one arm".into());
+    }
     // Indented removed text pairs too.
     assert!(
         inline_tail_if_arm_edit(
@@ -34,6 +47,7 @@ fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<()
         .is_some()
     );
     for removed in [
+        "if changed!(x) { Some(x) } else { Some(0) }",
         "if x % 2 != 0 { None } else { Some(0) }",
         "if x % 2 == 0 { Some(x) } else { Some(1) }",
         "if x % 2 == 0 { Some(0) } else { None }",
@@ -119,14 +133,22 @@ fn an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm() -> Result<()
     }
     let signature_line =
         "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { None } else { Some(0) } }\n";
-    assert!(
-        inline_tail_if_arm_edit(
-            signature_line,
-            1,
-            "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x) } else { Some(0) } }"
-        )
-        .is_none()
-    );
+    let old = "pub fn s(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x) } else { Some(0) } }";
+    let compact = inline_tail_if_arm_edit(signature_line, 1, old)
+        .ok_or("missing the arm in a whole single-line owner")?;
+    if compact.changed_arms.len() != 1 || compact.condition_changed {
+        return Err("a value-only compact owner must produce just its changed arm".into());
+    }
+    for other in [
+        old.replace("i32) ->", "i64) ->"),
+        old.replace("{ if", "{ let _ = x; if"),
+    ] {
+        if inline_tail_if_arm_edit(signature_line, 1, &other).is_some() {
+            return Err(format!(
+                "credited a line with a second change outside the tail: {other}"
+            ));
+        }
+    }
     let unit = "pub fn g(x: i32) {\n    if x == 0 { a() } else { b() }\n}\n";
     assert!(inline_tail_if_arm_edit(unit, 2, "if x == 0 { c() } else { b() }").is_none());
     Ok(())
@@ -1454,4 +1476,110 @@ fn operand_bounded_count_reads_operand_boundaries() {
     ] {
         assert_eq!(count(bounded), 1, "{bounded}");
     }
+}
+
+fn bound_lines(source: &str) -> Vec<crate::analysis::diff::ChangedLine> {
+    source
+        .lines()
+        .enumerate()
+        .map(|(index, text)| crate::analysis::diff::ChangedLine {
+            line: index + 1,
+            // The old-side coordinate is authoritative even when the new side differs.
+            new_side_line: usize::MAX,
+            text: text.to_string(),
+        })
+        .collect()
+}
+
+#[test]
+fn type_bound_preparation_is_reused_across_chunks() {
+    let source = "struct S<T: Clone>;\nfn f() {}\n".repeat(600);
+    let lines = bound_lines(&source);
+    let before = declarations::TYPE_BOUND_PREPARATIONS.with(std::cell::Cell::get);
+    let verdicts = cancellable_type_bound_lines(&source, &lines);
+    assert_eq!(
+        verdicts,
+        (0..lines.len()).map(|i| i % 2 == 0).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        declarations::TYPE_BOUND_PREPARATIONS.with(std::cell::Cell::get) - before,
+        1
+    );
+
+    let before = declarations::TYPE_BOUND_PREPARATIONS.with(std::cell::Cell::get);
+    assert_eq!(
+        cancellable_type_bound_lines("fn {", &lines),
+        vec![false; lines.len()]
+    );
+    assert_eq!(
+        declarations::TYPE_BOUND_PREPARATIONS.with(std::cell::Cell::get) - before,
+        1
+    );
+
+    // A fresh invocation must see the edited source and exact line text.
+    let edited = source.replace("struct S<T: Clone>;", "struct S;");
+    assert_eq!(
+        cancellable_type_bound_lines(&edited, &bound_lines(&edited)),
+        vec![false; lines.len()]
+    );
+    assert_eq!(
+        cancellable_type_bound_lines(&edited, &lines),
+        vec![false; lines.len()]
+    );
+}
+
+#[test]
+fn type_bound_preparation_stays_lazy_and_cancellable() {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::{Duration, Instant};
+    let source = "struct S<T: Clone>;\n".repeat(1200);
+    let lines = bound_lines(&source);
+    let before = declarations::TYPE_BOUND_PREPARATIONS.with(std::cell::Cell::get);
+    assert!(cancellable_type_bound_lines(&source, &[]).is_empty());
+    let cancelled = AnalysisCancellationToken::new();
+    cancelled.cancel(AnalysisAbortKind::Cancelled);
+    assert_eq!(
+        with_token(&cancelled, || cancellable_type_bound_lines(&source, &lines)),
+        vec![false; lines.len()]
+    );
+    assert_eq!(
+        declarations::TYPE_BOUND_PREPARATIONS.with(std::cell::Cell::get),
+        before
+    );
+
+    let ticks = Arc::new(AtomicUsize::new(0));
+    let clock_ticks = Arc::clone(&ticks);
+    let started = Instant::now();
+    let token = AnalysisCancellationToken::with_budget(
+        started,
+        Duration::from_millis(3),
+        Arc::new(move || {
+            started + Duration::from_millis(clock_ticks.fetch_add(1, Ordering::SeqCst) as u64)
+        }),
+    );
+    let verdicts = with_token(&token, || cancellable_type_bound_lines(&source, &lines));
+    assert!(
+        verdicts[..3 * TYPE_BOUND_CHUNK_LINES]
+            .iter()
+            .all(|flag| *flag)
+    );
+    assert!(
+        verdicts[3 * TYPE_BOUND_CHUNK_LINES..]
+            .iter()
+            .all(|flag| !*flag)
+    );
+    assert_eq!(verdicts.len(), lines.len());
+    assert_eq!(
+        token.abort_kind(),
+        Some(AnalysisAbortKind::DeadlineExceeded)
+    );
+    assert_eq!(ticks.load(Ordering::SeqCst), 4);
+    assert_eq!(
+        declarations::TYPE_BOUND_PREPARATIONS.with(std::cell::Cell::get) - before,
+        1
+    );
 }

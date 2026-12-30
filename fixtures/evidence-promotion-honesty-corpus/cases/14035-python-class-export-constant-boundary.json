@@ -1,0 +1,28 @@
+{
+  "id": "python_class_export_constant_boundary",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_class_export_constant_boundary",
+  "vector": "module_constant_boundary_read_through_class_export_package",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:svc/a/pkg/core.py::Pricing.discount"
+    }
+  ]
+}

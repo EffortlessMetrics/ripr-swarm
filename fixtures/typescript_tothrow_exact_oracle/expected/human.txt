@@ -23,11 +23,22 @@ Start here:
   Missing check: Related test reaches `parseUser` but the strongest extracted oracle is `unknown`;
     upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow`
     form with an exact payload (string, object, or class reference)
-  Related test (1 of 3 matched rows): tests/parser.test.ts:5 empty user throws exact message (the preview adapter could not confirm that this assertion observes the changed behavior)
+  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
   Next step — TypeScript preview advisory: add a test that exercises the changed behavior with an
     exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is
     emitted until the target shape is explicit
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 3 related test(s) found for owner `parseUser`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 6 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_tothrow_exact_oracle/input --diff <cwd>/fixtures/typescript_tothrow_exact_oracle/diff.patch --mode fast probe:src_parser.ts:typescript_preview:c440ffa1
+  ripr context --root <cwd>/fixtures/typescript_tothrow_exact_oracle/input --diff <cwd>/fixtures/typescript_tothrow_exact_oracle/diff.patch --mode fast --at probe:src_parser.ts:typescript_preview:c440ffa1
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -39,15 +50,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 3 related test(s) found for owner `parseUser`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 6 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_tothrow_exact_oracle/input --diff <cwd>/fixtures/typescript_tothrow_exact_oracle/diff.patch --mode fast probe:src_parser.ts:typescript_preview:c440ffa1
-  ripr context --root <cwd>/fixtures/typescript_tothrow_exact_oracle/input --diff <cwd>/fixtures/typescript_tothrow_exact_oracle/diff.patch --mode fast --at probe:src_parser.ts:typescript_preview:c440ffa1
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
 
 More:
   Full evidence: rerun with --format human-full

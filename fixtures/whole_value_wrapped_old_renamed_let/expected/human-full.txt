@@ -1,0 +1,149 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/whole_value_wrapped_old_renamed_let/input
+
+Summary: 3 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 2 static_unknown; 3 of 3 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 6 changed line(s), 2 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+NOTE ./src/lib.rs:9
+  id: probe:src_lib.rs:static_unknown:b68f9ca9
+
+Changed
+  before: let k = 1;
+  after:  let j = 3;
+
+Change type
+  a change ripr could not classify
+  family: static_unknown
+  delta:  unknown (kind of change not determined)
+  owner:  src/lib.rs::version
+  gap id (for scripts): gap:rust:src/lib.rs:version:static_unknown:static_unknown:let_j=3
+
+Static exposure
+  static_unknown (note, confidence 0.50)
+
+Evidence
+  - reach yes: Related tests appear to reach version: builds_version
+  - infection unknown: Changed syntax is not mapped to a high-confidence change type
+  - propagation unknown: No propagation model is available for this changed syntax
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator unknown: Assertions exist, but oracle strength is unknown
+  - local flow reaches unknown sink (line 9) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test src/lib.rs:23 builds_version uses whole object equality oracle, not graded against this probe: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 1, patch: 3 });
+  - source assertion argument value 1 at line 24
+  - source assertion argument value 3 at line 24
+  - source function argument value major = 1 at line 24
+  - source function argument value minor = 2 at line 24
+  - source function argument value patch = 3 at line 24
+
+Weakness
+  - No strong discriminator was detected
+  - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
+
+Stop reasons:
+  - ripr could not model this change well enough to classify it (static_probe_unknown)
+    Next: Add a test that calls the changed code and asserts an exact result.
+
+Next step
+  Inspect the changed behavior and its existing tests; ripr has not established a test gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/whole_value_wrapped_old_renamed_let/input --diff <cwd>/fixtures/whole_value_wrapped_old_renamed_let/diff.patch --mode fast probe:src_lib.rs:static_unknown:b68f9ca9
+  ripr context --root <cwd>/fixtures/whole_value_wrapped_old_renamed_let/input --diff <cwd>/fixtures/whole_value_wrapped_old_renamed_let/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:b68f9ca9
+
+WARNING ./src/lib.rs:12
+  id: probe:src_lib.rs:field_construction:6d9afb16
+
+Changed
+  before: minor: k
+  after:  minor: j + 2
+
+Change type
+  a constructed field changed
+  family: field_construction
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::version
+  gap id (for scripts): gap:rust:src/lib.rs:version:field_construction:field_construction:minor_j+2
+
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+
+Evidence
+  - reach yes: Related tests appear to reach version: builds_version
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches constructed field: minor: j + 2
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field
+  - local flow reaches constructed field: minor: j + 2 (line 12)
+  - related test src/lib.rs:23 builds_version uses strong whole object equality oracle: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 1, patch: 3 }); misses: no assertion pins `minor: j + 2`
+  - source assertion argument value 1 at line 24
+  - source assertion argument value 3 at line 24
+  - source function argument value major = 1 at line 24
+  - source function argument value minor = 2 at line 24
+  - source function argument value patch = 3 at line 24
+
+Weakness
+  - No strong discriminator was detected
+  - missing discriminator minor: j + 2: No field-value assertion observes the constructed field: minor: j + 2
+
+Next step
+  Strengthen the related assertion so it discriminates the changed behavior
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/whole_value_wrapped_old_renamed_let/input --diff <cwd>/fixtures/whole_value_wrapped_old_renamed_let/diff.patch --mode fast probe:src_lib.rs:field_construction:6d9afb16
+  ripr context --root <cwd>/fixtures/whole_value_wrapped_old_renamed_let/input --diff <cwd>/fixtures/whole_value_wrapped_old_renamed_let/diff.patch --mode fast --at probe:src_lib.rs:field_construction:6d9afb16
+
+NOTE ./src/lib.rs:12
+  id: probe:src_lib.rs:static_unknown:0b4f3bb4
+
+Changed
+  before: + 4,
+  expr:   + 4,
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 13)
+
+Change type
+  a change ripr could not classify
+  family: static_unknown
+  delta:  unknown (kind of change not determined)
+  owner:  src/lib.rs::version
+  gap id (for scripts): gap:rust:src/lib.rs:version:static_unknown:static_unknown:+4
+
+Static exposure
+  static_unknown (note, confidence 0.50)
+
+Evidence
+  - reach yes: Related tests appear to reach version: builds_version
+  - infection unknown: Changed syntax is not mapped to a high-confidence change type
+  - propagation unknown: No propagation model is available for this changed syntax
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator unknown: Assertions exist, but oracle strength is unknown
+  - local flow reaches unknown sink (line 12) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  - related test src/lib.rs:23 builds_version uses whole object equality oracle, not graded against this probe: assert_eq!(version(1, 2, 3), Version { major: 1, minor: 1, patch: 3 });
+  - source assertion argument value 1 at line 24
+  - source assertion argument value 3 at line 24
+  - source function argument value major = 1 at line 24
+  - source function argument value minor = 2 at line 24
+  - source function argument value patch = 3 at line 24
+
+Weakness
+  - No strong discriminator was detected
+  - Syntax-first analysis cannot classify this change; inspect the changed behavior and its existing tests
+
+Stop reasons:
+  - ripr could not model this change well enough to classify it (static_probe_unknown)
+    Next: Add a test that calls the changed code and asserts an exact result.
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/whole_value_wrapped_old_renamed_let/input --diff <cwd>/fixtures/whole_value_wrapped_old_renamed_let/diff.patch --mode fast probe:src_lib.rs:static_unknown:0b4f3bb4
+  ripr context --root <cwd>/fixtures/whole_value_wrapped_old_renamed_let/input --diff <cwd>/fixtures/whole_value_wrapped_old_renamed_let/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:0b4f3bb4

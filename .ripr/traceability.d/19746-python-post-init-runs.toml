@@ -1,0 +1,21 @@
+# Registers the constructor-raise credit limits for a `__post_init__` that
+# does not run on construction (#19746 items 1 and 2) under RIPR-SPEC-0028
+# and the evidence-promotion honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0028"
+fixtures = [
+  "fixtures/python_constructor_raise_async_post_init_no_credit",
+  "fixtures/python_constructor_raise_generator_post_init_no_credit",
+  "fixtures/python_constructor_raise_shadowed_dataclass_no_credit",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/verdict_corpus_tests.rs::a_post_init_that_does_not_run_on_construction_gets_no_raise_credit",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_constructor_raise_async_post_init_no_credit",
+  "fixtures/python_constructor_raise_generator_post_init_no_credit",
+  "fixtures/python_constructor_raise_shadowed_dataclass_no_credit",
+]

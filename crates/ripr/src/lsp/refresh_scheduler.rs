@@ -512,6 +512,18 @@ impl RefreshScheduler {
         state.active.is_none() && state.pending_latest.is_none()
     }
 
+    /// Whether a refresh is running or queued. A non-Rust document opened
+    /// clean while one is in flight must not adopt the committed snapshot's
+    /// basis: the in-flight refresh may read bytes the committed snapshot did
+    /// not (#18070). An unreadable lock reads as busy, the conservative
+    /// answer.
+    pub(super) fn has_active_or_pending(&self) -> bool {
+        let Ok(state) = self.state.lock() else {
+            return true;
+        };
+        state.active.is_some() || state.pending_latest.is_some()
+    }
+
     /// Whether the session already holds refresh state: an active, pending,
     /// or completed analysis. A didOpen whose buffer matches the persisted
     /// saved bytes adds no saved-workspace input, so when this is true its

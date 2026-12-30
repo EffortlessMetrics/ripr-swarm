@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 //! #8547: a diff that cannot index Rust must not walk the workspace.
 //!
 //! Instant/Draft/Fast with no analyzable changed Rust file and no open
@@ -19,7 +20,7 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::testing::checkout_temp_dir().join(format!(
             "ripr-rust-skip-workspace-{label}-{stamp}-{}",
             std::process::id()
         ));
@@ -58,6 +59,8 @@ fn options(root: &Path, mode: AnalysisMode) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 

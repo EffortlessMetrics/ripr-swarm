@@ -515,7 +515,8 @@ those rows have no runtime observation. Use cargo-mutants selection flags to
 narrow a long run.
 
 The boundary-gap case study has a checked-in sample for trying this without
-running mutation tests:
+running mutation tests. Run it from a ripr repository checkout, where the
+`fixtures/` paths exist:
 
 ```bash
 ripr calibrate cargo-mutants \

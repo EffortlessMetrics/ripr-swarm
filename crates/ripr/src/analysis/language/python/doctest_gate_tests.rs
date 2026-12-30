@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the doctest oracle (RIPR-SPEC-0238 rule 26, #9619). Negatives
 //! come first: each states a way an example could be mistaken for an oracle
 //! that notices the edit.
@@ -13,11 +14,8 @@ fn module(body: &str, doc: &str) -> String {
 }
 
 fn root(label: &str, config: &str) -> Result<PathBuf, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|err| format!("system time: {err}"))?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("ripr-doctest-{label}-{nanos}"));
+    let suffix = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-doctest-{label}-{suffix}"));
     std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
     std::fs::write(root.join("pyproject.toml"), config).map_err(|err| format!("write: {err}"))?;
     Ok(root)
@@ -52,6 +50,32 @@ fn an_example_both_functions_satisfy_is_not_a_test() -> Result<(), String> {
     let doc = "    >>> clip('abc', 5)\n    'abc'\n";
     let (old, new) = pair("text[:n]", "text[:n + 1]", doc);
     assert_eq!(count("agrees", ENABLED, &old, &new)?, 0);
+    Ok(())
+}
+
+#[test]
+fn module_doctest_points_at_real_prompt_without_inventing_a_pytest_node() -> Result<(), String> {
+    let (old, new) = pair("text[:n]", "text[:n + 1]", EXAMPLE);
+    let root = root("real-location", ENABLED)?;
+    let tests = doctest_tests(Path::new("src/texts.py"), &new, &old, &root);
+    let _ = std::fs::remove_dir_all(&root);
+    let [test] = tests.as_slice() else {
+        return Err(format!("expected one prompt: {tests:?}"));
+    };
+    assert_eq!(test.file, Path::new("src/texts.py"));
+    assert_eq!(
+        new.lines().nth(test.line - 1).map(str::trim),
+        Some(">>> clip('abcdef', 3)")
+    );
+    assert!(super::related_tests::verify_command_for_test(test).is_none());
+    let sibling_source = format!("{new}\ndef other():\n    return 8\n");
+    let facts = super::source_facts::extract_source_facts(&test.file, &sibling_source);
+    let sibling = facts
+        .owners
+        .iter()
+        .find(|owner| owner.name == "other")
+        .ok_or_else(|| "missing sibling owner".to_string())?;
+    assert!(!super::related_tests::same_stem_related(test, sibling));
     Ok(())
 }
 

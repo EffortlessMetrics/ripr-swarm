@@ -436,7 +436,18 @@ fn model_class(
 /// Whether a `def` evaluates anything when it runs: a default, or an
 /// annotation other than a bare name or string.
 fn runs_definition_code(function: &ast::StmtFunctionDef) -> bool {
-    let arguments = &function.args;
+    signature_runs_code(&function.args, function.returns.as_deref())
+}
+
+/// Whether a `def` or `async def` signature evaluates anything when the
+/// definition runs: a default, or an annotation other than a bare name or
+/// string. Such an expression runs in the defining scope, so an assignment
+/// expression in it can bind a name there (#19895 review: a base method's
+/// default binding `__new__`).
+pub(in crate::analysis::language::python) fn signature_runs_code(
+    arguments: &ast::Arguments,
+    returns: Option<&Expr>,
+) -> bool {
     let plain = |annotation: Option<&Expr>| {
         annotation
             .is_none_or(|annotation| matches!(annotation, Expr::Name(_)) || is_string(annotation))
@@ -451,7 +462,7 @@ fn runs_definition_code(function: &ast::StmtFunctionDef) -> bool {
             .into_iter()
             .flatten()
             .any(|argument| !plain(argument.annotation.as_deref()))
-        || !plain(function.returns.as_deref())
+        || !plain(returns)
 }
 
 fn is_string(expr: &Expr) -> bool {

@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0021"
+tests = [
+  "crates/ripr/tests/related_window_near_owner.rs::named_caller_orders_tied_repo_rows_ahead_of_unindexed_calls",
+]

@@ -1,7 +1,7 @@
 {
   "schema_version": "ripr-mutation-spot-check-typescript-corpus-v1",
   "status": "run_once",
-  "note": "Pinned for .github/workflows/mutation-spot-check-typescript.yml. First hosted run 2026-11-08 (Stryker 9.6.1): defu and ufo installed, ran under Stryker and were scored; scule was dropped because its vitest crashes the Stryker 9.6.1 vitest runner (this.ctx.provide is not a function). Revisions are the HEAD commits read with a read-only ls-remote on 2026-11-08. Widened 2026-11-08 (#13592 follow-up) with six more unjs vitest packages at HEAD commits read the same day (destr, hookable, knitwork, cookie-es, ohash, pathe), so missed test paths are measured beyond ufo. citty, mlly, radix3, h3 and unstorage were tried in hosted run 42517544157 and dropped: Stryker 9.6.1 failed on them (tsconfig parse, failing initial test run, missing vitest plugin, SIGABRT), and the job fails on any package failure.",
+  "note": "Pinned for .github/workflows/mutation-spot-check-typescript.yml. First hosted run 2026-11-08 (Stryker 9.6.1): defu and ufo installed, ran under Stryker and were scored; scule was dropped because its vitest crashes the Stryker 9.6.1 vitest runner (this.ctx.provide is not a function). Revisions are the HEAD commits read with a read-only ls-remote on 2026-11-08. Widened 2026-11-08 (#13592 follow-up) with six more unjs vitest packages at HEAD commits read the same day (destr, hookable, knitwork, cookie-es, ohash, pathe), so missed test paths are measured beyond ufo. citty, mlly, radix3, h3 and unstorage were tried in hosted run 42517544157 and dropped: Stryker 9.6.1 failed on them (tsconfig parse, failing initial test run, missing vitest plugin, SIGABRT), and the job fails on any package failure. 2026-12-09 (#17792): ohash imports itself by package name (`ohash/crypto` resolves to `./dist`), so three of its five test files failed to load without a build and its serialize.ts and hash.ts outcomes were invalid; `prepare_script` names the package's own npm script the workflow runs after install (ohash: `build`), and the workflow now runs each package's tests unmutated first and records `instrument_baseline_failed` instead of scoring a package whose baseline fails.",
   "stryker": {
     "version": "9.6.1",
     "packages": [
@@ -57,6 +57,7 @@
       "url": "https://github.com/unjs/ohash",
       "sha": "764b0a3203308956ef07597612af5ad59f36c791",
       "test_runner": "vitest",
+      "prepare_script": "build",
       "mutate": "src/**/*.ts"
     },
     {

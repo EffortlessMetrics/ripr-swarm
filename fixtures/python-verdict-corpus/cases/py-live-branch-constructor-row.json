@@ -1,0 +1,45 @@
+{
+  "case_id": "py-live-branch-constructor-row",
+  "subject_id": "authored-py-pytest-dead-ctor-rows",
+  "diff": "cases/py-live-branch-constructor-row.diff",
+  "anchor": {
+    "file": "deadctor/window.py",
+    "line": 4
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "predicate_boundary",
+  "test_shape": "pytest_exact_pin_assert",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "        if self.width < 0:",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "test_window_live_branch",
+        "equivalence_review": "not equivalent: Window(width=0) no longer raises"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "#19737 control: the `Window(width=0)` call sits in a branch that may run (and does), so it stays a constructor boundary witness.",
+  "labeling_observation": {
+    "ripr_commit": "99af1c48",
+    "full_checkout_verdict": "credited",
+    "full_checkout_classifications": [
+      "exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

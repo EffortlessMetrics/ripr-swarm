@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index fcf8974..8b94dad 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,7 +5,7 @@ pub fn eq(left: u32, right: u32) -> bool {
+ }
+ 
+ pub fn less(left: u32, right: u32) -> bool {
+-    left < right
++    right > left
+ }
+ 
+ #[cfg(test)]

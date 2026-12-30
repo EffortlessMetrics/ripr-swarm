@@ -1,0 +1,8 @@
+# Registers the #18225 controls: lone UTF-16 surrogate escapes in Stryker
+# statusReason are sanitized before parse; source-bearing fields stay strict.
+[[extend]]
+id = "RIPR-SPEC-0456"
+tests = [
+  "xtask/src/reports/mutation_spot_check.rs::tests::offline_stryker_validation_tolerates_lone_surrogates_in_status_reason",
+  "xtask/src/reports/mutation_spot_check.rs::tests::offline_stryker_validation_rejects_isolated_surrogates",
+]

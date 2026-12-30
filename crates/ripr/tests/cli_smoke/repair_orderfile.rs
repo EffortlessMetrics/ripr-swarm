@@ -206,8 +206,10 @@ fn dirty_production_requires_recovery_despite_user_orderfile() -> TestResult {
 
 /// #16518: an old command or a direct CLI invocation can reach the before
 /// phase without reading Check/Pilot/editor's safe guidance first. Both
-/// subject routes must preserve the index and refuse the same unsafe advice
-/// when the working source differs from HEAD and admission actually refuses.
+/// subject routes must preserve the index and working copy when admission
+/// refuses. The seam route refuses the dirty premise with safe advice; a stale
+/// gap id cannot start on any tree, so since #16958 it is answered as stale
+/// before the dirty hold, with no commit advice.
 #[test]
 fn direct_before_phase_refusals_preserve_staged_work() -> TestResult {
     for state in ["unstaged", "staged", "staged-apart"] {
@@ -262,15 +264,32 @@ fn direct_before_phase_refusals_preserve_staged_work() -> TestResult {
                 "{state} {selector}: {refused:?}"
             );
             let stderr = String::from_utf8_lossy(&refused.stderr);
-            assert!(
-                stderr.contains("Uncommitted: src/lib.rs"),
-                "{state} {selector}: {stderr}"
-            );
-            assert!(
-                stderr.contains("Nothing was started."),
-                "{state} {selector}: {stderr}"
-            );
-            if hazardous {
+            if selector == "--gap-id" {
+                // #16958: a gap id that names no current gap cannot start on
+                // any tree state, so it is answered before the dirty hold and
+                // gets no commit-first advice. The preservation checks below
+                // still apply.
+                assert!(
+                    stderr.contains("names no current TypeScript gap")
+                        && stderr.contains("No repair attempt was started."),
+                    "{state} {selector}: {stderr}"
+                );
+                assert!(
+                    !stderr.contains("Uncommitted:") && !stderr.contains("git commit --"),
+                    "{state} {selector}: a stale id must not ask for a commit: {stderr}"
+                );
+            } else {
+                assert!(
+                    stderr.contains("Uncommitted: src/lib.rs"),
+                    "{state} {selector}: {stderr}"
+                );
+                assert!(
+                    stderr.contains("Nothing was started."),
+                    "{state} {selector}: {stderr}"
+                );
+            }
+            let seam = selector == "--seam-id";
+            if seam && hazardous {
                 assert!(
                     stderr.contains("No commit ripr can print records your files as they are")
                         && stderr.contains("staged changes that differ from its working copy")
@@ -285,7 +304,7 @@ fn direct_before_phase_refusals_preserve_staged_work() -> TestResult {
                     !stderr.contains("then rerun `ripr"),
                     "{state} {selector}: {stderr}"
                 );
-            } else {
+            } else if seam {
                 assert!(
                     stderr.contains("Commit them (for example `git commit -- src/lib.rs`)"),
                     "{state} {selector}: safe dirty work keeps its commit-first recovery: {stderr}"
