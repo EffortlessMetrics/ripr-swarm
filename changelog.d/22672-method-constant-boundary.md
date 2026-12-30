@@ -8,3 +8,7 @@
   changed method of the same name. `other.over(10)` beside
   `limits.over(9)` read as `exposed` for `Limits::over`, although both pass
   before and after the change (#22672).
+- Rust: a boundary constant that the changed function imports from another
+  module of the same file is read through `use crate::m::LIMIT;`,
+  `use super::m::LIMIT;`, a glob of that module, and a `use` in the function's
+  body (#22672).

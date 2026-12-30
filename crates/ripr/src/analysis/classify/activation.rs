@@ -3084,6 +3084,7 @@ pub(super) fn initializer_constants(
         })
         .filter_map(|name| {
             let constant = crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 &name,
                 owner.start_line,
@@ -14029,6 +14030,7 @@ fn boundary_constant(
         crate::analysis::value_resolution::NamedConstant::Undeclared,
         |facts| {
             crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 name,
                 owner.start_line,
@@ -14071,10 +14073,7 @@ pub(super) fn constant_operand_literal(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<String> {
     let constant = boundary_constant(owner, operand, index)?;
-    let source = &index.files().get(&owner.file)?.data().source;
-    super::argument_fold::declared_beside(source, owner, &constant.name)
-        .then(|| visible_operand(operand, Some(&constant)))?
-        .map(|operand| operand.value.replace('_', ""))
+    visible_operand(operand, Some(&constant)).map(|operand| operand.value.replace('_', ""))
 }
 
 /// The statically visible value of the right-hand boundary operand: its

@@ -1143,10 +1143,12 @@ owner's own source file through the shared named-constant lookup in
   value, so a related test input equal to it (`discounted_total(10_000)`)
   observes the equality boundary;
 - the declaration counts only where the changed function reads it (#20577):
-  an item of its own module or of its body, an item of a module beside it
-  imported as `use m::NAME;`, or one of the module around it imported as
-  `use super::NAME;`. Without a named import, `use m::*;` brings in the public
-  one and `use super::*;` any one. `Self::NAME` is read from the function's own `impl` or
+  an item of its own module or of its body, or an item of another module of the
+  same file that it imports by one plain path (`use m::NAME;`,
+  `use super::NAME;`, `use crate::m::NAME;`) or, without a named import, by a
+  glob of that module. A `use` among the function's own statements counts
+  before the module's. `crate::` is followed in `src/lib.rs` and `src/main.rs`
+  only. `Self::NAME` is read from the function's own `impl` or
   from an inherent `impl` of the same type. Any other declaration of the name
   (another module, a trait's default) leaves the boundary unresolved, because
   the function may import a different constant of that name;
