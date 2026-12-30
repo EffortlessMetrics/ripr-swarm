@@ -257,10 +257,18 @@ fn owner_source<'a>(
     let source: &'a str = files.get(&owner.file)?.data().source.as_ref();
     let with_items = context.owner_source_with_items.get_or_init(|| {
         let diff = context.changed_files?;
+        let lost: Vec<&str> = context
+            .owner_file_diff?
+            .removed_lines
+            .iter()
+            .filter(|line| !(owner.start_line..=owner.end_line).contains(&line.new_side_line))
+            .map(|line| line.text.as_str())
+            .collect();
         crate::analysis::test_grip_evidence::CrateFiles {
             file: &owner.file,
             source,
             changed: context.owner_file_changed_lines.as_deref()?,
+            lost: &lost,
             untouched: &|path| {
                 (!diff.may_change_file(path))
                     .then(|| Some(files.get(path)?.data().source.as_ref()))?

@@ -38,6 +38,9 @@ pub(in crate::analysis) struct CrateFiles<'a> {
     pub(in crate::analysis) source: &'a str,
     /// The lines the diff adds or removes in it.
     pub(in crate::analysis) changed: &'a [usize],
+    /// The lines it lost outside the owner. A name one of them spells may have
+    /// had another meaning before.
+    pub(in crate::analysis) lost: &'a [&'a str],
     /// The text of another file that the diff leaves alone.
     pub(in crate::analysis) untouched: &'a dyn Fn(&Path) -> Option<&'a str>,
 }
@@ -47,7 +50,17 @@ impl<'a> CrateFiles<'a> {
     /// (the owner before and after the change) names put at its end. `None`
     /// when there is no such item.
     pub(in crate::analysis) fn with_carried_items(&self, texts: &[&str]) -> Option<String> {
-        let named: BTreeSet<Vec<&str>> = texts.iter().flat_map(|text| paths_in(text)).collect();
+        let named: BTreeSet<Vec<&str>> = texts
+            .iter()
+            .flat_map(|text| paths_in(text))
+            .filter(|path| {
+                !path.iter().any(|name| {
+                    self.lost
+                        .iter()
+                        .any(|line| count_name_tokens(line, name) > 0)
+                })
+            })
+            .collect();
         // Most files name nothing of another one.
         let root = SourceRoot::of(self)?;
         let parse = parse_clean_source_file_memoized(self.source)?;

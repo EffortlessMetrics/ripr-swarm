@@ -21,7 +21,7 @@ enum Reading {
 }
 use Reading::{Alike, Apart, Unread};
 
-/// The import, the owner's parameters and return type, its body before and
+/// The import (`old|kept` when the diff takes the first one away), the owner's parameters and return type, its body before and
 /// after, and the test statements with `F` for the owner's name.
 type Row = (
     Reading,
@@ -145,6 +145,20 @@ const ROWS: &[Row] = &[
         "assert_eq!(F(2), 4);",
     ),
     (
+        Apart,
+        "use crate::other::STEP;|use crate::limits::*;",
+        "(n: u32) -> u32",
+        ["n * STEP", "n + STEP"],
+        "assert_eq!(F(2), 4);",
+    ),
+    (
+        Apart,
+        "use crate::moved::*;",
+        "(n: u32) -> u32",
+        ["n * MOVED", "n + MOVED"],
+        "assert_eq!(F(2), 4);",
+    ),
+    (
         Unread,
         "use crate::limits::TWIN;",
         "(n: u32) -> u32",
@@ -201,11 +215,12 @@ impl Shown {
     pub const GAP: u32 = 2;
 }
 ";
+const OTHER: &str = "pub const STEP: u32 = 3;\n";
 const DEEP: &str = "pub const DEEP: u32 = 2;\n";
 
 /// The files of one version whose lines the diff may change.
 fn files(version: usize) -> Vec<(String, String)> {
-    let mut library = String::from("pub mod limits;\npub mod moved;\n");
+    let mut library = String::from("pub mod limits;\npub mod moved;\npub mod other;\n");
     let mut files = vec![(
         "src/moved.rs".to_string(),
         format!("pub const MOVED: u32 = {};\n", 3 - version),
@@ -213,6 +228,10 @@ fn files(version: usize) -> Vec<(String, String)> {
     for (index, (_, import, signature, body, test)) in ROWS.iter().enumerate() {
         library.push_str(&format!("pub mod row_{index};\n"));
         let test = test.replace("F(", &format!("owner_{index}("));
+        let import = match import.split_once('|') {
+            Some((gone, kept)) => format!("{}\n{kept}", [gone, "// One name less."][version]),
+            None => import.to_string(),
+        };
         files.push((
             format!("src/row_{index}.rs"),
             format!(
@@ -260,6 +279,7 @@ fn an_item_of_another_file_is_read_as_one_of_the_same_file() -> Result<(), Strin
     )?;
     write(&root.join("src/limits.rs"), LIMITS)?;
     write(&root.join("src/limits/deep.rs"), DEEP)?;
+    write(&root.join("src/other.rs"), OTHER)?;
     for ((path, old), (_, new)) in before.iter().zip(&after) {
         write(&root.join(path), new)?;
         change.push_str(&patch(path, old, new));
