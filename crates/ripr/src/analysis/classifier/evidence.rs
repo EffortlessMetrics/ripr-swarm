@@ -2433,6 +2433,9 @@ impl ClassifiedProbeEvidence {
                 })
             })
         };
+        // #20277 review: whether some related assertion's owner call is not
+        // shown to leave before the probe's line, read once per finding.
+        let some_owner_pin_may_reach = std::cell::OnceCell::new();
         let reached_tail_pin = |test: &TestSummary, assertion: &OracleFact| {
             let tuple_text = pairing_returned_tuple
                 .as_ref()
@@ -2633,6 +2636,23 @@ impl ClassifiedProbeEvidence {
         // Only from here on: the chain entry's own pin above still counts for an
         // owned text return, as it does for a literal one.
         let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
+        let chain_entry_calless: Vec<_> = context
+            .helper_chain
+            .as_ref()
+            .zip(context.owner_fn)
+            .map(|(chain, owner)| {
+                chain
+                    .hops
+                    .iter()
+                    .filter(|hop| {
+                        hop.caller.name != owner.name
+                            || hop.caller.file != owner.file
+                            || hop.caller.start_line != owner.start_line
+                    })
+                    .map(|hop| crate::analysis::classify::callee_for_function(&hop.caller))
+                    .collect()
+            })
+            .unwrap_or_default();
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2665,6 +2685,7 @@ impl ClassifiedProbeEvidence {
                         )
                     },
                 ),
+                chain_entry_calless: &chain_entry_calless,
                 owner_return_pin: &owner_return_pin_admits,
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
@@ -2711,6 +2732,35 @@ impl ClassifiedProbeEvidence {
                             })
                 },
                 reached_tail_pin: &reached_tail_pin,
+                call_leaves_before_probe: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        let leaves = |test: &TestSummary, text: &str| {
+                            crate::analysis::classify::assertion_call_leaves_before_line(
+                                owner,
+                                context.probe.location.line,
+                                test,
+                                text,
+                                context.index,
+                            )
+                        };
+                        // #20277 review: an assertion whose call leaves early
+                        // withholds only when no related strong assertion
+                        // calls the owner in a way not shown to leave. A sibling pin
+                        // that enters the changed guard still sees the change
+                        // (`discount(2_000_000, 1)` beside `discount(-1, 1)`).
+                        leaves(test, &assertion.text)
+                            && !*some_owner_pin_may_reach.get_or_init(|| {
+                                let call = format!("{}(", owner.name);
+                                context.related_tests.iter().any(|(related, _)| {
+                                    related.assertions.iter().any(|other| {
+                                        other.strength == crate::domain::OracleStrength::Strong
+                                            && other.text.contains(&call)
+                                            && !leaves(related, &other.text)
+                                    })
+                                })
+                            })
+                    })
+                },
                 assertion_admitted: &assertion_admitted,
                 assertion_has_known_implicit_observer: &|test, assertion| {
                     if !matches!(

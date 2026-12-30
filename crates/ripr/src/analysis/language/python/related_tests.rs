@@ -546,7 +546,7 @@ fn keep_attribute_helper_rows_first(
 /// Whether `text` mentions `name` as a bare name. An attribute of the same
 /// spelling (`policy.max_age`) is another value, not the parameter.
 fn reads_python_name(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let before = &text.as_bytes()[..start];
@@ -6512,8 +6512,8 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
             inline_construct_callee(before)
         } else {
             let start = before
-                .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
-                .map_or(0, |idx| idx + 1);
+                .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+                .len();
             Some(&before[start..])
         };
         let bound = receiver.is_some_and(|receiver| {
@@ -6596,9 +6596,7 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
             let code = super::route_client::blank_strings_and_comments(before);
             inline_construct_callee(code.trim_end()).is_some_and(is_test_class)
         } else {
-            let start = before
-                .rfind(|ch: char| !is_python_identifier_char(ch))
-                .map_or(0, |idx| idx + 1);
+            let start = before.trim_end_matches(is_python_identifier_char).len();
             let receiver = &before[start..];
             // `a.b.get(` or a receiver ending in another token is not resolved.
             !receiver.is_empty() && !before[..start].ends_with('.') && local_instance(receiver)
@@ -6688,8 +6686,8 @@ pub(super) fn method_call_receiver_is_foreign(
         });
     }
     let start = before
-        .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
-        .map_or(0, |idx| idx + 1);
+        .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+        .len();
     let receiver = &before[start..];
     if receiver.is_empty() || receiver.contains('.') {
         return false;
@@ -6750,8 +6748,8 @@ fn inline_construct_callee(before: &str) -> Option<&str> {
                 if depth == 0 {
                     let head = &before[..idx];
                     let start = head
-                        .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
-                        .map_or(0, |found| found + 1);
+                        .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+                        .len();
                     return Some(&head[start..]);
                 }
             }
@@ -7938,7 +7936,7 @@ pub(super) fn normalize_similarity_key(text: &str) -> String {
     let mut out = String::new();
     let mut last_was_separator = true;
     for ch in text.chars().flat_map(char::to_lowercase) {
-        if ch.is_ascii_alphanumeric() {
+        if crate::analysis::is_name_letter(ch) {
             out.push(ch);
             last_was_separator = false;
         } else if !last_was_separator {
