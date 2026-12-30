@@ -233,6 +233,7 @@ fn direct_exports(
 ) -> Option<Exports> {
     let mut load = module_siblings::LoadOrder::new(program);
     let source = SourceText::new(module);
+    let empty_imports = Shared::<TypeScriptImport>::default();
     let mut exports = BTreeMap::new();
     for statement in &program.body {
         let contextual = match statement {
@@ -258,7 +259,8 @@ fn direct_exports(
             },
             _ => continue,
         };
-        for owner in owners::owners_from_statement(statement, file, &source, &[]) {
+        for owner in owners::owners_from_statement(statement, file, &source, &empty_imports)
+        {
             let Some(text) = owner.source_text else {
                 continue;
             };
