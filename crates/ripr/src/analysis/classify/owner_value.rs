@@ -1029,7 +1029,7 @@ impl ClosedOwner {
             return None;
         }
         let return_text = masked.get(..open)?.trim().split("->").nth(1)?.trim();
-        let returns = Some(Self::int_subset_return_type(return_text)?);
+        let returns = Self::int_subset_return_type(return_text);
         let body = lex_range(&masked_full, Some(&source), item + open + 1..item + close)?;
         let mut parser = Parser {
             tokens: &body,
