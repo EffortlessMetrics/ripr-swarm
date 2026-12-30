@@ -225,6 +225,8 @@ fn generated_owner_probe(
 struct OwnerReading {
     finding: Finding,
     pre_cap_syntax_only: Option<bool>,
+    /// Some test is related to the change, by a relation or a rendered row.
+    relates_a_test: bool,
     /// An owner-return pin matched an assertion on the owner's own call.
     owner_pin_credited: bool,
     borrowed_credit: BorrowedCredit,
@@ -279,6 +281,7 @@ fn classify_with_settled_credit(
                 workspace_root,
                 whole_function_arm,
                 changed_file,
+                true,
             );
             (reading, LinkReading::added_link_was_read())
         })
@@ -321,6 +324,12 @@ fn classify_with_settled_credit(
     again(LinkReading::AllWithoutCredit)
 }
 
+/// RIPR-SPEC-0297 (#5334), the one place a helper-built value may change a
+/// finding. Read with `helper_values` off, a probe gets the finding it would
+/// have without the route. When the route related a test, that reading is
+/// computed first and returned as is if it relates any test; only a probe it
+/// leaves with no related test takes the reading with the route, and that one
+/// is never `exposed`.
 #[allow(
     clippy::too_many_arguments,
     reason = "classification inputs plus explicit run-local origin context"
@@ -340,6 +349,7 @@ fn classify_with_owner(
     workspace_root: &std::path::Path,
     whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
+    helper_values: bool,
 ) -> OwnerReading {
     if probe.after.is_some()
         && owner_fn.is_some_and(|owner| {
@@ -355,6 +365,7 @@ fn classify_with_owner(
         return OwnerReading {
             finding: test_input_generator::finding(probe),
             pre_cap_syntax_only: None,
+            relates_a_test: false,
             owner_pin_credited: false,
             borrowed_credit: BorrowedCredit::None,
         };
@@ -395,13 +406,16 @@ fn classify_with_owner(
         resolved_chain.clone(),
         dependency_edges,
         candidate_index,
+        helper_values,
     );
+    let mut saw_helper_value = polled.saw_helper_value;
     // #15932 / #5334: ignoring an integration test's call of a lone private
     // production function's name may let the chain progress to a real
     // relation. When it relates no test, the finding is the reading without
     // the rule, so the rule never turns an honest abstention into a verdict.
+    // A test only a helper-built value connects (#5334) is no such relation.
     if private_rule_fired
-        && polled.related.is_empty()
+        && polled.related.len() == polled.helper_value_only.len()
         && let Some(owner) = owner_fn
     {
         resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
@@ -417,11 +431,15 @@ fn classify_with_owner(
             resolved_chain.clone(),
             dependency_edges,
             candidate_index,
+            helper_values,
         );
+        saw_helper_value |= polled.saw_helper_value;
     }
     let super::classify::PolledHops {
         related: mut related_tests,
         chain: helper_chain,
+        mut helper_value_only,
+        saw_helper_value: _,
     } = polled;
     // #20220: a removed line of a function the diff removed has no owner in
     // the current tree, but it was function-bodied. An assertion that names
@@ -441,15 +459,50 @@ fn classify_with_owner(
             related_tests.retain(|(_, reason)| *reason != RelationReason::AssertionTargetAffinity);
         }
     }
+    // #5334: the reading without the helper value wins whenever it relates a
+    // test. Its value origins are kept apart so a discarded reading records
+    // none.
+    if saw_helper_value {
+        let origins = value_origins.map(|_| std::sync::Mutex::default());
+        let without = classify_with_owner(
+            super::probe_read_trace::Scope::begin(probe),
+            probe,
+            owner_fn,
+            index,
+            workspace_complete,
+            dependency_edges,
+            candidate_index,
+            transitive_reach,
+            propagation_origin,
+            origins.as_ref(),
+            scip_bindings,
+            workspace_root,
+            whole_function_arm,
+            changed_file,
+            false,
+        );
+        if without.relates_a_test {
+            if let (Some(shared), Some(own)) = (value_origins, origins)
+                && let (Ok(mut shared), Ok(own)) = (shared.lock(), own.into_inner())
+            {
+                shared.extend(own);
+            }
+            read_trace.finish();
+            return without;
+        }
+    }
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing
     // here establishes propagation (see `generic_dispatch_only_reach`).
     let mut generic_dispatch_only_reach = false;
     if let Some(owner) = owner_fn
-        && !related_tests
-            .iter()
-            .any(|(_, reason)| reason.establishes_reach(true))
+        && !related_tests.iter().any(|(test, reason)| {
+            reason.establishes_reach(true)
+                && !helper_value_only
+                    .iter()
+                    .any(|only| std::ptr::eq(*only, *test))
+        })
     {
         let positions = candidate_index
             .generic_dispatch(index, workspace_complete)
@@ -458,6 +511,7 @@ fn classify_with_owner(
             let test = index.test_at(position);
             related_tests.retain(|(existing, _)| !std::ptr::eq(*existing, test));
             related_tests.push((test, RelationReason::HelperOwnerCall));
+            helper_value_only.retain(|only| !std::ptr::eq(*only, test));
             generic_dispatch_only_reach = true;
         }
     }
@@ -736,6 +790,7 @@ fn classify_with_owner(
     context.propagation_origin = propagation_origin;
     context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;
+    context.helper_value_only = helper_value_only;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
     context.binding_return_flow = binding_return_flow;
@@ -1020,6 +1075,8 @@ fn classify_with_owner(
             Some(returned)
         })
         .is_some_and(|returned| {
+            // A test only a helper-built value relates is never `exposed`
+            // (#5334), so this question is asked without that route.
             let reading = classify_with_owner(
                 super::probe_read_trace::Scope::begin(&returned),
                 &returned,
@@ -1035,6 +1092,7 @@ fn classify_with_owner(
                 workspace_root,
                 None,
                 changed_file,
+                false,
             );
             reading.owner_pin_credited && reading.finding.class == ExposureClass::Exposed
         });
@@ -1204,6 +1262,13 @@ fn classify_with_owner(
         .from_str_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_from_str_flow(flow));
+    // #5334: every test a helper-reading probe relates here is related by the
+    // helper value alone, so the change is at most weakly exposed.
+    let class = if saw_helper_value && class == ExposureClass::Exposed {
+        ExposureClass::WeaklyExposed
+    } else {
+        class
+    };
     // #7532: `build_finding` rewrites a `no_static_path` finding's misses;
     // keep reveal's so a withheld finding can report them again.
     let reveal_misses: Vec<Option<RelatedTestMiss>> = evidence
@@ -1244,10 +1309,12 @@ fn classify_with_owner(
     {
         super::language::apply_complete_proximity_macro_limit(&mut finding, index, &owner.name);
     }
+    let relates_a_test = !context.related_tests.is_empty() || !finding.related_tests.is_empty();
     read_trace.finish();
     OwnerReading {
         finding,
         pre_cap_syntax_only,
+        relates_a_test,
         owner_pin_credited,
         borrowed_credit,
     }

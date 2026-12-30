@@ -74,6 +74,31 @@ impl BodyOwner {
         })
     }
 
+    /// Whether the changed expression is a condition over the parameters that
+    /// answers differently on the two versions for `arguments`.
+    pub(super) fn condition_differs(
+        &self,
+        reading: &Reading<'_>,
+        (before, after): &(ast::Expr, ast::Expr),
+        arguments: Vec<Operand>,
+    ) -> bool {
+        let Some(names) = self.current.bound(arguments) else {
+            return false;
+        };
+        let answer = |condition: &ast::Expr| match reading.eval(
+            condition,
+            Version::Current,
+            Scope::Owner(&names),
+            0,
+        ) {
+            Some(Operand::Bool(answer)) => Some(answer),
+            _ => None,
+        };
+        answer(before)
+            .zip(answer(after))
+            .is_some_and(|(before, after)| before != after)
+    }
+
     /// The value `version` returns for `arguments`.
     pub(super) fn at(
         &self,
@@ -1061,10 +1086,6 @@ pub(super) fn container_method(
             Some(Operand::Bool(text.ends_with(part.as_str())))
         }
         ("sum" | "product", Operand::Vector(values), []) => total(name, values),
-        // A tuple has no such method, so the list is an array.
-        ("iter" | "into_iter" | "to_vec", Operand::List(values), []) => {
-            Some(Operand::Vector(values.clone()))
-        }
         ("rev", Operand::Vector(values), []) => {
             Some(Operand::Vector(values.iter().rev().cloned().collect()))
         }
@@ -1076,15 +1097,21 @@ pub(super) fn container_method(
         }
         ("copied" | "cloned", Operand::Maybe(_) | Operand::Empty(_), [])
         | ("copied" | "cloned" | "collect", Operand::Vector(_), []) => Some(receiver.clone()),
-        ("len" | "count", Operand::Vector(values), []) | ("len", Operand::List(values), []) => {
-            count(values.len())
+        // A tuple has none of these methods, so a list is an array.
+        ("len", Operand::Vector(values) | Operand::List(values), [])
+        | ("count", Operand::Vector(values), []) => count(values.len()),
+        ("is_empty", Operand::Vector(values) | Operand::List(values), []) => {
+            Some(Operand::Bool(values.is_empty()))
         }
-        ("is_empty", Operand::Vector(values), []) => Some(Operand::Bool(values.is_empty())),
-        ("iter" | "into_iter" | "to_vec" | "as_slice", Operand::Vector(_), []) => {
-            Some(receiver.clone())
+        (
+            "iter" | "into_iter" | "to_vec" | "as_slice",
+            Operand::Vector(values) | Operand::List(values),
+            [],
+        ) => Some(Operand::Vector(values.clone())),
+        ("first", Operand::Vector(values) | Operand::List(values), []) => {
+            Some(maybe(values.first()))
         }
-        ("first", Operand::Vector(values), []) => Some(maybe(values.first())),
-        ("last", Operand::Vector(values), []) => Some(maybe(values.last())),
+        ("last", Operand::Vector(values) | Operand::List(values), []) => Some(maybe(values.last())),
         ("is_some", Operand::Empty(_), []) => Some(Operand::Bool(false)),
         ("is_none", Operand::Empty(_), []) => Some(Operand::Bool(true)),
         ("unwrap_or_default", Operand::Empty(default), []) => Some(default.as_ref().clone()),
