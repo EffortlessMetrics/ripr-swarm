@@ -123,8 +123,17 @@ fn initializes_obvious_fresh_collection(init: &str) -> bool {
     if init.starts_with('[') {
         return true;
     }
-    for constructor in ["new Set(", "new Map(", "new WeakSet(", "new WeakMap("] {
-        if init.starts_with(constructor) {
+    for prefix in [
+        "new Set(",
+        "new Set<",
+        "new Map(",
+        "new Map<",
+        "new WeakSet(",
+        "new WeakSet<",
+        "new WeakMap(",
+        "new WeakMap<",
+    ] {
+        if init.starts_with(prefix) {
             return true;
         }
     }

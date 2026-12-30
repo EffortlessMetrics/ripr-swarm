@@ -49,23 +49,38 @@ fn the_changed_line_is_named_by_the_functions_that_hold_it() {
 }
 
 #[test]
-fn a_builtin_collection_method_call_is_not_credited_as_the_enclosing_function() {
+fn a_builtin_collection_method_call_is_not_credited_as_the_enclosing_function() -> Result<(), String>
+{
     let body = "const z = new Set();\nit('grows', () => { z.add(1); });";
     let code = super::super::mask_comments_and_strings_text(body);
-    let at = code.find(".add").map(|dot| dot + 1).expect("add");
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
     assert!(
         !super::is_named_function_call(body, &code, at, "add"),
         "Set.prototype.add must not stand in for the changed add()"
     );
+    Ok(())
 }
 
 #[test]
-fn a_product_method_call_still_counts_as_the_enclosing_function() {
+fn a_generic_builtin_collection_initializer_is_also_ignored() -> Result<(), String> {
+    let body = "const z = new Set<number>();\nit('grows', () => { z.add(1); });";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
+    assert!(
+        !super::is_named_function_call(body, &code, at, "add"),
+        "Set<number> must not stand in for the changed add()"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_product_method_call_still_counts_as_the_enclosing_function() -> Result<(), String> {
     let body = "const store = make();\nit('applies', () => { store.add(1); });";
     let code = super::super::mask_comments_and_strings_text(body);
-    let at = code.find(".add").map(|dot| dot + 1).expect("add");
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
     assert!(
         super::is_named_function_call(body, &code, at, "add"),
         "a call on the product under test must still count"
     );
+    Ok(())
 }
