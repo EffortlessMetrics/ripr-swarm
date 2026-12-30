@@ -455,6 +455,7 @@ mod generated_machine;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
+mod method_default;
 mod method_result_local;
 mod mixin_run_hooks;
 mod module_constants;
@@ -824,6 +825,12 @@ struct PythonOwner {
     /// Only filled for the functions of a changed file.
     #[serde(default)]
     used_otherwise: bool,
+    /// For a method whose header line the diff adds: whether a file other
+    /// than its own spells its name other than as a method call in a test
+    /// file (`method_default::mark_method_uses_elsewhere`, #21821). `None`
+    /// when not read.
+    #[serde(default)]
+    method_named_elsewhere: Option<bool>,
     /// [`Self::used_otherwise`], except that a call `raises(Error, f, ...)` of
     /// a test is no such use. Only for a rule that also refuses every test
     /// file it does not read (`owner_calls_all_read`, #21846).
@@ -2750,6 +2757,16 @@ impl PythonAdapter {
                 .map(|changed| changed.path.as_path()),
             &workspace_read.sources,
             &all_tests,
+        );
+        method_default::mark_method_uses_elsewhere(
+            &mut all_owners,
+            python_changed_files.iter().map(|changed| {
+                (
+                    changed.path.as_path(),
+                    changed.added_lines.iter().map(|added| added.line).collect(),
+                )
+            }),
+            &workspace_read.sources,
         );
         let glob_doctests = std::cell::OnceCell::new();
         let typing_shadowed =
