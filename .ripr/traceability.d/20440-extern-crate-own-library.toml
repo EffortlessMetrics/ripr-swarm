@@ -1,0 +1,7 @@
+# A plain `extern crate` of the own library is not a rebinding (#20440).
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/extern_crate_own_library.rs::a_plain_extern_crate_keeps_the_reading",
+  "crates/ripr/tests/extern_crate_own_library.rs::a_rename_a_local_module_or_an_agreeing_input_earns_no_credit",
+]

@@ -412,7 +412,7 @@ fn parse_guarded_result_match(rest: &str) -> Option<GuardedMatchShape> {
     let path = scrutinee[..open].trim();
     let path_is_plain = !path.is_empty()
         && path.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == ':'
+            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
         })
         && !path.contains('!')
         && path.split("::").all(|segment| !segment.is_empty());
@@ -535,7 +535,7 @@ fn top_level_comma(text: &str, from: usize) -> Option<usize> {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// The closing paren of the call opening at `open` is the scrutinee's final
@@ -837,7 +837,7 @@ fn asserted_err_arm_pin(shape: &GuardedMatchShape) -> Option<String> {
     let head: String = pattern
         .chars()
         .take_while(|character| {
-            character.is_ascii_alphanumeric() || *character == '_' || *character == ':'
+            crate::analysis::is_name_letter(character) || *character == '_' || *character == ':'
         })
         .collect();
     let alternation_or_guard = pattern.contains('|') || split_pattern_guard(&pattern).1.is_some();
@@ -1023,11 +1023,10 @@ fn err_arm_binding_identifier(pattern_proper: &str) -> Option<&str> {
     }
     let is_binding = candidate
         .chars()
-        .all(|character| character.is_ascii_alphanumeric() || character == '_')
-        && candidate
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
+        .all(|character| crate::analysis::is_name_letter(character) || character == '_')
+        && candidate.chars().next().is_some_and(|character| {
+            crate::analysis::starts_value_name(character) || character == '_'
+        });
     is_binding.then_some(candidate)
 }
 
@@ -1069,13 +1068,17 @@ fn guard_equality_variant_pin(guard: &str, binding: Option<&str>) -> Option<Stri
                 let rhs_token: String = rhs_rest
                     .chars()
                     .take_while(|character| {
-                        character.is_ascii_alphanumeric() || *character == '_' || *character == ':'
+                        crate::analysis::is_name_letter(character)
+                            || *character == '_'
+                            || *character == ':'
                     })
                     .collect();
                 let lhs_token: String = lhs
                     .chars()
                     .take_while(|character| {
-                        character.is_ascii_alphanumeric() || *character == '_' || *character == ':'
+                        crate::analysis::is_name_letter(character)
+                            || *character == '_'
+                            || *character == ':'
                     })
                     .collect();
                 // The variant path on the right, binding-rooted operand on
@@ -1106,7 +1109,7 @@ fn operand_rooted_at(operand: &str, binding: &str) -> bool {
     };
     rest.chars()
         .next()
-        .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'))
+        .is_none_or(|character| !(crate::analysis::is_name_letter(character) || character == '_'))
 }
 
 /// A plain path token whose final segment names an enum variant
@@ -1115,7 +1118,7 @@ fn is_variant_path(token: &str) -> bool {
     !token.is_empty()
         && token.contains("::")
         && token.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == ':'
+            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
         })
         && token.split("::").all(|segment| !segment.is_empty())
         && token.rsplit("::").next().is_some_and(|segment| {
@@ -1434,7 +1437,7 @@ fn depth_zero_if_parts(statement: &str) -> Option<IfParts<'_>> {
     if rest
         .chars()
         .next()
-        .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_')
+        .is_some_and(|character| crate::analysis::is_name_letter(character) || character == '_')
     {
         return None;
     }
@@ -1458,9 +1461,9 @@ fn depth_zero_if_parts(statement: &str) -> Option<IfParts<'_>> {
     let block = balanced_block(after)?;
     let after_block = after[block.len() + 2..].trim_start();
     let else_tail = after_block.strip_prefix("else").filter(|tail| {
-        tail.chars()
-            .next()
-            .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'))
+        tail.chars().next().is_none_or(|character| {
+            !(crate::analysis::is_name_letter(character) || character == '_')
+        })
     });
     Some(IfParts {
         condition,
@@ -1508,10 +1511,9 @@ fn if_blocks_terminate(block: &str, else_tail: Option<&str>) -> bool {
     };
     let tail = tail.trim_start();
     if let Some(chained) = tail.strip_prefix("if")
-        && chained
-            .chars()
-            .next()
-            .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'))
+        && chained.chars().next().is_none_or(|character| {
+            !(crate::analysis::is_name_letter(character) || character == '_')
+        })
     {
         // `else if` chain: the chained form must itself terminate under the
         // same grammar (its own condition must pin and its own branches
@@ -1595,7 +1597,9 @@ fn condition_pins_changed_error(condition: &str) -> bool {
                 let token: String = rhs
                     .chars()
                     .take_while(|character| {
-                        character.is_ascii_alphanumeric() || *character == '_' || *character == ':'
+                        crate::analysis::is_name_letter(character)
+                            || *character == '_'
+                            || *character == ':'
                     })
                     .collect();
                 if is_variant_path(&token) {
@@ -1708,11 +1712,10 @@ fn let_binding_name(head: &str) -> Option<String> {
         && name != "_"
         && name
             .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_')
-        && name
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
+            .all(|character| crate::analysis::is_name_letter(character) || character == '_')
+        && name.chars().next().is_some_and(|character| {
+            crate::analysis::starts_value_name(character) || character == '_'
+        });
     is_name.then(|| name.to_string())
 }
 
@@ -2564,7 +2567,7 @@ fn non_placeholder_bound_names(masked: &str) -> std::collections::BTreeSet<Strin
 }
 
 fn is_ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// Identifiers a pattern binds: `Some(expected)`, `Foo { expected }`, `(a, b)`,
@@ -2575,7 +2578,7 @@ fn pattern_binding_names(pattern: &str) -> std::collections::BTreeSet<String> {
     let mut names = std::collections::BTreeSet::new();
     let mut i = 0;
     while i < chars.len() {
-        if !(chars[i].is_ascii_alphabetic() || chars[i] == '_') {
+        if !(chars[i].is_alphabetic() || chars[i] == '_') {
             i += 1;
             continue;
         }
@@ -2832,8 +2835,9 @@ fn find_top_level_eq(text: &str) -> Option<usize> {
             '<' => {
                 let opens = next != Some('=')
                     && next != Some('<')
-                    && prev
-                        .is_some_and(|p| p.is_alphanumeric() || p == '_' || p == ':' || p == '>');
+                    && prev.is_some_and(|p| {
+                        crate::analysis::is_name_letter(p) || p == '_' || p == ':' || p == '>'
+                    });
                 if opens {
                     angle += 1;
                 }
@@ -2857,7 +2861,7 @@ fn let_binding_parts(line: &str) -> Option<(&str, &str)> {
         .unwrap_or(rest);
     let ident_end = rest
         .char_indices()
-        .find(|(_, ch)| !ch.is_ascii_alphanumeric() && *ch != '_')
+        .find(|(_, ch)| !crate::analysis::is_name_letter(ch) && *ch != '_')
         .map(|(i, _)| i)
         .unwrap_or(rest.len());
     if ident_end == 0 {
@@ -2895,7 +2899,7 @@ fn let_binding_substring(stmt: &str) -> Option<&str> {
             || !stmt[..idx]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         if prev_ok {
             return Some(stmt[idx..].trim_start());
         }
@@ -2913,7 +2917,7 @@ fn extract_unwrap_err_binding(line: &str) -> Option<String> {
     // Grab the identifier (variable name)
     let ident_end = rest
         .char_indices()
-        .find(|(_, ch)| !ch.is_ascii_alphanumeric() && *ch != '_')
+        .find(|(_, ch)| !crate::analysis::is_name_letter(ch) && *ch != '_')
         .map(|(i, _)| i)
         .unwrap_or(rest.len());
     if ident_end == 0 {
@@ -3522,9 +3526,9 @@ fn is_call_path(callee: &str) -> bool {
             || (index >= 1
                 && bytes[index - 1] == b'r'
                 && (index == 1 || !is_ident_byte(bytes[index - 2]))
-                && bytes
-                    .get(index + 1)
-                    .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'_'))
+                && bytes.get(index + 1).is_some_and(|next| {
+                    (next.is_ascii_alphabetic() || !next.is_ascii()) || *next == b'_'
+                }))
     });
     // Outside a `::<..>` turbofish, a path has no spaces, commas, angle
     // brackets or `..`: `(a < check(x))`, `(return check(x))`,

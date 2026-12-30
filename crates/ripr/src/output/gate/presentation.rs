@@ -269,11 +269,14 @@ pub(crate) fn gate_decision_status(report: &GateDecisionReport) -> &str {
 /// Optional inputs the caller named that could not be read, so the CLI can say
 /// so on stderr rather than only inside the decision JSON. Each warning is
 /// listed once even when two readers recorded it (`--mutation-calibration`).
+/// A `--labels-json` file that parsed but was not read as labels is listed
+/// too (#21198): a block for a "missing" label is otherwise all a CI log
+/// shows when the file holds the label in a shape the gate does not read.
 pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> Vec<&str> {
     let mut inputs: Vec<&str> = Vec::new();
     for warning in &report.warnings {
-        if warning.starts_with("optional ")
-            && warning.contains(" is unavailable: ")
+        if (warning.starts_with("optional labels_json ")
+            || (warning.starts_with("optional ") && warning.contains(" is unavailable: ")))
             && !inputs.contains(&warning.as_str())
         {
             inputs.push(warning.as_str());
@@ -412,6 +415,18 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 .unwrap_or("");
             return format!(
                 ": a changed file is absent from the working tree, so nothing was judged for it; {files}"
+            );
+        }
+        // #21204: the same block for seams in the changed code that the
+        // review cap left out of the gate input.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::CAP_BLOCK_WARNING)
+        {
+            let omitted = super::gate_decision_cap_omission_notice(report).unwrap_or_default();
+            return format!(
+                ": the review cap may have left seams in the changed code out of the gate input, and nothing was judged for the omitted seams; {omitted}"
             );
         }
     }

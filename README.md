@@ -52,10 +52,10 @@ result. ripr calls that missing case or assertion a *discriminator*.
 Selected lines from the development [boundary example's checked output](fixtures/boundary_gap/expected/human.txt):
 
 ```text
+  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   Changed behavior: amount >= discount_threshold
   Missing check: amount == discount_threshold
   Related test (1 of 2 matched rows): tests/pricing.rs:4 below_threshold_has_no_discount (no test input reaches `amount == discount_threshold`)
-  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
 ```
 
 ripr finds this statically, from source. It does not run your tests or
@@ -78,6 +78,11 @@ curl -fsSLO "$b/$f" && curl -fsSLO "$b/$f.sha256" && \
   && export PATH="$PWD/ripr-bin:$PATH" \
   && ./ripr-bin/ripr check
 ```
+
+The Linux 0.10.0 archives require glibc 2.39 or newer; `ldd --version` prints
+the host's glibc version. Ubuntu 22.04 ships glibc 2.35, so its loader rejects
+the archive with `GLIBC_2.39 not found`; on Linux hosts with older glibc,
+use `cargo install ripr` instead.
 
 On macOS set `t=aarch64-apple-darwin` (Apple silicon) or
 `t=x86_64-apple-darwin` (Intel). Other platforms, a permanent PATH, the macOS

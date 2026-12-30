@@ -1,0 +1,20 @@
+{
+  "id": "python_assertion_helper_saved_result_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_assertion_helper_saved_result_exposed",
+  "vector": "same_file_helper_saved_result_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0087"
+code = ["crates/ripr/src/output/typescript_packet_projection/assertion_style.rs"]
+tests = [
+  "crates/ripr/src/output/typescript_packet_projection/assertion_style_tests.rs::a_structure_is_compared_as_one",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::a_synchronous_structure_is_compared_as_one",
+  "crates/ripr/tests/typescript_unawaited_async_owner.rs::a_changed_return_that_builds_a_structure_is_compared_as_one",
+]
