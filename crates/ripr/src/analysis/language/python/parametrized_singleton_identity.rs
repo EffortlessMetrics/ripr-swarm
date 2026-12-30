@@ -47,10 +47,29 @@ pub(super) fn credit_parametrized_singleton_identity(
         }) {
             continue;
         }
+        if let Some(gate) = singleton_identity_equality_gate(&assertion.gate_text) {
+            assertion.gate_text = gate;
+        }
         assertion.oracle_kind = OracleKind::ExactValue;
         assertion.oracle_strength = OracleStrength::Strong;
         assertion.oracle_shape = PythonOracleShape::ExactAssertion;
     }
+}
+
+/// Row/table readers only match `==` today; gates read the equivalent form
+/// (`bool_oracle::credit`, #21865).
+fn singleton_identity_equality_gate(gate_text: &str) -> Option<String> {
+    let expr = gate_text.strip_prefix("assert ")?.trim();
+    if expr.contains(" is not ") {
+        return None;
+    }
+    let Expr::Compare(compare) = parse_expression(expr)? else {
+        return None;
+    };
+    let ([ast::CmpOp::Is], [_]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
+        return None;
+    };
+    Some(format!("assert {}", expr.replacen(" is ", " == ", 1)))
 }
 
 fn parametrized_singleton_param(

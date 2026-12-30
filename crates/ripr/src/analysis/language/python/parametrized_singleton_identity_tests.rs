@@ -40,8 +40,19 @@ const WEAK: (OracleKind, OracleStrength) = (OracleKind::RelationalCheck, OracleS
 
 #[test]
 fn is_expect_with_all_bool_parametrize_rows_is_an_exact_pin() {
-    let strengths = oracle_strengths(DEFAULT_DECORATORS, "    assert parse(value) is expect\n");
-    assert_eq!(strengths, vec![EXACT]);
+    let tests = parametrized_test(DEFAULT_DECORATORS, "    assert parse(value) is expect\n");
+    let extracted = extract_tests(Path::new(TESTS), &tests);
+    assert_eq!(
+        (
+            extracted[0].assertions[0].oracle_kind.clone(),
+            extracted[0].assertions[0].oracle_strength.clone()
+        ),
+        EXACT
+    );
+    assert_eq!(
+        extracted[0].assertions[0].gate_text,
+        "assert parse(value) == expect"
+    );
 }
 
 #[test]
@@ -158,6 +169,70 @@ fn changed_predicate_is_exposed_for_issue_scenario() -> Result<(), String> {
     .ok_or_else(|| "expected a finding".to_string())?;
     if finding.class != ExposureClass::Exposed {
         return Err(format!("expected exposed, got {:?}", finding.class));
+    }
+    Ok(())
+}
+
+const LOWERCASE_YES_ROWS: &str =
+    "@pytest.mark.parametrize((\"value\", \"expect\"), [(\"yes\", True), (\"no\", False)])\n";
+
+fn classify_lowercase_rows(body: &str, new_line: &str) -> Result<ExposureClass, String> {
+    let tests = parametrized_test(LOWERCASE_YES_ROWS, body);
+    let owners = extract_owners(Path::new(MODULE), PARSE_OWNER);
+    let extracted = extract_tests(Path::new(TESTS), &tests);
+    let finding = classify_change_with_source(
+        Path::new(MODULE),
+        2,
+        new_line,
+        Some("    return value == \"yes\""),
+        &owners,
+        &extracted,
+        Some(PARSE_OWNER),
+    )
+    .ok_or_else(|| "expected a finding".to_string())?;
+    Ok(finding.class)
+}
+
+#[test]
+fn relational_is_expect_stays_weak_for_case_insensitive_edit() -> Result<(), String> {
+    let tests = parametrized_test(LOWERCASE_YES_ROWS, "    assert parse(value) is expect\n");
+    let owners = extract_owners(Path::new(MODULE), PARSE_OWNER);
+    let mut extracted = extract_tests(Path::new(TESTS), &tests);
+    // Skip the identity credit pass to simulate pre-#21865 oracle grading.
+    for assertion in &mut extracted[0].assertions {
+        assertion.oracle_kind = OracleKind::RelationalCheck;
+        assertion.oracle_strength = OracleStrength::Weak;
+    }
+    let finding = classify_change_with_source(
+        Path::new(MODULE),
+        2,
+        "    return value.lower() == \"yes\"",
+        Some("    return value == \"yes\""),
+        &owners,
+        &extracted,
+        Some(PARSE_OWNER),
+    )
+    .ok_or_else(|| "expected a finding".to_string())?;
+    if finding.class != ExposureClass::WeaklyExposed {
+        return Err(format!(
+            "weak relational is expect expected weakly_exposed, got {:?}",
+            finding.class
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn is_expect_uses_row_discrimination_like_equality_for_lowercase_rows() -> Result<(), String> {
+    let class = classify_lowercase_rows(
+        "    assert parse(value) is expect\n",
+        "    return value.lower() == \"yes\"",
+    )?;
+    if class != ExposureClass::WeaklyExposed {
+        return Err(format!(
+            "expected weakly_exposed when rows do not vary the edit, got {:?}",
+            class
+        ));
     }
     Ok(())
 }
