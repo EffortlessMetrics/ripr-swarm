@@ -236,8 +236,8 @@ impl GuardEntry {
             .take(relative)
             .map(str::len)
             .sum::<usize>();
-        let segment = masked.get(brace + 1..line_offset)?;
-        let (condition, keyword) = closest_early_return(segment)?;
+        let (brace, (condition, keyword)) =
+            early_return_before(&masked, brace, line_offset, owner)?;
         Self::read(
             probe,
             owner,
@@ -924,6 +924,39 @@ fn if_condition_opening(head: &str) -> Option<(String, usize)> {
         return None;
     }
     Some((condition.to_string(), keyword))
+}
+
+/// The closest early-return guard that every path to the line at
+/// `line_offset` passes: [`closest_early_return`] in the block opened at
+/// `brace` (the innermost block around the line), and, when that block
+/// holds none, in each block around it in turn, up to the statement that
+/// opens the block below (#22696). Returns the offset of the block's `{`
+/// with the guard.
+///
+/// A guard is a statement of its block, so the rest of that block (nested
+/// branches, loops, `match` arms and closures written after it included)
+/// runs only once its condition was false. A nested `fn` is the exception:
+/// an item is callable from before the guard, so an owner that holds one is
+/// read in the innermost block only, as before.
+fn early_return_before(
+    masked: &str,
+    brace: usize,
+    line_offset: usize,
+    owner: &FunctionSummary,
+) -> Option<(usize, (String, usize))> {
+    let (mut brace, mut end) = (brace, line_offset);
+    loop {
+        if let Some(found) = closest_early_return(masked.get(brace + 1..end)?) {
+            return Some((brace, found));
+        }
+        // The owner's own `fn` is the one mention a body without a nested
+        // item (or a `fn(..)` pointer type, refused with it) holds.
+        if !owner.nested_fn_names.is_empty() || whole_word_offsets(masked, "fn").len() > 1 {
+            return None;
+        }
+        end = brace;
+        brace = innermost_open_brace(masked.get(..end)?)?;
+    }
 }
 
 /// The condition and `if` keyword offset of the closest top-level statement
