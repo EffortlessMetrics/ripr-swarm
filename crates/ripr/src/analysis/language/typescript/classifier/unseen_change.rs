@@ -375,6 +375,9 @@ impl<'a> Unrelated<'a> {
             assertion.expected_value_or_variant.as_deref(),
             assertion.dynamic_expected_text.as_deref(),
         ];
+        // `fn(1)` runs `fn`, not `fn.up`, unless `fn` leads there; `given`
+        // names it then.
+        let attached = super::super::attached_functions::is_attached(self.owner);
         // The raw text, so that `m["f"](1)` counts as well.
         let sees = |text: &str| {
             names
@@ -387,7 +390,10 @@ impl<'a> Unrelated<'a> {
                     identifier_offsets(text, &it.local).into_iter().any(|at| {
                         !text
                             .get(at + it.local.len()..)
-                            .is_some_and(|after| after.trim_start().starts_with('.'))
+                            .map(str::trim_start)
+                            .is_some_and(|after| {
+                                after.starts_with('.') || attached && after.starts_with('(')
+                            })
                     })
                 })
         };
