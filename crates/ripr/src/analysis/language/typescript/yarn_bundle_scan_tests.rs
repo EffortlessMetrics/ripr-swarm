@@ -44,10 +44,16 @@ fn changed_with_lines(path: &str, lines: &[(usize, &str)]) -> ChangedFile {
 fn large_bundle_source(label: &str) -> String {
     let mut source =
         format!("/* {label} */\nvar proto=Object.prototype;var loader=typeof require;\n");
-    let tail = ";@yarnpkg/core;";
+    let quoted_chunk = "\"@yarnpkg/core\",";
     while source.len() < super::YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES + 4_096 {
-        source.push_str(tail);
+        source.push_str(quoted_chunk);
     }
+    source
+}
+
+fn distribution_bridge_to_release(release_file: &str) -> String {
+    let mut source = large_bundle_source("bridge");
+    source = format!("module.exports = require(\"./{release_file}\");\n{source}");
     source
 }
 
@@ -850,6 +856,77 @@ fn padded_bridge_with_string_marker_keeps_imported_release_indexed() -> Result<(
 }
 
 #[test]
+fn distribution_shaped_fixture_has_enough_string_markers() -> Result<(), String> {
+    let source = large_bundle_source("release");
+    let count = super::yarn_distribution_marker_occurrences_for_test(&source);
+    if count < 8 {
+        return Err(format!(
+            "distribution fixture must carry at least eight @yarnpkg/ string markers, got {count}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn regex_literal_markers_do_not_qualify_as_distribution() -> Result<(), String> {
+    const HANDWRITTEN_RELEASE: &str = ".yarn/releases/price.cjs";
+    let mut bundle =
+        String::from("const checks = [/@yarnpkg/, /@yarnpkg/, /@yarnpkg/, /@yarnpkg/];\n");
+    while bundle.len() < super::YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES {
+        bundle.push_str("/* pad */\n");
+    }
+    let root = ts_unique_tempdir("yarn-regex-marker-stub")?;
+    ts_write_file(&root.join(HANDWRITTEN_RELEASE), &bundle)?;
+    ts_write_file(&root.join(PRODUCTION), DEFAULT_PRODUCTION)?;
+    ts_write_file(&root.join(PRODUCTION_TEST), DEFAULT_TEST)?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-regex-marker-fixture\",\"private\":true}\n",
+    )?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    run_diff_in_root(&root, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 0 {
+        return Err(format!(
+            "regex-literal markers must not content-skip, got {} skips",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn eligible_bridge_import_keeps_required_release_out_of_skip_set() -> Result<(), String> {
+    const RELEASE_STUB: &str = ".yarn/releases/yarn-4.18.1.cjs";
+    const BRIDGE: &str = ".yarn/releases/bridge.cjs";
+    let import_test = format!(
+        "const bridge = require(\"../{BRIDGE}\");\nrequire(\"../src/value\");\n\ntest(\"bridge\", () => {{ expect(bridge).toBeTruthy(); }});\n"
+    );
+    let root = ts_unique_tempdir("yarn-eligible-bridge-import")?;
+    ts_write_file(
+        &root.join(BRIDGE),
+        &distribution_bridge_to_release("yarn-4.18.1.cjs"),
+    )?;
+    ts_write_file(&root.join(RELEASE_STUB), &large_bundle_source("release"))?;
+    ts_write_file(&root.join(PRODUCTION), DEFAULT_PRODUCTION)?;
+    ts_write_file(&root.join(PRODUCTION_TEST), &import_test)?;
+    ts_write_file(
+        &root.join("package.json"),
+        "{\"name\":\"yarn-eligible-bridge-fixture\",\"private\":true}\n",
+    )?;
+    let production_change = changed_with_lines(PRODUCTION, &[(2, "  return input + 2;")]);
+    run_diff_in_root(&root, std::slice::from_ref(&production_change))?;
+    let _ = std::fs::remove_dir_all(&root);
+    if last_yarn_bundle_content_skipped_for_test() != 0 {
+        return Err(format!(
+            "eligible bridge import must keep release indexed, got {} skips",
+            last_yarn_bundle_content_skipped_for_test()
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn webpack_comment_only_handwritten_release_is_not_content_skipped() -> Result<(), String> {
     const HANDWRITTEN_RELEASE: &str = ".yarn/releases/price.cjs";
     let bundle = "/* __webpack_require__ */\nmodule.exports = { price: () => 0 };\n";
@@ -929,10 +1006,12 @@ fn warm_content_skip_does_not_add_parse_jobs_over_no_bundle_control() -> Result<
             last_yarn_bundle_content_skipped_for_test()
         ));
     }
-  // Importer hydration for distribution-shaped bundles may add a small constant.
-    if jobs_warm_with > jobs_warm_without.saturating_add(2) {
+    let disclosed_skips = last_yarn_bundle_content_skipped_for_test();
+    let skip_job_budget = u64::try_from(disclosed_skips)
+        .map_err(|err| format!("disclosed skip count does not fit in u64: {err}"))?;
+    if jobs_warm_with > jobs_warm_without.saturating_add(skip_job_budget) {
         return Err(format!(
-            "warm skipped bundles must not materially add parse jobs over the no-bundle control (with={jobs_warm_with}, without={jobs_warm_without})"
+            "warm disclosed skips must add at most one parse job per skipped bundle (with={jobs_warm_with}, without={jobs_warm_without}, skips={disclosed_skips})"
         ));
     }
     Ok(())

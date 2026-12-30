@@ -36,9 +36,13 @@ pub(crate) const YARN_BUNDLE_CONTENT_SKIP_MIN_BYTES: usize = 250_000;
 
 const YARN_DISTRIBUTION_MARKER: &str = "@yarnpkg/";
 
-/// Generated Yarn Berry bundles embed the scoped package namespace many times;
-/// a single string literal is not distribution evidence (#21585 review).
-const YARN_DISTRIBUTION_MARKER_MIN_OCCURRENCES: usize = 4;
+/// Generated Yarn Berry bundles embed the scoped package namespace many times
+/// (mostly inside minified string literals); a few regex literals are not
+/// distribution evidence (#21585 review).
+const YARN_DISTRIBUTION_MARKER_MIN_OCCURRENCES: usize = 8;
+
+/// Prefix scan for `require`/`import` edges on content-skipped megabyte bundles.
+const ELIGIBLE_BUNDLE_REFERENCE_SCAN_MAX_BYTES: usize = 128 * 1024;
 
 /// Overlap between head and tail import-scan windows so specifiers split on
 /// the byte cap boundary are still visible (#21585 review).
@@ -207,7 +211,7 @@ fn source_eligible_for_yarn_bundle_content_skip(source: &str) -> bool {
     yarn_distribution_marker_occurrences_in_code(source) >= YARN_DISTRIBUTION_MARKER_MIN_OCCURRENCES
 }
 
-/// Count `@yarnpkg/` segments outside comments and string literals (UTF-8 safe).
+/// Count `@yarnpkg/` in string and template literals; ignore comments and regex literals.
 fn yarn_distribution_marker_occurrences_in_code(source: &str) -> usize {
     let mut count = 0usize;
     let mut index = 0usize;
@@ -233,9 +237,11 @@ fn yarn_distribution_marker_occurrences_in_code(source: &str) -> usize {
             .next()
             .filter(|ch| matches!(ch, '"' | '\'' | '`'))
         else {
-            if source[index..].starts_with(YARN_DISTRIBUTION_MARKER) {
-                count += 1;
-                index = source.floor_char_boundary(index + YARN_DISTRIBUTION_MARKER.len());
+            if source.as_bytes()[index] == b'/'
+                && regex_literal_allowed_before(&source[..index])
+                && let Some(end) = end_of_regex_literal(source, index)
+            {
+                index = end;
                 continue;
             }
             index = source.floor_char_boundary(
@@ -243,27 +249,179 @@ fn yarn_distribution_marker_occurrences_in_code(source: &str) -> usize {
             );
             continue;
         };
-        index += quote.len_utf8();
-        while index < source.len() {
-            index = source.floor_char_boundary(index);
-            if source[index..].starts_with('\\') {
-                let advance = source[index..]
-                    .chars()
-                    .nth(1)
-                    .map_or(2, |ch| ch.len_utf8() + 1);
-                index = source.floor_char_boundary(index + advance);
-                continue;
-            }
-            if source[index..].starts_with(quote) {
-                index += quote.len_utf8();
-                break;
-            }
-            index = source.floor_char_boundary(
-                index + source[index..].chars().next().map_or(1, char::len_utf8),
-            );
+        if quote == '`' {
+            count += count_markers_in_template_literal(source, &mut index);
+        } else {
+            count += count_markers_in_quoted_literal(source, &mut index, quote);
         }
     }
     count
+}
+
+fn count_markers_in_quoted_literal(source: &str, index: &mut usize, quote: char) -> usize {
+    *index += quote.len_utf8();
+    let body_start = *index;
+    while *index < source.len() {
+        *index = source.floor_char_boundary(*index);
+        if source[*index..].starts_with('\\') {
+            let advance = source[*index..]
+                .chars()
+                .nth(1)
+                .map_or(2, |ch| ch.len_utf8() + 1);
+            *index = source.floor_char_boundary(*index + advance);
+            continue;
+        }
+        if source[*index..].starts_with(quote) {
+            let body_end = *index;
+            *index += quote.len_utf8();
+            return source[body_start..body_end]
+                .matches(YARN_DISTRIBUTION_MARKER)
+                .count();
+        }
+        *index = source.floor_char_boundary(
+            *index + source[*index..].chars().next().map_or(1, char::len_utf8),
+        );
+    }
+    0
+}
+
+fn count_markers_in_template_literal(source: &str, index: &mut usize) -> usize {
+    let mut count = 0usize;
+    *index += '`'.len_utf8();
+    let mut text_start = *index;
+    while *index < source.len() {
+        *index = source.floor_char_boundary(*index);
+        if source[*index..].starts_with('\\') {
+            let advance = source[*index..]
+                .chars()
+                .nth(1)
+                .map_or(2, |ch| ch.len_utf8() + 1);
+            *index = source.floor_char_boundary(*index + advance);
+            continue;
+        }
+        if source[*index..].starts_with('`') {
+            count += source[text_start..*index]
+                .matches(YARN_DISTRIBUTION_MARKER)
+                .count();
+            *index += '`'.len_utf8();
+            break;
+        }
+        if source[*index..].starts_with("${") {
+            count += source[text_start..*index]
+                .matches(YARN_DISTRIBUTION_MARKER)
+                .count();
+            *index += 2;
+            skip_template_expression(source, index);
+            text_start = *index;
+            continue;
+        }
+        *index = source.floor_char_boundary(
+            *index + source[*index..].chars().next().map_or(1, char::len_utf8),
+        );
+    }
+    count
+}
+
+fn skip_template_expression(source: &str, index: &mut usize) {
+    let mut depth = 1usize;
+    while *index < source.len() && depth > 0 {
+        *index = source.floor_char_boundary(*index);
+        if source[*index..].starts_with("/*") {
+            let Some(close) = source[*index + 2..].find("*/") else {
+                *index = source.len();
+                break;
+            };
+            *index = source.floor_char_boundary(*index + 2 + close + 2);
+            continue;
+        }
+        if source[*index..].starts_with("//") {
+            let line_end = source[*index..]
+                .find('\n')
+                .map(|offset| *index + offset)
+                .unwrap_or(source.len());
+            *index = source.floor_char_boundary(line_end.saturating_add(1));
+            continue;
+        }
+        let Some(ch) = source[*index..].chars().next() else {
+            break;
+        };
+        if ch == '{' {
+            depth += 1;
+        } else if ch == '}' {
+            depth -= 1;
+        }
+        *index += ch.len_utf8();
+    }
+}
+
+fn regex_literal_allowed_before(prefix: &str) -> bool {
+    let trimmed = prefix.trim_end();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Some(last) = trimmed.chars().last() else {
+        return true;
+    };
+    matches!(
+        last,
+        '(' | '[' | ',' | '=' | ':' | '!' | '&' | '|' | '?' | ';' | '{' | '\n' | '\r'
+    )
+}
+
+fn end_of_regex_literal(source: &str, slash_start: usize) -> Option<usize> {
+    let mut index = slash_start + 1;
+    while index < source.len() {
+        index = source.floor_char_boundary(index);
+        if source.as_bytes()[index] == b'\\' {
+            index += source[index..].chars().nth(1).map_or(1, char::len_utf8);
+            continue;
+        }
+        if source.as_bytes()[index] == b'/' {
+            index += 1;
+            while index < source.len() {
+                index = source.floor_char_boundary(index);
+                let ch = source[index..].chars().next()?;
+                if ch.is_ascii_alphabetic() {
+                    index += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            return Some(index);
+        }
+        index += source[index..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
+fn yarn_reference_scan_slice(source: &str, content_skipped: bool) -> &str {
+    if !content_skipped {
+        return source;
+    }
+    let limit = ELIGIBLE_BUNDLE_REFERENCE_SCAN_MAX_BYTES.min(source.len());
+    let end = source.floor_char_boundary(limit);
+    &source[..end]
+}
+
+fn collect_yarn_reference_specifiers(source: &str, content_skipped: bool) -> Vec<String> {
+    import_specifiers(yarn_reference_scan_slice(source, content_skipped))
+}
+
+fn record_yarn_specifiers_as_imported(
+    imported: &mut BTreeSet<String>,
+    root: &Path,
+    importer: &Path,
+    specifiers: &[String],
+    yarn_paths: &BTreeSet<String>,
+    alias_map: Option<&TsAliasMap>,
+) {
+    for specifier in specifiers {
+        if let Some(path) =
+            yarn_path_named_by_import(root, importer, specifier, yarn_paths, alias_map)
+        {
+            imported.insert(path);
+        }
+    }
 }
 
 fn changed_yarn_paths(changed_paths: &[String], yarn_paths: &BTreeSet<String>) -> BTreeSet<String> {
@@ -286,12 +444,21 @@ fn yarn_paths_referenced_by_sources(
     let mut imported = BTreeSet::new();
     for file in workspace_files {
         let normalized = normalized_path(file);
-        if content_skip_eligible.contains(normalized.as_str()) {
-            continue;
-        }
         let Some(source) = sources.get(file) else {
             continue;
         };
+        let content_skipped = content_skip_eligible.contains(normalized.as_str());
+        if content_skipped {
+            record_yarn_specifiers_as_imported(
+                &mut imported,
+                root,
+                file,
+                &collect_yarn_reference_specifiers(source, true),
+                yarn_paths,
+                alias_map,
+            );
+            continue;
+        }
         let is_test = is_test_for_import_scan(file);
         let mut slices = if is_test {
             import_scan_slices(source, TEST_IMPORT_SCAN_MAX_BYTES)
@@ -306,13 +473,14 @@ fn yarn_paths_referenced_by_sources(
         for slice in slices {
             specifiers.extend(yarn_bundle_test_import_specifiers(slice, extended_literals));
         }
-        for specifier in specifiers {
-            if let Some(path) =
-                yarn_path_named_by_import(root, file, &specifier, yarn_paths, alias_map)
-            {
-                imported.insert(path);
-            }
-        }
+        record_yarn_specifiers_as_imported(
+            &mut imported,
+            root,
+            file,
+            &specifiers,
+            yarn_paths,
+            alias_map,
+        );
     }
     expand_yarn_paths_via_commonjs_requires(
         root,
@@ -334,10 +502,7 @@ fn expand_yarn_paths_via_commonjs_requires(
 ) -> BTreeSet<String> {
     let mut queue: Vec<String> = yarn_paths
         .iter()
-        .filter(|path| {
-            is_yarn_committed_package_manager_path(Path::new(path.as_str()))
-                && !content_skip_eligible.contains(path.as_str())
-        })
+        .filter(|path| is_yarn_committed_package_manager_path(Path::new(path.as_str())))
         .cloned()
         .collect();
     let mut seen_scanned: BTreeSet<String> = BTreeSet::new();
@@ -349,15 +514,15 @@ fn expand_yarn_paths_via_commonjs_requires(
         let Some(source) = sources.get(&file) else {
             continue;
         };
-        for specifier in import_specifiers(source) {
+        let content_skipped = content_skip_eligible.contains(path.as_str());
+        let specifiers = collect_yarn_reference_specifiers(source, content_skipped);
+        for specifier in specifiers {
             let Some(resolved) =
                 yarn_path_named_by_import(root, &file, &specifier, yarn_paths, alias_map)
             else {
                 continue;
             };
-            if imported.insert(resolved.clone())
-                && !content_skip_eligible.contains(resolved.as_str())
-            {
+            if imported.insert(resolved.clone()) {
                 queue.push(resolved);
             }
         }
@@ -736,6 +901,11 @@ fn first_plain_require_binding(source: &str) -> Option<String> {
         return None;
     }
     Some(name.to_string())
+}
+
+#[cfg(test)]
+pub(crate) fn yarn_distribution_marker_occurrences_for_test(source: &str) -> usize {
+    yarn_distribution_marker_occurrences_in_code(source)
 }
 
 #[cfg(test)]
