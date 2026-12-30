@@ -5920,7 +5920,14 @@ keys); do not take the next number.
     `switch` or the body of a `try` that has a `catch` are withheld; an
     `if`/`else` whose arms both assert, a `try` body without a `catch`
     and a loop over a non-empty array literal whose body asserts on
-    every path still count. Not
+    every path still count. A conditional `return` before the assertion
+    withholds in the same way when its condition reads nothing the test file
+    made (#23010): only literals, globals such as `Date`, and names the file
+    imports, called or read whole (`if (load(0) > 0) return;`,
+    `if (Date.now() > 0) return;`, `switch (load(0)) { case 1: return; }`).
+    A condition on a value or function of the test file or on a member of an
+    imported object is the test's own data and stays credited and disclosed;
+    so does an assertion inside such an `if`. Not
     read: environment values reached through an alias or a helper, and an
     environment loop condition.
     A `try` is an unconditional exit too (#9138) when its finalizer
