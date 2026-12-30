@@ -31,25 +31,49 @@ pub(super) fn is_ignored_emitted_file(root: &Path, path: &str) -> bool {
         .is_some_and(|ignored| ignored.contains(path))
 }
 
-/// Whether something exists at a relative-import join (`joined` or a
-/// `<module>.<ext>` file) and every such entry is an ignored emitted file, so
-/// the outDir redirect may read the join as absent. A directory, a symlink or
-/// a tracked or unignored file still wins.
-pub(super) fn join_holds_only_ignored_emit(root: &Path, joined: &str, module: &str) -> bool {
-    let candidates = std::iter::once(joined.to_string()).chain(
-        (!module.is_empty())
-            .then(|| {
-                MODULE_EXTENSIONS
-                    .iter()
-                    .map(move |extension| format!("{module}.{extension}"))
-            })
-            .into_iter()
-            .flatten(),
-    );
-    let mut present = candidates
-        .filter(|path| std::fs::symlink_metadata(root.join(path)).is_ok())
-        .peekable();
-    present.peek().is_some() && present.all(|path| is_ignored_emitted_file(root, &path))
+/// Whether nothing the repository keeps answers a relative-import join
+/// (`joined`, or a `<module>.<ext>` file): nothing exists there, or every
+/// entry is an ignored emitted file, which reads as absent. A symlink or a
+/// tracked or unignored file wins. A directory answers only when no file does
+/// and through its `index`, as Node resolves it, so it is read the same way;
+/// one with no `index`, or whose `package.json` names a `main`, wins.
+pub(super) fn join_is_free_or_ignored_emit(root: &Path, joined: &str, module: &str) -> bool {
+    let present = |stem: &str| -> Vec<String> {
+        MODULE_EXTENSIONS
+            .iter()
+            .map(|extension| format!("{stem}.{extension}"))
+            .filter(|path| std::fs::symlink_metadata(root.join(path)).is_ok())
+            .collect()
+    };
+    let mut files = if module.is_empty() {
+        Vec::new()
+    } else {
+        present(module)
+    };
+    let directory = match std::fs::symlink_metadata(root.join(joined)) {
+        Err(_) => false,
+        Ok(metadata) if metadata.file_type().is_dir() => true,
+        Ok(_) => {
+            files.push(joined.to_string());
+            false
+        }
+    };
+    if directory && files.is_empty() {
+        let manifest = root.join(joined).join("package.json");
+        if std::fs::symlink_metadata(&manifest).is_ok()
+            && super::bounded_read::read_on_disk_capped(&manifest)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .is_none_or(|manifest| manifest.get("main").is_some())
+        {
+            return false;
+        }
+        files = present(&format!("{joined}/index"));
+        if files.is_empty() {
+            return false;
+        }
+    }
+    files.iter().all(|path| is_ignored_emitted_file(root, path))
 }
 
 fn is_regular_file(path: &Path) -> bool {
