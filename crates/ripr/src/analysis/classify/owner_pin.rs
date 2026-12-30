@@ -48,6 +48,7 @@ mod call_term_fold;
 mod display_field;
 mod loop_range_bound;
 mod named_use;
+mod namesake_field_getter;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
@@ -172,6 +173,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// integer, so `.min(K)`, `.max(K)`, `* 1` and `+ 0` keep their std
     /// meaning on it (trap-ceiling-wide-min-control).
     returns_integer: bool,
+    /// The owner declares `-> &str` (or `&'… str`), so `*owner(..)` may peel
+    /// only for string pins (#22217); arbitrary `Deref` targets do not qualify.
+    returns_borrowed_str: bool,
     /// A masked integer tail needs an individually discriminating literal
     /// pointer input; the direct-call mask guard reads original owner names.
     pointer_mask_gate: super::mask_pin::PointerMaskGate,
@@ -7954,6 +7958,7 @@ impl OwnerReturnPin {
             returns_integer: returns_primitive_scalar(owner, index)
                 && declared_return_type(&owner.body)
                     .is_some_and(|returned| INTEGER_TYPES.contains(&returned.as_str())),
+            returns_borrowed_str: returns_borrowed_str(owner),
             pointer_mask_gate: super::mask_pin::PointerMaskGate::for_owner(
                 &probe.expression,
                 name,
@@ -8380,6 +8385,7 @@ impl OwnerReturnPin {
             returns_integer: returns_primitive_scalar(owner, index)
                 && declared_return_type(&owner.body)
                     .is_some_and(|returned| INTEGER_TYPES.contains(&returned.as_str())),
+            returns_borrowed_str: returns_borrowed_str(owner),
             pointer_mask_gate: super::mask_pin::PointerMaskGate::for_owner(
                 &probe.expression,
                 name,
@@ -8522,6 +8528,7 @@ impl OwnerReturnPin {
             returns_bool: false,
             returns_scalar: false,
             returns_integer: false,
+            returns_borrowed_str: returns_borrowed_str(owner),
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
             tuple_projection: None,
@@ -8694,6 +8701,7 @@ impl OwnerReturnPin {
             returns_bool: false,
             returns_scalar: false,
             returns_integer: false,
+            returns_borrowed_str: returns_borrowed_str(owner),
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
             tuple_projection: None,
@@ -8821,6 +8829,7 @@ impl OwnerReturnPin {
             returns_bool: false,
             returns_scalar: false,
             returns_integer: false,
+            returns_borrowed_str: returns_borrowed_str(owner),
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
             tuple_projection: None,
@@ -9077,11 +9086,22 @@ impl OwnerReturnPin {
                     .then(|| owner_call_shape(future, name))
                     .flatten()
             }
-            (false, _) => owner_call_shape(operand, name).or_else(|| {
-                matches!(self.path, ReturnPathGate::FixtureReceiver(_))
-                    .then(|| fixture_receiver::FixtureReceiver::inline_call(operand, name))
-                    .flatten()
-            }),
+            (false, _) => owner_call_shape(operand, name)
+                .or_else(|| {
+                    matches!(self.path, ReturnPathGate::FixtureReceiver(_))
+                        .then(|| fixture_receiver::FixtureReceiver::inline_call(operand, name))
+                        .flatten()
+                })
+                .or_else(|| {
+                    namesake_field_getter::std_constructor_payload(operand)
+                        .and_then(|inner| owner_call_shape(inner, name))
+                })
+                .or_else(|| {
+                    self.returns_borrowed_str
+                        .then(|| namesake_field_getter::deref_payload(operand))
+                        .flatten()
+                        .and_then(|inner| owner_call_shape(inner, name))
+                }),
         }
     }
 
@@ -10094,6 +10114,12 @@ impl OwnerReturnPin {
                     if fields.iter().enumerate().any(|(field_at, field)| {
                         field_at != position
                             && helper_arguments::expected_literal(field, index).is_none()
+                            && !tuple_fields(operands[other])
+                                .as_ref()
+                                .and_then(|expected| expected.get(field_at))
+                                .is_some_and(|expected| {
+                                    helper_arguments::expected_literal(expected, index).is_some()
+                                })
                     }) {
                         return None;
                     }
@@ -10175,6 +10201,38 @@ impl OwnerReturnPin {
                         return false;
                     };
                     (call, tuple_expected.as_str(), Some(tuple_call.as_str()))
+                }
+                (None, None, None)
+                    if self
+                        .awaited_call_shape(poll_context, operands[0], &self.name)
+                        .is_some()
+                        && namesake_field_getter::field_access_matches_method_call(
+                            operands[1],
+                            operands[0],
+                            &self.name,
+                        ) =>
+                {
+                    let Some(call) = self.awaited_call_shape(poll_context, operands[0], &self.name)
+                    else {
+                        return false;
+                    };
+                    (call, operands[1], Some(operands[0]))
+                }
+                (None, None, None)
+                    if self
+                        .awaited_call_shape(poll_context, operands[1], &self.name)
+                        .is_some()
+                        && namesake_field_getter::field_access_matches_method_call(
+                            operands[0],
+                            operands[1],
+                            &self.name,
+                        ) =>
+                {
+                    let Some(call) = self.awaited_call_shape(poll_context, operands[1], &self.name)
+                    else {
+                        return false;
+                    };
+                    (call, operands[0], Some(operands[1]))
                 }
                 // #6974: `let result = owner(..); assert_eq!(result, 7);`.
                 // Only a test that names the owner outside this assertion
@@ -11195,6 +11253,49 @@ impl OwnerReturnPin {
                     && trait_scope.as_ref().is_none_or(|scope| {
                         self.trait_in_scope(test, test_source, &scope.trait_name, index)
                     })
+            }
+            // #22217: `T::name(&receiver)` on an inherent method (`fn name(&self)`).
+            (
+                PinCall::Method {
+                    receivers,
+                    trait_scope,
+                },
+                CallShape::Associated(named),
+            ) => {
+                if helper.is_some() || trait_scope.is_some() {
+                    return false;
+                }
+                let Some(operand) = call_text else {
+                    return false;
+                };
+                let Some(arg) =
+                    namesake_field_getter::inherent_ufcs_self_argument(operand, &self.name)
+                else {
+                    return false;
+                };
+                let receiver = arg
+                    .strip_prefix("&mut ")
+                    .or_else(|| arg.strip_prefix("&mut"))
+                    .map(str::trim)
+                    .unwrap_or(arg);
+                let receiver = receiver.strip_prefix('&').unwrap_or(receiver).trim();
+                if bound_by_macro(&masked_body, receiver) {
+                    return false;
+                }
+                let Some(receiver_type) = test_receiver_type(
+                    test,
+                    receiver,
+                    None,
+                    test_source,
+                    index,
+                    imports_foreign,
+                    owner_scope,
+                    syntax,
+                ) else {
+                    return false;
+                };
+                receivers.contains(&receiver_type)
+                    && matches!(receiver_type, ReceiverType::Named(type_name) if type_name == named)
             }
             // #6617: `T::name(..)` names the owner only through the owner's
             // own `T`. A module path `a::b::name(..)` is `CallShape::Path`
@@ -13293,7 +13394,15 @@ fn tuple_rule6_bound_owner_initializer<'a>(
     owner: &str,
 ) -> Option<&'a str> {
     let name = operand.trim();
-    if !is_plain_identifier(name) || name == owner {
+    if !is_plain_identifier(name) {
+        return None;
+    }
+    if name == owner
+        && let Some(init) = namesake_field_getter::let_binds_whole_owner_call(test, name, owner)
+    {
+        return Some(init);
+    }
+    if name == owner {
         return None;
     }
     if !tuple_rule6_immutable_binding_until_assertion(test, name, assertion) {
@@ -13315,7 +13424,10 @@ fn tuple_rule6_repeated_literal_binding<'a>(
     owner: &str,
 ) -> Option<&'a str> {
     let name = operand.trim();
-    if !is_plain_identifier(name) || name == owner {
+    if !is_plain_identifier(name) {
+        return None;
+    }
+    if name == owner {
         return None;
     }
     if !tuple_rule6_immutable_binding_until_assertion(test, name, assertion) {
@@ -13342,7 +13454,15 @@ fn bound_owner_initializer<'a>(
     owner: &str,
 ) -> Option<&'a str> {
     let name = operand.trim();
-    if !is_plain_identifier(name) || name == owner {
+    if !is_plain_identifier(name) {
+        return None;
+    }
+    if name == owner
+        && let Some(init) = namesake_field_getter::let_binds_whole_owner_call(test, name, owner)
+    {
+        return Some(init);
+    }
+    if name == owner {
         return None;
     }
     let masked = mask_comments_and_strings(&test.body);
@@ -20397,7 +20517,7 @@ fn receiver_let_binding_ranges(body: &str, receiver: &str) -> Option<Vec<(usize,
     #[cfg(test)]
     RECEIVER_LET_SCANS.with(|n| n.set(n.get() + 1));
     let masked = mask_comments_and_strings(body);
-    if binds_outside_let(&masked, receiver) {
+    if binds_outside_let_for_receiver_let(&masked, receiver) {
         return None;
     }
     let mut bindings = Vec::new();
@@ -20474,7 +20594,15 @@ pub(super) fn let_bound_owner_call<'a>(
     bare_condition: bool,
 ) -> Option<&'a str> {
     let operand = operand.trim();
-    if !is_plain_identifier(operand) || operand == name || operand == "self" {
+    if !is_plain_identifier(operand) || operand == "self" {
+        return None;
+    }
+    if operand == name
+        && let Some(init) = namesake_field_getter::let_binds_whole_owner_call(test, operand, name)
+    {
+        return Some(init);
+    }
+    if operand == name {
         return None;
     }
     let bindings = receiver_let_bindings(test, operand)?;
@@ -20665,7 +20793,15 @@ fn let_initializer(binding: &str) -> Option<&str> {
         None => initializer,
     };
     let initializer = initializer.strip_prefix('=')?;
-    (!initializer.starts_with(['=', '>'])).then(|| initializer.trim())
+    (!initializer.starts_with(['=', '>'])).then(|| trim_let_binding_initializer(initializer))
+}
+
+/// Drop a trailing `;` from the text after `=` in a `let` binding tail.
+fn trim_let_binding_initializer(initializer: &str) -> &str {
+    initializer
+        .trim()
+        .strip_suffix(';')
+        .map_or(initializer.trim(), str::trim)
 }
 
 const INTEGER_TYPES: &[&str] = &[
@@ -21105,6 +21241,15 @@ pub(in crate::analysis::classify) fn expected_reaches_owner(
     expected: &str,
     name: &str,
 ) -> bool {
+    if namesake_field_getter::namesake_expected_is_independent_local(test, expected, name) {
+        return false;
+    }
+    if assertion_comparison_operands(assertion).is_some_and(|[left, right]| {
+        namesake_field_getter::field_access_matches_method_call(left, right, name)
+            || namesake_field_getter::field_access_matches_method_call(right, left, name)
+    }) {
+        return false;
+    }
     let masked = mask_comments_and_strings(expected);
     contains_as_whole_word(&masked, name)
         || (owner_named_outside(test, assertion, name)
@@ -23290,6 +23435,71 @@ fn is_trivial_expression(expression: &str, locals: bool) -> bool {
     !after_as
 }
 
+fn nested_fn_name_at(masked: &str, offset: usize) -> Option<&str> {
+    let after_keyword = masked.get(offset + "fn".len()..)?.trim_start();
+    let ident_len = after_keyword
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+        .unwrap_or(after_keyword.len());
+    after_keyword
+        .get(..ident_len)
+        .filter(|text| !text.is_empty())
+}
+
+/// Masked text of a nested `fn` item starting at `offset`, when it has a body.
+fn nested_fn_item_text(masked: &str, offset: usize) -> Option<&str> {
+    let after_keyword = masked.get(offset + "fn".len()..)?.trim_start();
+    let ident_len = after_keyword
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+        .unwrap_or(after_keyword.len());
+    if !after_keyword
+        .get(ident_len..)?
+        .trim_start()
+        .starts_with('(')
+    {
+        return None;
+    }
+    let open = offset + masked.get(offset..)?.find('(')?;
+    let close = matching_close(masked, open, b'(', b')')?;
+    let brace = close + masked.get(close..)?.find(['{', ';'])?;
+    if !masked.get(brace..)?.starts_with('{') {
+        return None;
+    }
+    let end = matching_close(masked, brace, b'{', b'}')?;
+    masked.get(offset..=end)
+}
+
+/// Whether a non-inert nested `fn` blocks reading `let receiver = ..` for
+/// `receiver` in the surrounding test (#22217 vs #19467).
+fn nested_fn_blocks_receiver_let(masked: &str, offset: usize, receiver: &str) -> bool {
+    if nested_fn_is_inert(masked, offset, receiver) {
+        return false;
+    }
+    if nested_fn_name_at(masked, offset) == Some(receiver) {
+        return true;
+    }
+    nested_fn_item_text(masked, offset)
+        .is_some_and(|item| contains_as_whole_word(item, receiver))
+}
+
+enum NestedFnOutsideLetPolicy {
+    Conservative,
+    ReceiverLet,
+}
+
+fn nested_fns_refuse_outside_let(
+    masked: &str,
+    name: &str,
+    nested_fns: &[usize],
+    policy: NestedFnOutsideLetPolicy,
+) -> bool {
+    nested_fns.iter().any(|offset| match policy {
+        NestedFnOutsideLetPolicy::Conservative => !nested_fn_is_inert(masked, *offset, name),
+        NestedFnOutsideLetPolicy::ReceiverLet => {
+            nested_fn_blocks_receiver_let(masked, *offset, name)
+        }
+    })
+}
+
 /// Whether the nested `fn` item whose keyword is at `offset` is inert for a
 /// reading of `name` in the test body `masked` (#19467). Closed form:
 ///
@@ -23374,11 +23584,26 @@ fn nested_fn_is_inert(masked: &str, offset: usize, name: &str) -> bool {
     read().unwrap_or(false)
 }
 
+fn binds_outside_let(masked: &str, name: &str) -> bool {
+    binds_outside_let_with_policy(masked, name, NestedFnOutsideLetPolicy::Conservative)
+}
+
+/// Like [`binds_outside_let`], but allows `let receiver = other()` when the
+/// only active nested `fn` items are differently named callees that never
+/// mention `receiver` (#22217).
+fn binds_outside_let_for_receiver_let(masked: &str, name: &str) -> bool {
+    binds_outside_let_with_policy(masked, name, NestedFnOutsideLetPolicy::ReceiverLet)
+}
+
 /// Whether `name` may be bound by a pattern that is not a `let`: a closure
 /// parameter list, a `for` pattern, a match arm, the test's own or a
 /// nested `fn` that is not inert. Lexical and conservative: a `|` operator or an unrelated
 /// match arm that mentions the name also counts.
-fn binds_outside_let(masked: &str, name: &str) -> bool {
+fn binds_outside_let_with_policy(
+    masked: &str,
+    name: &str,
+    nested_policy: NestedFnOutsideLetPolicy,
+) -> bool {
     // A function-pointer type has no item name: its `fn` is followed by
     // `(`. Its parameter labels bind no values in the surrounding test.
     // Keep the existing conservative refusal for actual nested fn items.
@@ -23397,9 +23622,7 @@ fn binds_outside_let(masked: &str, name: &str) -> bool {
                 .iter()
                 .any(|keyword| contains_as_whole_word(masked, keyword)));
     if implicit_calls
-        || nested_fns
-            .iter()
-            .any(|offset| !nested_fn_is_inert(masked, *offset, name))
+        || nested_fns_refuse_outside_let(masked, name, nested_fns, nested_policy)
     {
         return true;
     }
@@ -23464,9 +23687,15 @@ fn binding_type(
     let binding = binding.trim();
     let (annotation, initializer) = if let Some(rest) = binding.strip_prefix(':') {
         let (annotation, initializer) = rest.split_once('=')?;
-        (Some(annotation.trim()), initializer.trim())
+        (
+            Some(annotation.trim()),
+            trim_let_binding_initializer(initializer),
+        )
     } else {
-        (None, binding.strip_prefix('=')?.trim())
+        (
+            None,
+            trim_let_binding_initializer(binding.strip_prefix('=')?),
+        )
     };
     if let Some(annotation) = annotation {
         return named_or_slice(annotation, test, test_source, index, imports_foreign, owner);
@@ -23556,6 +23785,7 @@ fn binding_type(
         };
         let masked = mask_comments_and_strings(rest);
         !unwrapped
+            && type_name.starts_with(|character: char| character.is_ascii_uppercase())
             && masked.as_bytes().first() == Some(&open)
             && matching_close(&masked, 0, open, close)
                 .is_some_and(|closing| masked[closing + 1..].trim().is_empty())
@@ -24239,6 +24469,20 @@ fn constructor_returns_self(
     } else {
         names_type(&returned)
     }
+}
+
+/// The return type a `fn` definition declares, whitespace-collapsed.
+pub(super) fn test_defines_local_fn(body: &str, name: &str) -> bool {
+    test_body_defines_callee_fn(body, name)
+}
+
+fn returns_borrowed_str(owner: &FunctionSummary) -> bool {
+    declared_return_type(&owner.body).is_some_and(|returned| {
+        let returned = returned.trim();
+        returned == "&str"
+            || returned == "&'static str"
+            || (returned.starts_with("&'") && returned.ends_with("str"))
+    })
 }
 
 /// The return type a `fn` definition declares, whitespace-collapsed.
