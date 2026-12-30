@@ -2055,6 +2055,7 @@ fn collect_mocha_setup_hook_bodies(
         imports,
         scope,
         &["before", "beforeEach", "beforeAll"],
+        SetupHookBodyAdmission::Mocha,
         |import, hook| import.source == "mocha" && import.imported.as_deref() == Some(hook),
     )
 }
@@ -2076,17 +2077,97 @@ fn collect_runner_setup_hook_bodies(
         imports,
         scope,
         &["beforeEach", "beforeAll"],
+        SetupHookBodyAdmission::Runner,
         trusted_runner_hook_import,
     )
 }
 
-/// Bodies of synchronous, parameterless setup hooks admitted by [`HookCalls`].
+#[derive(Clone, Copy)]
+enum SetupHookBodyAdmission {
+    Mocha,
+    Runner,
+}
+
+/// Source of a hook callback when it is admitted for extraction.
+fn setup_hook_callback_text(
+    argument: &oxc_ast::ast::Argument<'_>,
+    source: &str,
+    admission: SetupHookBodyAdmission,
+) -> Option<String> {
+    match (argument, admission) {
+        (
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow),
+            SetupHookBodyAdmission::Runner,
+        ) if arrow.params.items.is_empty() && arrow.params.rest.is_none() && arrow.expression => {
+            let body = &arrow.body;
+            if !body.directives.is_empty() {
+                return None;
+            }
+            let [Statement::ExpressionStatement(statement)] = body.statements.as_slice() else {
+                return None;
+            };
+            source
+                .get(statement.span.start as usize..statement.span.end as usize)
+                .map(str::to_string)
+        }
+        (
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow),
+            SetupHookBodyAdmission::Runner,
+        ) if arrow.params.items.is_empty() && arrow.params.rest.is_none() && !arrow.expression => {
+            hook_block_body_text(&arrow.body.statements, source, false)
+        }
+        (oxc_ast::ast::Argument::FunctionExpression(function), SetupHookBodyAdmission::Runner)
+            if !function.generator
+                && function.params.items.is_empty()
+                && function.params.rest.is_none() =>
+        {
+            let body = function.body.as_ref()?;
+            hook_block_body_text(&body.statements, source, false)
+        }
+        (oxc_ast::ast::Argument::ArrowFunctionExpression(arrow), SetupHookBodyAdmission::Mocha)
+            if !arrow.r#async
+                && !arrow.expression
+                && arrow.params.items.is_empty()
+                && arrow.params.rest.is_none() =>
+        {
+            hook_block_body_text(&arrow.body.statements, source, true)
+        }
+        (oxc_ast::ast::Argument::FunctionExpression(function), SetupHookBodyAdmission::Mocha)
+            if !function.r#async
+                && !function.generator
+                && function.params.items.is_empty()
+                && function.params.rest.is_none() =>
+        {
+            let body = function.body.as_ref()?;
+            hook_block_body_text(&body.statements, source, true)
+        }
+        _ => None,
+    }
+}
+
+fn hook_block_body_text(
+    body: &[Statement<'_>],
+    source: &str,
+    reject_return: bool,
+) -> Option<String> {
+    let (first, last) = (body.first()?, body.last()?);
+    let text = source
+        .get(first.span().start as usize..last.span().end as usize)
+        .unwrap_or_default();
+    if text.is_empty() || (reject_return && identifier_in_text(text, "return")) {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+/// Bodies of parameterless setup hooks admitted by [`HookCalls`].
 fn collect_admitted_setup_hook_bodies(
     statements: &[Statement<'_>],
     source: &str,
     imports: &[TypeScriptImport],
     scope: &TestScope,
     hook_names: &[&str],
+    admission: SetupHookBodyAdmission,
     trusted_import: impl Fn(&TypeScriptImport, &str) -> bool,
 ) -> Vec<String> {
     let mut bodies = Vec::new();
@@ -2118,38 +2199,13 @@ fn collect_admitted_setup_hook_bodies(
         let Some(argument) = call.arguments.last() else {
             continue;
         };
-        let body = match argument {
-            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow)
-                if !arrow.r#async
-                    && !arrow.expression
-                    && arrow.params.items.is_empty()
-                    && arrow.params.rest.is_none() =>
-            {
-                &arrow.body.statements
-            }
-            oxc_ast::ast::Argument::FunctionExpression(function)
-                if !function.r#async
-                    && !function.generator
-                    && function.params.items.is_empty()
-                    && function.params.rest.is_none() =>
-            {
-                let Some(body) = function.body.as_ref() else {
-                    continue;
-                };
-                &body.statements
-            }
-            _ => continue,
-        };
-        let (Some(first), Some(last)) = (body.first(), body.last()) else {
+        let Some(text) = setup_hook_callback_text(argument, source, admission) else {
             continue;
         };
-        let text = source
-            .get(first.span().start as usize..last.span().end as usize)
-            .unwrap_or_default();
-        if text.is_empty() || identifier_in_text(text, "return") {
+        if text.is_empty() {
             continue;
         }
-        bodies.push(text.to_string());
+        bodies.push(text);
     }
     bodies
 }

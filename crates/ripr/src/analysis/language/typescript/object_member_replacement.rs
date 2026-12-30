@@ -280,11 +280,15 @@ pub(crate) fn test_replaces_object_member(
     let whole = test.body_text.as_str();
     owner_receivers(test, owner).iter().any(|receiver| {
         body_prefix_replaces_member(body, whole, receiver, key)
-            || test
-                .setup_hook_bodies
-                .iter()
-                .chain(&test.runner_setup_hook_bodies)
-                .any(|hook| hook_prefix_replaces_member(hook, body, receiver, key))
+            || setup_hooks_effectively_replace_member(
+                test.setup_hook_bodies
+                    .iter()
+                    .chain(&test.runner_setup_hook_bodies),
+                body,
+                whole,
+                receiver,
+                key,
+            )
     })
 }
 
@@ -308,23 +312,130 @@ fn body_prefix_replaces_member(body: &str, whole: &str, receiver: &str, key: &st
     prefix_replaces_member(&body[..before], whole, receiver, key)
 }
 
-/// A setup hook that replaces the member before the test runs; guarded like
-/// the body path and also for restore/shadow/`Once` spelled inside the hook.
-fn hook_prefix_replaces_member(hook: &str, body: &str, receiver: &str, key: &str) -> bool {
-    if RESTORING_WORDS.iter().any(|word| hook.contains(word))
-        || receiver_redeclared(hook, receiver)
-        || owner_destructured(hook, receiver)
-    {
-        return false;
-    }
-    let uses = member_uses(body, receiver, key);
-    if uses.calls > 1 && hook.contains("Once(") {
-        return false;
-    }
+/// Whether registered setup hooks still leave a fabricated member replacement
+/// active when the test runs, in registration order (#22352).
+fn setup_hooks_effectively_replace_member<'a>(
+    hooks: impl Iterator<Item = &'a String>,
+    body: &str,
+    whole: &str,
+    receiver: &str,
+    key: &str,
+) -> bool {
     if !member_replacement_unblocked(body, receiver, key) {
         return false;
     }
-    prefix_replaces_member(hook, hook, receiver, key)
+    let body_uses = member_uses(body, receiver, key);
+    let mut replaces = false;
+    for hook in hooks {
+        for stmt in top_level_statements(hook) {
+            let invalidates = statement_invalidates_member_replacement(stmt, receiver, key);
+            if invalidates {
+                replaces = false;
+            }
+            if invalidates {
+                continue;
+            }
+            if body_uses.calls > 1 && stmt.contains("Once(") {
+                continue;
+            }
+            if statement_applies_fabricated_replacement(stmt, hook, receiver, key) {
+                replaces = true;
+            }
+        }
+    }
+    replaces
+}
+
+/// Split hook body text on top-level semicolons.
+fn top_level_statements(text: &str) -> Vec<&str> {
+    let mut statements = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0u32;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+    for (index, ch) in text.char_indices() {
+        if in_single {
+            if escape {
+                escape = false;
+                continue;
+            }
+            if ch == '\\' {
+                escape = true;
+                continue;
+            }
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if in_double {
+            if escape {
+                escape = false;
+                continue;
+            }
+            if ch == '\\' {
+                escape = true;
+                continue;
+            }
+            if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => {
+                let slice = text[start..index].trim();
+                if !slice.is_empty() {
+                    statements.push(slice);
+                }
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        statements.push(tail);
+    }
+    statements
+}
+
+fn statement_opens_control_flow(statement: &str) -> bool {
+    let s = statement.trim_start();
+    [
+        "if ", "if(", "for ", "for(", "while ", "while(", "switch ", "switch(", "try ", "try{",
+    ]
+    .iter()
+    .any(|prefix| s.starts_with(prefix))
+}
+
+fn statement_invalidates_member_replacement(statement: &str, receiver: &str, key: &str) -> bool {
+    let uses = member_uses(statement, receiver, key);
+    RESTORING_WORDS.iter().any(|word| statement.contains(word))
+        || receiver_redeclared(statement, receiver)
+        || owner_destructured(statement, receiver)
+        || assigns_receiver_member(statement, receiver, key)
+        || uses.calls > 0
+}
+
+fn statement_applies_fabricated_replacement(
+    statement: &str,
+    whole_hook: &str,
+    receiver: &str,
+    key: &str,
+) -> bool {
+    if statement_opens_control_flow(statement)
+        || receiver_redeclared(statement, receiver)
+        || owner_destructured(statement, receiver)
+    {
+        return false;
+    }
+    prefix_replaces_member(statement, whole_hook, receiver, key)
 }
 
 fn prefix_replaces_member(prefix: &str, whole: &str, receiver: &str, key: &str) -> bool {

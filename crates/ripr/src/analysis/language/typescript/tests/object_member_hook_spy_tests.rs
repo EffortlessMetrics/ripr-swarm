@@ -60,6 +60,27 @@ fn setup_hook_spy_with_fabrication_withholds_exposed() -> Result<(), String> {
             "jest-spy-on",
             "import { expect, test, beforeEach, jest } from '@jest/globals';\nimport { def } from '../src/def';\nbeforeEach(() => { jest.spyOn(def, 'code').mockReturnValue(3); });\ntest('t', () => {\n  expect(def.code(1)).toBe(3);\n});\n".to_string(),
         ),
+        (
+            "concise-arrow",
+            vitest_prelude(
+                "beforeEach(() => vi.spyOn(def, 'code').mockReturnValue(3));",
+                "  expect(def.code(1)).toBe(3);",
+            ),
+        ),
+        (
+            "async-concise-arrow",
+            vitest_prelude(
+                "beforeEach(async () => vi.spyOn(def, 'code').mockReturnValue(3));",
+                "  expect(def.code(1)).toBe(3);",
+            ),
+        ),
+        (
+            "async-block-return",
+            vitest_prelude(
+                "beforeEach(async () => { return vi.spyOn(def, 'code').mockReturnValue(3); });",
+                "  expect(def.code(1)).toBe(3);",
+            ),
+        ),
     ] {
         let finding = finding(label, &source)?;
         assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
@@ -187,6 +208,32 @@ fn setup_hook_guards_match_the_body_path() -> Result<(), String> {
         ),
     ] {
         let source = vitest_prelude(hooks, body);
+        assert_eq!(class_of(label, &source)?, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn setup_hook_chain_restore_or_dead_branch_stays_exposed() -> Result<(), String> {
+    for (label, hooks) in [
+        (
+            "restore-all-mocks",
+            "beforeEach(() => { vi.spyOn(def, 'code').mockReturnValue(3); });\nbeforeEach(() => { vi.restoreAllMocks(); });",
+        ),
+        (
+            "mock-restore",
+            "beforeEach(() => { vi.spyOn(def, 'code').mockReturnValue(3); });\nbeforeEach(() => { const s = vi.spyOn(def, 'code'); s.mockRestore(); });",
+        ),
+        (
+            "assign-original",
+            "const original = def.code;\nbeforeEach(() => { vi.spyOn(def, 'code').mockReturnValue(3); });\nbeforeEach(() => { def.code = original; });",
+        ),
+        (
+            "spy-in-dead-if",
+            "beforeEach(() => { if (false) { vi.spyOn(def, 'code').mockReturnValue(3); } });",
+        ),
+    ] {
+        let source = vitest_prelude(hooks, "  expect(def.code(1)).toBe(3);");
         assert_eq!(class_of(label, &source)?, ExposureClass::Exposed, "{label}");
     }
     Ok(())
