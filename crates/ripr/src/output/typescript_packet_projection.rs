@@ -25,6 +25,7 @@ use ripr_contract::domain::language_capability::{
 use std::collections::BTreeMap;
 
 mod assertion_style;
+mod local_call;
 mod observed_value;
 
 /// The authority-boundary string carried by all TypeScript preview packets.
@@ -851,7 +852,15 @@ struct StaticCall {
 fn parse_static_call_expression(expr: &str) -> Option<StaticCall> {
     let expr = expr.trim();
     let open = expr.find('(')?;
-    // Quote- and escape-aware scan for the first `(`'s matching close; the
+    #[cfg(feature = "lang-typescript")]
+    if let Some(call) = crate::analysis::language::whole_call(expr) {
+        let (callee, args) = call?;
+        return Some(StaticCall {
+            callee: static_callee(&callee)?,
+            args,
+        });
+    }
+    // Without the parser, or for text that it does not read. Quote- and escape-aware scan for the first `(`'s matching close; the
     // expression only counts as one static call when that close is the final
     // character (rejects compounds like `login('a') + login('b')` and
     // `login('ab')('c')`).
@@ -887,25 +896,25 @@ fn parse_static_call_expression(expr: &str) -> Option<StaticCall> {
     if close != expr.len() - 1 {
         return None;
     }
-    let callee = expr[..open].trim();
-    let mut callee_chars = callee.chars();
-    let first_ok = callee_chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
-    if !first_ok || !callee_chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$'))
-    {
-        return None;
-    }
+    let callee = static_callee(&expr[..open])?;
     let inner = &expr[open + 1..close];
     let args = if inner.trim().is_empty() {
         Vec::new()
     } else {
         split_top_level_args(inner)
     };
-    Some(StaticCall {
-        callee: callee.to_string(),
-        args,
-    })
+    Some(StaticCall { callee, args })
+}
+
+/// `name` or `object.name`.
+fn static_callee(text: &str) -> Option<String> {
+    let callee = text.trim();
+    let mut chars = callee.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$');
+    (first_ok && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$')))
+        .then(|| callee.to_string())
 }
 
 /// The first argument of a non-owner call that is itself one direct owner
@@ -1091,6 +1100,19 @@ enum StaticBoundary {
     /// A plain lowercase identifier (`threshold`): possibly an owner
     /// parameter the call binds, possibly a module value (#4759).
     Parameter(String),
+}
+
+impl StaticBoundary {
+    /// Whether two literals are one value at run time. Integers are JavaScript
+    /// numbers, so `9007199254740993` is `9007199254740992`.
+    fn runs_as(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Int(left), Self::Int(right)) => {
+                (*left as f64).to_bits() == (*right as f64).to_bits()
+            }
+            _ => self == other,
+        }
+    }
 }
 
 struct StaticComparison {
@@ -1422,21 +1444,13 @@ fn argument_equals_none(call: &StaticCall, index: usize, values: [&str; 2]) -> b
     {
         return false;
     }
-    // A comma in a regular expression (`/a,b/`), in type arguments
-    // (`x as Map<a, b>`) or in a nested template splits one argument in two,
-    // so behind such text the position is unknown.
-    if call.args.iter().take(index).any(|argument| {
-        argument.contains(['/', '<', '`']) && parse_static_literal(argument.trim()).is_none()
-    }) {
-        return false;
-    }
     let Some(argument) = call.args.get(index).map(|argument| argument.trim()) else {
         return false;
     };
     if let Some(argument) = parse_static_literal(argument) {
-        return values
-            .iter()
-            .all(|value| parse_static_literal(value).as_ref() != Some(&argument));
+        return values.iter().all(|value| {
+            parse_static_literal(value).is_none_or(|value| !value.runs_as(&argument))
+        });
     }
     match argument {
         "null" | "true" | "false" => !values.contains(&argument),
@@ -1996,6 +2010,49 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         boundary_parameters.as_ref(),
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
     );
+    // A shape that introduces a new call of the owner's own name, after a
+    // value-only oracle, is covered by the producer's proof that the name's
+    // import is its sole binding in the oracle's file, when the packet
+    // targets that same file.
+    let file_bound_owner = callable.is_some()
+        && callable == typescript_owner_name(finding)
+        && single_evidence_value(finding, "typescript_repair_file_binding: ") == callable
+        && proof_ref
+            .and_then(|reference| proof_row(finding, reference))
+            .is_some_and(|row| row.file == related_test.file);
+    let target_shape = match missing_discriminator.as_deref() {
+        Some(discriminator) => {
+            let facts = local_call::BoundaryFacts {
+                finding,
+                discriminator,
+                input: boundary_input.as_ref(),
+                parameters: boundary_parameters.as_ref(),
+            };
+            if is_plain_identifier(original) && finding.probe.family != ProbeFamily::ErrorPath {
+                // A local's call may name other locals of its own test.
+                let own_test = proof_ref
+                    .and_then(|reference| proof_row(finding, reference))
+                    .is_some_and(|row| std::ptr::eq(row, related_test));
+                let target = callable.filter(|name| {
+                    file_bound_owner
+                        && (own_test
+                            || single_evidence_value(finding, "typescript_oracle_local_call: ")
+                                .is_some_and(|call| names_only(call, name)))
+                });
+                local_call::judge_local_call(
+                    &facts,
+                    target_shape,
+                    target,
+                    related_test,
+                    proof_ref.and_then(|reference| proof_row(finding, reference)),
+                    typescript_owner_name(finding),
+                )
+            } else {
+                local_call::refuse_keyword_miss(&facts, target_shape, observed, callable)
+            }
+        }
+        None => target_shape,
+    };
     let target_shape = refuse_boundary_on_local(
         finding,
         target_shape,
@@ -2010,39 +2067,6 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         missing_discriminator.as_deref(),
         callable,
     );
-    // #21888: a complete packet would ask for `ser("a")` where the missing check
-    // is `value == null`, a call that both versions answer alike.
-    let target_shape = match (
-        target_shape,
-        typescript_boundary_keyword_fact(finding),
-        missing_discriminator.as_deref(),
-    ) {
-        (TargetAssertionShape::Observed { shape }, Some((index, values)), Some(discriminator)) => {
-            // The shape repeats the owner call inside `!ser("c")`,
-            // `ser("c") === false` or `ser("c") as T`, so judge that call.
-            let call = match observed_owner_value(observed, callable) {
-                ObservedOwnerValue::Text(text) => {
-                    value_preserving_core(&text).and_then(parse_static_call_expression)
-                }
-                ObservedOwnerValue::NotWholeOwnerCall => None,
-            };
-            match call.filter(|call| {
-                call_callee_is_owner(&call.callee, callable)
-                    && argument_equals_none(call, index, values)
-            }) {
-                Some(call) => TargetAssertionShape::Unreachable {
-                    shape: format!(
-                        "expect({}(/* boundary input for {discriminator} */)).toBe(expected)",
-                        call.callee
-                    ),
-                    observed_call: observed.to_string(),
-                    discriminator: discriminator.to_string(),
-                },
-                None => TargetAssertionShape::Observed { shape },
-            }
-        }
-        (shape, _, _) => shape,
-    };
     if unresolved_owner
         && !matches!(
             target_shape,
@@ -2200,15 +2224,18 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                 .to_string(),
         )
     } else {
-        target_shape.packet_ineligibility_reason().or_else(|| {
-            let owner = callable.unwrap_or("the changed function");
-            if boundary_may_reject {
-                return Some(format!(
-                    "`{owner}` may reject at this boundary. If it does, assert the rejection; \
+        target_shape
+            .packet_ineligibility_reason()
+            .or_else(|| local_call::no_room_for_a_second_check(finding, related_test))
+            .or_else(|| {
+                let owner = callable.unwrap_or("the changed function");
+                if boundary_may_reject {
+                    return Some(format!(
+                        "`{owner}` may reject at this boundary. If it does, assert the rejection; \
                      ripr does not credit that check yet, so this finding can stay"
-                ));
-            }
-            unawaitable.then(|| {
+                    ));
+                }
+                unawaitable.then(|| {
                 format!(
                     "write an assertion that waits for the result of `{}` before this repair can \
                      be handed to an agent: its call is asynchronous, and ripr has no awaited \
@@ -2216,21 +2243,11 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                     owner
                 )
             })
-        })
+            })
     };
     // A value-only assertion such as expect(result) introduces no callable.
     // Any eligible route that does introduce or borrow a call must carry the
     // declaration proof for this precise oracle and callable.
-    // A shape that introduces a new call of the owner's own name, after a
-    // value-only oracle, is covered by the producer's proof that the name's
-    // import is its sole binding in the oracle's file, when the packet
-    // targets that same file.
-    let file_bound_owner = callable.is_some()
-        && callable == typescript_owner_name(finding)
-        && single_evidence_value(finding, "typescript_repair_file_binding: ") == callable
-        && proof_ref
-            .and_then(|reference| proof_row(finding, reference))
-            .is_some_and(|row| row.file == related_test.file);
     if target_ineligibility.is_none()
         && !witnessed
         && !(is_plain_identifier(original)
