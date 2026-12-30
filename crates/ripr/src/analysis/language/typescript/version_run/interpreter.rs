@@ -51,6 +51,8 @@ pub(super) struct Run<'a> {
     owner: Option<&'a FunctionBody<'a>>,
     in_owner: bool,
     pub(super) owner_calls: Vec<Vec<Value<'a>>>,
+    /// Whether a loop statement ran. The credit reading leaves loops out.
+    pub(super) looped: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
@@ -58,6 +60,12 @@ pub(super) struct Run<'a> {
     /// One of them holds another array or object, which other code of the file
     /// can hand out and a test can then write.
     pub(super) shared_holds_more: bool,
+    /// Where the call stands whose result is awaited or returned at once.
+    settled_call: Option<u32>,
+    /// The call about to run is that one.
+    settles: bool,
+    /// Whether an `await` ran since the innermost loose call began.
+    awaited: bool,
 }
 
 impl<'a> Run<'a> {
@@ -67,10 +75,14 @@ impl<'a> Run<'a> {
             nesting: 0,
             owner: None,
             in_owner: false,
+            looped: false,
             owner_calls: Vec::new(),
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
             shared_holds_more: false,
+            settled_call: None,
+            settles: false,
+            awaited: false,
         }
     }
 
@@ -174,6 +186,8 @@ impl<'a> Run<'a> {
         }
         let outer = self.in_owner;
         self.in_owner |= is_owner;
+        let settled = std::mem::take(&mut self.settles);
+        let awaited = std::mem::take(&mut self.awaited);
         let first = self.frames.len();
         let result = self.body(&function, args);
         // What the call leaves to a closure outlives it: a later call that
@@ -183,6 +197,12 @@ impl<'a> Run<'a> {
             frame.lasting = true;
         }
         self.in_owner = outer;
+        // `later(); if (size < 10)`: what follows an `await` in there runs
+        // after the caller's next lines, not before them.
+        if function.is_async && self.awaited && outer && !settled {
+            return None;
+        }
+        self.awaited |= awaited;
         let value = result?;
         Some(
             if function.is_async && !matches!(value, Value::Promise(_)) {
@@ -313,7 +333,10 @@ impl<'a> Run<'a> {
             }
             Statement::ReturnStatement(returned) => {
                 return Some(Flow::Return(match &returned.argument {
-                    Some(argument) => self.value(argument, frame)?,
+                    Some(argument) => {
+                        self.settle(argument);
+                        self.value(argument, frame)?
+                    }
                     None => Value::Undefined,
                 }));
             }
@@ -334,6 +357,7 @@ impl<'a> Run<'a> {
                 return self.block(&block.body, inner);
             }
             Statement::ForOfStatement(each) if !each.r#await => {
+                self.looped = true;
                 // JavaScript also visits what the body adds to the list. The
                 // loop keeps hold of it, so such a write ends the reading:
                 // `grow` changes only a list nothing else holds.
@@ -367,6 +391,7 @@ impl<'a> Run<'a> {
                 }
             }
             Statement::ForStatement(counted) => {
+                self.looped = true;
                 let head = self.frame(Some(frame), false, Vec::new());
                 match &counted.init {
                     Some(ForStatementInit::VariableDeclaration(declaration)) => {
@@ -396,6 +421,7 @@ impl<'a> Run<'a> {
                 }
             }
             Statement::WhileStatement(repeated) => {
+                self.looped = true;
                 while self.value(&repeated.test, frame)?.truthy() {
                     match self.statement(&repeated.body, frame)? {
                         Flow::Break => break,
@@ -564,7 +590,10 @@ impl<'a> Run<'a> {
                 }
             }
             Expression::AwaitExpression(awaited) => {
-                Some(match self.value(&awaited.argument, frame)? {
+                self.settle(&awaited.argument);
+                let value = self.value(&awaited.argument, frame)?;
+                self.awaited = true;
+                Some(match value {
                     Value::Promise(value) => (*value).clone(),
                     value => value,
                 })
@@ -605,6 +634,13 @@ impl<'a> Run<'a> {
             }
             _ => None,
         }
+    }
+
+    fn settle(&mut self, argument: &'a Expression<'a>) {
+        self.settled_call = match unwrapped(argument) {
+            Expression::CallExpression(call) => Some(call.span.start),
+            _ => None,
+        };
     }
 
     /// One link of a possibly optional chain.
@@ -693,6 +729,7 @@ impl<'a> Run<'a> {
         call: &'a CallExpression<'a>,
         frame: usize,
     ) -> Option<Option<Value<'a>>> {
+        let settles = self.settled_call.take() == Some(call.span.start);
         let callee = unwrapped(&call.callee);
         let Some(member) = callee.as_member_expression() else {
             let Some(callee) = self.link(callee, frame)? else {
@@ -702,6 +739,7 @@ impl<'a> Run<'a> {
                 return Some(None);
             }
             let args = self.arguments(&call.arguments, frame)?;
+            self.settles = settles;
             return self.call(&callee, args).map(Some);
         };
         let name = match member {
@@ -745,6 +783,7 @@ impl<'a> Run<'a> {
                 if call.optional && method.nullish() {
                     return Some(None);
                 }
+                self.settles = settles;
                 self.call(&method, args)
             }
             _ => None,
