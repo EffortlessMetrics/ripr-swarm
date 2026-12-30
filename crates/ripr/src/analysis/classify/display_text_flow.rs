@@ -24,10 +24,12 @@
 //! for any other pin. Anything else yields `None`, and the finding keeps its
 //! ordinary reading.
 
+mod before;
 mod built;
 pub(in crate::analysis::classify) mod names;
 pub(in crate::analysis::classify) mod raised;
 
+use self::before::Before;
 use self::built::Built;
 use self::names::Builds;
 use self::raised::Raised;
@@ -164,6 +166,12 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     // These read the whole workspace, so only once a text matches.
     let workspace_admits = std::cell::OnceCell::new();
     let result_is_standard = std::cell::OnceCell::new();
+    let old_sources = modules.old_sources()?;
+    let mut before = Before::new(
+        Builds::before(old_sources),
+        &owner.file,
+        base.old_first_line..=base.old_first_line + base.old_text.matches('\n').count(),
+    );
     let mut returns = std::collections::BTreeMap::new();
     let mut built_values = std::collections::BTreeMap::new();
     let mut builds = Builds::default();
@@ -207,7 +215,14 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                     let formatted = built_values
                         .entry((&test.file, test.start_line, built.clone()))
                         .or_insert_with(|| {
-                            built.formats(test, &display, &owner.file, index, &mut builds)
+                            built.formats(
+                                test,
+                                &display,
+                                &owner.file,
+                                index,
+                                &mut builds,
+                                &mut before,
+                            )
                         });
                     match formatted {
                         Some(formatted) => formatted.variant.clone(),
@@ -259,7 +274,14 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                     }) || *returns
                         .entry((&test.file, test.start_line, raised.clone()))
                         .or_insert_with(|| {
-                            raised.returns(test, &display, &owner.file, index, &mut builds)
+                            raised.returns(
+                                test,
+                                &display,
+                                &owner.file,
+                                index,
+                                &mut builds,
+                                &mut before,
+                            )
                         })
                 }
             };

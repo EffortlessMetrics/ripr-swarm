@@ -198,7 +198,10 @@ changed message read "No reachable tests were found". The pin is credited, as
 - Names. Outside the first form, every name (the function, `Type`, `Result`, the
   error in the signature and the self type of the `impl`) is followed from a
   crate root down its `mod` items and through its `use` items and aliases to
-  one declaration. An explicit, ungated binding that the asking module may see
+  one declaration. For credit, each type name the test spells must name the same
+  self type of the changed `Display` in the changed files as they were before
+  the diff; an error-producing call must have reached that same error type in
+  that old build too. An explicit, ungated binding that the asking module may see
   settles a name in its namespace: a second one in the same module does not
   compile, and it wins over globs and the prelude. A name without one is read
   through the module's globs, each re-export of which must be visible to every
