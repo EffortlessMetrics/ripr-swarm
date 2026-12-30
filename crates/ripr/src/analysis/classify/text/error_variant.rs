@@ -85,6 +85,13 @@ pub(in crate::analysis) fn changed_error_variant_ok_or_fragment(text: &str) -> O
     changed_error_variant(text).or_else(|| standalone_error_variant_construction(text))
 }
 
+/// Whether `text` is (or sits inside) a statement that supplies an error
+/// through `.ok_or` / `.ok_or_else` (#21893). Standalone variant fragments are
+/// error-path identities only in that context, not on ordinary enum returns.
+pub(in crate::analysis) fn text_in_ok_or_statement_context(text: &str) -> bool {
+    text.contains(".ok_or_else(") || text.contains(".ok_or(")
+}
+
 /// A changed fragment that is only a qualified enum variant with a tuple or
 /// struct payload, as written inside `.ok_or(Type::Variant(..))?`
 /// (`ParseError::Syntax(i)`). Diff probes often carry just that argument,

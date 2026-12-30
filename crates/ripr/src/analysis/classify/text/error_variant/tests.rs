@@ -279,6 +279,12 @@ fn standalone_error_variant_construction_reads_ok_or_arguments() {
         Some("ParseError::Syntax")
     );
     assert_eq!(changed_error_variant("PayError::Code(8),"), None);
+    assert!(!text_in_ok_or_statement_context(
+        "E::Credit { total: a + b }"
+    ));
+    assert!(text_in_ok_or_statement_context(
+        "let v = i.checked_sub(5).ok_or(ParseError::Syntax(i + 1))?;"
+    ));
     assert_eq!(standalone_error_variant_construction("make_error()"), None);
     assert_eq!(standalone_error_variant_construction("digit(10)"), None);
     assert_eq!(

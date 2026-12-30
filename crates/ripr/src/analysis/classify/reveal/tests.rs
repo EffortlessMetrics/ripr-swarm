@@ -2800,6 +2800,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
         reveal_outcome(
             &probe,
             &probe.expression,
+            None,
             related,
             &[],
             import,

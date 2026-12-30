@@ -2413,9 +2413,14 @@ impl ClassifiedProbeEvidence {
         // Only from here on: the chain entry's own pin above still counts for an
         // owned text return, as it does for a literal one.
         let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
+        let owner_statement_line = context.owner_fn.and_then(|owner| {
+            let offset = context.probe.location.line.checked_sub(owner.start_line)?;
+            owner.body.lines().nth(offset)
+        });
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
+            owner_statement_line,
             &context.related_tests,
             &owner_locals,
             &import_defeats,
