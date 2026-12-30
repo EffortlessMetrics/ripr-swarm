@@ -1297,14 +1297,14 @@ pub(crate) fn evidence_for_seam(seam: &RepoSeam, index: &RustIndex) -> TestGripE
 
 /// Whether a test that pins another function lends this seam no oracle
 /// (#12060 match arms, #12434 predicate boundaries, #12600/#12671 returned
-/// values, #7894 fields of a returned record). Every kind reads a value
+/// values, #7894 fields of a returned record, #20497 error variants). Every kind reads a value
 /// another indexed function also produces, so an assertion on that function
 /// says nothing about the owner's branch.
 ///
 /// A field counts only when the owner's return value is the record that holds
 /// it: a record the owner stores can be read back through another function.
 ///
-/// A predicate boundary, returned value or returned field refuses only when some related test
+/// A predicate boundary, returned value, error variant or returned field refuses only when some related test
 /// is tied to the owner by a relation that establishes reach. With no such
 /// test every
 /// related test is proximity-only, activation stays unknown, and stripping
@@ -1323,7 +1323,9 @@ fn refuses_other_function_oracle(
         .map(|reason| reason.establishes_reach(owner_fn.is_some()));
     match seam.kind() {
         SeamKind::MatchArm => true,
-        SeamKind::PredicateBoundary | SeamKind::ReturnValue => reached.any(|reaches| reaches),
+        SeamKind::PredicateBoundary | SeamKind::ReturnValue | SeamKind::ErrorVariant => {
+            reached.any(|reaches| reaches)
+        }
         SeamKind::FieldConstruction => {
             reached.any(|reaches| reaches)
                 && WholeValueFieldPin::establish(seam, owner_fn, index).is_some()
@@ -5578,6 +5580,19 @@ fn guarded_boundary_unheld(
             return None;
         }
         let related_arguments = |at: usize| {
+            let spells_plain = |arguments: &[String]| {
+                arguments.iter().all(|argument| {
+                    argument
+                        .chars()
+                        .all(|ch| ch.is_alphanumeric() || ch == '_' || ch.is_whitespace())
+                })
+            };
+            let is_literal = |text: &str| {
+                let text = text.trim();
+                matches!(text, "true" | "false")
+                    || (text.starts_with(|ch: char| ch.is_ascii_digit())
+                        && text.chars().all(|ch| ch.is_ascii_digit() || ch == '_'))
+            };
             tests
                 .iter()
                 .flat_map(|indexed| indexed.test.calls.iter().map(move |call| (indexed, call)))
@@ -5595,9 +5610,14 @@ fn guarded_boundary_unheld(
                         return None;
                     }
                     let code = crate::analysis::extract::mask_comments_and_strings(&call.text);
-                    call_arguments(owner_call_text(&code, owner_fn)?, &owner_fn.name)?
-                        .get(at)
-                        .cloned()
+                    let arguments =
+                        call_arguments(owner_call_text(&code, owner_fn)?, &owner_fn.name)?;
+                    if !spells_plain(&arguments) {
+                        return arguments.get(at).cloned();
+                    }
+                    let arguments =
+                        with_let_bound_values(indexed.test.body.as_str(), arguments, &is_literal);
+                    arguments.get(at).cloned()
                 })
                 .collect::<Vec<_>>()
         };
