@@ -64,3 +64,19 @@ fn a_moved_corrected_or_stronger_assertion_is_not_lost() {
         [("a".to_string(), 1)]
     );
 }
+
+#[test]
+fn a_deleted_file_is_read_from_its_section_of_the_diff() {
+    let kept = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n";
+    let gone = "diff --git a/tests/t.rs b/tests/t.rs\ndeleted file mode 100644\n--- a/tests/t.rs\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-fn t() {\n--- x\n-}\n";
+    let read = |diff: &str, path: &str| deleted_source(diff, Path::new(path));
+    let diff = format!("{kept}{gone}{kept}");
+    assert_eq!(
+        read(&diff, "tests/t.rs").as_deref(),
+        Some("fn t() {\n-- x\n}")
+    );
+    assert_eq!(read(&diff, "src/lib.rs"), None, "not deleted");
+    assert_eq!(read(&diff, "tests/u.rs"), None, "not in the diff");
+    let cut = gone.strip_suffix("-}\n").unwrap_or(gone);
+    assert_eq!(read(cut, "tests/t.rs"), None, "a cut diff");
+}

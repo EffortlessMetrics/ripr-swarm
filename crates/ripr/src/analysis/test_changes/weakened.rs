@@ -3,7 +3,8 @@
 //! nothing to judge and would otherwise read as a clean result.
 
 use super::{ChangedFile, DisclosureBudget, head_blob, is_rust_path, reconstruct_old_source};
-use crate::analysis::facts::{RustIndex, TestFact};
+use crate::analysis::diff::{ChangedLine, ParsedDiff};
+use crate::analysis::facts::{FileFacts, RustIndex, TestFact};
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::analysis::workspace::{SourceRole, SourceRoleContext, classify_with};
 use std::path::{Path, PathBuf};
@@ -32,10 +33,11 @@ struct Assertion {
 pub(super) fn weakened_tests(
     root: &Path,
     head: &str,
-    files: &[ChangedFile],
+    diff_text: &str,
+    parsed: &ParsedDiff,
     budget: &mut DisclosureBudget,
 ) -> Vec<WeakenedTest> {
-    collect(root, head, files, budget)
+    collect(root, head, diff_text, parsed, budget)
         .map(|(before, after)| lost(before, after))
         .unwrap_or_default()
 }
@@ -45,50 +47,127 @@ pub(super) fn weakened_tests(
 fn collect(
     root: &Path,
     head: &str,
-    files: &[ChangedFile],
+    diff_text: &str,
+    parsed: &ParsedDiff,
     budget: &mut DisclosureBudget,
 ) -> Option<(Vec<Assertion>, Vec<Assertion>)> {
     let layout = SourceRoleContext::empty();
-    let changed = files.iter().filter(|file| {
+    let changed = parsed.changed_files.iter().filter(|file| {
         is_rust_path(&file.path) && !(file.added_lines.is_empty() && file.removed_lines.is_empty())
     });
     let (mut before, mut after) = (Vec::new(), Vec::new());
     for file in changed {
         crate::analysis::cancellation::checkpoint().ok()?;
-        let role = classify_with(&file.path, &layout);
-        if !matches!(
-            role,
-            SourceRole::TestEvidence | SourceRole::ProductionSubject
-        ) {
-            // A bench, an example or a fixture: no production code, no test.
-            if matches!(role, SourceRole::ProductionLikeTestInfrastructure) {
-                return None;
-            }
+        let Some(role) = test_or_production(&file.path, &layout)? else {
             continue;
-        }
+        };
         let source = head_blob(root, head, &file.path, budget)??;
-        let facts = RaRustSyntaxAdapter
-            .summarize_file(&file.path, &source)
-            .ok()?;
-        if facts.used_lexical_fallback {
-            return None;
-        }
-        after.extend(facts.tests.iter().flat_map(assertions));
+        let new = summarize(&file.path, &source)?;
+        after.extend(new.tests.iter().flat_map(assertions));
+        let old = if file.removed_lines.is_empty() {
+            None
+        } else {
+            Some(summarize(
+                &file.path,
+                &reconstruct_old_source(&source, file)?,
+            )?)
+        };
+        before.extend(old.iter().flat_map(|old| &old.tests).flat_map(assertions));
         if role == SourceRole::ProductionSubject {
-            let mut index = RustIndex::default();
-            index.insert_file(file.path.clone(), facts, true);
-            crate::analysis::probes::changed_lines_only_in_test_code(&index, file)?;
-        }
-        if !file.removed_lines.is_empty() {
-            let old = reconstruct_old_source(&source, file)?;
-            let facts = RaRustSyntaxAdapter.summarize_file(&file.path, &old).ok()?;
-            if facts.used_lexical_fallback {
-                return None;
+            // Each side is asked about its own lines: a deleted `mod tests` is
+            // framed by lines that only the old file has.
+            only_test_lines(&file.path, new, &file.added_lines)?;
+            if let Some(old) = old {
+                only_test_lines(&file.path, old, &file.removed_lines)?;
             }
-            before.extend(facts.tests.iter().flat_map(assertions));
+        }
+    }
+    for path in parsed
+        .deleted_paths
+        .iter()
+        .filter(|path| is_rust_path(path))
+    {
+        crate::analysis::cancellation::checkpoint().ok()?;
+        match test_or_production(path, &layout)? {
+            Some(SourceRole::TestEvidence) => {
+                let old = summarize(path, &deleted_source(diff_text, path)?)?;
+                before.extend(old.tests.iter().flat_map(assertions));
+            }
+            Some(_) => return None,
+            None => {}
         }
     }
     Some((before, after))
+}
+
+/// The role of a file that holds tests or production code. `Some(None)` for a
+/// bench, an example or a fixture, `None` for the shared code of tests, whose
+/// edits this module does not judge.
+fn test_or_production(path: &Path, layout: &SourceRoleContext) -> Option<Option<SourceRole>> {
+    match classify_with(path, layout) {
+        role @ (SourceRole::TestEvidence | SourceRole::ProductionSubject) => Some(Some(role)),
+        SourceRole::ProductionLikeTestInfrastructure => None,
+        _ => Some(None),
+    }
+}
+
+fn summarize(path: &Path, source: &str) -> Option<FileFacts> {
+    RaRustSyntaxAdapter
+        .summarize_file(path, source)
+        .ok()
+        .filter(|facts| !facts.used_lexical_fallback)
+}
+
+/// `None` when one of `lines`, numbered in the file `facts` describes, is
+/// production code.
+fn only_test_lines(path: &Path, facts: FileFacts, lines: &[ChangedLine]) -> Option<()> {
+    let holds_code = |line: &ChangedLine| {
+        let text = line.text.trim();
+        !text.is_empty() && !text.starts_with("//")
+    };
+    if !lines.iter().any(holds_code) {
+        return Some(());
+    }
+    let mut index = RustIndex::default();
+    index.insert_file(path.to_path_buf(), facts, true);
+    let side = ChangedFile {
+        path: path.to_path_buf(),
+        added_lines: lines
+            .iter()
+            .map(|line| ChangedLine {
+                new_side_line: line.line,
+                ..line.clone()
+            })
+            .collect(),
+        ..ChangedFile::default()
+    };
+    crate::analysis::probes::changed_lines_only_in_test_code(&index, &side).map(|_lines| ())
+}
+
+/// The text of a deleted file, which its section of the diff holds whole.
+fn deleted_source(diff_text: &str, path: &Path) -> Option<String> {
+    let path = path.to_str()?.replace(std::path::MAIN_SEPARATOR, "/");
+    let mut lines = diff_text.lines();
+    let names_it = |line: &str| {
+        line.strip_prefix("--- ").is_some_and(|name| {
+            let name = name.trim_end_matches('\t');
+            name == path || name.strip_prefix("a/") == Some(path.as_str())
+        })
+    };
+    while !names_it(lines.next()?) {}
+    if lines.next()?.trim_end() != "+++ /dev/null" {
+        return None;
+    }
+    let count = lines.next()?.strip_prefix("@@ -1")?.split(' ').next()?;
+    let count = match count.strip_prefix(',') {
+        Some(count) => count.parse::<usize>().ok()?,
+        None => 1,
+    };
+    let source: Vec<&str> = lines
+        .take(count)
+        .map_while(|line| line.strip_prefix('-'))
+        .collect();
+    (source.len() == count).then(|| source.join("\n"))
 }
 
 fn assertions(test: &TestFact) -> impl Iterator<Item = Assertion> + '_ {

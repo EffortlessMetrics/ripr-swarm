@@ -12252,7 +12252,9 @@ Field contract:
 - A `warnings` entry starting with `weakened_tests:` - no production Rust code
   changed, and the named tests lost assertions or had them replaced by weaker
   ones. An assertion that moved, or that another at least as strong in the same
-  test replaced, does not count. `gate evaluate` repeats the entry, so the result
+  test replaced, does not count. A deleted test file or inline test module counts
+  with all its assertions; a test switched off by an attribute (`#[ignore]`) does
+  not. `gate evaluate` repeats the entry, so the result
   is `advisory`, not `pass`, and exits 0 (#21179).
 - `comments[]` - line-placeable advisory recommendations. These are the only
   items eligible for check annotations or inline review comments.
