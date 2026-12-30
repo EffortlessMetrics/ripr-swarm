@@ -62,17 +62,28 @@ impl Drop for TempRepo {
     }
 }
 
-/// One hunk that replaces the whole file `path`.
+/// One hunk over the whole file `path`, with the lines both sides share at its
+/// start and end as context, as Git writes them.
 fn rewrite(path: &str, before: &str, after: &str) -> String {
-    let side = |mark: char, text: &str| -> String {
-        text.lines().map(|line| format!("{mark}{line}\n")).collect()
+    let (old, new): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
+    let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let side = |mark: char, lines: &[&str]| -> String {
+        lines.iter().map(|line| format!("{mark}{line}\n")).collect()
     };
     format!(
-        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{} +1,{} @@\n{}{}",
-        before.lines().count(),
-        after.lines().count(),
-        side('-', before),
-        side('+', after),
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,{} +1,{} @@\n{}{}{}{}",
+        old.len(),
+        new.len(),
+        side(' ', &new[..head]),
+        side('-', &old[head..old.len() - tail]),
+        side('+', &new[head..new.len() - tail]),
+        side(' ', &new[new.len() - tail..]),
     )
 }
 
