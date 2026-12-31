@@ -1973,6 +1973,10 @@ fn command_payload_accepts_only_test_runs_and_workspace_paths() -> Result<(), St
             "refused {command:?}"
         );
     }
+    let on_a_drive = format!(
+        "ripr receipt write --gap gap:a --out {}:/elsewhere/gap.json",
+        'C'
+    );
     for command in [
         "cargo",
         "cargo install other-package",
@@ -1990,7 +1994,7 @@ fn command_payload_accepts_only_test_runs_and_workspace_paths() -> Result<(), St
         "ripr receipt write --gap gap:a --out /elsewhere/gap.json",
         "ripr receipt write --gap gap:a --out=/elsewhere/gap.json",
         "ripr receipt write --gap gap:a --out ~/gap.json",
-        "ripr receipt write --gap gap:a --out C:/elsewhere/gap.json",
+        on_a_drive.as_str(),
     ] {
         for windows in [false, true] {
             assert!(
