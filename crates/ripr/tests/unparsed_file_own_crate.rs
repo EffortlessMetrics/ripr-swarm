@@ -137,6 +137,10 @@ fn a_file_that_no_crate_compiles_takes_no_credit() -> Result<(), String> {
     // A macro may declare the module from its argument.
     let mounts = "macro_rules! load { ($n:ident) => { mod $n; } }\nload!(unnamed);\n";
     assert_ne!(class(mounts, "app/src/unnamed.rs", BROKEN)?, "exposed");
+    // One whose module holds its items, or with a parameter named `path`,
+    // loads nothing (#23313).
+    let inline = "macro_rules! check { ($n:ident) => { mod own { pub fn $n(path: u8) -> u8 { path } } } }\ncheck!(unnamed);\n";
+    assert_eq!(class(inline, "app/src/unnamed.rs", BROKEN)?, "exposed");
     // Cargo builds a file directly below `tests`; here its crate stays apart.
     assert_eq!(class("", "bench/tests/it.rs", BROKEN)?, "exposed");
     Ok(())

@@ -497,7 +497,8 @@ fn mount_operand_doubt(source: &str) -> MountOperandDoubt {
 }
 
 /// True when the macro definition whose name or body starts at `from` holds
-/// a `mod`, `include` or non-`::` `path` token. A `macro_rules!` body is its
+/// a `mod` without its items beside it, an `include` or an attribute-position
+/// `path` token. A `macro_rules!` body is its
 /// first delimited group; a `macro` 2.0 definition runs through its first
 /// `{ .. }` group, covering an argument list before it.
 fn macro_body_may_mount(tokens: &[MountToken], from: usize, first_group_only: bool) -> bool {
@@ -516,19 +517,28 @@ fn macro_body_may_mount(tokens: &[MountToken], from: usize, first_group_only: bo
                 depth = depth.saturating_sub(1);
             }
             MountToken::Ident(word) if depth > 0 => {
-                let in_path = |offset: Option<usize>| {
-                    offset.is_some_and(|near| {
-                        matches!(tokens.get(near), Some(MountToken::Punct(':')))
-                    })
-                };
+                let punct = |near: usize, mark: char| matches!(tokens.get(near), Some(MountToken::Punct(found)) if *found == mark);
                 let metavariable = at > 0 && matches!(tokens[at - 1], MountToken::Punct('$'));
                 let mounts = match word.as_str() {
-                    "mod" => !metavariable,
+                    // `mod tests { .. }` holds its items and loads no file; one
+                    // declared in it says `mod` again (#23313).
+                    "mod" => {
+                        !metavariable
+                            && !(matches!(tokens.get(at + 1), Some(MountToken::Ident(_)))
+                                && punct(at + 2, '{'))
+                    }
                     // A metavariable followed by `!` can expand to a mount.
                     "include" => {
                         !metavariable || matches!(tokens.get(at + 1), Some(MountToken::Punct('!')))
                     }
-                    "path" => !in_path(at.checked_sub(1)) && !in_path(Some(at + 1)),
+                    // A parameter or a variable of that name (`path: P`) is no
+                    // attribute.
+                    "path" => {
+                        punct(at + 1, '=')
+                            || at > 0
+                                && (punct(at - 1, '[') || punct(at - 1, ','))
+                                && punct(at + 1, '$')
+                    }
                     _ => false,
                 };
                 if mounts {
