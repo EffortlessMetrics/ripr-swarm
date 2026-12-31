@@ -233,8 +233,9 @@ pub(super) fn passes_library_render_hook(
 /// a file that also sets a module mapping.
 /// The module names `source` hands to module-mocking calls (`jest.mock`,
 /// `vi.doMock`, `jest['mock']`, a destructured `doMock`, ..). `None` when one
-/// of them is used any other way than called with a string literal that
-/// closes on the same line: the module it replaces cannot be compared.
+/// of them is used any other way than called with a string literal as its
+/// first argument, closed on its own line, or read as a mock function's
+/// record: the module it replaces cannot be compared.
 fn mocked_modules(source: &str) -> Option<Vec<&str>> {
     const MEMBERS: &[&str] = &["mock", "doMock", "unmock", "setMock", "unstable_mockModule"];
     let lower = source.to_ascii_lowercase();
@@ -273,7 +274,19 @@ fn mocked_modules(source: &str) -> Option<Vec<&str>> {
         let record_read = rest.starts_with('.')
             || rest.starts_with(')')
             || (rest.starts_with("?.") && !rest.starts_with("?.("));
-        if record_read && !before.ends_with('[') {
+        // The runner's own member is never a record, and a record has no
+        // `call`, `apply` or `bind`.
+        let on_runner = ["jest.", "vi.", "vitest."].iter().any(|runner| {
+            before
+                .strip_suffix(runner)
+                .is_some_and(|receiver| !receiver.ends_with(|c: char| is_ident_char(c) || c == '.'))
+        });
+        let invoked = ["call", "apply", "bind"].iter().any(|method| {
+            rest.trim_start_matches(['?', '.'])
+                .strip_prefix(method)
+                .is_some_and(|after| !after.starts_with(is_ident_char))
+        });
+        if record_read && !before.ends_with('[') && !on_runner && !invoked {
             continue;
         }
         let rest = rest.strip_prefix("?.").unwrap_or(rest);
@@ -287,7 +300,7 @@ fn mocked_modules(source: &str) -> Option<Vec<&str>> {
 }
 
 /// The string literal that is the first argument of the call `rest` opens
-/// with, on the line of the `(` or the next, and closed on its own line.
+/// with, after any line breaks, closed on its own line.
 fn string_argument(rest: &str) -> Option<&str> {
     let argument = rest.strip_prefix('(')?.trim_start();
     let line = argument.lines().next()?;
