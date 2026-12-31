@@ -1427,8 +1427,10 @@ fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<(String,
     }
     let mut texts = Vec::new();
     for ((part, start), name) in parts.into_iter().zip(params) {
-        let at = open + 1 + start + (part.len() - part.trim_start().len());
-        let part = part.trim();
+        // `private readonly n: number` of a constructor declares `n: number`.
+        let declared = without_parameter_modifiers(part);
+        let at = open + 1 + start + (part.len() - declared.len());
+        let part = declared.trim_end();
         let ident: String = part
             .chars()
             .take_while(|c| is_identifier_char(*c))
@@ -1439,6 +1441,22 @@ fn parameter_texts(owner_source: &str, params: &[String]) -> Option<Vec<(String,
         texts.push((part.to_string(), at));
     }
     Some(texts)
+}
+
+/// A written parameter from its name on.
+fn without_parameter_modifiers(part: &str) -> &str {
+    let mut rest = part.trim_start();
+    while let Some(next) = ["public", "private", "protected", "readonly", "override"]
+        .iter()
+        .find_map(|modifier| rest.strip_prefix(modifier))
+        .filter(|next| {
+            next.starts_with(char::is_whitespace)
+                && next.trim_start().starts_with(is_identifier_char)
+        })
+    {
+        rest = next.trim_start();
+    }
+    rest
 }
 
 /// How a destructured property gets its value when the call omits it.

@@ -6,7 +6,6 @@
 //! (`expect(() => new Cart(-1).add(1)).toThrow("low")` may see the error of
 //! the constructor), and that the class itself does not replace the member.
 
-use super::super::classifier::{balanced_close_offset, ts_mask_keeping_byte_offsets};
 use super::super::error_payload_guard::own_error_message::{Bindings, declared_class, stores_only};
 use super::super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::super::related_tests::{
@@ -14,7 +13,6 @@ use super::super::related_tests::{
 };
 use super::*;
 use oxc_ast::ast::{AssignmentTarget, NewExpression, Program, PropertyDefinition};
-use std::borrow::Cow;
 
 /// What the changed class says about its own members.
 pub(super) struct OwnerClass {
@@ -221,37 +219,6 @@ impl MemberCalls {
         }
         sole_owner_call(&rewritten, &self.name, &self.receivers)
     }
-}
-
-/// The source of a constructor with `private readonly n: number` written as
-/// `n: number` behind as many blanks, which the parameter readers expect.
-pub(super) fn without_parameter_modifiers<'s>(
-    source: &'s str,
-    owner: &TypeScriptOwner,
-) -> Cow<'s, str> {
-    const MODIFIERS: [&str; 5] = ["public", "private", "protected", "readonly", "override"];
-    if owner.method_kind != TypeScriptMethodKind::Constructor {
-        return Cow::Borrowed(source);
-    }
-    let masked = ts_mask_keeping_byte_offsets(source);
-    let list = masked.find('(').and_then(|open| {
-        let end = open + 1 + balanced_close_offset(&masked[open + 1..])?;
-        Some(open..end)
-    });
-    let Some(list) = list.filter(|_| masked.len() == source.len()) else {
-        return Cow::Borrowed(source);
-    };
-    let mut plain = source.to_string();
-    for modifier in MODIFIERS {
-        for at in identifier_offsets(&masked[list.clone()], modifier) {
-            let start = list.start + at;
-            let end = start + modifier.len();
-            if masked[end..].starts_with(' ') {
-                plain.replace_range(start..end, &" ".repeat(modifier.len()));
-            }
-        }
-    }
-    Cow::Owned(plain)
 }
 
 /// Whether the test hands the object `name` to a function, which may replace

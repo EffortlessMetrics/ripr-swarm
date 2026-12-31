@@ -175,8 +175,6 @@ pub(crate) fn entry_is_witnessed(
     let Some(source) = owner.source_text.as_deref() else {
         return false;
     };
-    let source = member_call::without_parameter_modifiers(source, owner);
-    let source = source.as_ref();
     let Some(conditions) = enclosing_conditions(source, owner.start_line, line, &view.statement)
     else {
         return false;
