@@ -2,9 +2,9 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/tests/rust_build_output_placement.rs::build_output_unplaces_its_own_package_only",
-  "crates/ripr/tests/rust_build_output_placement.rs::build_output_leaves_its_own_tests_credited",
-  "crates/ripr/tests/rust_build_output_placement.rs::output_that_may_mount_a_file_unplaces_every_package",
+  "crates/ripr/tests/generated_include_placement.rs::build_output_unplaces_its_own_package_only",
+  "crates/ripr/tests/generated_include_placement.rs::build_output_leaves_its_own_tests_credited",
+  "crates/ripr/tests/generated_include_placement.rs::output_that_may_mount_a_file_unplaces_every_package",
   "crates/ripr/src/analysis/classify/owner_pin/build_output/tests.rs::only_a_plain_out_dir_path_is_build_output",
   "crates/ripr/src/analysis/classify/owner_pin/build_output/tests.rs::a_source_that_spells_a_mount_in_text_may_write_one",
 ]

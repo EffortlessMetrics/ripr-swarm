@@ -87,7 +87,6 @@ mod unseen_glob_twin;
 mod unseen_member;
 mod unseen_rebinding;
 mod value_collapse;
-use build_output::BuildOutput;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -4565,7 +4564,7 @@ impl TargetRoots {
         let mut workspace_include = None;
         // #14116: an unindexed member that mounts indexed files withholds
         // only those files; one whose effect is unbounded disables all.
-        let mut output = BuildOutput::default();
+        let mut output = build_output::BuildOutput::default();
         let mounted = unseen_member::unseen_member_mounts(index, &mut output);
         // Build output stays in its own package unless a source may write a
         // mount into it.
