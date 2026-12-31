@@ -835,6 +835,11 @@ past their own 16 MiB bound, where the key still follows every file's text. Any
 other read failure makes the key never reused and withholds the portable
 identity.
 
+The key digests those files before the analysis reads them. A result is stored
+only when the texts the analysis read are the ones the key digested, and not
+when that read failed, so an edit or a one-off read error during a run is not
+replayed by a later one.
+
 Some uses do not write the item's own name, so the reading also follows these:
 
 - A type alias or a `use .. as` rename: a marked alias marks the types it
@@ -859,7 +864,9 @@ a call ripr cannot place (a test helper called by name, an unindexed free
 function, or an unindexed method while a trait method leads to the owner); the
 name walk cannot follow the owner; a source file does not parse, or the
 skipped sources cannot be read; the workspace
-has `include!` or a proc macro; or an item in use without being named (an item
+writes `include!` anywhere (as an item,
+inside an expression or a macro's arguments, or renamed by a `use`) or has a
+proc macro; or an item in use without being named (an item
 macro other than `proptest!` and `quickcheck!`, a blanket impl, a `ctor` or
 distributed-slice registration) writes a marked name. Names are bare, so a
 shared name such as `new` also keeps credit.
@@ -868,7 +875,10 @@ When this rule removes an assertion, no related test calls the owner and none
 keeps an oracle, the stages read as follows. With `reach: no` they are `no`, as
 for a seam with no related test, so the uncalled-owner value start is kept.
 Otherwise `observe` and `discriminate` read `unknown`, not `no`, so no new
-`reachable_unrevealed` claim follows.
+`reachable_unrevealed` claim follows. The compact view reads the twelve
+highest-ranked relations; when the rule leaves them with no oracle it reads the
+rest, so it agrees with the full view. With `reach: no` the evidence record
+never says that related tests reach the seam.
 
 Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
 `proximity_test_that_may_run_the_owner_keeps_its_oracle`,
@@ -877,6 +887,9 @@ Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
 `another_spelling_that_does_not_lead_to_the_owner_lends_no_oracle`,
 `a_file_module_named_in_an_attribute_keeps_the_oracle`,
 `a_source_discovery_skips_is_read_for_mentions`,
+`include_in_any_position_keeps_the_oracle`,
+`an_oracle_retained_past_the_compact_cap_keeps_compact_and_full_alike`,
+`a_skipped_reading_unlike_the_keyed_one_is_not_stored`,
 `a_skipped_module_named_without_its_items_keeps_the_oracle`,
 `key_walk_reads_linked_indexed_text_without_doubting`,
 `unreadable_skipped_sources_refuse_valid_full_cache_payloads`,
