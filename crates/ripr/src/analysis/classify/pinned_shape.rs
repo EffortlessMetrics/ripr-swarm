@@ -46,6 +46,8 @@ use ra_ap_syntax::{
 };
 use std::ops::Range;
 
+mod propagated_error;
+
 const LIMIT: StaticLimitKind = StaticLimitKind::RustPinnedShapeUnresolved;
 const FIRST_UNRESOLVED_EDGE: &str =
     "whether the exact value the related test pins passes through the changed code";
@@ -59,6 +61,7 @@ enum Shape {
     ReturnedReceiver,
     LetElseExit,
     AccumulatedLocal,
+    PropagatedError,
 }
 
 impl Shape {
@@ -78,6 +81,9 @@ impl Shape {
             }
             Shape::LetElseExit => {
                 "the changed code is the `else` exit of a `let ... else`, and ripr does not decide whether the pinned input takes it"
+            }
+            Shape::PropagatedError => {
+                "the changed code calls a function whose error `?` returns, and ripr does not follow the changed arguments into that error"
             }
             Shape::AccumulatedLocal => {
                 "the changed statement adds into a local the call returns, and ripr cannot read that the pinned input walks the loop and totals to a nonzero value"
@@ -130,11 +136,16 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
     }) else {
         return false;
     };
-    let Some(shape) = unread_shape(
-        &owner.body,
-        changed_line - owner.start_line,
-        &finding.probe.family,
-    ) else {
+    let family = &finding.probe.family;
+    let Some(shape) =
+        unread_shape(&owner.body, changed_line - owner.start_line, family).or_else(|| {
+            (matches!(family, ProbeFamily::ErrorPath | ProbeFamily::ReturnValue)
+                && propagated_error::changed_callee(owner, changed_line - owner.start_line)
+                    .is_some()
+                && !propagated_error::call_is_unchanged(owner, finding.probe.before.as_deref()))
+            .then_some(Shape::PropagatedError)
+        })
+    else {
         return false;
     };
     if loop_unestablished && shape != Shape::AccumulatedLocal {
@@ -164,6 +175,18 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
                     && test.file == related.file
                     && test.start_line == related.line
             })?;
+            if shape == Shape::PropagatedError {
+                return propagated_error::pins_the_error(test, owner, line_index, index).then(
+                    || {
+                        format!(
+                            "`{}` ({}:{})",
+                            related.name,
+                            related.file.display().to_string().replace('\\', "/"),
+                            related.line
+                        )
+                    },
+                );
+            }
             // A call term's value is a function ripr may not read, so a related
             // direct test that does not credit it never reports a gap (the
             // pin check below is for the plain term).
@@ -565,17 +588,17 @@ fn degenerate_input(call: &str) -> bool {
     let bytes = compact.as_bytes();
     bytes.iter().enumerate().any(|(at, &byte)| {
         byte == b'0'
-            && !bytes[..at]
-                .last()
-                .is_some_and(|prev| prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.'))
-            && !bytes[at + 1..]
-                .first()
-                .is_some_and(|next| next.is_ascii_alphanumeric() || matches!(next, b'_' | b'.'))
+            && !bytes[..at].last().is_some_and(|prev| {
+                (prev.is_ascii_alphanumeric() || !prev.is_ascii()) || matches!(prev, b'_' | b'.')
+            })
+            && !bytes[at + 1..].first().is_some_and(|next| {
+                (next.is_ascii_alphanumeric() || !next.is_ascii()) || matches!(next, b'_' | b'.')
+            })
     })
 }
 
 fn contains_name(text: &str, name: &str) -> bool {
-    let boundary = |ch: char| !(ch.is_alphanumeric() || ch == '_');
+    let boundary = |ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_');
     text.match_indices(name).any(|(at, _)| {
         text[..at].chars().next_back().is_none_or(boundary)
             && text[at + name.len()..].chars().next().is_none_or(boundary)

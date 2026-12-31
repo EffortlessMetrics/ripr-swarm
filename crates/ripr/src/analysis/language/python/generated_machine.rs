@@ -324,6 +324,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         parametrize: None,
         generated_inputs: Vec::new(),
         framework: PythonFramework::Unittest,
+        file_watches_messages: false,
         assertions: Vec::new(),
         assertion_admission: super::admission::PythonAssertionAdmission::NoAssertionLike,
         bare_sibling_modules: Vec::new(),

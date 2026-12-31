@@ -131,7 +131,7 @@ fn inside_macro_group(masked: &str, offset: usize) -> bool {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Immutable aliases with a plain path ending in a snake-case segment.
@@ -336,7 +336,7 @@ fn simple_fn_path_target(path: &str) -> Option<&str> {
         }
         last = segment;
     }
-    last.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+    last.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
         .then_some(last)
 }
 

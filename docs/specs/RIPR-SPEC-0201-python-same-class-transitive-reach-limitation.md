@@ -75,6 +75,13 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    depth 1..=5. A local bound to the class of any other value is not an edge,
    and neither is one bound in a `@classmethod`, where `type(cls)` and
    `cls.__class__` are the metaclass.
+   A method the class hands on as a value is an edge too (#21718):
+   `loads(text, object_hook=self._revive)`, `super().__init__(self._check)`,
+   `{"a": self._revive}`, `return self._revive`, or `hook = self._revive`
+   passed on later. Something else may call it, and a `@property` read there
+   runs. The positions are those of a function used as a value (#18171). A
+   comparison, an unused read, an attribute of another object, and a receiver
+   that the method, a `lambda` or a comprehension binds again are no edge.
 3. A test import-provenances that class from the owner's module (full dotted
    module path, not a coincidental file stem) and either:
    - constructs it (`Class(` / alias / `module.Class(`), or
@@ -192,7 +199,11 @@ The ordinary credit checks continue to treat `setattr` as a dynamic writer.
 
 The referrer must be reached by a test: the test relates to the referrer
 directly, reaches it through the weak caller relation (`helper_owner_call`), or
-the referrer is a method that satisfies the same-class trigger above.
+the referrer is a method that satisfies the same-class trigger above. A method
+referrer is also reached when a test relates through a caller outside the class
+to another method of the class whose `self.` calls reach the referrer: `parse`
+returns `Parser().run(x)`, and `run` calls `self.inner(x)`, which holds the
+owner (#21667).
 
 The reference is read from the parse of the referrer's own scope: a comment, a
 string, an attribute (`obj.percentage`), a parameter, a name the referrer binds
@@ -238,6 +249,17 @@ relates through that dunder (#13776, example 7):
    `Parameter.__init__`, which calls `Option._parse_decls`, #21252). A name
    that two of those bases define is no hop. The test must build or call the
    owner's own class, as in item 3.
+
+   When none of this relates a test, two more readings are asked (#22647).
+   The first asks the same for each class of the file that descends from the
+   owner's class and inherits the method: `String(...)` runs `Field.__init__`,
+   which calls `Field._normalize`. The second takes a test that uses a
+   top-level function or class of the file whose code may build the owner's
+   class or such a subclass (`@lru_cache`), makes a check, and calls a method
+   by the name of one that leads to the owner (`.cache_info()`), unless
+   building the object already runs it. It does not read which object that
+   call is made on. Both are reach only, and a test that may replace a method
+   on the way relates through neither.
 3. A test relates when its own relation to a caller is oracle-eligible: it
    calls the caller on a receiver bound to the class (`Parser().parse(...)`),
    or constructs the class for `__init__` (`constructor_call`). For a caller
@@ -304,10 +326,24 @@ every method of its class that the name can spell. All of these hold:
   local bound to its class);
 - `<name>` is `"pre%ssuf" % x`, `"pre" + x`, `f"pre{x}suf"` (no conversion or
   format spec) or `"pre{}suf".format(x)`, with exactly one slot, a non-empty
-  literal prefix, and at least three ASCII letters or digits in prefix and
-  suffix together;
+  literal prefix, and at least two ASCII letters or digits in prefix and
+  suffix together (`do_`, `on_`; #21643). `<name>` may also be a local the
+  method binds exactly once, by a plain assignment written above the lookup,
+  to such an expression (`name = "visit_" + kind`); a parameter, a walrus
+  target, a comprehension target, a name bound a second time anywhere in the
+  method, or an assignment inside a nested function or class is not read;
 - the result is called, directly or through a local of the method body; a
-  lookup that only tests for the method, returns it or passes it on is no edge;
+  lookup that only tests for the method, returns it or passes it on is no edge.
+  The local is the one binding of its name in the method, with three written
+  fallbacks to a method of the same receiver read beside it (#21643): the
+  lookup at the top level of the method followed by `if led is None:` or
+  `if not led:` whose body assigns `led = self.method`; the lookup as a
+  statement of a top-level `try` whose handlers assign `led = self.method`;
+  and `led = getattr(self, .., None) or self.method`, read in written order
+  up to the first operand that always binds (any `self.name`, or a lookup
+  whose default is not the literal `None`), and not at all when another kind of operand is present.
+  Any other binding of the local, anywhere in the method, keeps the lookup
+  unread;
 - `getattr` is the builtin: the module does not bind or assign the name and
   writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
   of the module-binding reading), and the method has no parameter or local of
@@ -321,8 +357,8 @@ The other guards of this relation are unchanged, so a subclass override in the
 file, a test that replaces the method and a test that does not call an entry
 method on the class still relate nothing. Which values the slot takes at run
 time is not read: a fitting method that no input selects is still related,
-which is why the reading stays weak. A name built in a local first
-(`name = "visit_" + kind`), a dispatch table and a lookup inside a nested
+which is why the reading stays weak. A dispatch table, a lookup bound by a
+walrus (`if (led := getattr(..)) is not None:`) and a lookup inside a nested
 function or lambda are not read.
 
 Known limits: the edge list over-approximates (a recorded `self.` call under a
@@ -446,8 +482,12 @@ read as written below.
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::table_no_reached_function_reads_stays_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::local_binding_or_parameter_shadowing_the_name_stays_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::attribute_comment_and_string_mentions_stay_silent`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_reached_through_an_object_built_in_place_names_the_value_reference`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_the_built_objects_call_does_not_reach_stays_silent`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_direct_call_is_not_a_value_reference`
 - `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::same_named_function_in_another_module_is_not_the_owner`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::a_method_handed_on_as_a_value_names_limitation`
+- `crates/ripr/src/analysis/language/python/transitive_reach/tests.rs::an_attribute_that_hands_no_method_on_stays_silent`
 
 - `crates/ripr/src/analysis/language/python/transitive_reach.rs`
 - `crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs`

@@ -2134,7 +2134,12 @@ fn python_env_exemption_keeps_everything_off_the_allowlist_observed() -> Result<
         "tox/py/log/a.log",
         "pkg/.tox/py/log/a.log",
     ];
-    let mut files = observed.map(|path| (path, "x")).to_vec();
+    // `.TOX` is `.tox` itself on a case-insensitive file system.
+    let observed = observed
+        .into_iter()
+        .filter(|path| cfg!(not(any(windows, target_os = "macos"))) || !path.starts_with(".TOX"))
+        .collect::<Vec<_>>();
+    let mut files = observed.iter().map(|path| (*path, "x")).collect::<Vec<_>>();
     files.push(("pkg/.tox/.gitignore", "*\n"));
     assert_violates(
         &python_verdict("python-env-off-list", ".tox/\n.TOX/\n.nox/\ntox/\n", &files)?,
@@ -2224,6 +2229,12 @@ fn python_env_exemption_normalizes_legacy_baselines() -> Result<(), String> {
     let mut baseline = capture_attempt_baseline(&fixture.root, &legacy_policy)?;
     assert!(baseline.paths.contains_key(".tox/py/log/a.log"));
     baseline.policy = policy;
+    // A baseline read back from disk, as a later `ripr` run does. The captured
+    // one holds its files open on Windows, which refuses the removals below.
+    let saved = serde_json::to_string(&baseline).map_err(|err| format!("save baseline: {err}"))?;
+    drop(baseline);
+    let baseline: AttemptBaseline =
+        serde_json::from_str(&saved).map_err(|err| format!("load baseline: {err}"))?;
     fs::remove_file(fixture.root.join(".tox/py/log/b.log"))
         .map_err(|err| format!("remove: {err}"))?;
     write_fixture_file(

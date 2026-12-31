@@ -144,7 +144,19 @@ pub(crate) fn forwarded_callback_params(helper_text: &str) -> Option<Vec<Forward
 /// names no function. `mut` is admitted: reassigning the parameter changes
 /// which function the opaque call runs, and the caller credits none of them.
 /// `None` for a method (`self`) or an unparsable text.
+///
+/// Pure in the text, and asked once per test that calls the helper, so the
+/// run memo keeps it (#8629).
 pub(crate) fn opaque_callable_param_names(function_text: &str) -> Option<BTreeSet<String>> {
+    super::super::run_memo::memoize(
+        super::super::run_memo::Product::OpaqueCallableParams,
+        0,
+        function_text,
+        || opaque_callable_param_names_uncached(function_text),
+    )
+}
+
+fn opaque_callable_param_names_uncached(function_text: &str) -> Option<BTreeSet<String>> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse
         .tree()
@@ -202,7 +214,20 @@ pub(crate) struct LendableNames {
 /// all. An immutable parameter of a read-only type cannot be rebound or
 /// written through except by interior mutability behind a shared borrow
 /// (#18658). `None` for a method (`self`) or an unparsable text.
+///
+/// Pure in the text and the names, and asked once per test that calls the
+/// helper, so the run memo keeps it (#8629).
 pub(crate) fn lendable_names(function_text: &str, called: &[String]) -> Option<LendableNames> {
+    super::super::run_memo::memoize_with(
+        super::super::run_memo::Product::LendableNames,
+        0,
+        &called.join("\0"),
+        function_text,
+        || lendable_names_uncached(function_text, called),
+    )
+}
+
+fn lendable_names_uncached(function_text: &str, called: &[String]) -> Option<LendableNames> {
     let parse = parse_clean_source_file(function_text)?;
     let function = parse
         .tree()

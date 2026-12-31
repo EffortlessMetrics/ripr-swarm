@@ -292,9 +292,26 @@ pub(super) fn static_limit_for_focused_change(
                 // A validator or request guard is not tested by calling the
                 // undecorated function; the cause selects its own next step
                 // on every surface (#18099).
-                match super::decorator_guidance::decorator_guidance(decorator, owner) {
-                    Some((cause, _)) => format!("{limit} {cause}"),
-                    None => limit,
+                if decorator.as_str() == "property" && !read_property {
+                    if let Some(receiver) = super::property_read::unresolved_property_receiver_label(
+                        owner,
+                        related_candidates,
+                    ) {
+                        format!(
+                            "{limit} ripr cannot tell which class `{receiver}` is. {}",
+                            crate::domain::PYTHON_PROPERTY_LIMIT.0
+                        )
+                    } else {
+                        match super::decorator_guidance::decorator_guidance(decorator, owner) {
+                            Some((cause, _)) => format!("{limit} {cause}"),
+                            None => limit,
+                        }
+                    }
+                } else {
+                    match super::decorator_guidance::decorator_guidance(decorator, owner) {
+                        Some((cause, _)) => format!("{limit} {cause}"),
+                        None => limit,
+                    }
                 }
             },
         });
@@ -2787,14 +2804,20 @@ pub(super) fn opaque_decorated_caller_limit(
             let mut matched = false;
             let mut crossed: Option<&PythonOwner> = None;
             for (name, earlier) in &frontier {
-                if enclosing_function_shadows_bare_name(caller, name, owners) {
+                let calls = caller.module_callees.iter().any(|callee| callee == name);
+                let calls_opaquely = caller.opaque_callees.iter().any(|callee| callee == name);
+                // The shadow check looks through every owner, so it runs only
+                // for a caller that names the function (#11738).
+                if !(calls || calls_opaquely)
+                    || enclosing_function_shadows_bare_name(caller, name, owners)
+                {
                     continue;
                 }
-                if caller.module_callees.iter().any(|callee| callee == name) {
+                if calls {
                     matched = true;
                     crossed = crossed.or(*earlier);
                 }
-                if caller.opaque_callees.iter().any(|callee| callee == name) {
+                if calls_opaquely {
                     matched = true;
                     crossed = crossed.or(Some(earlier.unwrap_or(caller)));
                 }

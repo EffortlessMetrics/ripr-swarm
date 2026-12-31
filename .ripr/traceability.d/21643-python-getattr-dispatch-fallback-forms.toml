@@ -1,0 +1,7 @@
+# RIPR-SPEC-0201: a name local and same-receiver fallbacks in a name dispatch (#21643).
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_name_local_or_same_receiver_fallback_when_the_method_changes_then_related",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_name_local_or_fallback_outside_the_read_shapes_then_unrelated",
+]

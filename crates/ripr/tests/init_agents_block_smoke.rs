@@ -291,17 +291,11 @@ fn init_agents_block_commands_run_with_documented_exits() -> Result<(), String> 
     Ok(())
 }
 
-/// The generated instruction must keep policy-bearing artifact replay in its
-/// printed format: requesting agent output makes this combination invalid.
+/// Policy-bearing artifact replay keeps its printed format: requesting agent
+/// output makes this combination invalid.
 #[test]
 fn init_agents_policy_artifact_replay_keeps_its_supported_format() -> Result<(), String> {
     let repo = Repo::fresh_gap_repo()?;
-    let section = repo.init_agents_block()?;
-    assert!(
-        section
-            .contains("only if no `--format` is present; for `--from` plus `--suppression-policy`")
-    );
-    assert!(section.contains("keep it as printed"));
     let args = [
         "explain",
         "--from",

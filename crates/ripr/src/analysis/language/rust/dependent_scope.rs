@@ -489,12 +489,8 @@ pub(super) fn admission_query(
     Ok((query, cached))
 }
 
-/// The witness search for this finding's owner would need more files than
-/// the narrowing threshold allows. Today's full selection refused the whole run in
-/// this case; this keeps the run and names the unsearched reach instead of
-/// letting `no_static_path` read as a searched-and-empty result. The same
-/// disclosure also withholds an unsupported mixed weak-direct gap when its
-/// dependent macro-witness search could not run (#7542).
+/// The candidate file count includes the main index and module parents.
+/// A file selected by name need not contain a real caller.
 pub(super) fn apply_reach_search_over_limit(
     finding: &mut crate::domain::Finding,
     probe: &crate::domain::Probe,
@@ -508,26 +504,27 @@ pub(super) fn apply_reach_search_over_limit(
         .stop_reasons
         .push(crate::domain::StopReason::TransitiveReachUnresolved);
     finding.evidence.push(format!(
-        "ripr did not search dependent packages for a test that reaches `{owner}`: its callers \
-         span at least {files} Rust files, over the {limit}-file narrowing threshold. A test there \
+        "ripr did not search dependent packages in full for a test that reaches `{owner}`. \
+         The search needs at least {files} Rust files including module context, \
+         over the {limit}-file narrowing threshold. A test there \
          may still observe this change. Raise RIPR_DIFF_NARROW_INDEX_FILES to search them \
          (it is capped at RIPR_MAX_DIFF_INDEX_FILES)."
     ));
     finding.evidence.extend([
         format!(
-            "{}changed owner `{owner}` -> callers in dependent packages",
+            "{}changed owner `{owner}` in the main index",
             crate::domain::LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX
         ),
         format!(
-            "{}callers of `{owner}` -> tests beyond the {limit}-file narrowing threshold",
+            "{}possible callers or tests beyond the {limit}-file narrowing threshold",
             crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX
         ),
         format!(
-            "{}analysis/rust-public-api-transitive-reach",
+            "{}analysis/workspace/select",
             crate::domain::LIMITATION_ANALYZER_ROUTE_PREFIX
         ),
         format!(
-            "{}named limitation only; ripr did not search these files and cannot confirm or deny that a test observes the change",
+            "{}the incomplete search cannot confirm or deny that a test observes the change",
             crate::domain::LIMITATION_NON_CLAIM_PREFIX
         ),
     ]);
@@ -950,6 +947,9 @@ impl IndexedCallers {
 enum Closure {
     /// The withheld files the closure admits.
     Files(BTreeSet<PathBuf>),
+    /// The last permitted level still added callers and files remain
+    /// outside this search. Keep these files available for witnesses.
+    DepthLimited(BTreeSet<PathBuf>),
     /// The closure stopped once the main files plus the files it had
     /// reached, with their module parents, exceeded the limit; at least
     /// this many files take part.
@@ -975,6 +975,10 @@ pub(super) enum ReachIndex {
 }
 
 impl NarrowedScope {
+    pub(super) fn depth_limited(&self, owner: &str) -> bool {
+        matches!(self.closures.get(owner), Some(Closure::DepthLimited(_)))
+    }
+
     /// The index the no-static-path witnesses must search for `owner`.
     ///
     /// Both witness walks run forward from a test's callee at most
@@ -1013,7 +1017,7 @@ impl NarrowedScope {
                     .closures
                     .values()
                     .filter_map(|closure| match closure {
-                        Closure::Files(files) => Some(files),
+                        Closure::Files(files) | Closure::DepthLimited(files) => Some(files),
                         Closure::Over(_) => None,
                     })
                     .flatten()
@@ -1030,7 +1034,9 @@ impl NarrowedScope {
                     limit,
                 });
             }
-            Some(Closure::Files(files)) if !files.is_empty() => files,
+            Some(Closure::Files(files) | Closure::DepthLimited(files)) if !files.is_empty() => {
+                files
+            }
             _ => return Ok(ReachIndex::Main),
         };
         // This owner's closure only: another owner's wider closure must not
@@ -1191,7 +1197,7 @@ impl NarrowedScope {
                 })
                 .collect::<BTreeSet<_>>();
             if callers.is_empty() {
-                break;
+                return Ok(Closure::Files(admitted_now));
             }
             names.extend(callers.iter().cloned());
             let Some((index, _)) = self.admit_spelling(&callers, &mut admitted_now, limit)? else {
@@ -1199,7 +1205,11 @@ impl NarrowedScope {
             };
             admitted.extend(index.map(IndexedCallers::from_index));
         }
-        Ok(Closure::Files(admitted_now))
+        if admitted_now.len() < self.withheld.len() {
+            Ok(Closure::DepthLimited(admitted_now))
+        } else {
+            Ok(Closure::Files(admitted_now))
+        }
     }
 
     /// The `macro_rules!` names defined in main-index files that spell
