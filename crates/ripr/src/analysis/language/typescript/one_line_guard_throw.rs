@@ -162,7 +162,7 @@ pub(crate) fn entry_is_witnessed(
     if rebinds_any(root, &original.file, &classes, &["module", "exports"]) {
         return false;
     }
-    let Some(needs) = original.source_text.as_deref().and_then(|source| {
+    let Some((kind, needs)) = original.source_text.as_deref().and_then(|source| {
         line.checked_sub(original.source_start_line())
             .and_then(|offset| guard_runs_first(&original.file, source, offset))
     }) else {
@@ -230,10 +230,10 @@ pub(crate) fn entry_is_witnessed(
                 // A call that is not wrapped in a function throws before the
                 // matcher runs, and an `async` one only rejects.
                 let observed = observed.trim_start();
-                if expects_rejection(payload.kind) {
-                    observed.starts_with("async")
-                } else {
-                    observed.starts_with("()")
+                match (kind, expects_rejection(payload.kind)) {
+                    (OwnerKind::Throws, true) => observed.starts_with("async"),
+                    (OwnerKind::Throws, false) => observed.starts_with("()"),
+                    (OwnerKind::Rejects, rejection) => rejection && hands_promise_on(observed),
                 }
             })
             .filter(|(payload, _)| {
@@ -766,21 +766,35 @@ fn total_condition(
     }
 }
 
+/// How the error of the owner reaches the test.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnerKind {
+    /// The call throws.
+    Throws,
+    /// The owner is `async`: the call gives a promise that rejects.
+    Rejects,
+}
+
 /// Whether the `if` on line `offset` of the owner is a direct statement of its
 /// body that nothing runs before except inert declarations and `if` exits
-/// whose conditions cannot throw, returning what the call's arguments must be
-/// for that. The owner must be a plain function or a `const` bound to one, not
-/// `async` and not a generator, with plain identifier parameters: a helper
+/// whose conditions cannot throw, returning whether the owner is `async` and
+/// what the call's arguments must be for that. The owner must be a plain
+/// function or a `const` bound to one, not a generator, with plain identifier
+/// parameters: a helper
 /// that throws first, a `try` around the guard, a member read of `null` or a
 /// generator that never starts would each let a pinned error pass or fail on
 /// both versions.
-fn guard_runs_first(file: &Path, source: &str, offset: usize) -> Option<Vec<ArgumentNeed>> {
+fn guard_runs_first(
+    file: &Path,
+    source: &str,
+    offset: usize,
+) -> Option<(OwnerKind, Vec<ArgumentNeed>)> {
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if !parsed.errors.is_empty() || parsed.panicked {
             return None;
         }
-        let (params, body) = parsed.program.body.first().and_then(plain_function)?;
+        let (kind, params, body) = parsed.program.body.first().and_then(plain_function)?;
         let params = plain_parameters(params)?;
         // A hoisted `function id() {}` replaces the argument `id`.
         let replaced = body.statements.iter().any(|statement| {
@@ -807,7 +821,7 @@ fn guard_runs_first(file: &Path, source: &str, offset: usize) -> Option<Vec<Argu
                         return None;
                     }
                     if line == Some(offset) {
-                        return Some(needs);
+                        return Some((kind, needs));
                     }
                     if !exits_at_once(&branch.consequent) {
                         return None;
@@ -831,10 +845,23 @@ fn guard_runs_first(file: &Path, source: &str, offset: usize) -> Option<Vec<Argu
 /// The parameters and body of the owner's one plain function.
 fn plain_function<'p, 'a>(
     statement: &'p Statement<'a>,
-) -> Option<(&'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
+) -> Option<(OwnerKind, &'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
+    let kind = |is_async| {
+        if is_async {
+            OwnerKind::Rejects
+        } else {
+            OwnerKind::Throws
+        }
+    };
     let function = |function: &'p oxc_ast::ast::Function<'a>| {
-        (!function.r#async && !function.generator && function.this_param.is_none())
-            .then(|| Some((&*function.params, &**function.body.as_ref()?)))
+        (!function.generator && function.this_param.is_none())
+            .then(|| {
+                Some((
+                    kind(function.r#async),
+                    &*function.params,
+                    &**function.body.as_ref()?,
+                ))
+            })
             .flatten()
     };
     // The owner source of a `const` arrow is the arrow expression alone; a
@@ -843,7 +870,7 @@ fn plain_function<'p, 'a>(
         Statement::FunctionDeclaration(declared) => function(declared),
         Statement::ExpressionStatement(expression) => match &expression.expression {
             Expression::ArrowFunctionExpression(arrow) => {
-                (!arrow.r#async && !arrow.expression).then_some((&*arrow.params, &*arrow.body))
+                (!arrow.expression).then_some((kind(arrow.r#async), &*arrow.params, &*arrow.body))
             }
             _ => None,
         },
@@ -900,6 +927,16 @@ fn exits_at_once(arm: &Statement<'_>) -> bool {
         ),
         _ => false,
     }
+}
+
+/// Whether the checked value is the promise of the call itself:
+/// `load(-1)` or `() => load(-1)`. A block body can drop it, and an awaited
+/// one throws before the check.
+fn hands_promise_on(observed: &str) -> bool {
+    !observed.starts_with("await")
+        && observed
+            .split_once("=>")
+            .is_none_or(|(_, body)| !body.trim_start().starts_with('{'))
 }
 
 /// The arguments of `observed` when it is nothing but one call of the owner,

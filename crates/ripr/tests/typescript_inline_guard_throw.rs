@@ -849,3 +849,72 @@ fn an_own_error_class_needs_the_guard_and_the_real_module() -> Result<(), Box<dy
     }
     Ok(())
 }
+
+/// #20478: an `async` owner rejects instead of throwing, so the check has to
+/// read the promise of the call. `(owner, assertion, credited)`.
+#[test]
+fn an_async_guard_is_read_through_its_rejected_promise() -> Result<(), Box<dyn Error>> {
+    const DECLARED: &str =
+        "export async function guard(id: string): Promise<string> {\n  @G\n  return id;\n}\n";
+    const ARROW: &str = "export const guard = async (id: string) => {\n  @G\n  return id;\n};\n";
+    const AWAITS_FIRST: &str = "async function gate(id: string) { if (id === \"constructor\") throw new Error(\"nope\"); }\nexport async function guard(id: string): Promise<string> {\n  await gate(id);\n  @G\n  return id;\n}\n";
+    const SEQUENCE: &str = "export async function* guard(id: string) {\n  @G\n  yield id;\n}\n";
+    const REJECTS: &str = r#"return expect(guard("constructor")).rejects.toThrow("nope");"#;
+    for (owner, assertion, credited) in [
+        (DECLARED, REJECTS, true),
+        (ARROW, REJECTS, true),
+        (
+            DECLARED,
+            r#"return expect(async () => guard("constructor")).rejects.toThrow("nope");"#,
+            true,
+        ),
+        (
+            DECLARED,
+            r#"return expect(guard("constructor")).rejects.toMatchObject({ message: "nope" });"#,
+            true,
+        ),
+        (
+            DECLARED,
+            r#"return assert.rejects(guard("constructor"), { message: "nope" });"#,
+            true,
+        ),
+        (
+            DECLARED,
+            r#"return assert.rejects(() => guard("constructor"), { message: "nope" });"#,
+            true,
+        ),
+        // The promise is dropped, and the test throws the message itself.
+        (
+            DECLARED,
+            r#"return expect(async () => { guard("constructor").catch(() => {}); throw new Error("nope"); }).rejects.toThrow("nope");"#,
+            false,
+        ),
+        // An `async` owner never throws at the call.
+        (
+            DECLARED,
+            r#"expect(() => guard("constructor")).toThrow("nope");"#,
+            false,
+        ),
+        (
+            DECLARED,
+            r#"return expect(guard("b")).resolves.toBe("b");"#,
+            false,
+        ),
+        (
+            DECLARED,
+            r#"return expect(guard("constructor")).rejects.toThrow(Error);"#,
+            false,
+        ),
+        (AWAITS_FIRST, REJECTS, false),
+        (SEQUENCE, REJECTS, false),
+    ] {
+        let class = one_line(
+            owner,
+            CONDITION,
+            (r#"throw new Error("LOW");"#, NEW),
+            assertion,
+        )?;
+        assert_eq!(class == "exposed", credited, "{owner}{assertion}: {class}");
+    }
+    Ok(())
+}

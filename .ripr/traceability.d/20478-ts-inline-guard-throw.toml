@@ -14,6 +14,7 @@ tests = [
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_needs_built_in_error_classes",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_credits_total_conditions",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_starts_no_guided_repair",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::an_async_guard_is_read_through_its_rejected_promise",
   "crates/ripr/tests/typescript_throw_class_repair.rs::a_one_line_guard_no_test_enters_reads_as_in_braces",
 ]
 fixtures = [

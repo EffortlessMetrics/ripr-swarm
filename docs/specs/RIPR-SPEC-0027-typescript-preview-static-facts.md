@@ -1283,8 +1283,8 @@ boundary without changing the guards (#4104 E):
     semicolon, spacing, parenthesis, escape or `new`-only respelling, a
     `cause` or other argument edit, and an edit of both message and class give
     no credit.
-  - The owner is a declared function or a block-bodied arrow function, neither
-    `async` nor a generator, every parameter is a plain identifier (no
+  - The owner is a declared function or a block-bodied arrow function, not a
+    generator, every parameter is a plain identifier (no
     destructuring, default, rest or `this`), and no function declaration in
     the body reuses a parameter name.
   - The `if` is a direct statement of the body. Before it there are only
@@ -1300,7 +1300,10 @@ boundary without changing the guards (#4104 E):
   - One related exact error assertion calls the owner, and nothing else, with
     literal arguments that provably make the changed condition hold and take
     no earlier exit. The call is wrapped in `() => ...`, or in an `async`
-    arrow for a rejection matcher.
+    arrow for a rejection matcher. An `async` owner rejects and never throws at
+    the call, so only a rejection matcher counts for it, on the call itself or
+    on an arrow that returns it (`expect(load(-1)).rejects`,
+    `assert.rejects(() => load(-1), ...)`), not on a block body.
   - That same assertion passes on exactly one of the old and new errors:
     - a string payload is a substring of the message;
     - a class payload names one of the built-ins above and is read as
