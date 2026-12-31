@@ -4,6 +4,8 @@
 //!
 //! Every case runs `ripr check`, the production path.
 
+#![cfg(feature = "lang-python")]
+
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
