@@ -23249,6 +23249,7 @@ mod loop_declared_tests;
 mod loop_exit_tests;
 mod loop_scale_tests;
 mod match_object_tests;
+mod message_pattern_tests;
 mod method_result_side_channel_tests;
 mod mocha_hook_owner_tests;
 mod mock_call_count_tests;
