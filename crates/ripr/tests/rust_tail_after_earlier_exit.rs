@@ -285,7 +285,8 @@ fn a_matches_pin_of_a_call_that_returns_earlier_withholds_credit() -> Result<(),
         "    assert!(matches!(check(200), Err(_)));\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
         "    assert!(check(200).is_err());\n    let got = check(-1);\n    assert!(matches!(got, Err(E::Negative)));\n",
         "    assert!(check(200).is_err());\n    assert!(matches!(check(-1), Err(E::Negative)), \"negative\");\n",
-        "    assert!(check(200).is_err());\n    assert!(std::matches!(check(-1), Err(e) if e == E::Negative));\n",
+        "    assert!(check(200).is_err());\n    assert!(std::matches!(check(-1), Err(E::Negative)));\n",
+        "    assert!(check(200).is_err());\n    assert!(/* early */ matches!(check(-1), Err(E::Negative) | Err(E::Negative)));\n",
     ] {
         let found = findings(
             &range_check("TooBig"),
@@ -294,7 +295,9 @@ fn a_matches_pin_of_a_call_that_returns_earlier_withholds_credit() -> Result<(),
             CHANGED_ERROR_LINE,
         )?;
         assert_withheld(&found, body)?;
-        if !found.iter().all(|(_, _, class)| class == "weakly_exposed") {
+        if !found.iter().any(|(_, family, _)| family == "error_path")
+            || !found.iter().all(|(_, _, class)| class == "weakly_exposed")
+        {
             return Err(format!(
                 "{body}: the changed error reads weakly_exposed: {found:?}"
             ));
@@ -310,6 +313,14 @@ fn a_matches_pin_of_a_call_that_enters_the_changed_guard_keeps_its_credit() -> R
         "    assert!(matches!(check(200), Err(E::Negative)));\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
         "    let got = check(200);\n    assert!(matches!(got, Err(E::Negative)));\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
         "    assert_eq!(check(200), Err(E::Negative));\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
+        // A guard is code: it may check the call that enters the guard.
+        "    assert!(matches!(check(-1), Err(E::Negative) if check(200) == Err(E::Negative)));\n",
+        "    let big = check(200);\n    assert!(matches!(check(-1), Err(E::Negative) if big == Err(E::Negative)));\n",
+        // The binding may hold the entering call's value by then.
+        "    let mut got = check(-1);\n    got.clone_from(&check(200));\n    assert!(matches!(got, Err(E::Negative)));\n",
+        "    let got = check(-1);\n    assert!(got.is_err());\n    for got in [check(200)] {\n        assert!(matches!(got, Err(E::Negative)));\n    }\n",
+        // The test's own `check` is what the pin calls.
+        "    let check = |n: i32| app::check(n + 300);\n    assert!(matches!(check(-1), Err(E::Negative)));\n",
     ] {
         let found = findings(
             &range_check("TooBig"),

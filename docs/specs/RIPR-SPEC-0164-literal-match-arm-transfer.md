@@ -126,16 +126,24 @@ related test row pins the exact label per arm.
   counted when the one owner call it reads is shown, by the same reading
   of that call's literal arguments, to leave the owner before the line
   runs. The call is the bare owner call an equality compares, or the
-  scrutinee of `assert!(matches!(CALL, PATTERN))` (with a message, a
-  pattern guard, `debug_assert!`, `assert_matches!` or a path-qualified
-  macro name), written in place or bound by one `let`. The pattern is
-  not read. Another call in the same test that does enter the changed
-  code lends that pin nothing; its own assertions are read as before.
-  Not covered: a negated `matches!`, a `matches!` joined to another
-  condition (`&&`, `||`), a call spelled through `super::` or a path the
-  reader does not resolve to the owner, a method call, `if let` and
-  `match` in the test, and `.is_err()`-style checks, which are broad
-  already. Those keep the reading they had.
+  scrutinee of `assert!(matches!(CALL, PATTERN))` or
+  `assert_matches!(CALL, PATTERN)` (with a message, the `debug_` forms,
+  or a `std`/`core` macro path), written in place or bound by one plain
+  `let`. The finding still reads `exposed` when some other strong
+  assertion of a related test calls the owner and is not shown to leave
+  first, whether or not that call enters the changed code; a loose check
+  such as `.is_err()` on the entering call is not such an assertion.
+  For the `matches!` form the reading the assertion had is kept, and
+  nothing is withheld, when: the pattern has an `if` guard (a guard is
+  code and may check another call); the scrutinee binding is declared
+  `mut` or bound again by a `for`; the test declares the owner's name
+  itself (a `let`, a `for` binding or a nested `fn`); the `matches!` is
+  negated, parenthesised, compared (`assert_eq!(matches!(..), true)`) or
+  joined to another condition; the scrutinee is anything but the bare
+  call (`&CALL`, `(CALL)`, `CALL.as_ref()`, a tuple `let`); the call is
+  spelled through `super::`, a type path or a method; or its arguments
+  are not literals the guard reading decides (a `const`, a variable, a
+  suffixed literal). `if let` and `match` in the test are not read.
 
 ## Required Evidence
 
