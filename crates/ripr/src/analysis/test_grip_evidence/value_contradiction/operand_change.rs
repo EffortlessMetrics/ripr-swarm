@@ -278,7 +278,7 @@ pub(super) fn an_asserted_operand_shows_change(
         helper_ignores_argument: &|_| false,
         constants: Rc::default(),
         types,
-        calls: Calls::default(),
+        calls: Calls::of(None, Some(test.body.as_str().to_string())),
         exits: Exits::default(),
     };
     test.assertions.iter().any(|assertion| {
