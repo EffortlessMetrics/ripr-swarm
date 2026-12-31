@@ -74,6 +74,7 @@ fn exposed(rest: &str, test: &str, more: &[(&str, &str)]) -> Result<bool, String
     let json: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     Ok(json["findings"]
         .as_array()
+        .filter(|findings| !findings.is_empty())
         .ok_or_else(|| format!("no findings in {text}"))?
         .iter()
         .any(|finding| finding["classification"] == "exposed"))

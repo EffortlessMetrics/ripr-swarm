@@ -6418,6 +6418,33 @@ fn a_withheld_crate_roots_private_glob_is_routed_by_root() {
 }
 
 #[test]
+fn a_withheld_crate_roots_named_import_stays_in_its_file() {
+    let packages = BTreeSet::from(["core".to_string()]);
+    let mut withheld = WithheldMacroBindings::default();
+    let root = Path::new("e/src/lib.rs");
+    assert!(!withheld.absorb(
+        root,
+        "use outer::list as vec;\nuse outer::json;\n",
+        &packages,
+        &Default::default()
+    ));
+    // `vec` is a prelude macro, so rustc reads the import in this file only
+    // (#23470). `json` is none and keeps its route.
+    assert!(
+        withheld
+            .by_root
+            .get(root)
+            .is_none_or(|names| !names.contains("vec"))
+    );
+    assert!(withheld.expansion.get("vec").is_some_and(|holders| {
+        holders
+            .iter()
+            .all(|holder| holder.import && holder.file == root)
+    }));
+    assert!(!withheld.trusted.contains("vec"));
+}
+
+#[test]
 fn a_withheld_unparsable_sibling_disables_crate_root_routing() {
     let packages = BTreeSet::from(["core".to_string()]);
     let mut withheld = WithheldMacroBindings::default();

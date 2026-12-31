@@ -1016,7 +1016,8 @@ impl WithheldMacroBindings {
             } else {
                 root.as_deref().filter(|_| site.crate_local)
             };
-            if let Some(root) = local_root {
+            // An import names a macro for its own file alone, a crate root's too.
+            if let Some(root) = local_root.filter(|_| !file_import_site(&name, &site)) {
                 if binary {
                     self.confined_binaries.insert(path.to_path_buf());
                 }
