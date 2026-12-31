@@ -165,7 +165,7 @@ fn a_helper_that_may_build_another_object_gives_no_credit() -> Result<(), String
             ),
             (
                 "two helpers of the name",
-                "fn cap_of(limit: u32) -> Cap {\n    Cap::new(limit)\n}\nmod other {\n    #[allow(dead_code)]\n    pub fn cap_of() {}\n}\n",
+                "fn cap_of(limit: u32) -> Cap {\n    Cap::new(limit)\n}\nmod other {\n    pub fn cap_of() {}\n}\n",
                 AT_LIMIT,
             ),
             (
