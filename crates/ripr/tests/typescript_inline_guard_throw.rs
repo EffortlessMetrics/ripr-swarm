@@ -36,6 +36,19 @@ fn findings_importing(
     new: &str,
     assertion: &str,
 ) -> Result<Vec<Value>, Box<dyn Error>> {
+    let header = "import { test, expect } from 'vitest';";
+    findings_headed(header, imported, template, old, new, assertion)
+}
+
+/// As [`findings_importing`], with the runner import written in `header`.
+fn findings_headed(
+    header: &str,
+    imported: &str,
+    template: &str,
+    old: &str,
+    new: &str,
+    assertion: &str,
+) -> Result<Vec<Value>, Box<dyn Error>> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     fs::create_dir(root.join("src"))?;
@@ -54,7 +67,7 @@ fn findings_importing(
     fs::write(
         root.join("src/m.test.ts"),
         format!(
-            "import {{ test, expect }} from 'vitest';\nimport * as assert from 'node:assert/strict';\nimport {{ {imported} }} from './m';\ntest('t', () => {{ {assertion} }});\n"
+            "{header}\nimport * as assert from 'node:assert/strict';\nimport {{ {imported} }} from './m';\ntest('t', () => {{ {assertion} }});\n"
         ),
     )?;
     let count = after.lines().count();
@@ -821,6 +834,14 @@ fn inline_guarded_throw_needs_an_assertion_that_runs() -> Result<(), Box<dyn Err
         format!("{RUNS} }}); const e = expect; e.extend({{}}); test('u', () => {{"),
         format!("{RUNS} }}); beforeEach((c) => c.skip()); test('u', () => {{"),
         format!("{RUNS} }}); beforeAll((...all) => all); test('u', () => {{"),
+        // A call that acts on its own test, from a hook or the file's top.
+        format!("{RUNS} }}); beforeEach(() => {{ expect.assertions(5); }}); test('u', () => {{"),
+        format!("{RUNS} }}); afterEach(() => {{ expect.hasAssertions(); }}); test('u', () => {{"),
+        format!("{RUNS} }}); expect.assertions(5); test('u', () => {{"),
+        format!("expect.soft(1).toBe(2); {RUNS}"),
+        format!("const agent = {{ expect: (n) => n }}; agent.expect(200); {RUNS}"),
+        // A sibling can still patch the matcher.
+        format!("{RUNS} }});\ntest('u', () => {{ expect.extend({{}});"),
     ];
     for body in &skipped {
         assert_ne!(reads(body)?, "exposed", "{body}");
@@ -836,6 +857,24 @@ fn inline_guarded_throw_needs_an_assertion_that_runs() -> Result<(), Box<dyn Err
             "{RUNS} }}); beforeEach(() => {{}}); test('u', () => {{ expect(1).toEqual(expect.any(Number));"
         ),
     ];
+    // A sibling test's calls that act on the sibling alone: Vitest still
+    // fails the pinning test after the edit.
+    let sibling = [
+        "expect.soft(1).toBe(1);",
+        "expect.assertions(1); expect(1).toBe(1);",
+        "expect.hasAssertions(); expect(1).toBe(1);",
+        "expect(0.3).toEqual(expect.closeTo(0.3));",
+        "expect({}).toEqual(expect.not.objectContaining({ a: 2 }));",
+        "const agent = { expect: (n) => n }; agent.expect(200);",
+    ];
+    for other in sibling {
+        for body in [
+            format!("{RUNS} }});\ntest('u', () => {{ {other}"),
+            format!("{other} }});\ntest('u', () => {{ {RUNS}"),
+        ] {
+            assert_eq!(reads(&body)?, "exposed", "{body}");
+        }
+    }
     for body in &run {
         assert_eq!(reads(body)?, "exposed", "{body}");
     }
@@ -853,6 +892,46 @@ fn a_thrown_error_never_matches_a_vitest_to_throw_object() -> Result<(), Box<dyn
         let [one, block] = both(FUNCTION, CONDITION, (OLD, NEW), assertion)?;
         assert_eq!(one.0, "weakly_exposed", "{assertion}");
         assert_eq!(block.0, "weakly_exposed", "{assertion}");
+    }
+    Ok(())
+}
+
+/// The classification of the inline edit under `header`, in `template`.
+fn reads_headed(header: &str, template: &str, assertion: &str) -> Result<String, Box<dyn Error>> {
+    let rows = findings_headed(
+        header,
+        "guard",
+        template,
+        &inline(CONDITION, OLD),
+        &inline(CONDITION, NEW),
+        assertion,
+    )?;
+    let [row] = rows.as_slice() else {
+        return Err(format!("expected one finding, got {}", rows.len()).into());
+    };
+    Ok(row["classification"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string())
+}
+
+#[test]
+fn a_jest_to_throw_object_and_the_refusals_around_it() -> Result<(), Box<dyn Error>> {
+    let vitest = "import { test, expect } from 'vitest';";
+    // Jest compares the object's `message` with the error's.
+    let jest = "import { test, expect } from '@jest/globals';";
+    let object = r#"expect(() => guard("constructor")).toThrow({ message: "no" });"#;
+    assert_eq!(reads_headed(jest, FUNCTION, object)?, "exposed");
+    assert_eq!(reads_headed(vitest, FUNCTION, RUNS)?, "exposed");
+    // `eval` in the owner's module can replace the owner.
+    let evaluating = format!("{FUNCTION}export const run = (s: string) => eval(s);\n");
+    assert_ne!(reads_headed(vitest, &evaluating, RUNS)?, "exposed");
+    // A renamed `expect` or hook can patch or skip under a name not read.
+    for header in [
+        "import { test, expect, expect as check } from 'vitest';\ncheck.extend({});",
+        "import { test, expect, beforeEach as first } from 'vitest';\nfirst((c) => c.skip());",
+    ] {
+        assert_ne!(reads_headed(header, FUNCTION, RUNS)?, "exposed", "{header}");
     }
     Ok(())
 }

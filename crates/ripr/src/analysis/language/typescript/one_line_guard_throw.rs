@@ -119,7 +119,7 @@ pub(crate) fn braced_guard_throw(
 /// - that assertion's own payload passes on exactly one of the two throws
 ///   ([`assertion_passes`]);
 /// - that assertion is one the runner reaches and reads with its own matcher
-///   (#23033, [`assertion_runs`]).
+///   (#23033, [`FileRuns::assertion_runs`]).
 ///
 /// The guard-entry rule only withdraws credit it can disprove, so the braced
 /// view may read `exposed` only with this proof.
@@ -202,6 +202,9 @@ pub(crate) fn entry_is_witnessed(
     let Some((params, defaults, options)) = shapes else {
         return false;
     };
+    // One read and parse of each test file, however many assertions it has.
+    let mut files: HashMap<PathBuf, Option<FileRuns>> = HashMap::new();
+    let mut rebinding: HashMap<PathBuf, bool> = HashMap::new();
     candidates.iter().any(|candidate| {
         if !matches!(
             candidate.relation,
@@ -318,15 +321,21 @@ pub(crate) fn entry_is_witnessed(
                         }),
                     };
                     enters(observed)
-                        // Last, because it parses the whole test file.
-                        && assertion
-                            .observed_start
-                            .and_then(|start| assertion_runs(root, test, start, payload.kind))
-                            .is_some_and(|earlier| earlier.iter().all(holds))
+                        // Last, because the first use parses the whole test file.
+                        && assertion.observed_start.is_some_and(|start| {
+                            files
+                                .entry(test.file.clone())
+                                .or_insert_with(|| FileRuns::read(root, &test.file))
+                                .as_ref()
+                                .and_then(|file| file.assertion_runs(test.line, start, payload.kind))
+                                .is_some_and(|earlier| earlier.iter().all(holds))
+                        })
                 })
             })
-            // Last, because it parses the whole test file.
-            && !rebinds_any(root, &test.file, &classes, &[])
+            // Last, because the first use parses the whole test file.
+            && !*rebinding
+                .entry(test.file.clone())
+                .or_insert_with(|| rebinds_any(root, &test.file, &classes, &[]))
     })
 }
 
@@ -606,14 +615,41 @@ const HOOKS: [&str; 6] = [
     "aroundAll",
 ];
 
+/// Members of `expect` that change only the test that calls them.
+const OWN_TEST_MEMBERS: [&str; 4] = ["soft", "assertions", "hasAssertions", "closeTo"];
+
 /// Whether anything in a test file can change what `expect` does or what a
 /// test receives: `expect` used other than as `expect(..)` or a matcher
-/// builder (`expect.extend`, `expect.assertions`, an alias), an import that
-/// renames `expect` or a hook, or a hook whose callback takes a parameter and
-/// so can skip the test (#23033).
+/// builder (`expect.extend`, an alias), an import that renames `expect` or a
+/// hook, or a hook whose callback takes a parameter and so can skip the test
+/// (#23033).
+///
+/// A call of `expect.soft`, `.assertions`, `.hasAssertions`, `.closeTo`,
+/// `expect.not.*` or of another object's `.expect(..)` acts on the test that
+/// makes it. Inside a plain test callback it is held against that test alone.
 #[derive(Default)]
 struct Tampers {
     found: bool,
+    /// Each plain test callback, as its body's span and its line.
+    tests: Vec<(oxc_span::Span, usize)>,
+    /// The lines of the tests that make such a call.
+    own: BTreeSet<usize>,
+}
+
+impl Tampers {
+    /// Hold a call at `span` against its own test, or against the file.
+    fn own_test_call(&mut self, span: oxc_span::Span) {
+        let test = self
+            .tests
+            .iter()
+            .find(|(body, _)| body.start <= span.start && span.end <= body.end);
+        match test {
+            Some((_, line)) => {
+                self.own.insert(*line);
+            }
+            None => self.found = true,
+        }
+    }
 }
 
 impl<'a> Visit<'a> for Tampers {
@@ -639,7 +675,29 @@ impl<'a> Visit<'a> for Tampers {
                     params.items.len() + usize::from(params.rest.is_some()) > 0
                 });
         }
-        if matches!(&call.callee, Expression::Identifier(callee) if callee.name == "expect") {
+        let expect = |object: &Expression<'_>| matches!(object, Expression::Identifier(id) if id.name == "expect");
+        // The object still to walk, when the callee is one of the calls that
+        // stays with its own test.
+        let own = match &call.callee {
+            Expression::StaticMemberExpression(member) => {
+                let name = member.property.name.as_str();
+                let negated = matches!(&member.object, Expression::StaticMemberExpression(not)
+                    if not.property.name == "not" && expect(&not.object));
+                if negated || expect(&member.object) && OWN_TEST_MEMBERS.contains(&name) {
+                    Some(None)
+                } else {
+                    (name == "expect").then_some(Some(&member.object))
+                }
+            }
+            _ => None,
+        };
+        if let Some(object) = own {
+            self.own_test_call(call.span);
+            if let Some(object) = object {
+                self.visit_expression(object);
+            }
+        }
+        if own.is_some() || expect(&call.callee) {
             for argument in &call.arguments {
                 self.visit_argument(argument);
             }
@@ -678,24 +736,27 @@ fn callback<'p, 'a>(
     }
 }
 
-/// The callback of the plain `test(..)` / `it(..)` that starts at `offset`,
-/// registered at the top level or in a plain `describe` with no parameters.
-fn registered_callback<'p, 'a>(
+/// Where a plain `test(..)` / `it(..)` starts, with its callback.
+type Registered<'p, 'a> = (u32, &'p FormalParameters<'a>, &'p FunctionBody<'a>);
+
+/// Every plain `test` / `it` callback registered at the top level or in a
+/// plain `describe` with no parameters, in source order.
+fn registered_callbacks<'p, 'a>(
     statements: &'p [Statement<'a>],
-    offset: &dyn Fn(u32) -> bool,
-) -> Option<(&'p FormalParameters<'a>, &'p FunctionBody<'a>)> {
-    statements.iter().find_map(|statement| {
+    found: &mut Vec<Registered<'p, 'a>>,
+) {
+    for statement in statements {
         let Statement::ExpressionStatement(statement) = statement else {
-            return None;
+            continue;
         };
         let Expression::CallExpression(call) = &statement.expression else {
-            return None;
+            continue;
         };
         let Expression::Identifier(callee) = &call.callee else {
-            return None;
+            continue;
         };
         let [title, body, rest @ ..] = call.arguments.as_slice() else {
-            return None;
+            continue;
         };
         // An options object can skip the test; a number is a time limit.
         if !matches!(
@@ -703,17 +764,19 @@ fn registered_callback<'p, 'a>(
             Some(Expression::StringLiteral(_) | Expression::TemplateLiteral(_))
         ) || !matches!(rest, [] | [oxc_ast::ast::Argument::NumericLiteral(_)])
         {
-            return None;
+            continue;
         }
-        let (params, body) = callback(body.as_expression()?)?;
+        let Some((params, body)) = body.as_expression().and_then(callback) else {
+            continue;
+        };
         match callee.name.as_str() {
-            "test" | "it" if offset(call.span.start) => Some((params, body)),
+            "test" | "it" => found.push((call.span.start, params, body)),
             "describe" | "suite" if params.items.is_empty() && params.rest.is_none() => {
-                registered_callback(&body.statements, offset)
+                registered_callbacks(&body.statements, found);
             }
-            _ => None,
+            _ => {}
         }
-    })
+    }
 }
 
 /// The call an assertion statement makes: `expect(..).toThrow(..)`,
@@ -753,152 +816,225 @@ fn expect_root<'p, 'a>(call: &'p CallExpression<'a>) -> Option<&'p CallExpressio
     }
 }
 
-/// Whether the assertion whose actual argument starts at byte `start` is one the runner
-/// reaches and reads with its own matcher: a direct statement of a plain
-/// test callback, in a file nothing tampers with ([`Tampers`]). Before it
-/// stand only inert declarations, calls, value checks of calls and error
-/// assertions, and those are returned for the caller to prove harmless. The
-/// callback takes no parameter, except the context of an AVA assertion
-/// (`t.throws`), which these statements cannot skip with. `None` for every
-/// other shape (#23033).
-fn assertion_runs(
-    root: &Path,
-    test: &TypeScriptTest,
-    start: u32,
-    kind: TypeScriptErrorPayloadKind,
-) -> Option<Vec<Earlier>> {
-    let source = crate::analysis::committed_source::read_source_bytes(root, &test.file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)?;
-    let test_line = test.line;
-    let ava = matches!(
-        kind,
-        TypeScriptErrorPayloadKind::AvaThrowsObject
-            | TypeScriptErrorPayloadKind::AvaThrowsAsyncObject
-    );
-    parse_on_worker(&test.file, &source, move |file, source, allocator| {
-        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
-        if !parsed.errors.is_empty() || parsed.panicked {
-            return None;
-        }
-        let mut tampers = Tampers::default();
-        tampers.visit_program(&parsed.program);
-        if tampers.found {
-            return None;
-        }
-        let line_of = |offset: u32| {
-            source
-                .get(..offset as usize)
-                .map_or(0, |before| before.matches('\n').count() + 1)
-        };
-        let text = |span: oxc_span::Span| source.get(span.start as usize..span.end as usize);
-        let (params, body) = registered_callback(&parsed.program.body, &|offset| {
-            line_of(offset) == test_line
-        })?;
-        let context = match params.items.as_slice() {
-            [] => None,
-            [item] if ava => match &item.pattern {
-                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
-                _ => return None,
-            },
-            _ => return None,
-        };
-        if params.rest.is_some() {
-            return None;
-        }
-        let first_argument = |call: &CallExpression<'_>| {
-            call.arguments
-                .first()
-                .and_then(|argument| text(argument.span()))
-        };
-        let mut earlier = Vec::new();
-        let mut names = Vec::new();
-        for statement in &body.statements {
-            if let Some(call) = statement_call(statement) {
-                let expected = expect_root(call);
-                let asserting = expected.unwrap_or(call);
-                let actual_start = asserting.arguments.first().map(|argument| argument.span().start);
-                if actual_start == Some(start) {
-                    let own = expected.is_some()
-                        || match &call.callee {
-                            Expression::Identifier(callee) => {
-                                matches!(callee.name.as_str(), "throws" | "rejects")
-                            }
-                            Expression::StaticMemberExpression(member) => matches!(
-                                &member.object,
-                                Expression::Identifier(object)
-                                    if object.name == "assert"
-                                        || context == Some(object.name.as_str())
-                            ),
-                            _ => false,
-                        };
-                    return own.then_some(earlier);
-                }
-                let pin = match &call.callee {
-                    Expression::StaticMemberExpression(member) if expected.is_some() => {
-                        // `.not` would read the payload the other way round.
-                        matches!(member.property.name.as_str(), "toThrow" | "toThrowError")
-                            && matches!(&member.object, Expression::CallExpression(_))
-                            || matches!(member.property.name.as_str(), "toThrow" | "toThrowError")
-                                && matches!(&member.object, Expression::StaticMemberExpression(rejects)
-                                    if rejects.property.name == "rejects")
-                    }
-                    Expression::StaticMemberExpression(member) => {
-                        matches!(member.property.name.as_str(), "throws" | "rejects")
-                            && matches!(&member.object, Expression::Identifier(object)
-                                if object.name == "assert" || context == Some(object.name.as_str()))
-                    }
-                    Expression::Identifier(callee) => {
-                        matches!(callee.name.as_str(), "throws" | "rejects")
-                    }
-                    _ => false,
-                };
-                if pin {
-                    earlier.push(Earlier::Pin(actual_start?));
+/// What one plain test callback shows about the assertions in it.
+struct TestRun {
+    /// Whether the callback takes a context parameter, read for AVA only.
+    context: bool,
+    /// The statements to prove harmless, up to the first one that is not read.
+    earlier: Vec<Earlier>,
+    /// By the byte where an actual argument starts: how much of `earlier`
+    /// stands before that assertion, and whether it is the runner's own.
+    witnesses: HashMap<u32, (usize, bool)>,
+}
+
+/// The plain test callbacks of a test file nothing tampers with ([`Tampers`]),
+/// by the line each starts on.
+struct FileRuns {
+    tests: HashMap<usize, TestRun>,
+}
+
+impl FileRuns {
+    /// `None` for a file that cannot be read or is tampered with.
+    fn read(root: &Path, file: &Path) -> Option<Self> {
+        let source = crate::analysis::committed_source::read_source_bytes(root, file)
+            .ok()
+            .flatten()
+            .and_then(super::decode_source_bytes)?;
+        parse_on_worker(file, &source, |file, source, allocator| {
+            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+            if !parsed.errors.is_empty() || parsed.panicked {
+                return None;
+            }
+            let line_starts: Vec<u32> = source
+                .match_indices('\n')
+                .filter_map(|(at, _)| u32::try_from(at).ok())
+                .collect();
+            let line_of = |offset: u32| line_starts.partition_point(|at| *at < offset) + 1;
+            let mut registered = Vec::new();
+            registered_callbacks(&parsed.program.body, &mut registered);
+            let mut tampers = Tampers {
+                tests: registered
+                    .iter()
+                    .map(|(at, _, body)| (body.span, line_of(*at)))
+                    .collect(),
+                ..Tampers::default()
+            };
+            tampers.visit_program(&parsed.program);
+            if tampers.found {
+                return None;
+            }
+            let mut tests = HashMap::new();
+            let mut seen = BTreeSet::new();
+            for (at, params, body) in registered {
+                // The first test on a line is the one that line names.
+                let line = line_of(at);
+                if !seen.insert(line) || tampers.own.contains(&line) {
                     continue;
                 }
-                match (expected, &call.callee) {
-                    // `expect(price("a")).toBe(1)`
-                    (Some(actual), Expression::StaticMemberExpression(matcher))
-                        if VALUE_MATCHERS.contains(&matcher.property.name.as_str())
-                            && matches!(&matcher.object, Expression::CallExpression(_))
-                            && call.arguments.iter().all(|argument| {
-                                argument
-                                    .as_expression()
-                                    .is_some_and(|value| is_inert(value, Inert::Literal))
-                            }) =>
-                    {
-                        earlier.push(Earlier::Call(first_argument(actual)?.to_string()));
-                    }
-                    // `assert.strictEqual(price("a"), 1)`
-                    (None, Expression::StaticMemberExpression(member))
-                        if matches!(&member.object, Expression::Identifier(object) if object.name == "assert")
-                            && ASSERT_VALUE_CHECKS.contains(&member.property.name.as_str())
-                            && call.arguments.iter().skip(1).all(|argument| {
-                                argument
-                                    .as_expression()
-                                    .is_some_and(|value| is_inert(value, Inert::Literal))
-                            }) =>
-                    {
-                        earlier.push(Earlier::Call(first_argument(call)?.to_string()));
-                    }
-                    (None, _) => earlier.push(Earlier::Call(text(call.span)?.to_string())),
-                    _ => return None,
+                if let Some(run) = test_run(source, params, body) {
+                    tests.insert(line, run);
                 }
+            }
+            Some(Self { tests })
+        })
+        .ok()
+        .flatten()
+    }
+
+    /// Whether the assertion whose actual argument starts at byte `start`, in
+    /// the test on `line`, is one the runner reaches and reads with its own
+    /// matcher: a direct statement of a plain test callback. Before it stand
+    /// only inert declarations, calls, value checks of calls and error
+    /// assertions, and those are returned for the caller to prove harmless.
+    /// The callback takes no parameter, except the context of an AVA assertion
+    /// (`t.throws`), which these statements cannot skip with. `None` for every
+    /// other shape (#23033).
+    fn assertion_runs(
+        &self,
+        line: usize,
+        start: u32,
+        kind: TypeScriptErrorPayloadKind,
+    ) -> Option<&[Earlier]> {
+        let test = self.tests.get(&line)?;
+        let ava = matches!(
+            kind,
+            TypeScriptErrorPayloadKind::AvaThrowsObject
+                | TypeScriptErrorPayloadKind::AvaThrowsAsyncObject
+        );
+        if test.context && !ava {
+            return None;
+        }
+        let (before, own) = *test.witnesses.get(&start)?;
+        own.then(|| &test.earlier[..before])
+    }
+}
+
+/// Read one test callback's statements.
+fn test_run(
+    source: &str,
+    params: &FormalParameters<'_>,
+    body: &FunctionBody<'_>,
+) -> Option<TestRun> {
+    let text = |span: oxc_span::Span| source.get(span.start as usize..span.end as usize);
+    let context = match params.items.as_slice() {
+        [] => None,
+        [item] => match &item.pattern {
+            BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    if params.rest.is_some() {
+        return None;
+    }
+    let first_argument = |call: &CallExpression<'_>| {
+        call.arguments
+            .first()
+            .and_then(|argument| text(argument.span()))
+    };
+    let mut run = TestRun {
+        context: context.is_some(),
+        earlier: Vec::new(),
+        witnesses: HashMap::new(),
+    };
+    let mut names = Vec::new();
+    for statement in &body.statements {
+        if let Some(call) = statement_call(statement) {
+            let expected = expect_root(call);
+            let asserting = expected.unwrap_or(call);
+            let actual_start = asserting
+                .arguments
+                .first()
+                .map(|argument| argument.span().start);
+            if let Some(start) = actual_start {
+                let own = expected.is_some()
+                    || match &call.callee {
+                        Expression::Identifier(callee) => {
+                            matches!(callee.name.as_str(), "throws" | "rejects")
+                        }
+                        Expression::StaticMemberExpression(member) => matches!(
+                            &member.object,
+                            Expression::Identifier(object)
+                                if object.name == "assert"
+                                    || context == Some(object.name.as_str())
+                        ),
+                        _ => false,
+                    };
+                run.witnesses
+                    .entry(start)
+                    .or_insert((run.earlier.len(), own));
+            }
+            let pin = match &call.callee {
+                Expression::StaticMemberExpression(member) if expected.is_some() => {
+                    // `.not` would read the payload the other way round.
+                    matches!(member.property.name.as_str(), "toThrow" | "toThrowError")
+                        && matches!(&member.object, Expression::CallExpression(_))
+                        || matches!(member.property.name.as_str(), "toThrow" | "toThrowError")
+                            && matches!(&member.object, Expression::StaticMemberExpression(rejects)
+                                if rejects.property.name == "rejects")
+                }
+                Expression::StaticMemberExpression(member) => {
+                    matches!(member.property.name.as_str(), "throws" | "rejects")
+                        && matches!(&member.object, Expression::Identifier(object)
+                            if object.name == "assert" || context == Some(object.name.as_str()))
+                }
+                Expression::Identifier(callee) => {
+                    matches!(callee.name.as_str(), "throws" | "rejects")
+                }
+                _ => false,
+            };
+            if pin {
+                let Some(start) = actual_start else { break };
+                run.earlier.push(Earlier::Pin(start));
                 continue;
             }
-            match statement {
-                Statement::EmptyStatement(_) => {}
-                Statement::VariableDeclaration(declaration)
-                    if inert_declaration(declaration, &mut names) => {}
-                _ => return None,
+            match (expected, &call.callee) {
+                // `expect(price("a")).toBe(1)`
+                (Some(actual), Expression::StaticMemberExpression(matcher))
+                    if VALUE_MATCHERS.contains(&matcher.property.name.as_str())
+                        && matches!(&matcher.object, Expression::CallExpression(_))
+                        && call.arguments.iter().all(|argument| {
+                            argument
+                                .as_expression()
+                                .is_some_and(|value| is_inert(value, Inert::Literal))
+                        }) =>
+                {
+                    let Some(call) = first_argument(actual) else {
+                        break;
+                    };
+                    run.earlier.push(Earlier::Call(call.to_string()));
+                }
+                // `assert.strictEqual(price("a"), 1)`
+                (None, Expression::StaticMemberExpression(member))
+                    if matches!(&member.object, Expression::Identifier(object) if object.name == "assert")
+                        && ASSERT_VALUE_CHECKS.contains(&member.property.name.as_str())
+                        && call.arguments.iter().skip(1).all(|argument| {
+                            argument
+                                .as_expression()
+                                .is_some_and(|value| is_inert(value, Inert::Literal))
+                        }) =>
+                {
+                    let Some(call) = first_argument(call) else {
+                        break;
+                    };
+                    run.earlier.push(Earlier::Call(call.to_string()));
+                }
+                (None, _) => {
+                    let Some(call) = text(call.span) else { break };
+                    run.earlier.push(Earlier::Call(call.to_string()));
+                }
+                _ => break,
             }
+            continue;
         }
-        None
-    })
-    .ok()
-    .flatten()
+        match statement {
+            Statement::EmptyStatement(_) => {}
+            Statement::VariableDeclaration(declaration)
+                if inert_declaration(declaration, &mut names) => {}
+            _ => break,
+        }
+    }
+    Some(run)
 }
 
 /// `throw [new] X(<one string literal>)`, the only throw whose whole

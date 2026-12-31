@@ -1327,19 +1327,25 @@ boundary without changing the guards (#4104 E):
     arrow for a rejection matcher.
   - That assertion is one the runner reaches and reads with its own matcher
     (#23033). It is a direct statement (bare, awaited or returned) of the
-    callback of a plain `test` or `it`, registered at the top level or in a
-    plain `describe`; the callback takes no parameter (an AVA assertion may
-    take its context). Before it there are only inert `const` / `let`
+    callback of a plain `test` or `it` whose title is a string or template
+    literal, registered at the top level or in a plain `describe`; the
+    callback takes no parameter (an AVA assertion may take its context).
+    Before it there are only inert `const` / `let`
     declarations, owner calls with literal arguments that provably stay out of
     the guard, value checks of such calls against literals (`toBe`,
     `toEqual`, `toStrictEqual`, `assert.equal`, `strictEqual`, `deepEqual`,
     `deepStrictEqual`), and error assertions that enter the guard and pass on
-    the error that assertion passes on. Anywhere in the test file, `expect` is only called or
-    used to build a matcher argument (`expect.any` and its kin), so there is
-    no `expect.extend` or `expect.assertions`; no import renames `expect` or
-    a hook; and every `beforeEach`, `beforeAll`, `afterEach`, `afterAll`,
-    `aroundEach` or `aroundAll` callback is written there and takes no
-    parameter. A runner setup file is not read.
+    the error that assertion passes on. Anywhere in the test file, `expect` is
+    only called or used to build a matcher argument with `expect.any`,
+    `anything`, `arrayContaining`, `objectContaining`, `stringContaining` or
+    `stringMatching`, so there is no `expect.extend` and no alias of it; no
+    import renames `expect` or a hook; and every `beforeEach`, `beforeAll`,
+    `afterEach`, `afterAll`, `aroundEach` or `aroundAll` callback is written
+    there and takes no parameter. Another plain `test` or `it` may also call
+    `expect.soft`, `expect.assertions`, `expect.hasAssertions`,
+    `expect.closeTo`, a member of `expect.not` or another object's
+    `.expect(..)`: those act on the test that makes them. In the asserting
+    test, a hook or anywhere else they refuse. A runner setup file is not read.
   - That same assertion passes on exactly one of the old and new errors:
     - a string payload is a substring of the message;
     - a class payload names one of the built-ins above and is read as
