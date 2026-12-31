@@ -31,12 +31,16 @@
 //! is the only sign of the deletion. Such a function is left as Git showed it,
 //! and so is one whose old text belongs to a function that now stands elsewhere.
 
+use crate::analysis::committed_source::read_source_bytes;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_lines_with_origins};
 use crate::analysis::facts::FunctionFact;
+use crate::analysis::route;
 use crate::analysis::rust_index::{RustIndex, find_file_facts};
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+use crate::domain::LanguageId;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Component, Path};
 
 /// One line both files hold, as 1-based line numbers.
 #[derive(Clone, Copy)]
@@ -52,28 +56,76 @@ pub(crate) fn realigned<'a>(changed: &'a ChangedFile, index: &RustIndex) -> Cow<
     realign(changed, index).map_or(Cow::Borrowed(changed), Cow::Owned)
 }
 
+/// [`realigned`] for a reader that ranks changed lines without a Rust index
+/// (`ripr pilot`, `ripr agent brief`), so they name the lines `ripr check`
+/// reads as changed (#16230). The file is read and parsed only when the diff
+/// adds a line that can end a function. A source that is not the one the diff
+/// describes leaves the diff as it is.
+pub(crate) fn realigned_in_tree<'a>(root: &Path, changed: &'a ChangedFile) -> Cow<'a, ChangedFile> {
+    let read = || {
+        if route(&changed.path) != Some(LanguageId::Rust)
+            || !changed
+                .path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+            || !changed
+                .added_lines
+                .iter()
+                .any(|line| line.text.contains('}'))
+        {
+            return None;
+        }
+        let source = read_source_bytes(root, &changed.path).ok()??;
+        let facts = RaRustSyntaxAdapter
+            .summarize_file(&changed.path, std::str::from_utf8(&source).ok()?)
+            .ok()?;
+        realign_in(
+            changed,
+            &facts.functions.iter().collect::<Vec<_>>(),
+            &facts.source,
+            facts.used_lexical_fallback,
+        )
+    };
+    read().map_or(Cow::Borrowed(changed), Cow::Owned)
+}
+
 fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
     let facts = find_file_facts(index, &changed.path)?;
+    realign_in(
+        changed,
+        &facts.functions.iter().collect::<Vec<_>>(),
+        &facts.source,
+        facts.used_lexical_fallback,
+    )
+}
+
+/// `functions` and `source` are the new file's.
+fn realign_in(
+    changed: &ChangedFile,
+    functions: &[&FunctionFact],
+    source: &str,
+    used_lexical_fallback: bool,
+) -> Option<ChangedFile> {
     let added = changed
         .added_lines
         .iter()
         .map(|line| (line.new_side_line, line))
         .collect::<BTreeMap<_, _>>();
-    let mut ends = facts
-        .functions
+    let mut ends = functions
         .iter()
+        .copied()
         .filter(|function| {
             function.end_line > function.start_line && added.contains_key(&function.end_line)
         })
         .collect::<Vec<_>>();
-    if ends.is_empty() || facts.used_lexical_fallback {
+    if ends.is_empty() || used_lexical_fallback {
         return None;
     }
     ends.sort_by_key(|function| function.end_line);
 
     let diff = without_carriage_returns(changed);
-    let old_lines = reconstruct_old_lines_with_origins(&facts.source, &diff)?;
-    let new_lines = facts.source.lines().collect::<Vec<_>>();
+    let old_lines = reconstruct_old_lines_with_origins(source, &diff)?;
+    let new_lines = source.lines().collect::<Vec<_>>();
     let mut unchanged = old_lines
         .iter()
         .enumerate()
@@ -137,11 +189,10 @@ fn realign(changed: &ChangedFile, index: &RustIndex) -> Option<ChangedFile> {
             |other: &&FunctionFact| other.name == old_function.name && same_container(other);
         let same_function = same_container(function)
             && if function.name == old_function.name {
-                facts.functions.iter().filter(namesake).count()
+                functions.iter().copied().filter(namesake).count()
                     <= old_functions.iter().flatten().filter(namesake).count()
             } else {
-                facts
-                    .functions
+                functions
                     .iter()
                     .all(|other| other.name != old_function.name)
                     && old_above >= old_function.start_line

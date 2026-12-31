@@ -141,8 +141,8 @@ fn owner_literal_runs(
         let name = name.trim();
         if name.is_empty()
             || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }
@@ -584,7 +584,7 @@ fn closes_at_end(rest: &str) -> bool {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Byte offsets of each `name(` call-shaped use of `name` in `text`.
@@ -711,6 +711,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
             fold_helpers: None,
             moved_constant: None,
             index: &crate::analysis::RustIndex::default(),
+            old_owner: None,
         },
         true,
         InputAssertionRebinding::default(),
@@ -762,6 +763,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// same diff moves, read with each version's own value per test row.
     pub(in crate::analysis) moved_constant: Option<&'a super::MovedConstant>,
     pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+    /// #19793: the owner's whole text before the diff, when the diff changes
+    /// more than the probe's line and shows every old line.
+    pub(in crate::analysis) old_owner: Option<&'a str>,
 }
 
 /// #17347: the owner's indexed file, read lazily. The index read is traced
@@ -918,7 +922,7 @@ fn unread_macro_arguments(body: &str) -> Vec<(String, std::ops::Range<usize>, St
         let name_start = masked[..name_end]
             .char_indices()
             .rev()
-            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
             .map_or(0, |(index, ch)| index + ch.len_utf8());
         let name = &masked[name_start..name_end];
         if name.is_empty()
@@ -962,7 +966,7 @@ fn local_macro_calls(body: &str, name: &str, owner: &str) -> bool {
         if tail
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             return false;
         }
@@ -1003,7 +1007,7 @@ fn balanced_close(bytes: &[u8], open: usize) -> Option<usize> {
 fn call_arguments(text: &str, owner: &str) -> Vec<String> {
     let masked = mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     masked
         .match_indices(owner)
         .filter_map(|(at, _)| {
@@ -1053,6 +1057,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         receiver_constructors,
         moved_constant,
         index,
+        old_owner,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1531,6 +1536,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             discriminants: receiver_discriminants,
                             constructors: receiver_constructors,
                             helpers: fold_helpers,
+                            old_owner,
                         },
                         !integer_names_rebound,
                         Some(index),
@@ -1541,7 +1547,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         let file = owner_file_source?;
                         crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
                             owner,
-                            (before, &probe.expression),
+                            (before, &probe.expression, old_owner),
                             related_tests,
                             || file.source(),
                             file.changed_lines,
@@ -1690,7 +1696,8 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
 }
 
 /// A related test's call at which the old and the new text of a condition with
-/// several parts answer differently, whatever its operands compute.
+/// several parts, or on a field or method of a parameter, answer differently.
+/// A comparison of two plain operands is read by its boundary instead.
 fn call_that_reaches_the_edit(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -1698,7 +1705,7 @@ fn call_that_reaches_the_edit(
     index: &RustIndex,
 ) -> Option<String> {
     let after = probe.expression.trim();
-    ["&&", "||"]
+    ["&&", "||", "."]
         .iter()
         .any(|part| after.contains(part))
         .then_some(())?;
@@ -2622,7 +2629,7 @@ fn chain_is_first_decision(function: &str, chain: &str) -> bool {
     if !tail.starts_with([',', ';', '}']) {
         return false;
     }
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     !head.split(|ch: char| !is_word(ch)).any(|word| {
         matches!(
             word,
@@ -2724,7 +2731,7 @@ fn is_conditional_initializer(initializer: &str) -> bool {
     let Some(after_if) = initializer.trim_start().strip_prefix("if") else {
         return false;
     };
-    !after_if.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    !after_if.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
 }
 
 fn conditional_literal_results(initializer: &str) -> Vec<String> {
@@ -3223,9 +3230,10 @@ fn no_literal_boundary_summary(expression: &str) -> String {
 /// cleanly out of a compound predicate such as `ready && total < base * 3`.
 fn is_plain_path(operand: &str) -> bool {
     !operand.is_empty()
-        && operand
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':'))
+        && operand.chars().all(|ch| {
+            crate::analysis::name_letter::is_settled_name_letter(ch)
+                || matches!(ch, '_' | '.' | ':')
+        })
         && !operand.starts_with(|ch: char| ch.is_ascii_digit())
 }
 

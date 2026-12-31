@@ -8,6 +8,10 @@
 //! `selector`: Stryker NoCoverage, read `exposed`). Such a line keeps no
 //! `exposed` reading; [`changed_line_in_passed_closure`] names the closure.
 //!
+//! The same holds for a closure or an inner `function` whose name nothing in
+//! its declaring function mentions outside its own body (#22908): no call of
+//! the owner can run it.
+//!
 //! Kept as before (no answer): a line whose innermost enclosing function is
 //! the owner itself, an immediately invoked or locally called closure, a
 //! returned or stored closure (the caller may call it), and a closure handed
@@ -28,7 +32,7 @@ use std::path::Path;
 
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, BindingPattern, CallExpression, Expression, Function,
-    IdentifierReference, NewExpression, VariableDeclarator,
+    FunctionType, IdentifierReference, NewExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
@@ -72,14 +76,16 @@ const INVOKING_MEMBER_CALLEES: &[(&str, &[usize])] = &[
 pub(crate) struct PassedClosure {
     /// `selector` for a named local, `a callback` for an inline argument.
     pub(crate) closure: String,
-    /// The callee text it is passed to (`matchPattern`).
-    pub(crate) callee: String,
+    /// The callee text it is passed to (`matchPattern`), or `None` when
+    /// nothing uses the closure at all (#22908).
+    pub(crate) callee: Option<String>,
 }
 
 /// `Some` when the innermost function enclosing the last non-blank character
 /// of `changed_line` (1-based) in `source` is a closure nested inside the
 /// owner span (`owner_lines`, 1-based inclusive) that the owner only passes
-/// as an argument to calls outside [`INVOKING_MEMBER_CALLEES`].
+/// as an argument to calls outside [`INVOKING_MEMBER_CALLEES`], or that
+/// nothing in the owner uses.
 pub(crate) fn changed_line_in_passed_closure(
     file: &Path,
     source: &str,
@@ -146,18 +152,21 @@ pub(crate) fn changed_line_in_passed_closure(
         match position {
             Position::Argument(callee) => Some(PassedClosure {
                 closure: "a callback".to_string(),
-                callee,
+                callee: Some(callee),
             }),
             Position::Local(name) => {
                 let uses = LocalUses::collect(&ret.program, &name, span, source);
-                (!uses.other && uses.called.is_none())
-                    .then_some(())
-                    .and(uses.passed_to)
-                    .map(|callee| PassedClosure {
-                        closure: format!("the closure `{name}`"),
-                        callee,
-                    })
+                (!uses.other && uses.called.is_none()).then(|| PassedClosure {
+                    closure: format!("the closure `{name}`"),
+                    callee: uses.passed_to,
+                })
             }
+            Position::Declared(name) => LocalUses::collect(&ret.program, &name, span, source)
+                .none()
+                .then(|| PassedClosure {
+                    closure: format!("the inner function `{name}`"),
+                    callee: None,
+                }),
             Position::Other => None,
         }
     })
@@ -177,6 +186,8 @@ enum Position {
     Argument(String),
     /// The initializer of a `const`/`let` local of this name.
     Local(String),
+    /// A function declaration of this name.
+    Declared(String),
     /// Anything else: the owner itself, an object property, a returned or
     /// directly invoked function, or an argument of an invoking callee.
     Other,
@@ -316,6 +327,13 @@ impl<'a> Visit<'a> for Finder<'_> {
     }
 
     fn visit_function(&mut self, func: &Function<'a>, flags: ScopeFlags) {
+        if func.r#type == FunctionType::FunctionDeclaration
+            && let Some(id) = &func.id
+            && self.contains(func.span)
+        {
+            self.locals
+                .push((func.span, Position::Declared(id.name.as_str().to_string())));
+        }
         self.record(func.span);
         walk::walk_function(self, func, flags);
     }
@@ -334,6 +352,10 @@ struct LocalUses {
 }
 
 impl LocalUses {
+    fn none(&self) -> bool {
+        !self.other && self.called.is_none() && self.passed_to.is_none()
+    }
+
     /// Uses of `name` inside the function that declares the closure (the
     /// narrowest function span around `closure`; the whole file when there is
     /// none), outside the closure itself. A same-named binding elsewhere in
@@ -407,11 +429,16 @@ impl UseCollector<'_, '_> {
     fn in_scope(&self, span: oxc_span::Span) -> bool {
         self.scope.start <= span.start && span.end <= self.scope.end
     }
+
+    fn in_closure(&self, span: oxc_span::Span) -> bool {
+        self.closure.start <= span.start && span.end <= self.closure.end
+    }
 }
 
 impl<'a> Visit<'a> for UseCollector<'_, '_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if !self.in_scope(call.span) {
+        // A call inside the closure's own body runs only when it already does.
+        if !self.in_scope(call.span) || self.in_closure(call.span) {
             walk::walk_call_expression(self, call);
             return;
         }
@@ -443,8 +470,7 @@ impl<'a> Visit<'a> for UseCollector<'_, '_> {
         if reference.name == self.name
             && self.in_scope(reference.span)
             && !self.handled.contains(&reference.span)
-            && !(self.closure.start <= reference.span.start
-                && reference.span.end <= self.closure.end)
+            && !self.in_closure(reference.span)
         {
             self.uses.other = true;
         }

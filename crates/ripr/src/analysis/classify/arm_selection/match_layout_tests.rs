@@ -234,11 +234,29 @@ fn memoized_layout_matches_direct_read() -> Result<(), String> {
 }
 
 #[test]
-fn comma_less_block_arm_refuses_layout_and_avoids_false_credit() -> Result<(), String> {
+fn comma_less_block_arm_keeps_its_neighbour_and_avoids_false_credit() -> Result<(), String> {
+    // #22773: the unbraced `match` ends at its `}`, so the next arm is its own.
     let swallowed = "fn f(n: u8, flag: bool) -> u8 {\n    match n {\n        0 => match flag { true => 1, false => 2 }\n        x if x > 5 => 9,\n        7 => 70,\n        _ => 0,\n    }\n}\n";
     let owner_fn = owner(swallowed, "f");
-    if read_layout(&owner_fn).is_some() {
-        return Err("comma-less bodies must not use the cached layout".to_string());
+    let layout = read_layout(&owner_fn).ok_or("every arm ends where Rust ends it")?;
+    let arms: Vec<_> = layout
+        .arms
+        .iter()
+        .map(|arm| (arm.pattern.as_str(), arm.body.trim_end_matches(',')))
+        .collect();
+    assert_eq!(
+        arms,
+        [
+            ("0", "match flag { true => 1, false => 2 }"),
+            ("x if x > 5", "9"),
+            ("7", "70"),
+            ("_", "0"),
+        ]
+    );
+    // What follows may continue the body, so the layout still refuses.
+    let unread = "fn f(n: i8, flag: bool) -> i8 {\n    match n {\n        0 => match flag { true => 1, false => 2 }\n        -1 => 9,\n        _ => 0,\n    }\n}\n";
+    if read_layout(&owner(unread, "f")).is_some() {
+        return Err("an arm end ripr cannot place must refuse the layout".to_string());
     }
     let seven_line = swallowed
         .lines()

@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_added_operand.rs|Command::new|1|typescript-preview|#22621: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare a tested input that only the new version answers as expected with inputs both versions answer alike; no shell, network, or user-repository mutation.

@@ -92,6 +92,25 @@ fn a_macro_that_shows_no_exit_is_a_limit_and_not_a_gap() -> Result<(), String> {
 }
 
 #[test]
+fn a_later_exit_macro_read_over_an_earlier_unread_macro() -> Result<(), String> {
+    // #21552: remember the first unread macro, but a later exit still refuses.
+    for body in [
+        "let _x = five!();\n    leave!();\n    assert_eq!(f(5), 7);",
+        "leave!();\n    let _x = five!();\n    assert_eq!(f(5), 7);",
+    ] {
+        assert_eq!(
+            class_with(
+                "macro_rules! five { () => { 5 } }\nmacro_rules! leave { () => { return } }",
+                body
+            )?,
+            ExposureClass::ReachableUnrevealed,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_macro_that_shows_an_exit_keeps_the_gap() -> Result<(), String> {
     for (support, body) in [
         (

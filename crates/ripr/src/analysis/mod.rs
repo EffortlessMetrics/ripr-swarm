@@ -105,6 +105,8 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
+/// Diff-scoped Rust workspace discovery/index progress and boundaries (#21570).
+pub(crate) mod workspace_prep_progress;
 pub(crate) use ripr_contract::analysis::source_text;
 pub(crate) mod stale_raised_type_pin;
 mod submodule_worktree_note;
@@ -117,7 +119,7 @@ pub(crate) mod verus;
 /// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
 /// per-change test can budget parse work without judging wall time.
 pub(crate) use ripr_contract::analysis::work_counts;
-pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
+pub(crate) use test_changes::{DiffTestChanges, WeakenedTest, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
 mod value_resolution;
@@ -217,6 +219,7 @@ pub(crate) fn retention_fixture_finding(
 ) -> crate::domain::Finding {
     classifier::tests::retention_finding(docs, demoted_call, demoted_asserts)
 }
+pub(crate) use probes::function_tail::realigned_in_tree as realign_function_ends_in_tree;
 pub(crate) use rust_index::SecondaryPassGuard;
 pub use seam_cache::cache_layer_names;
 pub(crate) use seam_classification::ClassifiedSeam;
@@ -561,9 +564,9 @@ pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, WorkspaceVitest, file_has_direct_vitest,
-        file_has_node_test_registration, file_names_node_test, is_test_file,
-        resolve_package_discovery, verify_command_for_test_file,
+        PnpmRootVitest, TestRunnerImport, TsPackageConfidence, WorkspaceVitest,
+        file_has_direct_vitest, file_has_node_test_registration, file_names_node_test,
+        is_test_file, resolve_package_discovery, verify_command_for_test_file,
     };
 
     let files = workspace_preview_language_files(root)
@@ -591,6 +594,7 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
     let mut package_manager_missing = 0usize;
     let mut discovery_cache = HashMap::new();
     let workspace_vitest = WorkspaceVitest::discover(root);
+    let pnpm_root_vitest = PnpmRootVitest::discover(root);
 
     for file in &files {
         let file_is_test = is_test_file(file);
@@ -616,6 +620,14 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
                         file_has_direct_vitest(root, &root.join(file))
                     })
                 });
+        let workspace_route = workspace_route.or_else(|| {
+            pnpm_root_vitest
+                .as_ref()
+                .filter(|_| file_is_test)?
+                .route(discovery, file, root, || {
+                    TestRunnerImport::of_file(root, &root.join(file))
+                })
+        });
         let discovery = workspace_route.unwrap_or(discovery);
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
         if file_is_test {
@@ -623,7 +635,11 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
             // alone names no runner for a file without `node:test` (#20823).
             let names_node_test = !discovery.node_test_from_typings_only
                 || file_names_node_test(root, &root.join(file));
-            let discovery = discovery.clone().for_test_file(names_node_test);
+            let mut discovery = discovery.clone().for_test_file(names_node_test);
+            if discovery.framework_from_named_script && file_names_node_test(root, &root.join(file))
+            {
+                discovery = discovery.for_node_test_file();
+            }
             if verify_command_for_test_file(&discovery, file, || {
                 file_has_node_test_registration(root, &root.join(file))
             })

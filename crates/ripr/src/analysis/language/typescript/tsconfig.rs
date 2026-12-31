@@ -523,6 +523,12 @@ impl TsAliasMap {
         self.packages.package_dir_for(specifier)
     }
 
+    /// Whether the workspace package a bare specifier names holds `file` or
+    /// depends on the package that does (#22910).
+    pub(crate) fn workspace_package_may_load(&self, specifier: &str, file: &Path) -> bool {
+        self.packages.may_load(&self.root, specifier, file)
+    }
+
     pub(crate) fn build_source_in(&self, package: &Path) -> Option<&str> {
         self.packages.build_source_in(package)
     }
@@ -1515,7 +1521,7 @@ fn regular_file_without_symlinks(root: &Path, below: &Path) -> bool {
 
 /// `path` with `.` dropped and `..` applied lexically; `None` when `..`
 /// would climb above the path's own start.
-fn normalize_lexically(path: &Path) -> Option<PathBuf> {
+pub(super) fn normalize_lexically(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     let mut out = PathBuf::new();
     for part in path.components() {

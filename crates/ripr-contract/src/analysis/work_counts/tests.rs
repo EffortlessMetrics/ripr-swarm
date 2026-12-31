@@ -15,7 +15,10 @@ fn counts_only_grow_and_serialize_every_field() -> Result<(), serde_json::Error>
         record_typescript_parse_worker_started();
     }
     #[cfg(feature = "lang-python")]
-    record_python_module_parse();
+    {
+        record_python_module_parse();
+        record_python_text_read(11);
+    }
     let after = WorkCounts::observe();
     assert!(after.evidence_seams_evaluated >= before.evidence_seams_evaluated + 3);
     assert!(after.compact_evidence_seams_evaluated > before.compact_evidence_seams_evaluated);
@@ -31,7 +34,10 @@ fn counts_only_grow_and_serialize_every_field() -> Result<(), serde_json::Error>
         assert!(after.typescript_parse_workers_started > before.typescript_parse_workers_started);
     }
     #[cfg(feature = "lang-python")]
-    assert!(after.python_module_parses > before.python_module_parses);
+    {
+        assert!(after.python_module_parses > before.python_module_parses);
+        assert!(after.python_text_bytes_read >= before.python_text_bytes_read + 11);
+    }
     let body: serde_json::Value = serde_json::from_str(&after.body())?;
     for key in [
         "rust_file_parses",
@@ -40,6 +46,7 @@ fn counts_only_grow_and_serialize_every_field() -> Result<(), serde_json::Error>
         "typescript_parse_jobs",
         "typescript_parse_workers_started",
         "python_module_parses",
+        "python_text_bytes_read",
         "evidence_seams_evaluated",
         "compact_evidence_seams_evaluated",
         "repo_seam_cuts_lifted",
