@@ -1971,6 +1971,65 @@ fn command_payload_refuses_substitution_metacharacters() {
     }
 }
 
+/// A committed report can hold any text as its verify or receipt command. The
+/// editor offers only Cargo test and `xtask` runs, and `ripr` commands that
+/// stay in the workspace (#17514).
+#[test]
+fn command_payload_accepts_only_test_runs_and_workspace_paths() -> Result<(), String> {
+    let workspace = temp_root("command-payload-programs")?;
+    let root = crate::agent::loop_commands::display_path(&workspace);
+    let inside = crate::agent::loop_commands::shell_arg_for(
+        &format!("{root}/target/ripr/receipts/gap.json"),
+        cfg!(windows),
+    );
+    for command in [
+        "cargo test".to_string(),
+        "cargo test -p pricing --test total --features std total_boundary -- --exact".to_string(),
+        "cargo test --manifest-path crates/pricing/Cargo.toml total".to_string(),
+        "cargo test total -- --config".to_string(),
+        "cargo nextest run -p pricing total_boundary".to_string(),
+        "cargo xtask fixtures boundary_gap".to_string(),
+        "ripr receipt write --gap gap:a --out target/ripr/receipts/gap.json".to_string(),
+        format!("ripr receipt write --gap gap:a --out {inside}"),
+    ] {
+        assert!(
+            command_payload_is_safe(&workspace, &command),
+            "refused {command:?}"
+        );
+    }
+    let on_a_drive = format!(
+        "ripr receipt write --gap gap:a --out {}:/elsewhere/gap.json",
+        'C'
+    );
+    for command in [
+        "cargo",
+        "cargo install other-package",
+        "cargo run --release",
+        "cargo publish",
+        "cargo +nightly test",
+        "cargo --config a.toml test",
+        "cargo nextest archive",
+        "cargo test --config a.toml",
+        "cargo test '--config=a.toml'",
+        "cargo test -Z unstable-options",
+        "cargo test --target-dir out",
+        "cargo test --manifest-path /elsewhere/Cargo.toml",
+        "cargo test --manifest-path=/elsewhere/Cargo.toml",
+        "ripr receipt write --gap gap:a --out /elsewhere/gap.json",
+        "ripr receipt write --gap gap:a --out=/elsewhere/gap.json",
+        "ripr receipt write --gap gap:a --out ~/gap.json",
+        on_a_drive.as_str(),
+    ] {
+        for windows in [false, true] {
+            assert!(
+                !command_payload_is_safe_for(&workspace, command, windows),
+                "windows={windows} accepted {command:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn command_payload_accepts_the_producers_anchored_verify_redirect() -> Result<(), String> {
     // #4306 persists `agent verify` output where the receipt reads it and

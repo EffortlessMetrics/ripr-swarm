@@ -2056,7 +2056,7 @@ fn command_payload_is_safe_for(root: &Path, command: &str, windows: bool) -> boo
         return false;
     }
     let tokens = command_tokens_for(trimmed, windows);
-    if !command_program_is_allowed(&tokens) {
+    if !command_program_is_allowed(root, &tokens) {
         return false;
     }
     for index in 0..tokens.len() {
@@ -2658,10 +2658,27 @@ fn windows_console_words_allowing_quoted_operators(command: &str) -> Vec<String>
     words
 }
 
-fn command_program_is_allowed(tokens: &[String]) -> bool {
+fn command_program_is_allowed(root: &Path, tokens: &[String]) -> bool {
     let words = tokens.iter().map(String::as_str).collect::<Vec<_>>();
-    if matches!(words.as_slice(), ["cargo" | "ripr", ..]) {
-        return true;
+    match words.as_slice() {
+        // The Cargo commands a producer writes run this workspace's tests or
+        // its `xtask`. Others install, fetch or publish packages, and an
+        // option such as `--config` can name another program to run (#17514).
+        ["cargo", "test" | "xtask", arguments @ ..]
+        | ["cargo", "nextest", "run", arguments @ ..] => {
+            return arguments
+                .iter()
+                .take_while(|word| **word != "--")
+                .all(|word| cargo_option_is_allowed(word) && names_no_outside_path(root, word));
+        }
+        ["cargo", ..] => return false,
+        // A report command must not write or read outside the workspace.
+        ["ripr", arguments @ ..] => {
+            return arguments
+                .iter()
+                .all(|word| names_no_outside_path(root, word));
+        }
+        _ => {}
     }
     // A producer's test-runner command names package-relative test paths and
     // node ids only, plus the package-local config its own script names; any
@@ -2672,6 +2689,27 @@ fn command_program_is_allowed(tokens: &[String]) -> bool {
             .iter()
             .all(|word| test_argument_is_package_local(word))
     })
+}
+
+/// Not an option that changes which program or build directory Cargo uses.
+fn cargo_option_is_allowed(word: &str) -> bool {
+    !["--config", "--target-dir", "-Z", "-C"]
+        .iter()
+        .any(|option| word.starts_with(option))
+}
+
+/// Whether `word`, or the value of an `--option=value` word, is anything but
+/// an absolute or home path outside the workspace.
+fn names_no_outside_path(root: &Path, word: &str) -> bool {
+    let value = match word.split_once('=') {
+        Some((option, value)) if option.starts_with('-') => value,
+        _ => word,
+    };
+    let drive_path = matches!(value.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic());
+    if value.starts_with('~') {
+        return false;
+    }
+    !(value.starts_with(['/', '\\']) || drive_path) || is_inside_workspace(root, Path::new(value))
 }
 
 fn test_argument_is_package_local(word: &str) -> bool {

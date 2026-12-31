@@ -91,7 +91,7 @@ pub(super) fn pr_comments_existing(args: &[String]) -> Result<(), String> {
         serde_json::from_slice(&bytes)
             .map_err(|err| format!("{EXISTING}: standard input is not JSON: {err}; pass the JSON the earlier step wrote on standard input"))?
     } else {
-        read_json(&options.root.join(&options.raw), EXISTING)?
+        read_json(&options.root, &options.raw, "--raw", EXISTING)?
     };
     let existing = existing_comments(&pages);
     refuse_linked_out_file(&options.root, &options.out)?;
@@ -223,7 +223,7 @@ fn validate_out_file(out: &Path) -> Result<(), String> {
 pub(super) fn pr_comments_requests(args: &[String]) -> Result<(), String> {
     let options = parse_pr_comments_requests_options(args)?;
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
-    let plan = read_json(&options.root.join(&options.plan), REQUESTS)?;
+    let plan = read_json(&options.root, &options.plan, "--plan", REQUESTS)?;
     let planned = publish_requests(&plan, &options.pull_request, &options.head_sha);
 
     refuse_linked_out_dir(&options.root, &options.out_dir)?;
@@ -350,7 +350,12 @@ pub(super) fn parse_pr_comments_summary_options(args: &[String]) -> Result<Summa
 pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
     let options = parse_pr_comments_summary_options(args)?;
     crate::atomic_file::ensure_report_output_contained(&options.root)?;
-    let guidance = read_json(&options.root.join(&options.pr_guidance), SUMMARY)?;
+    let guidance = read_json(
+        &options.root,
+        &options.pr_guidance,
+        "--pr-guidance",
+        SUMMARY,
+    )?;
     if let Some(mismatch) = head_identity_mismatch(&guidance, &options.head_sha) {
         return Err(mismatch);
     }
@@ -362,7 +367,7 @@ pub(super) fn pr_comments_summary(args: &[String]) -> Result<(), String> {
             serde_json::from_slice(&bytes)
                 .map_err(|err| format!("{SUMMARY}: standard input is not JSON: {err}; pass the JSON the earlier step wrote on standard input"))?
         }
-        Some(raw) => read_json(&options.root.join(raw), SUMMARY)?,
+        Some(raw) => read_json(&options.root, raw, "--raw", SUMMARY)?,
     };
     // #15718: the job's gate mode, read raw as `reports ci-packet` reads it,
     // and the verdict the gate stage left for that mode.
@@ -516,7 +521,12 @@ fn manifest_field(text: &str) -> String {
     text.replace(['\t', '\r', '\n'], " ")
 }
 
-fn read_json(path: &Path, command: &str) -> Result<Value, String> {
+/// What these files hold is posted on the pull request, so a committed link
+/// must not pick a file from outside the project (#17514).
+fn read_json(root: &Path, requested: &Path, flag: &str, command: &str) -> Result<Value, String> {
+    crate::output::gate::contained_input_path(root, requested)
+        .map_err(|reason| format!("{command} {flag} {} {reason}", requested.display()))?;
+    let path = &root.join(requested);
     // A `gh api ... > raw.json` or review-guidance file saved by a Windows
     // PowerShell 5.1 redirect is UTF-16 with a mark (#15936).
     let text = crate::bounded_input::read_regular_artifact_text(path)
