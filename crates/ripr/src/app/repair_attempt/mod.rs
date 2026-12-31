@@ -5601,7 +5601,7 @@ fn validate_manifest_at(
     let declared_root = PathBuf::from(&manifest.root);
     // The before phase always records the absolute root.
     if !declared_root.is_absolute() {
-        return Err("repair attempt manifest root is not an absolute path".to_string());
+        return Err("repair attempt manifest root is not an absolute path; start the repair again with `ripr repair`".to_string());
     }
     let declared_root = declared_root
         .canonicalize()
@@ -5611,7 +5611,7 @@ fn validate_manifest_at(
     }
     if !next_command_is_canonical(root, &store.quoted_store_flag(), manifest) {
         return Err(
-            "repair attempt next command differs from the one its before phase writes".to_string(),
+            "repair attempt next command differs from the one its before phase writes; start the repair again with `ripr repair`".to_string(),
         );
     }
     let expected_manifest = store
