@@ -185,6 +185,12 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     }) {
         return None;
     }
+    if unseen.literal_is_hidden {
+        return Some(format!(
+            "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, and ripr found no input on which the two versions differ. The rest of the code may hide the edited value. Check whether this edit is meant to change the result; if it is, assert on an input for which it does.",
+            owner.name
+        ));
+    }
     let example = match unseen.example {
         Some(example) => format!(
             " For example, `{}` gives `{}` before the change and `{}` after it.",

@@ -589,6 +589,14 @@ impl<'a> Run<'a> {
                     self.value(&choice.alternate, frame)
                 }
             }
+            // `(a, b)`: every part runs and the last one is the result.
+            Expression::SequenceExpression(sequence) => {
+                let mut last = None;
+                for part in &sequence.expressions {
+                    last = Some(self.value(part, frame)?);
+                }
+                last
+            }
             Expression::AwaitExpression(awaited) => {
                 self.settle(&awaited.argument);
                 let value = self.value(&awaited.argument, frame)?;

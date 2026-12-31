@@ -5331,6 +5331,14 @@ budget, ends the reading and leaves the class as it was. The rule only withdraws
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 
+An edit that changes the value of one literal and nothing else is no rewrite
+(#23613). `n * 2 * 0` made `n * 3 * 0`, `(..) && 5` or the default in
+`({ a = 4 }) => !a` gives one result for every input. The finding reads
+`weakly_exposed` although no input near a tested one tells the versions apart,
+as long as both results of every tested call can be compared. The reason says that ripr found no input that
+tells the versions apart and asks whether the edit is meant to change the
+result.
+
 A test file reads the same as its plain ASCII form when it has other letters
 in a comment, a title or a string no check reads, non-ASCII spaces in its
 code, or Windows line ends (#22251).
