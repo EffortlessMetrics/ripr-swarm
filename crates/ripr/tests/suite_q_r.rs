@@ -176,6 +176,8 @@ mod rust_owner_named_like_its_method;
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_second_crate_type.rs"]
 mod rust_second_crate_type;
+#[path = "rust_shared_method_name.rs"]
+mod rust_shared_method_name;
 #[path = "rust_trait_default_override_receivers.rs"]
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]
