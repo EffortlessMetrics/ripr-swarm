@@ -1774,8 +1774,8 @@ general combinator, callback or mutation adequacy.
    `registry` key, a `package.workspace`, a `[patch]` entry for the name or
    any `[replace]` between the test and the root, and a `.cargo/config`
    between either file and the analysis root that mentions the name
-   (outside `[alias]` and `[profile]`, #23652) or sets
-   `paths`, `[patch]`, `[source]` or `include` leave the import foreign
+   (outside `[alias]`, `[profile]` and `[source]`, #23652) or sets
+   `paths`, `[patch]` or `include` leave the import foreign
    (configuration above the root or in `$CARGO_HOME` is not read). A test
    in the owner's own package whose dependency key is the library name
    also leaves the import foreign, and so does any sign that the library

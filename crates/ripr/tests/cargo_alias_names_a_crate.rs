@@ -1,5 +1,6 @@
-//! A Cargo alias or build profile that names a crate replaces no package, so
-//! the tests of that crate keep their credit (#23652).
+//! A Cargo alias or build profile that names a crate, or a vendored registry,
+//! replaces no package of the workspace, so the tests of that crate keep their
+//! credit (#23652).
 
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
 use serde_json::Value;
@@ -74,6 +75,7 @@ fn a_table_that_replaces_no_package_leaves_the_credit() -> Result<(), String> {
         "[profile.dev.package.xtask]\nopt-level = 3\n",
         "# cargo xtask builds the docs\n[net]\noffline = true\n",
         "[build]\nrustflags = [\"--cfg\", \"xtask_unstable\"]\n",
+        "[source.crates-io]\nreplace-with = \"vendored\"\n[source.vendored]\ndirectory = \"vendor\"\n",
     ] {
         if !exposed(config)? {
             lost.push(config);
@@ -90,7 +92,6 @@ fn a_configuration_that_may_replace_the_crate_gives_no_credit() -> Result<(), St
         "paths = [\"vendor/x\"]\n[alias]\nxtask = \"run\"\n",
         "include = \"other.toml\"\n",
         "[patch.crates-io]\nother = { path = \"other\" }\n",
-        "[source.crates-io]\nreplace-with = \"vendored\"\n",
         "[build]\nrustflags = [\"--extern\", \"xtask=other.rlib\"]\n",
         "[alias\nxtask = \"run\"\n",
     ] {
