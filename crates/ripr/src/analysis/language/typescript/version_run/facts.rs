@@ -58,6 +58,8 @@ pub(super) struct FileFacts {
     second_names: BTreeMap<String, Vec<String>>,
     /// Functions known not to change or keep an argument.
     readers: Vec<String>,
+    /// Names a statement calls a method of and drops the result.
+    commanded: BTreeSet<String>,
     in_target: usize,
     /// See [`FileFacts::keeps_builtins`].
     hands_on_a_builtin: bool,
@@ -95,6 +97,17 @@ impl FileFacts {
                 .into_iter()
                 .flatten()
                 .all(|second| self.only_reads_through(second, depth + 1))
+    }
+
+    /// Whether no statement only calls a method of `name` (`order.close();`).
+    pub(super) fn only_asks(&self, name: &str) -> bool {
+        !self.commanded.contains(name)
+            && self
+                .second_names
+                .get(name)
+                .into_iter()
+                .flatten()
+                .all(|second| !self.commanded.contains(second))
     }
 
     /// Whether `name` has one declaration in the whole file.
@@ -404,6 +417,27 @@ impl<'a> Visit<'a> for FileFacts {
             self.uses_up(&binary.right);
         }
         walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        let mut expression = unwrapped_any(&statement.expression);
+        if !is_matcher(expression) {
+            loop {
+                expression = unwrapped_any(match expression {
+                    Expression::AwaitExpression(awaited) => &awaited.argument,
+                    Expression::CallExpression(call) => &call.callee,
+                    Expression::Identifier(name) => {
+                        self.commanded.insert(name.name.to_string());
+                        break;
+                    }
+                    other => match other.as_member_expression() {
+                        Some(member) => member.object(),
+                        None => break,
+                    },
+                });
+            }
+        }
+        walk::walk_expression_statement(self, statement);
     }
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {

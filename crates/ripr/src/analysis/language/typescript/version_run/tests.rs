@@ -483,11 +483,12 @@ fn a_pattern_finds_what_javascript_finds() {
 
 /// The reading of one edit: `@@` in `source` stands for `old`, then `new`.
 fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> Option<Unseen> {
-    versions((source, old, new), test, observed, |_, _| None)
+    versions(None, (source, old, new), test, observed, |_, _| None)
 }
 
-/// [`unseen`] with a way to load the files `m.ts` and its test import.
-fn versions(
+/// `class` names the class and the member that is the owner, instead of `f`.
+pub(super) fn versions(
+    class: Option<(&str, &str)>,
     (source, old, new): (&str, &str, &str),
     test: &str,
     observed: &[&str],
@@ -516,7 +517,8 @@ fn versions(
     change_is_unseen(
         OwnerVersions {
             file: PathBuf::from("m.ts"),
-            name: "f".to_string(),
+            name: class.map_or("f", |(_, member)| member).to_string(),
+            class: class.map(|(class, _)| class.to_string()),
             old_source: source.replace("@@", old),
             before_edit: None,
             new_source: source.replace("@@", new),
@@ -785,9 +787,13 @@ fn unseen_beside(helper: &str, test: &str, observed: &str) -> bool {
     let helper = helper.to_string();
     let source = "export function f(a: number, b: number) {\n  return a @@ b;\n}\n";
     let test = format!("import {{ f }} from \"./m\";\n{test}");
-    versions((source, "+", "-"), &test, &[observed], move |_, name| {
-        (name == "./h").then(|| (PathBuf::from("h.ts"), helper.clone()))
-    })
+    versions(
+        None,
+        (source, "+", "-"),
+        &test,
+        &[observed],
+        move |_, name| (name == "./h").then(|| (PathBuf::from("h.ts"), helper.clone())),
+    )
     .is_some()
 }
 
@@ -1126,6 +1132,7 @@ fn two_returned_functions_are_not_read_as_a_difference() {
                 new_source: new.to_string(),
                 old_line: 0..old.len() as u32,
                 new_line: 0..new.len() as u32,
+                class: None,
                 load: Box::new(|_, _| None),
             },
             &["11".to_string()],
@@ -1293,6 +1300,68 @@ fn a_promise_is_compared_by_what_it_holds() {
     assert!(observed.agree(&promise(true), &promise(true)));
     assert!(!observed.agree(&promise(false), &promise(true)));
     assert!(observed.very_one(&promise(false), &promise(true)).is_none());
+}
+
+#[test]
+fn a_callback_that_throws_alike_on_both_versions_sees_nothing() {
+    let read = |old: &str, new: &str, observed: &[&str]| {
+        let expects: String = observed
+            .iter()
+            .map(|text| format!("expect({text}).toThrow();"))
+            .collect();
+        let test = format!("import {{ f }} from \"./m\";\nit(\"t\", () => {{ {expects} }});\n");
+        unseen(
+            "export function f(n: number) {\n  if (@@) {\n    throw new RangeError(`bad ${n}`);\n  }\n  return n;\n}\n",
+            old,
+            new,
+            &test,
+            observed,
+        )
+        .and_then(|unseen| unseen.example)
+        .map(|example| (example.call, example.before, example.after))
+    };
+    // Every call throws the same error; `f(0)` tells the versions apart.
+    assert_eq!(
+        read("n < 0", "n <= 0", &["() => f(-1)"]),
+        Some(("f(0)".into(), "0".into(), "a thrown RangeError".into()))
+    );
+    // One version throws and the other does not.
+    assert_eq!(
+        read("n < 0", "n <= 0", &["() => f(-1)", "() => f(0)"]),
+        None
+    );
+    // The text of the error differs.
+    let message = "export function f(n: number) {\n  throw new RangeError(@@);\n}\n";
+    let test =
+        "import { f } from \"./m\";\nit(\"t\", () => { expect(() => f(1)).toThrow(\"a\"); });\n";
+    assert!(unseen(message, "\"a\"", "\"b\"", test, &["() => f(1)"]).is_none());
+}
+
+#[test]
+fn a_value_of_the_test_inside_a_list_is_read_while_nothing_writes_to_it() {
+    let reads = |rest: &str, observed: &str| {
+        unseen(
+            "export function f(xs: object[]) {\n  return @@;\n}\n",
+            "xs.slice(0, 3)",
+            "xs.slice(0, 2)",
+            &format!(
+                "import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  const first = {{ n: 1 }};\n{rest}  expect({observed}).toEqual([first]);\n}});\n"
+            ),
+            &[observed],
+        )
+        .is_some()
+    };
+    assert!(reads("", "f([first])"));
+    assert!(reads("  const all = [first];\n", "f(all)"));
+    assert!(!reads("  first.n = 2;\n", "f([first])"));
+    assert!(!reads(
+        "  const all = [first];\n  all[0].n = 2;\n",
+        "f(all)"
+    ));
+    assert!(!reads(
+        "  const held = { first };\n  held.first.n = 2;\n",
+        "f([first])"
+    ));
 }
 
 #[test]

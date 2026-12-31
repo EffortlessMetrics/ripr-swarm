@@ -2,12 +2,15 @@
 //! another result on the old owner than on the new one?
 //!
 //! The reading only withdraws credit. It needs one replaced line inside a
-//! plain function, every assertion of every oracle-eligible related test, no
+//! plain function or a member of a class, every assertion of every oracle-eligible related test, no
 //! owner call in test code that ripr did not extract, and test files that
 //! leave the built-ins the reading used alone.
 //! [`ts_call_tells_versions_apart`] asks the same of one written call.
 
-use super::super::{discovery::resolve_relative_specifier, paths::normalized_path};
+use super::super::{
+    discovery::{is_test_file, resolve_relative_specifier},
+    paths::normalized_path,
+};
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
     TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
@@ -146,6 +149,15 @@ pub(super) fn without_returned_call(line: &str) -> Option<(String, &str, &str)> 
     ))
 }
 
+/// The name of the code that runs the owner: a constructor runs wherever the
+/// class is named.
+fn run_name(owner: &TypeScriptOwner) -> &str {
+    match owner.class_name.as_deref() {
+        Some(class) if owner.name == "constructor" => class,
+        _ => &owner.name,
+    }
+}
+
 /// The sentence for a change that no related assertion can see.
 pub(super) fn ts_change_unseen_by_tested_inputs(
     line: &ReplacedLine<'_>,
@@ -157,13 +169,16 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     changed_paths: &[PathBuf],
 ) -> Option<String> {
     let root = workspace_root?;
-    if !matches!(
-        owner.owner_kind,
-        OwnerKind::Function | OwnerKind::ArrowFunction
-    ) {
-        return None;
+    match owner.owner_kind {
+        OwnerKind::Function | OwnerKind::ArrowFunction => {}
+        // Any code that names the member may run it on an object of its own.
+        OwnerKind::Method | OwnerKind::ClassMethod
+            if owner.class_name.is_some()
+                && !member_named_elsewhere(owner, sources?)
+                && !named_by_a_string(run_name(owner), sources?) => {}
+        _ => return None,
     }
-    let run_name = owner.name.as_str();
+    let run_name = run_name(owner);
     let mut versions = owner_versions(
         line.number,
         line.text,
@@ -563,6 +578,50 @@ fn places<'a>(
         .collect()
 }
 
+/// Whether code outside the test files names the member a second time.
+fn member_named_elsewhere(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) -> bool {
+    let name = run_name(owner);
+    let named: usize = sources
+        .iter()
+        .filter(|(path, text)| !is_test_file(path) && text.contains(name))
+        .map(|(_, text)| identifier_offsets(&ts_mask_literals_and_comments(text), name).len())
+        .sum();
+    named != 1
+}
+
+/// Whether a test file writes the member's name as a string that can read it:
+/// `toHaveProperty("fee", 0)`, `order["fee"]`. A title is no such string.
+fn named_by_a_string(name: &str, sources: &HashMap<PathBuf, String>) -> bool {
+    sources
+        .iter()
+        .filter(|(path, _)| is_test_file(path))
+        .any(|(_, text)| {
+            text.match_indices(name).any(|(at, _)| {
+                let before = text.get(..at).unwrap_or_default();
+                let after = text.get(at + name.len()..).unwrap_or_default();
+                let is_quoted = before.ends_with(['"', '\'', '`'])
+                    && after.starts_with(['"', '\'', '`', '.', '[']);
+                is_quoted && !opens_a_title(before)
+            })
+        })
+}
+
+/// Whether `before` ends with the call and the quote that open the title of a
+/// test: `it("`, `describe.only('`.
+fn opens_a_title(before: &str) -> bool {
+    let mut chars = before.chars();
+    chars.next_back();
+    let Some(callee) = chars.as_str().trim_end().strip_suffix('(') else {
+        return false;
+    };
+    let start = callee.rfind(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')));
+    let callee = start.map_or(callee, |start| callee.get(start + 1..).unwrap_or_default());
+    matches!(
+        callee.split('.').next(),
+        Some("describe" | "it" | "test" | "suite" | "context" | "specify")
+    )
+}
+
 /// The argument of `expect(..).not.toBe(..)`, or of `expect(..).toBe(want)`
 /// with no text recorded, as the test writes it.
 fn unrecorded_expected(
@@ -684,6 +743,7 @@ fn owner_versions(
     Some(OwnerVersions {
         file: owner.file.clone(),
         name: owner.name.clone(),
+        class: owner.class_name.clone(),
         old_line: span(old.len())?,
         new_line: span(current.len())?,
         old_source,
@@ -749,3 +809,31 @@ fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn a_string_that_can_read_a_member_is_told_from_a_title() {
+    let named = |text: &str| {
+        let sources = HashMap::from([(PathBuf::from("a.test.ts"), text.to_string())]);
+        named_by_a_string("fee", &sources)
+    };
+    for text in [
+        "expect(new C(3)).toHaveProperty(\"fee\", 5);",
+        "expect(c).not.toHaveProperty('fee', 6);",
+        "expect(c['fee']).toBe(5);",
+        "const p = `fee`;",
+        "expect(c).toHaveProperty('fee.top', 5);",
+        "it.each([\"fee\"])(\"%s\", (p) => {});",
+    ] {
+        assert!(named(text), "{text}");
+    }
+    for text in [
+        "describe(\"fee\", () => {});",
+        "it.only('fee', () => {});",
+        "it(\"asks the fee\", () => {});",
+        "expect(c.fee()).toBe(5);",
+        "expect(c[\"coffee\"]).toBe(5);",
+    ] {
+        assert!(!named(text), "{text}");
+    }
+}

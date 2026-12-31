@@ -5300,8 +5300,27 @@ not run the new one now: the edit itself led the test to that line or away from
 it. When the call ran both, the line is judged alone, also when another changed
 line makes the test fail.
 
+**Members of a class (#21435).** The same question is asked of a method, a
+getter, a static method and a constructor. Each version makes the test's own
+object (`new Order(0)`) and runs the member on it, so `new Order(0).fee()` reads
+`weakly_exposed` when `this.qty * 2` becomes `this.qty * 3`, and the finding
+names an object that tells the two apart (`new Order(2).fee()`). A `let` that one
+`beforeEach` or `beforeAll` beside it fills in has that value. The credit stays
+when:
+
+- the class changes its objects after the constructor, extends another class,
+  has a decorator, a setter or a static block, or uses `this` other than to
+  read a member of it;
+- the test writes to the object, hands it to another function, or calls one of
+  its methods as a statement of its own;
+- code outside the test files names the member a second time;
+- a test file names it in a string that can read it, as
+  `expect(order).toHaveProperty("fee", 0)` does.
+
 When the changed line is a whole statement that no tested call runs, the finding
-needs no separating input.
+needs no separating input. The fixtures are
+`typescript_class_method_same_result` and
+`typescript_class_method_other_result_control`.
 
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`

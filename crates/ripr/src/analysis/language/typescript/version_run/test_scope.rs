@@ -188,9 +188,10 @@ impl<'a> TestFile<'a> {
     pub(super) fn leaves_alone(&self, run: &Run<'a>, from: usize) -> Option<()> {
         let here = |(file, _): &&(usize, &str)| *file >= from;
         let mut shared = run.shared.iter().filter(here);
-        shared
-            .all(|(_, name)| self.facts.only_reads(name))
-            .then_some(())
+        let mut instances = run.instances.iter().filter(here);
+        (shared.all(|(_, name)| self.facts.only_reads(name))
+            && instances.all(|(_, name)| self.facts.only_asks(name)))
+        .then_some(())
     }
 
     /// The names `statements` declare, as the code at `at` finds them.
