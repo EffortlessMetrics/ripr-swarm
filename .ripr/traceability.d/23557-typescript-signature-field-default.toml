@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/field_default_witness_tests.rs::a_test_that_leaves_the_field_out_is_credited",
+  "crates/ripr/src/analysis/language/typescript/field_default_witness_tests.rs::a_test_that_passes_the_field_is_asked_to_leave_it_out",
+  "crates/ripr/src/analysis/language/typescript/field_default_witness_tests.rs::a_call_the_reading_cannot_settle_gets_no_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/field_default_witness.rs",
+]

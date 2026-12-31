@@ -200,6 +200,12 @@ mod extend_plugin_reach;
 mod fact_prefetch_tests;
 #[cfg(test)]
 mod fact_store_tests;
+mod field_default_guard;
+#[cfg(test)]
+mod field_default_guard_tests;
+mod field_default_witness;
+#[cfg(test)]
+mod field_default_witness_tests;
 mod field_update_guard;
 mod fixture_receivers;
 mod focused_registration;
