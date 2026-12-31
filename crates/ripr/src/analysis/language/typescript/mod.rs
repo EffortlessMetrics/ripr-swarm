@@ -170,6 +170,7 @@ mod fast_check_tests;
 mod handed_object_writes;
 mod named_object_calls;
 mod one_value_check;
+mod owner_load_paths;
 mod parameter_stored_field_witness;
 mod passed_closure_guard;
 mod pending_promise_guard;
