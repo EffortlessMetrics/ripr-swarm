@@ -560,6 +560,22 @@ impl ClassifiedProbeEvidence {
             context.owner_fn,
             context.whole_function_arm.is_some(),
         );
+        let variant_compares_leniently =
+            crate::analysis::classify::returned_variant_compares_leniently(
+                context.probe,
+                context.owner_fn,
+                context.index,
+            );
+        if variant_compares_leniently {
+            flow_sinks = vec![FlowSinkFact {
+                kind: FlowSinkKind::Unknown,
+                text:
+                    "the returned variant's `==` may not tell it from another; propagation unknown"
+                        .to_string(),
+                line: context.probe.location.line,
+                owner: context.owner_fn.map(|owner| owner.id.clone()),
+            }];
+        }
         // #10875: std's `Ord::min`/`clamp` pins the returned value to one
         // literal, so the changed condition cannot reach it.
         if let Some(sink) = crate::analysis::classify::absorbing_tail_sink(
@@ -2645,6 +2661,21 @@ impl ClassifiedProbeEvidence {
             && context
                 .owner_fn
                 .is_some_and(|owner| callee_is_unique(&owner.name, context.index));
+        // Only a top-level owner reads the file's top-level constants by bare
+        // name; a nested module resolves the name through its own imports
+        // (#14950 review).
+        let owner_constant = |name: &str| {
+            owner_constants
+                .as_deref()
+                .filter(|source| {
+                    context
+                        .owner_fn
+                        .and_then(|owner| owner.start_line.checked_sub(1))
+                        .and_then(|index| source.lines().nth(index))
+                        .is_some_and(|line| !line.starts_with(char::is_whitespace))
+                })
+                .and_then(|source| top_level_constant(source, name))
+        };
         // A file that rebinds a primitive type name (`type i32 = u8;`, or a
         // `use` naming one) can change the width a primitive-spelled type in
         // the owner has, which the fold cannot see (#14950 review).
@@ -2690,22 +2721,6 @@ impl ClassifiedProbeEvidence {
                             test,
                             owner,
                         );
-                    let constant = |name: &str| {
-                        // Only a top-level owner reads the file's
-                        // top-level constants by bare name; a nested
-                        // module resolves the name through its own
-                        // imports (#14950 review).
-                        owner_constants
-                            .as_deref()
-                            .filter(|source| {
-                                owner
-                                    .start_line
-                                    .checked_sub(1)
-                                    .and_then(|index| source.lines().nth(index))
-                                    .is_some_and(|line| !line.starts_with(char::is_whitespace))
-                            })
-                            .and_then(|source| top_level_constant(source, name))
-                    };
                     // #16006: a returned tuple a call may bypass is read by
                     // the tuple reader; every other seam is one branch of an
                     // `if` tail.
@@ -2718,7 +2733,7 @@ impl ClassifiedProbeEvidence {
                                 &assertion.text,
                                 qualified_owner_path.as_deref(),
                                 test,
-                                &constant,
+                                &owner_constant,
                             )
                         }
                         None => {
@@ -2729,7 +2744,7 @@ impl ClassifiedProbeEvidence {
                                 &assertion.text,
                                 qualified_owner_path.as_deref(),
                                 test,
-                                &constant,
+                                &owner_constant,
                             )
                         }
                     }
@@ -2796,11 +2811,54 @@ impl ClassifiedProbeEvidence {
                         })
                     })
         };
+        // #20467, #21796: the changed line returns one closed value in both
+        // versions, and the test's own literal arguments run the owner onto
+        // that line. Admission and identity are those of the reached-tail pin.
+        let returned_value_change = context
+            .owner_fn
+            .zip(context.owner_sole_change.as_deref())
+            .filter(|_| {
+                matches!(context.probe.family, ProbeFamily::ReturnValue)
+                    && context.owner_file_attributes_inert
+                    && owner_name_unique
+            })
+            .and_then(|(owner, old_line)| {
+                crate::analysis::test_grip_evidence::ReturnedValueChange::read(
+                    owner,
+                    &context.probe.expression,
+                    context.probe.location.line,
+                    old_line,
+                    context.index,
+                )
+            });
+        let returned_value_pinned = |test: &TestSummary, assertion: &OracleFact| {
+            context
+                .owner_fn
+                .zip(returned_value_change.as_ref())
+                .is_some_and(|(owner, change)| {
+                    owner_types_are_primitive()
+                        && bool_field_pin_admitted(test, assertion)
+                        && !crate::analysis::classify::test_shadows_owner(test, &owner.name)
+                        && change.pinned_by(
+                            owner,
+                            &assertion.text,
+                            crate::analysis::classify::own_crate_qualified_owner_path(
+                                context.index,
+                                test,
+                                owner,
+                            )
+                            .as_deref(),
+                            test,
+                            &owner_constant,
+                        )
+                })
+        };
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             if skips_changed_error(assertion) {
                 return false;
             }
             owner_pin_admits(test, assertion)
+                || returned_value_pinned(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
         let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
@@ -2816,6 +2874,63 @@ impl ClassifiedProbeEvidence {
                             pin_syntax,
                         )
                     })
+        };
+        let returned_value_missed = |test: &TestSummary, assertion: &OracleFact| {
+            context
+                .owner_fn
+                .zip(returned_value_change.as_ref())
+                .is_some_and(|(owner, change)| {
+                    owner_types_are_primitive()
+                        && !crate::analysis::classify::test_shadows_owner(test, &owner.name)
+                        && change.missed_by(
+                            owner,
+                            &assertion.text,
+                            crate::analysis::classify::own_crate_qualified_owner_path(
+                                context.index,
+                                test,
+                                owner,
+                            )
+                            .as_deref(),
+                            test,
+                            &owner_constant,
+                        )
+                })
+        };
+        // #21796: the return sink of a changed variant is known however the
+        // owner gets there. Only a call that came from the changed line, by
+        // the fold above or because no other exit gives the expected variant,
+        // reads it.
+        // A sink that a hand-written `==` leaves unknown stays as it is.
+        let changed_variant = (!variant_compares_leniently)
+            .then(|| {
+                crate::analysis::classify::changed_returned_variant(context.probe, context.owner_fn)
+            })
+            .flatten();
+        let sole_variant_exit = changed_variant.as_ref().zip(context.owner_fn).and_then(
+            |((after, self_type), owner)| {
+                crate::analysis::test_grip_evidence::SoleVariantExit::read(
+                    owner,
+                    self_type.as_deref(),
+                    context.probe.location.line,
+                    context.probe.before.as_deref(),
+                    after,
+                    context.index,
+                )
+            },
+        );
+        let returned_variant_unplaced = |test: &TestSummary, assertion: &OracleFact| {
+            changed_variant.is_some()
+                && matches!(assertion.strength, OracleStrength::Strong)
+                && !returned_value_pinned(test, assertion)
+                && !context
+                    .owner_fn
+                    .zip(sole_variant_exit.as_ref())
+                    .is_some_and(|(owner, exit)| exit.pinned_by(&owner.name, &assertion.text, test))
+        };
+        let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
+            returned_value_missed(test, assertion)
+                || returned_variant_unplaced(test, assertion)
+                || agreeing_tuple_token_withhold(test, assertion)
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
