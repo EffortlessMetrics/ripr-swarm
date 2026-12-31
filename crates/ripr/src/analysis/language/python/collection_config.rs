@@ -247,10 +247,10 @@ fn passed_options(chain: &[(PathBuf, Arc<DirRules>)]) -> Option<Vec<&str>> {
             return None;
         }
         for config in &rules.configs {
-            if config.unevaluated || config.may_give_options {
+            if config.unevaluated {
                 return None;
             }
-            passed.extend(config.long_options.iter().map(String::as_str));
+            passed.extend(config.given_options.names()?);
         }
     }
     Some(passed)
@@ -1477,11 +1477,8 @@ struct IniRules {
     runxfail: bool,
     /// The fixture registry can be changed by a configured pytest plugin.
     configures_plugins: bool,
-    /// `addopts` loads a plugin or reads arguments from a file, so options
-    /// this pass does not see may be given.
-    may_give_options: bool,
-    /// The `--name` words of `addopts`.
-    long_options: Vec<String>,
+    /// The options `addopts` gives.
+    given_options: off_options::GivenOptions,
 }
 
 impl IniRules {
@@ -1546,7 +1543,10 @@ impl IniRules {
                 }
                 "addopts" => {
                     match words {
-                        Some(words) => rules.scan_addopts(&words),
+                        Some(words) => {
+                            rules.given_options.read(&words);
+                            rules.scan_addopts(&words);
+                        }
                         None => {
                             rules.unknown_import_path = true;
                             rules.unevaluated = true;
@@ -1599,21 +1599,6 @@ impl IniRules {
 
     fn scan_addopts(&mut self, words: &[String]) {
         self.configures_plugins |= words.iter().any(|word| word.starts_with("-p"));
-        self.may_give_options |= words.iter().enumerate().any(|(at, word)| {
-            // `-p plug`, `-pplug`: a plugin may set options; `@opts.txt` holds
-            // arguments.
-            let plugin = word.strip_prefix("-p").map(|name| match name {
-                "" => words.get(at + 1).map_or("", String::as_str),
-                name => name,
-            });
-            word.starts_with('@') || plugin.is_some_and(|name| !name.starts_with("no:"))
-        });
-        self.long_options.extend(
-            words
-                .iter()
-                .filter(|word| word.starts_with("--"))
-                .map(|word| word.split('=').next().unwrap_or(word).to_owned()),
-        );
         let mut index = 0;
         while index < words.len() {
             let word = &words[index];

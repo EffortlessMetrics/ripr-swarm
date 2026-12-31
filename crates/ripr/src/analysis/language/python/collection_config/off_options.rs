@@ -106,6 +106,39 @@ fn names_config(expr: &Expr) -> bool {
     }
 }
 
+/// The options one `addopts` value gives.
+#[derive(Default)]
+pub(super) struct GivenOptions {
+    /// A plugin or a file of arguments may give options this pass does not see.
+    unseen: bool,
+    /// The `--name` words.
+    long: Vec<String>,
+}
+
+impl GivenOptions {
+    pub(super) fn read(&mut self, words: &[String]) {
+        self.unseen |= words.iter().enumerate().any(|(at, word)| {
+            // `-p plug`, `-pplug`; `@opts.txt` holds arguments.
+            let plugin = word.strip_prefix("-p").map(|name| match name {
+                "" => words.get(at + 1).map_or("", String::as_str),
+                name => name,
+            });
+            word.starts_with('@') || plugin.is_some_and(|name| !name.starts_with("no:"))
+        });
+        self.long.extend(
+            words
+                .iter()
+                .filter(|word| word.starts_with("--"))
+                .map(|word| word.split('=').next().unwrap_or(word).to_owned()),
+        );
+    }
+
+    /// The long options given, or `None` when others may be.
+    pub(super) fn names(&self) -> Option<impl Iterator<Item = &str>> {
+        (!self.unseen).then(|| self.long.iter().map(String::as_str))
+    }
+}
+
 /// The switches one conftest declares, and the names of a hook bound to them.
 #[derive(Default)]
 pub(super) struct OffOptions {
