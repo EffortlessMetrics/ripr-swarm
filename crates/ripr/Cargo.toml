@@ -508,6 +508,7 @@ test = [
   { name = "python_receiver_rebound_targets", path = "tests/python_receiver_rebound_targets.rs", test = false },
   { name = "python_repair_attempt", path = "tests/python_repair_attempt.rs", test = false },
   { name = "python_repair_route_format_parity", path = "tests/python_repair_route_format_parity.rs", test = false },
+  { name = "python_result_other_member_credit", path = "tests/python_result_other_member_credit.rs", test = false },
   { name = "python_runpy_module_entry", path = "tests/python_runpy_module_entry.rs", test = false },
   { name = "python_src_layout_verify_confidence", path = "tests/python_src_layout_verify_confidence.rs", test = false },
   { name = "python_stale_raised_type_closure", path = "tests/python_stale_raised_type_closure.rs", test = false },
