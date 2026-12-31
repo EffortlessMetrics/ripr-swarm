@@ -18,7 +18,7 @@ fn rival_definitions_for_the_same_name_share_one_arc_backing() -> Result<(), Str
                 .ok_or_else(|| "expected one free-function owner".to_string())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    apply_rival_definition_modules(&mut owners, &[]);
+    apply_rival_definition_modules(&mut owners);
     let shared = owners[0]
         .rival_definition_modules
         .shared()
@@ -48,7 +48,7 @@ fn rival_module_paths_filter_the_owner_file_at_read_time() -> Result<(), String>
                 .filter(|owner| owner.name == "quote")
         })
         .collect();
-    apply_rival_definition_modules(&mut owners, &[]);
+    apply_rival_definition_modules(&mut owners);
     for file in files {
         let owner = owners
             .iter()
@@ -73,7 +73,7 @@ fn rival_module_paths_filter_the_owner_file_at_read_time() -> Result<(), String>
         assert_eq!(with_kind, expected, "rival paths with kind for {file}");
         for path in owner_module_paths(Path::new(file)) {
             assert!(
-                !actual.contains(&path),
+                !owner.rival_definition_modules.contains(path.as_str()),
                 "owner path {path} must be excluded for {file}"
             );
         }
@@ -85,7 +85,7 @@ fn rival_module_paths_filter_the_owner_file_at_read_time() -> Result<(), String>
 fn single_file_definition_has_no_rivals() -> Result<(), String> {
     let source = "def lone():\n    pass\n";
     let mut owners = extract_owners(Path::new("pkg/only.py"), source);
-    apply_rival_definition_modules(&mut owners, &[]);
+    apply_rival_definition_modules(&mut owners);
     let owner = owners
         .first()
         .ok_or_else(|| "expected one owner".to_string())?;
@@ -142,7 +142,7 @@ fn repeated_apply_shares_frozen_arc_across_owner_slices() -> Result<(), String> 
 fn index_apply_matches_legacy_filtering_for_duplicate_module_paths() -> Result<(), String> {
     let source = "def dup():\n    return 0\n";
     let mut owners = extract_owners(Path::new("services/dup.py"), source);
-    apply_rival_definition_modules(&mut owners, &[]);
+    apply_rival_definition_modules(&mut owners);
     let mut index = RivalDefinitionIndex::default();
     index.extend(owners.iter());
     let mut replay = owners.clone();
@@ -172,7 +172,7 @@ fn a_method_shares_the_table_unless_a_rival_may_wrap_it() -> Result<(), String> 
         let mut owners = extract_owners(Path::new("pkg/enc.py"), method);
         owners.extend(extract_owners(Path::new("pkg/api.py"), api));
         owners.extend(extract_owners(Path::new("lib/other.py"), plain));
-        apply_rival_definition_modules(&mut owners, &[]);
+        apply_rival_definition_modules(&mut owners);
         let find = |name: &str, file: &str| {
             owners
                 .iter()
@@ -182,13 +182,9 @@ fn a_method_shares_the_table_unless_a_rival_may_wrap_it() -> Result<(), String> 
         };
         let encoder = find("Encoder.encode", "pkg/enc.py")?;
         let other = find("encode", "lib/other.py")?;
-        assert_eq!(
-            encoder.iter().any(|module| module == "pkg.api"),
-            method_rivals,
-            "{api}"
-        );
-        assert!(encoder.iter().any(|module| module == "lib.other"), "{api}");
-        assert!(other.iter().any(|module| module == "pkg.api"), "{api}");
+        assert_eq!(encoder.contains("pkg.api"), method_rivals, "{api}");
+        assert!(encoder.contains("lib.other"), "{api}");
+        assert!(other.contains("pkg.api"), "{api}");
         let (Some(for_method), Some(for_function)) = (encoder.shared(), other.shared()) else {
             return Err(format!("expected shared tables: {api}"));
         };

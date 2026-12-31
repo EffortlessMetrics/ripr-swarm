@@ -2836,7 +2836,7 @@ fn imports_owner_name(imported: &str, owner_name: &str) -> bool {
 ///
 /// Only affirmative evidence withholds the relation: the import's source must
 /// be exactly the module path of another workspace file that defines the same
-/// name ([`apply_rival_definition_modules`]), or name such a file from a
+/// name ([`apply_rival_modules_with_test_files`]), or name such a file from a
 /// directory above the test ([`own_directory_binds_rival`]). A facade or package that
 /// re-exports the name, an unresolved or third-party source, a source the
 /// owner's path could also be spelled as under an unknown import root
@@ -2963,7 +2963,7 @@ fn path_is_below_dotted_dir(file: &str, dir: &str) -> bool {
 /// [`method_named_only_on_other_modules`] need. `test_definitions` are the
 /// functions of files named like a test that do their own work
 /// ([`own_definitions`]).
-pub(super) fn apply_rival_definition_modules(
+pub(super) fn apply_rival_modules_with_test_files(
     owners: &mut [PythonOwner],
     test_definitions: &[PythonOwner],
 ) {
@@ -2971,8 +2971,14 @@ pub(super) fn apply_rival_definition_modules(
     index.apply(owners);
 }
 
+/// [`apply_rival_modules_with_test_files`] where no file is named like a test.
+#[cfg(test)]
+pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
+    apply_rival_modules_with_test_files(owners, &[]);
+}
+
 /// Free-function definitions by name with their files' module paths, the
-/// cross-file input of [`apply_rival_definition_modules`]. Repo mode reads one
+/// cross-file input of [`apply_rival_modules_with_test_files`]. Repo mode reads one
 /// production file at a time, so it builds this once from the files its tests
 /// import names from (#13880 follow-up).
 type RivalDefinitionsByName = BTreeMap<String, FrozenRivalDefinitions>;

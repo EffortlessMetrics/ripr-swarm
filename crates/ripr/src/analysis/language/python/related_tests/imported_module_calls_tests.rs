@@ -19,7 +19,7 @@ fn relation(
 ) -> Result<Option<PythonRelationKind>, String> {
     let mut owners = extract_owners(Path::new("app/gen.py"), GENERATOR);
     owners.extend(extract_owners(Path::new(core_file), core));
-    apply_rival_definition_modules(&mut owners, &[]);
+    apply_rival_definition_modules(&mut owners);
     let owner = owners
         .iter()
         .find(|owner| owner.qualified_name == "Generator.bytes_schema")

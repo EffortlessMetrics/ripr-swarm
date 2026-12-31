@@ -49,6 +49,11 @@ impl RivalDefinitionModules {
         self.iter().next().is_none()
     }
 
+    #[cfg(test)]
+    pub(in crate::analysis::language::python) fn contains(&self, module: &str) -> bool {
+        self.iter().any(|path| path == module)
+    }
+
     pub(in crate::analysis::language::python) fn iter(&self) -> RivalDefinitionModuleIter<'_> {
         RivalDefinitionModuleIter {
             owner_file: &self.owner_file,

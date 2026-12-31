@@ -2379,7 +2379,7 @@ impl PythonAdapter {
             &all_owners,
             |file| workspace_read.sources.get(file).map(String::as_str),
         );
-        related_tests::apply_rival_definition_modules(&mut all_owners, &test_file_definitions);
+        related_tests::apply_rival_modules_with_test_files(&mut all_owners, &test_file_definitions);
         related_tests::apply_class_facts(&mut all_owners);
         bool_oracle::mark_repair_blocked_by_runtime_rewrite(
             &mut all_owners,
