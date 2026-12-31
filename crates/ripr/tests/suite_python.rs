@@ -32,6 +32,8 @@ mod python_compound_statement_exit;
 mod python_config_fifos;
 #[path = "python_conftest_guarded_collect_ignore.rs"]
 mod python_conftest_guarded_collect_ignore;
+#[path = "python_credit_in_service_folder.rs"]
+mod python_credit_in_service_folder;
 #[path = "python_decorator_families.rs"]
 mod python_decorator_families;
 #[path = "python_deleted_decorator.rs"]
