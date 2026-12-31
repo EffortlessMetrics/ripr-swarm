@@ -84,6 +84,8 @@ may hide an element: no `hidden`, `aria-hidden`, `style`, `inert`,
 stops the run. So does a label with a nested block, image or `aria-label`, whose
 text is not the name it gives, and the name of an `<input>` that is a button.
 `getByLabelText` reads the label's text alone.
+An element whose content React keeps off the page (`noscript`, `template`) or moves
+to its head (`title`, `meta`, `link`) stops the run too.
 
 Anything else stops the run without an answer: a hook, a rest pattern, an import
 of another file or package, a module with top-level effects, an

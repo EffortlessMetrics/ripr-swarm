@@ -737,3 +737,22 @@ fn an_input_is_named_by_a_label_of_plain_text_only() {
     let check = "render(<C />);\nexpect(screen.getByLabelText('Mail *')).toBeEnabled();";
     assert_eq!(run(source, check), Ok(true));
 }
+
+#[test]
+fn text_that_react_keeps_off_the_page_stops_the_run() {
+    for (part, answer) in [
+        (
+            "<noscript>Mail</noscript>",
+            Err("element that is not on the page"),
+        ),
+        (
+            "<title>Mail</title>",
+            Err("element that is not on the page"),
+        ),
+        ("<svg><title>Mail</title></svg>", Ok(true)),
+    ] {
+        let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+        let check = "render(<C />);\nexpect(screen.getByText('Mail')).toBeInTheDocument();";
+        assert_eq!(run(&source, check), answer, "{part}");
+    }
+}
