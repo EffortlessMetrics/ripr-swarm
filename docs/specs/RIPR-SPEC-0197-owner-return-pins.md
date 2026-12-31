@@ -4104,7 +4104,8 @@ owner pin when both versions of the owner fall inside the closed integer
 subset (`owner_value`, #12716). That subset covers integer parameters of one
 type, guards of the form `if COND { return RET; }`, and an integer or
 `Ok`/`Some`/`Err`/`None` tail. The changed line must be the whole statement,
-and the old and new texts must both be `return <value>`. The diff must replace
+apart from a comment behind it (#23471), and the old and new texts must both
+be `return <value>`. The diff must replace
 that one line and change no other line of the owner, and the diff's old text
 must match the line the gate rebuilds. Only that guard's returned value moves,
 so every condition and every other exit are the same in both versions. A diff

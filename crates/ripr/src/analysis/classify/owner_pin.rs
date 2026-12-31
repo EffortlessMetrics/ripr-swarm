@@ -7888,7 +7888,8 @@ impl OwnerReturnPin {
             return Some(self);
         };
         let old = sole_change?;
-        if old.trim() == old_line.trim() {
+        // The rebuilt line holds the statement alone; so must the removed one.
+        if without_trailing_comment(old).trim() == without_trailing_comment(old_line).trim() {
             return Some(self);
         }
         // #17440 item 12: a one-line tail `if` can change its condition and
@@ -14268,7 +14269,9 @@ fn closed_guard_return(
             after[at..].starts_with(statement.as_str()).then_some(at)
         })
     };
-    if after.trim() != statement && arm_at.is_none() {
+    // A comment behind the statement (`return n * 3; // tripled`) is none of it.
+    let code = without_trailing_comment(after);
+    if code.trim() != statement && arm_at.is_none() {
         return None;
     }
     let old_line = match arm_at {
@@ -14277,10 +14280,22 @@ fn closed_guard_return(
             &after[..at],
             &after[at + statement.len()..]
         ),
-        None => after.replacen(&statement, &old_statement, 1),
+        None => code.replacen(&statement, &old_statement, 1),
     };
     let change = super::owner_value::ClosedChange::read(body, name, changed_line, &old_line)?;
     Some(ReturnPathGate::ClosedGuardReturn { change, old_line })
+}
+
+/// The line without a comment at its end. `//` inside a string stays.
+fn without_trailing_comment(line: &str) -> &str {
+    let masked = mask_comments_and_strings(line);
+    let code = line.split_at(masked.trim_end().len().min(line.len()));
+    let rest = code.1.trim_start();
+    if rest.starts_with("//") || rest.starts_with("/*") {
+        code.0
+    } else {
+        line
+    }
 }
 
 /// RIPR-SPEC-0197: whether `payload` is a float, bool, plain string literal or
