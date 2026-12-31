@@ -139,3 +139,39 @@ fn an_input_only_the_new_version_answers_as_expected_earns_credit() -> Result<()
         Err(misses.join("\n"))
     }
 }
+
+/// An edited arm behind a condition that names no boundary (#23574). The last
+/// column is a call that stays out of the arm.
+#[test]
+fn an_arm_behind_any_condition_is_credited_to_a_call_that_runs_it() -> Result<(), String> {
+    for (parameter, condition, enters, stays_out) in [
+        ("s: string", "s.length > 3", "'abcd'", "'b'"),
+        ("s: string", "s.startsWith('a')", "'ab'", "'b'"),
+        ("s: string", "!s", "''", "'b'"),
+        ("s: string", "s", "'b'", "''"),
+        ("n: number", "n > 3 && n < 9", "5", "10"),
+        ("o: { a: number }", "o.a > 3", "{ a: 5 }", "{ a: 1 }"),
+        ("n: number", "n < 0 ? 7 : n > 3", "5", "1"),
+    ] {
+        let source = format!("export const f = ({parameter}) => ({condition} ? @@ : 2);\n");
+        let edit = Edit {
+            source: &source,
+            old: "1",
+            new: "3",
+        };
+        let test = |call: &str, expected: &str| {
+            format!(
+                "import {{ expect, test }} from 'vitest';\nimport {{ f }} from './m';\n\ntest('f', () => {{\n  expect(f({call})).toBe({expected});\n}});\n"
+            )
+        };
+        assert_eq!(
+            class_of(&edit, &test(enters, "3"), &[])?,
+            "exposed",
+            "{condition}"
+        );
+        for blind in [test(stays_out, "2"), test(enters, "1")] {
+            assert_eq!(class_of(&edit, &blind, &[])?, "weakly_exposed", "{blind}");
+        }
+    }
+    Ok(())
+}

@@ -64,8 +64,8 @@ fn names_a_replaced_global<'t>(
             .unwrap_or(true)
 }
 
-/// Whether a related test compares the result of a call with a value that only
-/// the new version returns. `old` and `new` are the one replaced line.
+/// Whether an operand was added and a related test shows the difference.
+/// `old` and `new` are the one replaced line.
 pub(super) fn ts_added_operand_is_seen(
     (old, new): (&str, &str),
     owner: &TypeScriptOwner,
@@ -74,54 +74,66 @@ pub(super) fn ts_added_operand_is_seen(
     workspace_root: Option<&Path>,
     returns_expected: TsExpectedRun<'_>,
 ) -> bool {
-    let is_added = ts_input_class_change(old, new, owner)
-        .is_some_and(|change| matches!(change.kind, TsInputClassKind::AddedFallback { .. }));
-    is_added
-        && candidates.iter().any(|candidate| {
-            let test = candidate.test;
-            if !candidate.relation.uses_oracle()
+    ts_input_class_change(old, new, owner)
+        .is_some_and(|change| matches!(change.kind, TsInputClassKind::AddedFallback { .. }))
+        && ts_only_new_version_passes(
+            owner,
+            candidates,
+            alias_map,
+            workspace_root,
+            returns_expected,
+        )
+}
+
+/// Whether a related test compares the result of a call with a value that only
+/// the new version returns.
+pub(super) fn ts_only_new_version_passes(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    returns_expected: TsExpectedRun<'_>,
+) -> bool {
+    candidates.iter().any(|candidate| {
+        let test = candidate.test;
+        if !candidate.relation.uses_oracle()
                 || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
                 // An assertion that another statement can skip shows nothing.
                 || !runs_straight_through(&ts_mask_literals_and_comments(&test.body_text))
+        {
+            return false;
+        }
+        let receivers =
+            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        let only_new_passes = |assertion: &TypeScriptAssertion| -> Option<bool> {
+            if assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
+                || !assertion_expected_side_is_pinned(assertion)
+                || !strict_primitive_equality(assertion)
+                || assertion.settles_subject
+                || assertion.error_payload.is_some()
             {
-                return false;
+                return None;
             }
-            let receivers =
-                unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
-            let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
-            let only_new_passes = |assertion: &TypeScriptAssertion| -> Option<bool> {
-                if assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
-                    || !assertion_expected_side_is_pinned(assertion)
-                    || !strict_primitive_equality(assertion)
-                    || assertion.settles_subject
-                    || assertion.error_payload.is_some()
-                {
-                    return None;
-                }
-                let observed = assertion.observed_expression.as_deref()?.trim();
-                // The call itself, or the local that holds its result.
-                if !observed.bytes().all(is_ident_byte) {
-                    ts_whole_owner_call_arguments(observed, &names, owner, &receivers)?;
-                }
-                let arguments =
-                    ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)?;
-                let arguments = substitute_constant_arguments(
-                    arguments,
-                    test,
-                    owner,
-                    alias_map,
-                    workspace_root,
-                );
-                let expected = assertion.expected_value_or_variant.as_deref()?;
-                let texts = arguments.iter().map(String::as_str).chain([expected]);
-                if names_a_replaced_global(&test.file, texts, workspace_root) {
-                    return None;
-                }
-                let answer = returns_expected(&arguments, expected)?;
-                Some(answer.resolved.is_none() && answer.raw == PrimitiveMatch::OnlyNew)
-            };
-            test.assertions
-                .iter()
-                .any(|assertion| only_new_passes(assertion) == Some(true))
-        })
+            let observed = assertion.observed_expression.as_deref()?.trim();
+            // The call itself, or the local that holds its result.
+            if !observed.bytes().all(is_ident_byte) {
+                ts_whole_owner_call_arguments(observed, &names, owner, &receivers)?;
+            }
+            let arguments =
+                ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)?;
+            let arguments =
+                substitute_constant_arguments(arguments, test, owner, alias_map, workspace_root);
+            let expected = assertion.expected_value_or_variant.as_deref()?;
+            let texts = arguments.iter().map(String::as_str).chain([expected]);
+            if names_a_replaced_global(&test.file, texts, workspace_root) {
+                return None;
+            }
+            let answer = returns_expected(&arguments, expected)?;
+            Some(answer.resolved.is_none() && answer.raw == PrimitiveMatch::OnlyNew)
+        };
+        test.assertions
+            .iter()
+            .any(|assertion| only_new_passes(assertion) == Some(true))
+    })
 }
