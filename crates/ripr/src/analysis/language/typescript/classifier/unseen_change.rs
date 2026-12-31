@@ -8,12 +8,13 @@
 //! [`ts_call_tells_versions_apart`] asks the same of one written call.
 
 use super::super::{
+    TypeScriptOwnerPathDisposition, TypeScriptRelationKind,
     discovery::{is_test_file, resolve_relative_specifier},
     paths::normalized_path,
 };
 use super::{
-    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
-    TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
+    OracleKind, OracleStrength, OwnerKind, OwnerLineContext, Path, PathBuf, TsAliasMap,
+    TypeScriptAssertion, TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
         Read, another_test_may_run_owner, built_in_members, calls_only_the_owner,
         expected_moves_with_owner, identifier_offsets, other_names_of_owner,
@@ -575,6 +576,61 @@ pub(super) fn ts_test_that_notices(
         .all(|global| source_only_reads_global(source, global))
         .then(|| origin.get(at)?.get(place).copied())
         .flatten()
+}
+
+/// The test that notices the replaced line when no test is related to `owner`
+/// but the code of one leads to it (`caller_reach`, #23218): through a value
+/// that `beforeEach` computes, or a table of functions.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of one classification, passed on as they are"
+)]
+pub(super) fn ts_test_behind_a_caller<'t>(
+    number: usize,
+    text: &str,
+    old_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    context: &OwnerLineContext<'_>,
+    tests: &'t [TypeScriptTest],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    sources: Option<&HashMap<PathBuf, String>>,
+) -> Option<TypeScriptRelatedCandidate<'t>> {
+    let reach = context.caller_reach.as_ref()?;
+    if !context.related_candidates.is_empty()
+        || !context.single_line_replacement
+        || context.builtins_patched_elsewhere
+    {
+        return None;
+    }
+    let candidates: Vec<TypeScriptRelatedCandidate<'t>> = tests
+        .iter()
+        .filter(|test| test.file == reach.test_file)
+        .map(|test| {
+            TypeScriptRelatedCandidate::with_owner_path(
+                test,
+                TypeScriptRelationKind::ModuleEntryCall,
+                TypeScriptOwnerPathDisposition::ModuleEntryPath,
+            )
+        })
+        .collect();
+    let line = ReplacedLine {
+        number,
+        text,
+        old_text,
+        left_out: None,
+        before_edit: None,
+    };
+    let noticed = ts_test_that_notices(
+        &line,
+        owner,
+        &candidates,
+        alias_map,
+        workspace_root,
+        sources,
+        &context.changed_paths,
+    )?;
+    candidates.get(noticed).copied()
 }
 
 /// A strong equality with its expected side as the test writes it.

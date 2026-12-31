@@ -12599,6 +12599,26 @@ pub(crate) fn classify_resolved_owner(
     }) {
         return None;
     }
+    // #23218: a test that no call relates to the owner, but whose code leads
+    // to it, counts once running both versions shows that it notices the edit.
+    let noticing;
+    let context = match unseen_change::ts_test_behind_a_caller(
+        line,
+        line_text,
+        old_line_text,
+        owner,
+        context,
+        all_tests,
+        alias_map,
+        workspace_root,
+        sources,
+    ) {
+        Some(candidate) => {
+            noticing = super::mock_scope::with_candidates(context, vec![candidate]);
+            &noticing
+        }
+        None => context,
+    };
     // #17532: a module mock applies only to its own test file (and setup
     // files), so the `mocked_module` limit is file-scoped in `mock_scope`.
     // #20478: a changed `throw` behind an unchanged one-line guard is read

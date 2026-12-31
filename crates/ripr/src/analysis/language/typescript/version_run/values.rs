@@ -5,6 +5,8 @@
 use super::budget;
 use super::collections::{Collection, Passing};
 use super::pattern::Pattern;
+use oxc_ast::ast::ThisExpression;
+use oxc_ast_visit::Visit;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -21,6 +23,22 @@ pub(super) struct Func<'a> {
     pub(super) role: Role,
     /// The frame the function was written in.
     pub(super) frame: usize,
+}
+
+impl Func<'_> {
+    fn asks_for_this(&self) -> bool {
+        #[derive(Default)]
+        struct Asks(bool);
+        impl<'a> Visit<'a> for Asks {
+            fn visit_this_expression(&mut self, _: &ThisExpression) {
+                self.0 = true;
+            }
+        }
+        let mut asks = Asks::default();
+        asks.visit_formal_parameters(self.params);
+        asks.visit_function_body(self.body);
+        asks.0
+    }
 }
 
 /// What `this` is in a function.
@@ -596,6 +614,21 @@ impl<'a> Value<'a> {
             Value::Obj(members) => members.iter().any(|(_, member)| member.has_identity()),
             Value::Keyed(_) | Value::Instance(_) => true,
             _ => false,
+        }
+    }
+
+    /// Whether a part of the value can change although the file only reads the
+    /// members of the value itself. A function is no such part unless it asks
+    /// for `this`: `table.turn()` then writes to `table`.
+    pub(super) fn holds_a_changing_part(&self) -> bool {
+        let changes = |member: &Value<'a>| match member {
+            Value::Func(function) => function.asks_for_this(),
+            other => other.has_identity(),
+        };
+        match self {
+            Value::Arr(items) => items.iter().any(changes),
+            Value::Obj(members) => members.iter().any(|(_, member)| changes(member)),
+            other => other.holds_a_reference(),
         }
     }
 

@@ -417,7 +417,7 @@ impl<'a> Run<'a> {
                     }
                 }
             } else {
-                self.shared_holds_more |= value.holds_a_reference();
+                self.shared_holds_more |= value.holds_a_changing_part();
             }
             if matches!(value, Value::Instance(_)) {
                 self.instances.insert(place);
