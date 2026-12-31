@@ -1,0 +1,1 @@
+crates/ripr/src/analysis/language/python/django_routes_tests.rs|http.get|1|python-analysis|Names the Django test client in a parsed fixture line; opens no connection.

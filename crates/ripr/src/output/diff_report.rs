@@ -3,6 +3,7 @@ use std::path::{Component, Path};
 
 use crate::analysis_outcome::AnalysisOutcome;
 use crate::app::CheckOutput;
+use crate::core_error::CoreError;
 
 /// `schema_version` of the `ripr_diff` report, published as
 /// `schemas/ripr/diff.schema.json`. The refusal envelope `ripr diff --json`
@@ -216,23 +217,42 @@ impl From<AnalysisOutcome> for DiffAnalysisOutcome {
     }
 }
 
+/// Why no diff report can be published for `output`: without an analysis
+/// outcome ripr cannot say whether the changed code was read, and the
+/// published schema has no state for that. `ripr diff` refuses instead.
+pub(crate) fn missing_outcome(output: &CheckOutput) -> Option<CoreError> {
+    output.analysis_outcome.is_none().then(|| {
+        CoreError::message(
+            "ripr diff has no analysis outcome for this range, so it cannot say whether the changed code was checked; rerun `ripr diff`, and report it as a ripr bug if it happens again",
+        )
+    })
+}
+
+/// Projection status for the diff report. An absent outcome never reads
+/// complete or consumable; `ripr diff` refuses it before a report is built
+/// ([`missing_outcome`]), so `diff_unknown` is no published value.
 fn diff_projection_status(
     outcome: Option<&AnalysisOutcome>,
 ) -> (&'static str, &'static str, bool, &'static str) {
-    if outcome.is_some_and(|outcome| !outcome.kind.is_complete()) {
-        (
+    match outcome {
+        Some(outcome) if !outcome.kind.is_complete() => (
             "diff_incomplete_full_repo_limited",
             "diff_incomplete",
             false,
             "diff_incomplete/full_repo_limited",
-        )
-    } else {
-        (
+        ),
+        Some(_) => (
             "diff_complete_full_repo_limited",
             "diff_complete",
             true,
             "diff_complete/full_repo_limited",
-        )
+        ),
+        None => (
+            "diff_unknown_full_repo_limited",
+            "diff_unknown",
+            false,
+            "diff_unknown/full_repo_limited",
+        ),
     }
 }
 
@@ -322,7 +342,8 @@ pub(crate) fn build_diff_report(
             .preview_language_advisories
             .iter()
             .map(|advisory| {
-                let analyzed = advisory.analyzed(&output.language_runs);
+                let analyzed =
+                    advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages);
                 {
                     let nested = crate::output::nested_python_preview::disclosure_from_advisory(
                         advisory,
@@ -345,7 +366,10 @@ pub(crate) fn build_diff_report(
                         enabled: advisory.enabled,
                         analyzed,
                         category: "preview_language_advisory",
-                        why: advisory.report_why(&output.language_runs),
+                        why: advisory.report_why(
+                            &output.language_runs,
+                            &output.dispatched_preview_languages,
+                        ),
                         nested_packages,
                         nested_packages_with_changes,
                         suggested_check_root,

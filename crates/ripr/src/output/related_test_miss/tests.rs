@@ -1052,6 +1052,7 @@ mod perl_packet {
             unlinked_python_tests: None,
             outside_root_changes: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
             owner_opt_outs: Vec::new(),
             analyzed_revisions: None,
         }
@@ -1307,6 +1308,7 @@ mod python_production {
             unlinked_python_tests: None,
             outside_root_changes: None,
             file_fact_cache: None,
+            dispatched_preview_languages: Vec::new(),
             owner_opt_outs: Vec::new(),
             analyzed_revisions: None,
         }

@@ -11,16 +11,17 @@
 //! start line), `ripr agent repair --gap-id --phase before` (the attempt) and
 //! `ripr agent status` (recovery text) all consume it, so they cannot drift.
 //!
-//! It owns no actionability decision: [`validate_agent_gap_record_packet`] is
-//! the only authority, and a record it refuses yields no start.
+//! It owns no actionability decision: [`validate_agent_gap_record_repair_packet`]
+//! is the only start authority, and a record it refuses yields no start.
 
 use crate::agent::loop_commands::shell_arg;
 use crate::domain::Finding;
-use crate::output::agent_seam_packets::validate_agent_gap_record_packet;
+use crate::output::agent_seam_packets::validate_agent_gap_record_repair_packet;
 use crate::output::gap_decision_ledger::GapRecord;
 use crate::output::typescript_packet_projection::{
     typescript_canonical_gap_id, typescript_gap_record_for,
 };
+use std::path::Path;
 
 /// The canonical-gap prefix of a TypeScript gap-bound repair start
 /// (`typescript_canonical_gap_id` of a preview finding). Python gaps use
@@ -102,15 +103,25 @@ pub(crate) fn finding_is_static_limited(finding: &Finding) -> bool {
     !finding.is_unreferenced_no_static_path() && finding_reads_unreached_or_limited(finding)
 }
 
-/// The validated GapRecord of a finding that may start a gap-bound repair, or
-/// `None` when the finding projects no record or the shared validator
-/// refuses it.
+/// The GapRecord of a finding that may start a gap-bound repair, or `None` when
+/// the finding is limited or projects no record. The record is not checked
+/// against a workspace yet: [`startable_typescript_gap_record_in`] does that.
 pub(crate) fn startable_typescript_gap_record(finding: &Finding) -> Option<GapRecord> {
     if finding_is_static_limited(finding) {
         return None;
     }
-    let record = typescript_gap_record_for(finding)?;
-    validate_agent_gap_record_packet(&record).ok()?;
+    typescript_gap_record_for(finding)
+}
+
+/// [`startable_typescript_gap_record`], and the shared repair validator accepts
+/// the record. The repair gate resolves the packet against `root`: the start
+/// must edit a file that exists in this workspace.
+pub(crate) fn startable_typescript_gap_record_in(
+    finding: &Finding,
+    root: &Path,
+) -> Option<GapRecord> {
+    let record = startable_typescript_gap_record(finding)?;
+    validate_agent_gap_record_repair_packet(&record, root).ok()?;
     Some(record)
 }
 
@@ -207,10 +218,12 @@ pub(crate) enum GapStartLookup {
 }
 
 /// Resolve `gap_id` among `findings` through the shared projection and
-/// validator. Fail-closed: anything but a validated record is not a start.
+/// validator. The record is projected from the live finding (never from a
+/// stored ledger) and the shared repair validator binds it to `root`.
+/// Fail-closed: anything but a validated record is not a start.
 /// The printed start line replays only `--base` and `--root`; the finding is
 /// re-derived from the live diff, so a drifted tree can refuse here.
-pub(crate) fn lookup_gap_start(findings: &[Finding], gap_id: &str) -> GapStartLookup {
+pub(crate) fn lookup_gap_start(findings: &[Finding], gap_id: &str, root: &Path) -> GapStartLookup {
     let mut matching = findings
         .iter()
         .filter(|finding| typescript_canonical_gap_id(&finding.id) == gap_id);
@@ -233,7 +246,7 @@ pub(crate) fn lookup_gap_start(findings: &[Finding], gap_id: &str) -> GapStartLo
             reason: "the finding projects no complete TypeScript repair record".to_string(),
         };
     };
-    match validate_agent_gap_record_packet(&record) {
+    match validate_agent_gap_record_repair_packet(&record, root) {
         Ok(()) => GapStartLookup::Ready(Box::new(record)),
         Err(reason) => GapStartLookup::NotReady { reason },
     }
@@ -294,7 +307,7 @@ pub(crate) fn startable_python_finding_ids(
         .filter(|finding| {
             finding.canonical_gap.as_ref().is_some_and(|gap| {
                 matches!(
-                    resolve_python_gap_start(&output.findings, &records, &gap.id),
+                    resolve_python_gap_start(&output.findings, &records, &gap.id, &output.root),
                     GapStartLookup::Ready(_)
                 )
             })
@@ -306,7 +319,7 @@ pub(crate) fn startable_python_finding_ids(
 /// Resolve a canonical Python `gap_id` among one check run's `findings`
 /// (#10373). The record is the one the gap ledger projects from the same
 /// run's check JSON (`check_json`, the before snapshot's own bytes) for
-/// `root`, and [`validate_agent_gap_record_packet`] is the only authority on
+/// `root`, and [`validate_agent_gap_record_repair_packet`] is the only authority on
 /// whether it may start: the same record and validator `ripr reports
 /// gap-ledger --check-output` and the agent packet queue use. Fail-closed:
 /// anything but exactly one current finding and one validated record is not
@@ -317,7 +330,12 @@ pub(crate) fn lookup_python_gap_start(
     root: &str,
     gap_id: &str,
 ) -> GapStartLookup {
-    resolve_python_gap_start(findings, &python_check_records(check_json, root), gap_id)
+    resolve_python_gap_start(
+        findings,
+        &python_check_records(check_json, root),
+        gap_id,
+        Path::new(root),
+    )
 }
 
 /// The Python gap records one check run projects, or why it projects none.
@@ -332,6 +350,7 @@ fn resolve_python_gap_start(
     findings: &[Finding],
     records: &Result<Vec<GapRecord>, String>,
     gap_id: &str,
+    root: &Path,
 ) -> GapStartLookup {
     let mut matching = findings.iter().filter(|finding| {
         finding.language == Some(crate::domain::LanguageId::Python)
@@ -370,7 +389,7 @@ fn resolve_python_gap_start(
             reason: "the finding projects no single complete Python repair record".to_string(),
         };
     };
-    match validate_agent_gap_record_packet(record) {
+    match validate_agent_gap_record_repair_packet(record, root) {
         Ok(()) => GapStartLookup::Ready(Box::new(record.clone())),
         Err(reason) => GapStartLookup::NotReady {
             reason: python_not_ready_reason(finding, record, reason),

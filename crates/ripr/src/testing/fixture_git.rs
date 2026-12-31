@@ -18,25 +18,30 @@ use std::path::Path;
 use std::time::Duration;
 
 /// Per-invocation fixture deadline. Host git slowness (Defender scans
-/// of fresh `.git` directories on Windows) routinely pushes a single
-/// `git add`/`commit` past shorter windows, so the deadline is generous
-/// and idempotent commands are retried once on a timeout.
-pub(crate) const FIXTURE_GIT_DEADLINE: Duration = Duration::from_secs(30);
+/// of fresh `.git` directories on Windows, parallel-build CPU starvation)
+/// routinely pushes a single `git add`/`commit` past shorter windows, so the
+/// deadline is generous and idempotent commands are retried once on a timeout.
+/// The value tolerates a heavily loaded swarm host: concurrent cargo builds
+/// can starve a fixture `git` for tens of seconds without the fixture or the
+/// product being wrong.
+pub(crate) const FIXTURE_GIT_DEADLINE: Duration = Duration::from_secs(120);
 
 /// Per-stream capture cap for one fixture invocation.
 const FIXTURE_GIT_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 
 /// Fixture git subcommands eligible for one retry after a timeout.
-/// A terminated `add` can leave `index.lock`, so return its original timeout.
-/// `commit` is deliberately absent: a timed-out commit may still have
-/// landed, so it is reconciled by checking whether HEAD moved instead
-/// of blindly re-running (a re-run would fail with "nothing to
-/// commit"), (#3597 review). `checkout` is deliberately absent as a
-/// blanket entry: only side-effect-free `checkout` forms (see
+/// `add` is idempotent over the same worktree, so a timed-out add is retried
+/// after clearing the stale `index.lock` its terminated process can leave
+/// (fixture repositories are single-writer). `commit` is deliberately absent:
+/// a timed-out commit may still have landed, so it is reconciled by checking
+/// whether HEAD moved instead of blindly re-running (a re-run would fail with
+/// "nothing to commit"), (#3597 review). `checkout` is deliberately absent as
+/// a blanket entry: only side-effect-free `checkout` forms (see
 /// `is_retryable_checkout`) may be retried, because a timed-out stateful
 /// checkout may already have moved HEAD or created a branch before the
 /// retry runs.
-const RETRYABLE_FIXTURE_GIT: &[&str] = &["init", "config", "update-ref", "rev-parse", "status"];
+const RETRYABLE_FIXTURE_GIT: &[&str] =
+    &["init", "config", "add", "update-ref", "rev-parse", "status"];
 
 /// The git subcommand in `args`, skipping global options, so `["-c",
 /// "init.templateDir=", "init", "-q"]` resolves to `init`. Only the
@@ -182,6 +187,16 @@ pub(crate) fn fixture_git_ok_with_deadline(
     };
     if !retryable {
         return Err(first.into());
+    }
+    if subcommand == Some("add") {
+        // A terminated `add` can leave `.git/index.lock`; the fixture
+        // repository has a single writer, so the stale lock is cleared before
+        // the idempotent retry rather than failing the whole fixture setup for
+        // a host-load artifact.
+        let lock = root.join(".git").join("index.lock");
+        if lock.exists() {
+            let _ = std::fs::remove_file(&lock);
+        }
     }
     match crate::git::run_git_output_with_deadline_and_limit_isolated(
         root,

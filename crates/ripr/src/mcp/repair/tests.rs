@@ -322,6 +322,7 @@ fn output(
         suppression: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     })
