@@ -571,6 +571,7 @@ test = [
   { name = "python_installed_package_cross_project", path = "tests/python_installed_package_cross_project.rs", test = false },
   { name = "python_installed_package_path_rival", path = "tests/python_installed_package_path_rival.rs", test = false },
   { name = "python_length_repair_loop", path = "tests/python_length_repair_loop.rs", test = false },
+  { name = "python_method_entries", path = "tests/python_method_entries.rs", test = false },
   { name = "python_missing_branch_input", path = "tests/python_missing_branch_input.rs", test = false },
   { name = "python_module_stand_in", path = "tests/python_module_stand_in.rs", test = false },
   { name = "python_moved_bound", path = "tests/python_moved_bound.rs", test = false },
