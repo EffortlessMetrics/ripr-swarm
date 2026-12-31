@@ -19,7 +19,7 @@ use serde::Deserialize;
 
 /// Integration tests of `ripr` that shard 1 runs. `rust-test-shards.yml` names
 /// the same programs; the tests compare its selection with this one.
-pub(super) const FIRST_SHARD_PROGRAMS: [&str; 2] = ["cli_smoke", "suite_python"];
+pub(super) const FIRST_SHARD_PROGRAMS: [&str; 3] = ["cli_smoke", "suite_python", "suite_q_r"];
 
 const METADATA_BYTES: usize = 8 * 1024 * 1024;
 
