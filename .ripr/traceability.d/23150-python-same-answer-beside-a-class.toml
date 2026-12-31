@@ -7,5 +7,5 @@ tests = [
 ]
 code = [
   "crates/ripr/src/analysis/language/python/constant_arithmetic.rs::rows_show_every_call",
-  "crates/ripr/src/analysis/language/python/weaker_tests.rs::may_notice",
+  "crates/ripr/src/analysis/language/python/weaker_checks.rs::may_notice",
 ]

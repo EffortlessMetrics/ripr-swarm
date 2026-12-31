@@ -362,6 +362,78 @@ fn a_second_test_that_may_notice_keeps_the_credit() -> Result<(), String> {
             "    with pytest.raises(TypeError):\n        total(None)\n",
             &weak,
         ),
+        // A loop, and the methods of `unittest`.
+        (
+            TOTAL,
+            first,
+            "    for n in range(5):\n        assert total(n) >= 0\n",
+            &weak,
+        ),
+        (
+            TOTAL,
+            first,
+            "    for n in [1, 3]:\n        assert total(n) <= n\n",
+            &weak,
+        ),
+        (
+            TOTAL,
+            first,
+            "    assert all(total(n) >= 0 for n in range(5))\n",
+            &weak,
+        ),
+        (TOTAL, first, "    assert total(3) in range(9)\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    self.assertGreaterEqual(total(3), 0)\n",
+            &weak,
+        ),
+        (TOTAL, first, "    self.assertLess(total(3), 9)\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    self.assertIsInstance(total(3), int)\n",
+            &weak,
+        ),
+        (TOTAL, first, "    self.assertIsNotNone(total(3))\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    for n in range(5):\n        with self.subTest(n=n):\n            self.assertLess(total(n), 9)\n",
+            &weak,
+        ),
+        (
+            TOTAL,
+            first,
+            "    for n in range(5):\n        assert total(n) < 3\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    for n in range(3, 0, -1):\n        assert total(n)\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    assert all(total(n) < 3 for n in range(5))\n",
+            &seen,
+        ),
+        (TOTAL, first, "    assert total(3) in range(1, 9)\n", &seen),
+        (TOTAL, first, "    self.assertGreater(total(3), 0)\n", &seen),
+        (
+            TOTAL,
+            first,
+            "    self.assertLessEqual(total(3), 2)\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    for n in range(2):\n        n += 2\n        assert total(n) > 0\n",
+            &seen,
+        ),
     ] {
         for beside in ["", class] {
             let module = format!("{module}{beside}");
