@@ -1071,7 +1071,7 @@ pub(super) fn verify_after_editing_tests(base: Option<&str>) -> Value {
             "tool": "ripr_refresh",
             "arguments": arguments,
         },
-        "note": "run the project's tests yourself (ripr executes nothing); source worktree reads your saved test edit",
+        "note": "run the project's tests yourself (ripr executes nothing); the refresh is optional and reads your saved test edit",
     })
 }
 
@@ -1100,13 +1100,6 @@ fn ready_next(snapshot: &super::workspace::Snapshot, item: &GapItem) -> Value {
 /// the item's gap, not by preparing again (which only opens a new attempt).
 const SUPERSEDED_RECOVERY: &str = "if you refreshed after editing tests, read the item with ripr_get_gap on its canonical_id (data.next.close_out when present) to see whether the edit moved the gap; prepare a fresh transaction only to start another repair";
 
-/// True when `token` can be pasted into a shell command unquoted.
-fn shell_safe_token(token: &str) -> bool {
-    !token
-        .chars()
-        .any(|c| c.is_whitespace() || "'\"`$\\;&|<>()*?[]{}!#~".contains(c))
-}
-
 /// The one machine-readable next step for a refused `ripr_prepare_repair`,
 /// derived from the same typed reason the shared gate produced. It adds no
 /// verdict: a terminal refusal never becomes a route the gate refused.
@@ -1116,6 +1109,7 @@ fn refusal_next(
     canonical_id: &str,
     stub_route: Option<&(String, usize, &'static str)>,
     stub_seam_id: Option<&str>,
+    stub_route_was: Option<&str>,
     terminal_static_limit: Option<&Value>,
 ) -> Value {
     let gap_route = json!({
@@ -1131,7 +1125,7 @@ fn refusal_next(
         ),
         "seam_already_gripped" | "seam_gate_refused" | "seam_ambiguous" | "seam_not_found" => (
             "write_test_by_hand",
-            "ripr_prepare_repair has no repair route for this item; read `finding_guidance` (the item's `missing` and `recommended_next_step`), add or tighten the test yourself, then re-check",
+            "ripr_prepare_repair has no repair route for this item; read `finding_guidance` (the item's `missing` and `recommended_next_step`), add or tighten the test yourself, and confirm it fails when you break the changed line",
             gap_route,
             verify_after_editing_tests(None),
         ),
@@ -1198,21 +1192,40 @@ fn refusal_next(
     // that would need shell quoting names no command rather than a wrong one.
     // An unquotable seam id names no command either, never the `--at` form
     // that the id replaced because it refuses as ambiguous.
-    let command = match (stub_route, stub_seam_id) {
-        (Some(_), Some(id)) => {
-            shell_safe_token(id).then(|| format!("ripr agent stub --seam-id {id}"))
-        }
-        (Some((file, line, family)), None) => shell_safe_token(file)
-            .then(|| format!("ripr agent stub --at {file}:{line} --kind {family}")),
-        (None, _) => None,
-    };
-    if matches!(reason, "seam_not_found" | "seam_ambiguous")
+    let command = crate::app::FindingNavigation::legacy().agent_stub_refusal_command(
+        stub_route,
+        stub_seam_id,
+        stub_route_was,
+    );
+    if (matches!(reason, "seam_not_found" | "seam_ambiguous")
+        || reason == super::repair_admission::SEAM_GATE_REFUSED && stub_route_was.is_some())
         && let Some(command) = command
     {
         next["stub_route"] = json!({
             "command": command,
             "run_from": "the repository root",
-            "note": "writes nothing without --write; derives a test skeleton from the changed code. Fill its todo!() values by hand, then re-check with after_editing_tests. This route does not make the item repair-ready.",
+            "note": "writes nothing without --write; derives a test skeleton from the changed code. Fill its todo!() values by hand, then run the test. This route does not make the item repair-ready.",
+        });
+    }
+    next
+}
+
+/// #11978: says that the stub command is for another line's gap, as
+/// `ripr agent stub`'s `at_target` does. Nothing is added when no command is
+/// named or the command is for the finding's own gap.
+fn mark_stub_target(
+    mut next: Value,
+    requested_line: Option<usize>,
+    stub_seam_id: Option<&str>,
+    stub_route: Option<&(String, usize, &'static str)>,
+) -> Value {
+    if let (Some(requested), None, Some((_, nearest, _))) =
+        (requested_line, stub_seam_id, stub_route)
+        && next.get("stub_route").is_some()
+    {
+        next["stub_route"]["at_target"] = json!({
+            "requested_line": requested,
+            "nearest_line": nearest,
         });
     }
     next
@@ -1244,9 +1257,10 @@ fn cli_gap_repair_route(
         return None;
     }
     let output = snapshot.gap_repair_output.as_ref()?;
-    let finding = output.findings.iter().find(|finding| {
-        finding.id == item.finding_id && finding.language == Some(crate::domain::LanguageId::Python)
-    })?;
+    let finding = output
+        .findings
+        .iter()
+        .find(|finding| finding.id == item.finding_id)?;
     let config = &snapshot.card_producers.as_ref()?.config;
     let revisions = output.analyzed_revisions.as_ref()?;
     let head_commit = revisions.head_commit.as_ref()?;
@@ -1263,7 +1277,17 @@ fn cli_gap_repair_route(
     let route = crate::app::task_first::gap_bound_route(output, config, finding)
         .ok()
         .flatten()?;
-    if route.gap_id != item.canonical_id
+    // Python items already use the CLI gap as their canonical id. A
+    // TypeScript-family item currently keeps its probe id as the MCP canonical
+    // id while the CLI start names the projected gap id. Project from the
+    // finding id: the route was computed for that finding, while a canonical id
+    // can later be shared or migrated.
+    let gap_id_matches_item = route.gap_id == item.canonical_id
+        || route.gap_id
+            == crate::output::typescript_packet_projection::typescript_canonical_gap_id(
+                &item.finding_id,
+            );
+    if !gap_id_matches_item
         || !route.uncommitted_files.is_empty()
         || crate::edit_cage::exact_git_top_level_above(root).is_some()
         || crate::agent::artifact::current_git_head(root).ok().as_ref() != Some(head_commit)
@@ -1553,8 +1577,8 @@ fn related_test_paths(
 }
 
 /// Record, for each item, the first file an evidence read holds no digest to
-/// compare with (#20432): the item file, the fix-site file and, for an item
-/// outside Rust, its related test files. A committed refresh drops the digest
+/// compare with (#20432): the item file, the fix-site file and the files of
+/// the related tests it lists (#21582). A committed refresh drops the digest
 /// of a file that differs on disk, and a Rust item of a snapshot with no card
 /// producers has none. A proposed new test file has nothing to compare yet.
 /// Such an item reads `not_checked`; no read is refused for it.
@@ -1579,15 +1603,9 @@ pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::works
             {
                 paths.truncate(1);
             }
-            // A Rust item's Rust related tests are not looked at here. Its
-            // related tests in another language are: a cross-language item
-            // sits on a Rust line and is pinned by tests an adapter read.
-            let rust_item = is_rust_path(&paths[0]);
-            paths.extend(
-                related_test_paths(root, snapshot, item)
-                    .into_iter()
-                    .filter(|path| !(rust_item && is_rust_path(path))),
-            );
+            // Related tests in every language (#21582): a Rust item with no
+            // bound seam is compared over these files and nothing else.
+            paths.extend(related_test_paths(root, snapshot, item));
             let path = paths.into_iter().find(|path| !compared(path))?;
             Some((item.canonical_id.clone(), path))
         })
@@ -1595,15 +1613,11 @@ pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::works
     snapshot.uncompared_sources = uncompared;
 }
 
-fn is_rust_path(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "rs")
-}
-
 /// The drift half of [`prepare_custody`], shared by the evidence reads
 /// (`ripr_get_gap`, `ripr_get_top_limitation` and their resources): the item
-/// file, its fix-site file and, for a bound seam, the seam's evidence files
-/// (related tests included) must still hash to the bytes the snapshot
-/// captured. A changed file fails with the same typed `stale_snapshot` as the
+/// file, its fix-site file, the files of the related tests the item lists
+/// (#21582) and, for a bound seam, the seam's evidence files must still hash
+/// to the bytes the snapshot captured. A changed file fails with the same typed `stale_snapshot` as the
 /// card and prepare, so an agent that edited a test and skipped
 /// `ripr_refresh` is not served the old "missing discriminator" evidence as
 /// current (#17439). A Python or TypeScript item compares its own file, its
@@ -1617,6 +1631,7 @@ pub(super) fn verify_item_sources_unchanged(
     item: &GapItem,
     surface: &str,
 ) -> Result<(), AttemptFailure> {
+    super::repair_card::refuse_source_moved_during_refresh(snapshot, item, surface)?;
     let paths = item_edit_paths(item);
     let mut preview_paths = paths.clone();
     preview_paths.extend(related_test_paths(root, snapshot, item));
@@ -1646,12 +1661,14 @@ pub(super) fn verify_item_sources_unchanged(
             surface,
         )?;
     }
+    // The related test files too (#21582): an item with no bound seam has
+    // no seam evidence files, so nothing above compared them.
     super::repair_card::verify_consumed_paths(
         root,
         snapshot,
         item,
         &producers.consumed_sources,
-        &paths,
+        &preview_paths,
         surface,
     )
 }
@@ -1674,7 +1691,8 @@ pub(super) fn uncompared_source_note(path: &Path) -> String {
 /// `stale_snapshot` refusal; the server does not watch the worktree.
 /// The refusal precedes the ineligible (negative) documents too. An
 /// item with no bound seam (admission can ready an unbound item) is
-/// checked over its own file and fix-site file instead of skipped.
+/// checked over its own file, its fix-site file and its listed related test
+/// files instead of skipped.
 /// Returns the facts the custody check could not establish, disclosed in
 /// the ready packet's limitations instead of implied current. `root` is
 /// `None` when the server has no workspace root: a snapshot that carries
@@ -1774,7 +1792,7 @@ fn held_target_next(file: &str) -> Value {
     json!({
         "kind": "commit_then_refresh",
         "reason": super::repair_admission::SEAM_GATE_REFUSED,
-        "detail": format!("the repair start is held because `{file}` has uncommitted changes; commit or stash `{file}`, then run ripr_refresh again. Re-running ripr_refresh on the unchanged tree returns the same refusal"),
+        "detail": format!("the repair start is held because `{file}` has uncommitted changes; commit or stash `{file}`, then run ripr_refresh again. Re-running ripr_refresh on the unchanged tree returns the same refusal. A test written by hand from `finding_guidance` needs no commit"),
         "mcp": { "tool": "ripr_refresh", "arguments": {} },
         "after_editing_tests": Value::Null,
     })
@@ -1945,13 +1963,19 @@ impl WorkspaceSession {
             let mut next = if let Some(route) = cli_gap_route {
                 cli_gap_repair_next(route, item.address())
             } else {
-                refusal_next(
-                    reason,
-                    item.class(),
-                    item.address(),
-                    item.stub_route.as_ref(),
+                mark_stub_target(
+                    refusal_next(
+                        reason,
+                        item.class(),
+                        item.address(),
+                        item.stub_route.as_ref(),
+                        item.stub_seam_id.as_deref(),
+                        item.stub_route_was.as_deref(),
+                        item.terminal_static_limit().as_ref(),
+                    ),
+                    item.stub_requested_line,
                     item.stub_seam_id.as_deref(),
-                    item.terminal_static_limit().as_ref(),
+                    item.stub_route.as_ref(),
                 )
             };
             // A seam held only by an uncommitted inline test target: a refresh

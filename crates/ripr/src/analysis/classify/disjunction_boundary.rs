@@ -517,21 +517,31 @@ fn let_bound_arguments(
 /// item has its own scope, and either can shadow a local or a parameter; a
 /// glob import does so without spelling the name.
 ///
-/// Code outside ASCII counts too: Rust reads two spellings of an accented
-/// letter as one name, and some of its blanks are not ASCII, so a comparison of
-/// the text can miss a later `let` of the same name.
+/// A character with another spelling counts too: Rust reads both spellings of
+/// an accented letter as one name, and some of its blanks are not ASCII, so a
+/// comparison of the text can miss a later `let` of the same name.
 fn holds_other_names(function: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(function);
     let Some((_signature, body)) = masked.split_once('{') else {
         return true;
     };
-    !body.is_ascii()
+    !body.chars().all(crate::analysis::folds_to_itself)
         || body.split(|ch: char| !is_word(ch)).any(|word| {
             matches!(
                 word,
                 "fn" | "mod" | "impl" | "trait" | "const" | "static" | "use"
             )
         })
+}
+
+/// Whether the workspace may call `owner` where the index does not show the
+/// arguments: in a file that the index does not hold, or through a macro.
+pub(in crate::analysis) fn calls_may_be_unseen(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    index.files().iter().any(|(path, file)| {
+        let source: &str = &file.data().source;
+        reads_code_outside_the_index(path, source, index)
+            || (source.contains("macro_rules") && source.contains(owner.name.as_str()))
+    })
 }
 
 /// One whole `use` statement on its line (`use app::{cut, other};`), with
@@ -676,7 +686,7 @@ fn owner_reads_callers_values(
     // The head is masked whole: a comment on the signature may hold a brace.
     crate::analysis::extract::mask_comments_and_strings(&head)
         .split_once('{')
-        .is_some_and(|(_, code)| code.is_ascii())
+        .is_some_and(|(_, code)| code.chars().all(crate::analysis::folds_to_itself))
         && !mentions(signature, "self")
         && !mentions(signature, "mut")
         && names.iter().all(|name| !mentions(body, name))

@@ -8,7 +8,7 @@ use super::model::{
 };
 use super::summaries::{
     apply_analysis_outcome_disclosure, badge_status_color, headline_calibrated_unknown_count,
-    ripr_badge_summary_with_suppressions, unknown_headline_contribution,
+    preview_skip_is_only_gap, ripr_badge_summary_with_suppressions, unknown_headline_contribution,
 };
 
 /// One test-efficiency entry seen by the badge, retained so suppressions
@@ -306,13 +306,13 @@ pub fn ripr_plus_badge_summary_with_suppressions(
     let exposure =
         ripr_badge_summary_with_suppressions(output, suppressions, today, policy.clone());
     ripr_plus_badge_summary_from_exposure(
+        output,
         exposure,
         test_efficiency,
         suppressions,
         today,
         policy,
         scope,
-        headline_calibrated_unknown_count(output),
     )
 }
 
@@ -361,13 +361,13 @@ pub(crate) fn ripr_plus_canonical_actionable_gap_badge_summary(
 }
 
 fn ripr_plus_badge_summary_from_exposure(
+    output: &CheckOutput,
     exposure: BadgeSummary,
     test_efficiency: TestEfficiencyBadgeSummary,
     suppressions: &[SuppressionEntry],
     today: &str,
     policy: BadgePolicy,
     scope: TestEfficiencyAggregationScope<'_>,
-    calibrated_unknowns: usize,
 ) -> BadgeSummary {
     // Decide which entries contribute to this scope's headline. For
     // repo scope, take the parser's pre-computed repo-wide totals and
@@ -435,8 +435,11 @@ fn ripr_plus_badge_summary_from_exposure(
         analyzed_tests: test_efficiency.analyzed_tests,
     };
 
-    let unknown_contribution =
-        unknown_headline_contribution(calibrated_unknowns, unknowns_te, policy.include_unknowns);
+    let unknown_contribution = unknown_headline_contribution(
+        headline_calibrated_unknown_count(output),
+        unknowns_te,
+        policy.include_unknowns,
+    );
     let headline = counts.unsuppressed_exposure_gaps
         + counts.unsuppressed_test_efficiency_findings
         + unknown_contribution;
@@ -470,6 +473,7 @@ fn ripr_plus_badge_summary_from_exposure(
             status,
             color,
             message,
+            preview_skip_is_only_gap(output),
         );
 
     BadgeSummary {

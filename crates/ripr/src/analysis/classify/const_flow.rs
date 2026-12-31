@@ -104,17 +104,24 @@ impl ChangedConsts {
     }
 
     /// Keep the diff of the project at `root`, for the question where a test's
-    /// names led before it. Only a changed constant asks it. `files` gives
-    /// every file of the diff, not only those the run analyzes, or `None` when
-    /// they are not all known; then no test's names are taken to lead as before.
+    /// names led before it. `files` gives every file of the diff, not only
+    /// those the run analyzes, or `None` when they are not all known; then no
+    /// test's names are taken to lead to a constant's reader as before, and none
+    /// is said to have led elsewhere. `deleted` names the files that are gone,
+    /// `renames` the old and the new path of each renamed one.
     pub(in crate::analysis) fn with_old_build(
         mut self,
         root: &std::path::Path,
         files: impl FnOnce() -> Option<Vec<ChangedFile>>,
+        deleted: &[std::path::PathBuf],
+        renames: &[(std::path::PathBuf, std::path::PathBuf)],
     ) -> Self {
-        if !self.by_line.is_empty() {
-            self.before = old_build::OldBuild::new(root, files());
-        }
+        self.before = old_build::OldBuild::new(
+            root,
+            files(),
+            deleted.to_vec(),
+            crate::analysis::diff::stated_old_paths(renames),
+        );
         self
     }
 
@@ -127,9 +134,19 @@ impl ChangedConsts {
             .filter(|change| const_value_changes(change))
             .filter_map(|change| Some(parse_const_decl(change.new_declaration.trim())?.name))
             .collect();
-        if !constants.is_empty() {
-            self.before.prime(&constants, index);
-        }
+        self.before.prime(&constants, index);
+    }
+
+    /// Whether a call of `test` that reaches `owner` now led to another item
+    /// before the diff (#22119).
+    pub(in crate::analysis) fn turns_test_to(
+        &self,
+        test: &TestSummary,
+        owner: &FunctionSummary,
+        index: &crate::analysis::facts::RustIndex,
+        syntax: &super::OwnerPinSyntax,
+    ) -> bool {
+        self.before.turns_to(test, owner, index, syntax)
     }
 
     /// Whether the names `test` calls `readers` by led to them before the
@@ -609,7 +626,7 @@ impl Explain<'_> {
 /// A trait default method reached through another type, a generic parameter
 /// or an unqualified path is not the one the edited `impl` binds.
 fn calls_name_the_type(text: &str, name: &str, self_type: &str) -> bool {
-    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let qualifier = format!("{self_type}::");
     text.match_indices(name)
         .filter(|(at, _)| {
@@ -628,7 +645,7 @@ fn calls_name_the_type(text: &str, name: &str, self_type: &str) -> bool {
 
 /// Whether `text` calls `name(`: a whole-word occurrence followed by `(`.
 pub(in crate::analysis) fn mentions_call(text: &str, name: &str) -> bool {
-    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).any(|(at, _)| {
         text[..at].chars().next_back().is_none_or(|ch| !word(ch))
             && text[at + name.len()..].trim_start().starts_with('(')

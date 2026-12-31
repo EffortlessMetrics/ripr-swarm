@@ -45,11 +45,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The error one exit of the owner returns, as written there.
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum ReturnedError {
+pub(super) enum ReturnedError {
     /// `Err(QuoteError::TooHeavy)`, bare or with a payload.
     Variant { path: String, name: String },
     /// `Err("parcel is too heavy".to_string())` and its plain spellings.
     Message(String),
+    /// `Err(404)`, `Err(9u16)`, and other typed numeric error payloads (#21847).
+    Numeric(String),
 }
 
 /// How often production code constructs one enum variant, by its name.
@@ -94,7 +96,7 @@ pub(super) fn admits(
 }
 
 /// One error arm of the changed comparison.
-struct Guard {
+pub(super) struct Guard {
     item: ast::Fn,
     /// The returned expression, `Err(..)`, and its text.
     exit: SyntaxNode,
@@ -179,6 +181,12 @@ impl Guard {
                     .any(|literals| literals.as_slice() == std::slice::from_ref(message))
                     && self.other_exits_differ()
             }
+            ReturnedError::Numeric(literal) => {
+                use crate::analysis::classify::numeric_err_literals_equal;
+                oracle_err_numeric_literal(&oracle.text)
+                    .is_some_and(|oracle| numeric_err_literals_equal(literal, &oracle))
+                    && self.other_exits_differ()
+            }
         }
     }
 
@@ -241,6 +249,12 @@ fn differs(other: &ReturnedError, guard: &ReturnedError) -> bool {
             other != name
         }
         (ReturnedError::Message(other), ReturnedError::Message(message)) => other != message,
+        (ReturnedError::Numeric(other), ReturnedError::Numeric(literal)) => {
+            use crate::analysis::classify::numeric_err_literals_differ;
+            numeric_err_literals_differ(other, literal)
+        }
+        // Beside a number, a path such as `Err(NOT_FOUND)` is a constant that
+        // may hold the same number.
         _ => false,
     }
 }
@@ -365,6 +379,9 @@ fn returned_error(expression: &ast::Expr) -> Option<ReturnedError> {
     if let Some(message) = plain_message(&payload) {
         return Some(ReturnedError::Message(message));
     }
+    if let Some(literal) = numeric_literal_text(&payload) {
+        return Some(ReturnedError::Numeric(literal));
+    }
     let path = match payload {
         ast::Expr::PathExpr(path) => path.path()?,
         ast::Expr::RecordExpr(record) => record.path()?,
@@ -388,6 +405,30 @@ fn returned_error(expression: &ast::Expr) -> Option<ReturnedError> {
         path: without_whitespace(&path.syntax().text().to_string()),
         name,
     })
+}
+
+/// A decimal or suffixed integer literal as written (`404`, `9u16`, `-1i32`).
+fn numeric_literal_text(expression: &ast::Expr) -> Option<String> {
+    use crate::analysis::classify::numeric_err_literal_parseable;
+    let text = match expression {
+        ast::Expr::Literal(_) => without_whitespace(&expression.syntax().text().to_string()),
+        ast::Expr::PrefixExpr(prefix) if matches!(prefix.op_kind(), Some(ast::UnaryOp::Neg)) => {
+            let inner = numeric_literal_text(&prefix.expr()?)?;
+            format!("-{inner}")
+        }
+        _ => return None,
+    };
+    numeric_err_literal_parseable(&text).then_some(text)
+}
+
+/// The numeric payload an assertion such as `assert_eq!(next(7), Err(404))` pins.
+pub(super) fn oracle_err_numeric_literal(oracle_text: &str) -> Option<String> {
+    use crate::analysis::classify::error_result_payload_numeric_literals;
+    match error_result_payload_numeric_literals(oracle_text).as_slice() {
+        [only] => Some(only.clone()),
+        // Two numbers in one assertion: ripr can't say which one this call pins.
+        _ => None,
+    }
 }
 
 /// `"text"`, `"text".to_string()`, `.to_owned()`, `.into()` and
@@ -764,3 +805,6 @@ fn is_test_only(node: &SyntaxNode) -> bool {
             .any(|attribute| attribute.simple_name().is_some_and(|name| name == "test"))
     })
 }
+
+#[cfg(test)]
+mod tests;

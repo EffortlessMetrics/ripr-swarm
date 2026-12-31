@@ -10,13 +10,13 @@ use std::path::{Path, PathBuf};
 #[cfg(test)]
 pub(crate) use super::extract::contains_macro_invocation;
 pub(crate) use super::extract::{
-    LazyDecls, OracleTextShape, classify_assertion, classify_assertion_with,
+    LazyDecls, OracleTextShape, call_result_variables, classify_assertion, classify_assertion_with,
     err_return_guard_oracles, extract_assertions, extract_assertions_in, extract_call_facts,
     extract_identifier_tokens, extract_line_scanned_oracles, extract_literal_facts,
     extract_literals, extract_return_facts, guarded_result_match_scan_with_shadow_authority,
-    has_oracle_text_shape, is_inequality_assertion, is_inline_unwrap_err_error_assertion,
-    is_unwrap_err_bound_error_assertion, unwrap_err_bound_variables, without_unfilled_expected,
-    without_unfilled_expected_parts,
+    has_oracle_text_shape, is_bound_result_error_assertion, is_inequality_assertion,
+    is_inline_unwrap_err_error_assertion, is_unwrap_err_bound_error_assertion,
+    unwrap_err_bound_variables, without_unfilled_expected, without_unfilled_expected_parts,
 };
 use super::facts::ModulePathTarget;
 pub(crate) use super::facts::SecondaryPassGuard;
@@ -575,7 +575,7 @@ fn wraps_argument(prefix: &str, inner_is_err: bool) -> bool {
         && !path.starts_with(|c: char| c.is_ascii_digit())
         && path
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == ':');
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':');
     let name = path.rsplit("::").next().unwrap_or(path);
     let builds_error = path
         .split("::")
@@ -729,7 +729,7 @@ fn keeps_error(chain: &str) -> bool {
                     .get(at + 1..)
                     .unwrap_or_default()
                     .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
                     .collect();
                 if !KEEPS.contains(&name.as_str()) {
                     return false;
@@ -796,7 +796,7 @@ fn err_call_opening(prefix: &str) -> Option<usize> {
         _ => callee,
     };
     let named_err = callee
-        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .next()
         .is_some_and(|name| name == "Err");
     (opening > 0 && named_err).then_some(opening)
@@ -1031,7 +1031,7 @@ pub(crate) fn source_may_hold_rust_tests(source: &str) -> bool {
 /// Conservative token check. A mention may withhold first-test guidance,
 /// but never establishes a runnable test or credits a test with reach.
 pub(crate) fn mentions_rust_test_marker(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .any(|token| {
             token == "test"
                 || token.starts_with("test_")

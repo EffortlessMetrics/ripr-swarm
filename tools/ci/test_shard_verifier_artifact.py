@@ -148,6 +148,8 @@ else:
         job = workflow.split('\n  rust-test-shards-verify:\n', 1)[1]
         checkout = job.split('      - uses:', 2)[1]
         inputs = dict(re.findall(r'^          ([a-z-]+): ([^\n]+)$', checkout, re.MULTILINE))
+        paths = re.findall(r'^            (/\S+)$', checkout, re.MULTILINE)
+        self.assertEqual(inputs['sparse-checkout'], '|')
         self.assertEqual(inputs['sparse-checkout-cone-mode'], 'false')
         self.assertEqual(inputs['persist-credentials'], 'false')
         (self.bin / 'git').unlink()  # Exercise the workflow's real HEAD lookup.
@@ -158,6 +160,9 @@ else:
         git('init', '--quiet')
         (self.checkout / 'Cargo.lock').write_text('source head\n')
         (self.checkout / 'tools/ci/other.py').write_text('# unrelated tool\n')
+        (self.checkout / 'policy').mkdir()
+        (self.checkout / 'policy/non-rust-allowlist.toml').write_text('')
+        (self.checkout / 'policy/other.toml').write_text('')
         git('add', '.')
         commit = ('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
                   'commit', '--quiet', '--no-gpg-sign', '-m')
@@ -167,9 +172,9 @@ else:
         git('add', 'Cargo.lock')
         git(*commit, 'group')
         group = git('rev-parse', 'HEAD')
-        git('sparse-checkout', 'set', '--no-cone', '--', inputs['sparse-checkout'])
+        git('sparse-checkout', 'set', '--no-cone', '--', *paths)
         materialized = [p for p in git('ls-files').splitlines() if (self.checkout / p).exists()]
-        self.assertEqual(materialized, ['tools/ci/shard-verifier-artifact.py'])
+        self.assertEqual(materialized, ['policy/non-rust-allowlist.toml', 'tools/ci/shard-verifier-artifact.py'])
         self.assertNotEqual(git('ls-tree', group, 'Cargo.lock'), git('ls-tree', source, 'Cargo.lock'))
 
         self.run['head_sha'] = group
@@ -458,7 +463,8 @@ class PackedProductFixture(unittest.TestCase):
         (self.cwd / "crates/ripr").mkdir(parents=True)
         (self.cwd / "crates/ripr/Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
         self.env = dict(PATH=f"{self.tools}:{os.defpath}", HOME=str(root), RUNNER_TEMP=str(root),
-                        GITHUB_JOB="rust-test-shard", GITHUB_WORKSPACE=str(self.cwd), CARGO_PROFILE_DEV_DEBUG="0",
+                        GITHUB_JOB="rust-test-shard", GITHUB_WORKSPACE=str(self.cwd),
+                        CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_DEV_STRIP="symbols",
                         GITHUB_OUTPUT=str(root / "output"), GITHUB_REPOSITORY="fixture/repo",
                         GITHUB_RUN_ID="17", GITHUB_RUN_ATTEMPT="2", RIPR_PLAN_DIGEST="a" * 64,
                         GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(root / "event"),

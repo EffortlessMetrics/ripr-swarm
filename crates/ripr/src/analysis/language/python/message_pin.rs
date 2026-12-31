@@ -87,11 +87,13 @@ use super::related_tests::{
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Parse, Tok, lexer::lex};
 use crate::domain::{OracleKind, OracleStrength};
 use pattern::Pattern;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
+
+pub(super) mod silent_argument;
 
 pub(super) mod argument_raise;
 pub(super) mod local_read;
@@ -253,6 +255,13 @@ pub(super) fn python_message_pin_gap(
             // the caught exception (`local_read.rs`) says whether a later
             // line checks the message.
             if (argument_raise_line.is_some() || !pattern_is_literal(&pattern))
+                && several_arguments::reads_caught_exception(&candidate.test.body_text)
+            {
+                return None;
+            }
+            // With several arguments no reader of the caught exception
+            // (`local_read.rs`) says whether a later line checks the message.
+            if argument_raise_line.is_some()
                 && several_arguments::reads_caught_exception(&candidate.test.body_text)
             {
                 return None;
@@ -677,7 +686,7 @@ fn owner_bound_to_local(owner: &PythonOwner, body_text: &str) -> bool {
             && !target.is_empty()
             && target
                 .chars()
-                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+                .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
     })
 }
 
@@ -967,7 +976,7 @@ fn test_side_may_translate(
 /// (`run(x)`, `run (x)`). Strings and comments are not skipped, so a stray
 /// match only fails open.
 fn calls_bare_name(text: &str, name: &str) -> bool {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices(name).any(|(index, _)| {
         let before = text.get(..index).unwrap_or("");
         let boundary = before
@@ -985,7 +994,7 @@ fn calls_bare_name(text: &str, name: &str) -> bool {
 /// `assert*` / `fail*` methods, whitespace allowed around the dot and before
 /// the parenthesis (`self . run (x)`).
 fn self_method_call(text: &str) -> bool {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices("self").any(|(index, _)| {
         let before_ok = text
             .get(..index)
@@ -1651,7 +1660,7 @@ fn multiline_raise_opening(line: &str) -> Option<String> {
 
 /// How many times `text` mentions `name` as a whole identifier.
 fn mentions(text: &str, name: &str) -> usize {
-    let is_identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_identifier = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name)
         .filter(|(index, _)| {
             let before = text[..*index].chars().next_back();

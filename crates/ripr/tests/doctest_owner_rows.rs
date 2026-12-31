@@ -157,6 +157,89 @@ fn a_doc_example_call_that_does_not_name_the_library_supplies_no_row() -> Result
     Ok(())
 }
 
+/// #20306: rustdoc runs the example of the item it documents and nothing
+/// else, so another function's example in the same file is no related test of
+/// `half`. One that calls `half` still is.
+#[test]
+fn another_functions_doc_example_relates_only_through_a_call() -> Result<(), String> {
+    let own = &["assert_eq!(halver::half(4), 2);"];
+    let same = |example: &str| {
+        format!(
+            "/// Are both equal?\n///\n/// ```\n/// {example}\n/// ```\npub fn same(a: u32, b: u32) -> bool {{\n    a == b\n}}\n\n"
+        )
+    };
+    let names = |prefix: &str| -> Result<Vec<String>, String> {
+        let finding = guard_finding_with(own, "", prefix)?;
+        Ok(finding
+            .related_tests
+            .into_iter()
+            .map(|test| test.name)
+            .collect())
+    };
+    assert_eq!(
+        names(&same("assert!(halver::same(1, 1));"))?,
+        ["src/lib.rs - half (line 12)"]
+    );
+    let calling = names(&same("assert!(halver::same(halver::half(4), 2));"))?;
+    assert!(
+        calling
+            .iter()
+            .any(|name| name == "src/lib.rs - same (line 3)"),
+        "{calling:?}"
+    );
+    // The call shapes below are not established as the owner's, but the
+    // example runs it: it hands `half` over by name.
+    let by_name = names(&same(
+        "assert!([4].iter().copied().map(halver::half).eq([2]));",
+    ))?;
+    assert!(
+        by_name
+            .iter()
+            .any(|name| name == "src/lib.rs - same (line 3)"),
+        "{by_name:?}"
+    );
+    Ok(())
+}
+
+/// #20306: a private helper is usually tested through the example of the
+/// public function that calls it, directly or through another helper. An
+/// example whose function only shares the file stays out.
+#[test]
+fn a_doc_example_of_a_caller_in_the_file_is_a_related_test() -> Result<(), String> {
+    let own = &["assert_eq!(halver::half(4), 2);"];
+    let listed = |prefix: &str| -> Result<Vec<String>, String> {
+        let finding = guard_finding_with(own, "", prefix)?;
+        Ok(finding
+            .related_tests
+            .into_iter()
+            .map(|test| test.name)
+            .filter(|name| !name.contains(" - half ("))
+            .collect())
+    };
+    let documented = |name: &str, call: &str, body: &str| {
+        format!(
+            "/// ```\n/// assert_eq!({call}, 3);\n/// ```\npub fn {name}(x: u32) -> u32 {{\n    {body}\n}}\n\n"
+        )
+    };
+    let direct = documented("outer", "halver::outer(4)", "half(x) + 1");
+    assert_eq!(listed(&direct)?, ["src/lib.rs - outer (line 1)"]);
+
+    let through_helper = format!(
+        "{}fn step(x: u32) -> u32 {{\n    half(x) + 1\n}}\n\n",
+        documented("outer", "halver::outer(4)", "step(x)")
+    );
+    assert_eq!(listed(&through_helper)?, ["src/lib.rs - outer (line 1)"]);
+
+    // `x.half()` is a method of another type, and a comment runs nothing.
+    let unrelated = documented("other", "halver::other(3)", "// not half(x)\n    x");
+    assert_eq!(listed(&unrelated)?, Vec::<String>::new());
+
+    // A method example that reaches the owner through a private method.
+    let methods = "pub struct Cart(pub u32);\nimpl Cart {\n    /// ```\n    /// assert_eq!(halver::Cart(4).total(), 2);\n    /// ```\n    pub fn total(&self) -> u32 {\n        self.part()\n    }\n    fn part(&self) -> u32 {\n        half(self.0)\n    }\n}\n\n";
+    assert_eq!(listed(methods)?, ["src/lib.rs - total (line 3)"]);
+    Ok(())
+}
+
 #[test]
 fn a_doc_example_constant_is_not_folded_from_the_library_file() -> Result<(), String> {
     // The library file's `LIMIT` is 6 and the example's is 4, so folding the

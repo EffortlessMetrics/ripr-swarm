@@ -247,7 +247,7 @@ runs:
               echo "::warning::could not fetch the $what; $note"; base="${bare:-$base}"; }
           fi
           step=50
-          while [ "$shallow" = true ] && git rev-parse --verify --quiet "$base^{commit}" >/dev/null \
+          while [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = true ] && git rev-parse --verify --quiet "$base^{commit}" >/dev/null \
             && ! git merge-base HEAD "$base" >/dev/null 2>&1; do
             if [ "$step" -gt 1600 ]; then
               git fetch --no-tags --quiet --unshallow origin "$refspec" || echo "::warning::could not fetch the full history; ripr will name the repair"

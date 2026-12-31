@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_billing.py:4 test_billing_validate uses strong exact value oracle: assert proc.validate("card1234 ") == True; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `validate`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_billing_validate` (tests/test_billing.py:4); if it still passes, check that a test runs `validate`, and add an assertion that fails when the line is wrong
+  - `test_billing_validate` (tests/test_billing.py:4) calls a method named `validate`, but ripr found no test file that imports `TokenValidator`, so it may run another class, and ripr cannot tell whether it would notice this change. Break the changed line and run the tests; if none fails, add a test that calls `validate` on a `TokenValidator`
   - missing discriminator return value == <expected value>: changed Python returned-value at line 6 lacks a concrete repair discriminator
 
 Next step

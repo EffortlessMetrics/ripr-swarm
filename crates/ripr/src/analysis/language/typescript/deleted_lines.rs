@@ -245,6 +245,37 @@ fn removed_runs<'a>(
     runs
 }
 
+/// Removed lines that held no code, read from the old side of the diff the
+/// same way [`added_lines_without_code`] reads added lines on the new side.
+pub(super) fn removed_lines_without_code(
+    changed: &ChangedFile,
+    old_source: Option<&str>,
+) -> BTreeSet<usize> {
+    let Some(comment_open) = old_source.map(comment_open_at_line_start) else {
+        return BTreeSet::new();
+    };
+    let mut by_line: Vec<&ChangedLine> = changed.removed_lines.iter().collect();
+    by_line.sort_by_key(|line| line.line);
+    let mut without_code: BTreeSet<usize> = BTreeSet::new();
+    let mut previous: Option<usize> = None;
+    let mut in_comment = false;
+    for line in by_line {
+        if previous.and_then(|last| last.checked_add(1)) != Some(line.line) {
+            in_comment = line
+                .line
+                .checked_sub(1)
+                .and_then(|index| comment_open.get(index))
+                .copied()
+                .unwrap_or(false);
+        }
+        previous = Some(line.line);
+        if should_ignore_typescript_changed_line(&code_only_from(&line.text, &mut in_comment)) {
+            without_code.insert(line.line);
+        }
+    }
+    without_code
+}
+
 /// New-side added lines that hold no code: blank, a lone bracket, or comment
 /// text, read with the block comment state the candidate file has where each
 /// added run starts, so the body rows of a block comment count whatever they
@@ -614,7 +645,7 @@ fn slash_starts_regex_literal(code: &str) -> bool {
     if "(,=:[!&|?{};+-*%<>~^".contains(prev) {
         return true;
     }
-    if !(prev.is_alphanumeric() || prev == '_' || prev == '$') {
+    if !(crate::analysis::is_name_letter(prev) || prev == '_' || prev == '$') {
         return false;
     }
     matches!(
@@ -627,7 +658,7 @@ fn trailing_word(text: &str) -> &str {
     let start = text
         .char_indices()
         .rev()
-        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
+        .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$'))
         .map(|(index, ch)| index + ch.len_utf8())
         .unwrap_or(0);
     &text[start..]
@@ -689,11 +720,11 @@ fn type_angle_delta(code: &str, incoming: isize) -> isize {
     depth - incoming
 }
 
-fn is_type_open_angle(bytes: &[u8], at: usize) -> bool {
+pub(super) fn is_type_open_angle(bytes: &[u8], at: usize) -> bool {
     let Some(prev) = at.checked_sub(1).and_then(|i| bytes.get(i).copied()) else {
         return false;
     };
-    prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'$' | b')' | b']' | b'>')
+    super::is_js_name_byte_at(bytes, at - 1) || matches!(prev, b')' | b']' | b'>')
 }
 
 /// A `{` that closes `=>` is a callback body, not a destructured parameter
@@ -733,8 +764,10 @@ const MODIFIERS: &[&str] = &[
 
 /// Length of the identifier that opens `text`.
 fn identifier_len(text: &str) -> usize {
-    text.find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '#'))
-        .unwrap_or(text.len())
+    text.find(|ch: char| {
+        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '#')
+    })
+    .unwrap_or(text.len())
 }
 
 /// Whether a line opens a function, method, class or named arrow function:

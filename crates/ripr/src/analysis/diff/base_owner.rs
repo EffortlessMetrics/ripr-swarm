@@ -348,7 +348,9 @@ fn without_qualifiers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("::") {
-        out.push_str(rest[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'));
+        out.push_str(
+            rest[..at].trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_'),
+        );
         rest = &rest[at + 2..];
     }
     out.push_str(rest);
@@ -410,12 +412,25 @@ pub(crate) fn function_gates_hold_by_default(
     }) else {
         return false;
     };
-    gate_attributes(function.syntax()).all(|attribute| {
+    let settling: Vec<String> = gate_attributes(function.syntax()).collect();
+    // Owner-pin nesting treats any `cfg_attr` as gated, but [`gate_attributes`]
+    // drops hint-only `cfg_attr` payloads. Those predicates still settle when
+    // provably on (`test`) or off (`feature = "inherent"`) in the default build.
+    let attributes = if settling.is_empty() {
+        hint_only_cfg_attr_attributes(function.syntax()).collect()
+    } else {
+        settling
+    };
+    if attributes.is_empty() {
+        return false;
+    }
+    attributes.into_iter().all(|attribute| {
         possible.is_some_and(|possible| {
             facts::cfg_predicates::attribute_availability_with_features_off(&attribute, possible)
                 == Some(true)
-        }) || !has_word(&attribute, "test")
-            && facts::test_gate_is_default_enabled(&attribute, defaults)
+        }) || facts::cfg_attr_hint_only_holds_by_default(&attribute, defaults)
+            || !has_word(&attribute, "test")
+                && facts::test_gate_is_default_enabled(&attribute, defaults)
     })
 }
 
@@ -427,6 +442,18 @@ fn gate_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
         .filter_map(ast::AnyHasAttrs::cast)
         .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
         .filter(is_cfg_attr)
+        .map(|attr| attr.syntax().text().to_string())
+}
+
+fn hint_only_cfg_attr_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
+    node.ancestors()
+        .chain(own_inner_attribute_holders(node))
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
+        .filter(|attr| {
+            matches!(attr.meta(), Some(ast::Meta::CfgAttrMeta(_)))
+                && cfg_attr_only_lints_or_docs(attr)
+        })
         .map(|attr| attr.syntax().text().to_string())
 }
 
@@ -613,6 +640,28 @@ fn cfg_gated(function: &ast::Fn) -> bool {
 
 fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
+}
+
+/// Whether `source` still defines the qualified owner segment of a `gap:rust:`
+/// id (`fee` or `m::fee`). `None` when `source` does not parse; callers treat
+/// that as fail-closed for relocation (#20369).
+pub(crate) fn rust_gap_qualified_owner_still_in_file_source(
+    source: &str,
+    owner_file: &Path,
+    qualified_owner: &str,
+) -> Option<bool> {
+    let qualified_owner = unraw(qualified_owner);
+    let name = qualified_owner
+        .rsplit("::")
+        .next()
+        .unwrap_or(qualified_owner);
+    let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+    let root = parse.tree().syntax().clone();
+    Some(named_functions(&root, name).any(|function| {
+        crate::analysis::language::rust_gap_qualified_owner_for_function(owner_file, &function)
+            .as_deref()
+            == Some(qualified_owner)
+    }))
 }
 
 /// Every component of `file`'s path, extension removed: a superset of the
@@ -1707,7 +1756,7 @@ impl ModuleDeclarations {
     /// some module is named like each directory above it. A file reached
     /// only through `include!` (or a macro) has no such declaration. Names
     /// approximate the chain, as in [`ModuleDeclarations::chain_gated`].
-    fn declares(&self, file: &Path) -> bool {
+    pub(crate) fn declares(&self, file: &Path) -> bool {
         let Some(mut path) = module_path(file) else {
             return false;
         };
@@ -1928,7 +1977,7 @@ fn has_word(text: &str, word: &str) -> bool {
 }
 
 fn is_ident_char(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 /// Byte offsets of every occurrence of `word` in `text` delimited by
@@ -2912,7 +2961,7 @@ pub(crate) fn may_declare_module(source: &str) -> bool {
     source.match_indices("mod").any(|(at, _)| {
         let before = source.get(..at).and_then(|text| text.chars().next_back());
         let after = source.get(at + 3..).and_then(|text| text.chars().next());
-        let word_edge = |c: char| !(c.is_alphanumeric() || c == '_');
+        let word_edge = |c: char| !(crate::analysis::is_name_letter(c) || c == '_');
         before.is_none_or(word_edge) && after.is_some_and(word_edge)
     })
 }

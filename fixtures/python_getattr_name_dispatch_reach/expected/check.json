@@ -4,102 +4,12 @@
   "mode": "fast",
   "root": "fixtures/python_getattr_name_dispatch_reach/input",
   "config_path": "<cwd>/fixtures/python_getattr_name_dispatch_reach/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":2,"findings":2,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":1,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
+  "summary": {"changed_rust_files":0,"probes":2,"findings":2,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":1,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:cd24da325f1fd6c3","base_revision":null,"input_identity":"sha256:88bf834741303bd21d9e1ae5f531e8806bb8ee34316b004f7436a23198b4cb0c","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":4,"candidate_line_count":2,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
   },
   "findings": [
-    {
-      "id": "probe:src_parser.py:python_preview:ca63bf4a",
-      "canonical_gap_id": "gap:python:src/parser.py:Parser._token_led_dot:return_value:return_value:kind+!",
-      "canonical_gap_group_size": 1,
-      "canonical_gap": {
-        "id": "gap:python:src/parser.py:Parser._token_led_dot:return_value:return_value:kind+!",
-        "language": "python",
-        "file": "src/parser.py",
-        "owner": "Parser._token_led_dot",
-        "behavior_kind": "return_value",
-        "probe_kind": "return_value",
-        "normalized_discriminator": "kind+!"
-
-      },
-      "classification": "weakly_exposed",
-      "severity": "warning",
-      "confidence": 0.40,
-      "confidence_basis": [
-        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
-        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
-      ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
-      "probe": {
-        "id": "probe:src_parser.py:python_preview:ca63bf4a",
-        "family": "return_value",
-        "delta": "value",
-        "file": "src/parser.py",
-        "line": 10,
-        "expression": "        return kind + \"!\"",
-        "owner": "python:src/parser.py::Parser._token_led_dot"
-       },
-      "ripr": {
-        "reach": {"state":"weak","confidence":"low","summary":"1 heuristic Python test link(s) found for owner `_token_led_dot`; relation is uncertain"},
-        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return kind + \"!\"`"},
-        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
-        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape."}
-       },
-      "evidence_stages": [
-        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
-        {"stage":"infect","state":"yes","confidence":"low"},
-        {"stage":"propagate","state":"yes","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low"},
-        {"stage":"discriminate","state":"weak","confidence":"low"}
-      ],
-      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_token_led_dot`; relation is uncertain", "infection yes: Changed Python return expression can alter the owner return value: `return kind + \"!\"`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches returned value: return kind + \"!\" (line 10)", "related test tests/test_parser.py:4 test_parse_dot uses exact value oracle, not graded against this probe: assert Parser().parse(\"dot\") == \"dot!\""],
-      "flow_sinks": [
-        {"kind":"return_value","text":"return kind + \"!\"","line":10}
-      ],
-      "evidence": ["owner: Parser._token_led_dot", "owner_kind: method", "test_framework: pytest (test_parse_dot)", "test_verify_command: python -m pytest tests/test_parser.py::test_parse_dot (test_parse_dot)", "related_test_relation: helper_owner_call (test_parse_dot)", "related_test_uncertain: helper_owner_call (test_parse_dot)", "helper_owner_call: Parser.parse calls _token_led_dot (test_parse_dot)"],
-      "missing": ["No related Python test calls `_token_led_dot` directly; the related tests reach it only through helper calls (for example `test_parse_dot`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `_token_led_dot` with an exact-value assertion only if none does."],
-      "assertion_texts": {
-      },
-      "activation": {
-        "observed_values": [
-        ],
-        "missing_discriminators": [
-        ]
-      },
-      "observed_values": [
-      ],
-      "missing_discriminators": [
-      ],
-      "related_tests_total": 1,
-      "related_tests": [
-        {
-          "name": "test_parse_dot",
-          "file": "tests/test_parser.py",
-          "line": 4,
-          "oracle_strength": "unknown",
-          "oracle_kind": "exact_value",
-          "oracle": "assert Parser().parse(\"dot\") == \"dot!\"",
-          "miss": "observation_unconfirmed",
-          "why": "ripr could not confirm that this assertion observes the changed behavior"
-        }
-      ],
-      "stop_reasons": [],
-      "oracle_kind": "unknown",
-      "oracle_strength": "none",
-      "recommended_next_step": "",
-      "suggested_next_action": "",
-      "language": "python",
-      "language_status": "preview",
-      "owner_kind": "method",
-      "changed_sink": "kind",
-      "oracle_alignment": "unknown",
-      "alignment_reason": "no_strong_oracle",
-      "source_currentness": "candidate_current"
-    },
     {
       "id": "probe:src_parser.py:python_preview:b52c9828",
       "canonical_gap_id": "gap:python:src/parser.py:Parser._check_dot:return_value:return_value:kind+",
@@ -175,6 +85,84 @@
       "language": "python",
       "language_status": "preview",
       "owner_kind": "method",
+      "changed_sink": "kind",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    },
+    {
+      "id": "probe:src_parser.py:python_preview:ca63bf4a",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "discriminator_not_established", "summary": "whether a test checks this behavior is not established"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_parser.py:python_preview:ca63bf4a",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/parser.py",
+        "line": 10,
+        "expression": "        return kind + \"!\"",
+        "owner": "python:src/parser.py::Parser._token_led_dot"
+       },
+      "ripr": {
+        "reach": {"state":"weak","confidence":"low","summary":"1 heuristic Python test link(s) found for owner `_token_led_dot`; relation is uncertain"},
+        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"weak","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
+      ],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_token_led_dot`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_parser.py:4 test_parse_dot uses exact value oracle, not graded against this probe: assert Parser().parse(\"dot\") == \"dot!\""],
+      "flow_sinks": [
+      ],
+      "evidence": ["owner: Parser._token_led_dot", "owner_kind: method", "static_limit python_transitive_reach_unresolved: related tests reach `_token_led_dot` only through its callers (`Parser.parse`)", "test_framework: pytest (test_parse_dot)", "test_verify_command: python -m pytest tests/test_parser.py::test_parse_dot (test_parse_dot)", "related_test_relation: helper_owner_call (test_parse_dot)", "related_test_uncertain: helper_owner_call (test_parse_dot)", "helper_owner_call: Parser.parse calls _token_led_dot (test_parse_dot)"],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_token_led_dot` directly, but `tests/test_parser.py` uses `Parser.parse`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_token_led_dot` directly in a test with an exact-value assertion."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_parse_dot",
+          "file": "tests/test_parser.py",
+          "line": 4,
+          "oracle_strength": "unknown",
+          "oracle_kind": "exact_value",
+          "oracle": "assert Parser().parse(\"dot\") == \"dot!\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "stop_reasons": ["transitive_reach_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "static_limit_kind": "python_transitive_reach_unresolved",
       "changed_sink": "kind",
       "oracle_alignment": "unknown",
       "alignment_reason": "no_strong_oracle",

@@ -17,8 +17,8 @@
 use crate::domain::{
     ASSERTION_SHAPED_NO_STATIC_PATH_NEXT_STEP, ASSERTION_SHAPED_REACHABLE_UNREVEALED_NEXT_STEP,
     ASSERTION_SHAPED_WEAKLY_EXPOSED_NEXT_STEP, BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP,
-    ExposureClass, Finding, OracleStrength, ProbeFamily, RelatedTest, RelatedTestMiss,
-    StaticLimitKind, StopReason, exact_assertion_fact, input_boundary_fact,
+    ExposureClass, Finding, OracleStrength, PROGRAM_ENTRY_NEXT_STEP, ProbeFamily, RelatedTest,
+    RelatedTestMiss, StaticLimitKind, StopReason, exact_assertion_fact, input_boundary_fact,
 };
 use crate::output::path::display_path;
 use crate::output::related_test_miss::{checked_assertion_text, related_test_miss_reason};
@@ -107,24 +107,24 @@ pub(crate) fn render_verdict_explanation(
             if lead_verdict == ASSERTION_NOT_RECORDED && group_printed_an_assertion {
                 out.push_str(&format!(
                     "  - {}:{} {}\n",
-                    display_path(&lead.file),
+                    crate::output::path::prose_path_text(&display_path(&lead.file)),
                     lead.line,
-                    lead.name
+                    crate::output::path::prose_path_text(&lead.name)
                 ));
             } else if lead_covered {
                 out.push_str(&format!(
                     "  - {}:{} {}: {}{EVIDENCE_REFERENCE}\n",
-                    display_path(&lead.file),
+                    crate::output::path::prose_path_text(&display_path(&lead.file)),
                     lead.line,
-                    lead.name,
+                    crate::output::path::prose_path_text(&lead.name),
                     lead_verdict_label(lead, finding)
                 ));
             } else {
                 out.push_str(&format!(
                     "  - {}:{} {}: {lead_verdict}\n",
-                    display_path(&lead.file),
+                    crate::output::path::prose_path_text(&display_path(&lead.file)),
                     lead.line,
-                    lead.name
+                    crate::output::path::prose_path_text(&lead.name)
                 ));
             }
             for (index, row) in &rows {
@@ -351,6 +351,7 @@ fn verdict_changers(finding: &Finding, owner_signature: Option<&str>) -> Vec<Str
         finding.recommended_next_step.as_deref(),
         None | Some(
             BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP
+                | PROGRAM_ENTRY_NEXT_STEP
                 | ASSERTION_SHAPED_NO_STATIC_PATH_NEXT_STEP
                 | ASSERTION_SHAPED_REACHABLE_UNREVEALED_NEXT_STEP
                 | ASSERTION_SHAPED_WEAKLY_EXPOSED_NEXT_STEP

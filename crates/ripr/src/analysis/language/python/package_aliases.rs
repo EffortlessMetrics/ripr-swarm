@@ -42,8 +42,8 @@ use super::owners_tests::import_source_module;
 use super::reexports::{import_binding, is_star_import, stmt_binds, writes_namespace_dynamically};
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::lexer::lex;
 use rustpython_parser::ast::{self, Mod, Stmt};
-use rustpython_parser::lexer::lex;
 use rustpython_parser::{Mode, StringKind, Tok};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -64,7 +64,7 @@ fn rebinds_dynamically(text: &str) -> bool {
 }
 
 fn identifier_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+    text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|token| !token.is_empty())
 }
 
@@ -275,7 +275,7 @@ fn names_attribute(text: &str, name: &str) -> bool {
     text.match_indices('.').any(|(dot, _)| {
         let rest = text[dot + 1..].trim_start_matches(|c: char| c.is_whitespace() || c == '\\');
         let end = rest
-            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .unwrap_or(rest.len());
         let attribute = &rest[..end];
         attribute == name || !attribute.is_ascii()

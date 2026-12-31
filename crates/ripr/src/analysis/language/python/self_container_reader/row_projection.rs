@@ -1,7 +1,7 @@
 //! A reader of the latest appended row can select an element left untouched
 //! by a value edit. Read only fixed-width literal rows and literal indices.
 
-use rustpython_parser::{
+use crate::analysis::language::python::rustpython_substrate::{
     Parse,
     ast::{self, Expr, Ranged},
 };
@@ -45,7 +45,11 @@ impl AppendedRow {
             let name = name.trim();
             // A single local bound to an integer; calls, compound targets or
             // an intervening effect could observe something other than the slot.
-            if name.is_empty() || !name.chars().all(|ch| ch == '_' || ch.is_alphanumeric()) {
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
+            {
                 return None;
             }
             let value = literal_index(&Expr::parse(value.trim(), "<row index>").ok()?)?;

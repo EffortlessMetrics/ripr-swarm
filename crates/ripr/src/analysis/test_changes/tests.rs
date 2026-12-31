@@ -323,6 +323,64 @@ fn integration_test_file_attributes_only_touched_functions() -> Result<(), Strin
     Ok(())
 }
 
+/// #21177: a comment in a reaching test, or a deleted assertion, turned a
+/// blocked gap into an advisory one.
+#[test]
+fn an_edit_that_adds_no_code_to_a_test_does_not_name_it() -> Result<(), String> {
+    let fixture = AliasWorkspace::new("no-new-code", "")?;
+    std::fs::create_dir_all(fixture.root.join("app/tests")).map_err(|err| err.to_string())?;
+    let path = "app/tests/flow.rs";
+    let before = "#[test]\nfn only() {\n    assert_eq!(1, 1);\n    assert_eq!(2, 2);\n}\n";
+    fixture.write_relative(path, before)?;
+    fixture.commit("add a test")?;
+    for (after, names_it) in [
+        (
+            before.replace("    assert_eq!(2", "    // two\n    assert_eq!(2"),
+            false,
+        ),
+        (
+            before.replace("    assert_eq!(2", "\n    /* two\n    */\n    assert_eq!(2"),
+            false,
+        ),
+        (before.replace("    assert_eq!(2, 2);\n", ""), false),
+        (before.replace("(2, 2)", "(3, 3)"), true),
+        (before.replace("(2, 2);", "(2, 2); // two"), true),
+        (
+            before.replace(
+                "    assert_eq!(2",
+                "    let _ = \"\n// text\n\";\n    assert_eq!(2",
+            ),
+            true,
+        ),
+    ] {
+        fixture.write_relative(path, &after)?;
+        fixture.commit("edit the test")?;
+        let diff = fixture_git_stdout(&fixture.root, &["diff", "--unified=0", "HEAD^", "HEAD"])?;
+        let changes = changes_for(&fixture.root, &diff);
+        assert_eq!(
+            changes.touches_function(Path::new(path), "only"),
+            names_it,
+            "{after}"
+        );
+        assert_eq!(
+            changes.head_functions.len(),
+            usize::from(names_it),
+            "{after}"
+        );
+        // The edit is disclosed as a changed test file either way.
+        assert_eq!(changes.files, [PathBuf::from(path)], "{after}");
+        fixture.write_relative(path, before)?;
+        fixture.commit("restore the test")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_comment_marker_inside_a_string_is_code() {
+    let source = "// a\nlet x = \"\n// b\n\"; /* c\n*/ d\n\n/* e */\n";
+    assert_eq!(lines_with_code(source), BTreeSet::from([2, 3, 4, 5]));
+}
+
 #[test]
 fn overlapping_companion_test_line_does_not_credit_production_edit() -> Result<(), String> {
     let fixture = AliasWorkspace::new("overlap", "use my_macros::wrapped_test as test;\n")?;

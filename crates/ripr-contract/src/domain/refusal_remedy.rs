@@ -266,7 +266,8 @@ enum Role {
     Instructed,
     /// A fallback inside an `if`/`unless`/`when` clause.
     Conditional,
-    /// Described, not requested: `X is a `ripr check` finding ID`.
+    /// Described or forbidden, not requested: `X is a `ripr check` finding
+    /// ID`, `do not re-send ripr_refresh`.
     Explanatory,
 }
 
@@ -313,8 +314,30 @@ fn clause_prefix(prose: &str, at: usize) -> &str {
     &prose[start.min(at)..at]
 }
 
+/// Words that forbid the step after them.
+const NEGATIONS: &[&str] = &["do not", "don't", "never", "must not"];
+
+/// Whether the prose forbids the step that follows `lower`. The words reach to
+/// the next comma, colon, `and`, `but` or `then` only: in `do not re-send
+/// ripr_refresh while it runs: poll ripr_workspace_status` the second tool is
+/// the instruction (#21903).
+fn is_forbidden(lower: &str) -> bool {
+    let tail = lower.rsplit([',', ':']).next().unwrap_or(lower);
+    let start = ["and", "but", "then"]
+        .iter()
+        .filter_map(|word| phrase_position(tail, word))
+        .max()
+        .unwrap_or(0);
+    NEGATIONS
+        .iter()
+        .any(|phrase| contains_phrase(&tail[start..], phrase))
+}
+
 fn role_of(prefix: &str) -> Role {
     let lower = prefix.to_ascii_lowercase();
+    if is_forbidden(&lower) {
+        return Role::Explanatory;
+    }
     if let Some(cond) = ["if", "unless", "when", "otherwise"]
         .iter()
         .filter_map(|word| phrase_position(&lower, word))

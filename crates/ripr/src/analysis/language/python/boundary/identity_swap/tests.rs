@@ -69,10 +69,76 @@ fn one_shared_object_does_not_tell_identity_from_equality() -> Result<(), String
             branch("level is int"),
             "assert f(level=int) == 1\n    assert f(str) == 2",
         ),
+        // Several tests pass builtin types.
+        (
+            branch("level is int"),
+            "assert f(int) == 1\n\n\ndef test_other():\n    assert f(str) == 2\n    assert f(int) == 1",
+        ),
         (branch("type(level) is int"), "assert f(3) == 1"),
         (branch("int is type(level)"), "assert f(3) == 1"),
-        (branch("level[0] is \"#\""), "assert f(\"#x\") == 1"),
+        (branch("level[0] is \"-\""), "assert f(\"-x\") == 1"),
+        (branch("level is \"-\""), "assert f(\"-\") == 1"),
+        (branch("\"-\" is level[1:2]"), "assert f(\"x-\") == 1"),
         (branch("level[-1:] is \"\\n\""), "assert f(\"x\\n\") == 1"),
+        // CPython shares a character read from another string.
+        (branch("level.strip() is \"y\""), "assert f(\" y \") == 1"),
+        (branch("level.strip() is \"y\""), "assert f(\"y\") == 1"),
+        (
+            branch("level.split(\":\")[0] is \"y\""),
+            "assert f(\"y:1\") == 1",
+        ),
+        (
+            branch("level.partition(\":\")[0] is \"y\""),
+            "assert f(\"y:1\") == 1",
+        ),
+        (branch("chr(level) is \"a\""), "assert f(97) == 1"),
+        (branch("\"\".join(level) is \"a\""), "assert f([\"a\"]) == 1"),
+        (
+            "def f(text):\n    for c in text.lower():\n        if c is \"-\":\n            return 1\n    return 2\n"
+                .to_string(),
+            "assert f(\"A-B\") == 1",
+        ),
+        // These hand a string back as it is.
+        (branch("str(level) is \"y\""), "assert f(\"y\") == 1"),
+        (branch("format(level) is \"y\""), "assert f(\"y\") == 1"),
+        (branch("f\"{level}\" is \"y\""), "assert f(\"y\") == 1"),
+        (
+            branch("level.replace(\"x\", \"\") is \"y\""),
+            "assert f(\"y\") == 1",
+        ),
+        (
+            "def f(level):\n    low = str(level)\n    if low is \"y\":\n        return 1\n    return 2\n"
+                .to_string(),
+            "assert f(\"y\") == 1",
+        ),
+        // There is one empty string.
+        (branch("level.lower() is \"\""), "assert f(\"\") == 1"),
+        (
+            format!(
+                "{}\n\ndef h(*, t):\n    return f(t)\n",
+                branch("level is \"build\"")
+            ),
+            "from m import h\n    assert f(\"build\") == 1\n    assert h(t=\"build\") == 1",
+        ),
+        // A display holds the test's own constants.
+        (branch("level[0] is \"y\""), "assert f([\"y\"]) == 1"),
+        (branch("level[0] is \"yes\""), "assert f([\"yes\"]) == 1"),
+        (
+            branch("level[0] is \"y\""),
+            "assert f([\"y\"]) == 1\n\n\ndef test_other():\n    assert f(\"nn\") == 2",
+        ),
+        (
+            branch("level[\"k\"] is \"y\""),
+            "assert f({\"k\": \"y\"}) == 1",
+        ),
+        // A second path that hands the parameter on unchanged.
+        (
+            format!(
+                "{}\n\ndef h(t):\n    return f(t)\n",
+                branch("level is \"build\"")
+            ),
+            "from m import h\n    assert f(\"build\") == 1\n    assert h(\"build\") == 1",
+        ),
         (ENUM.to_string(), "assert f(Unit.ONE) == 1"),
         (
             ENUM.replace(
@@ -123,7 +189,45 @@ fn an_equal_value_that_may_be_another_object_keeps_the_credit() -> Result<(), St
             branch("level is float"),
             "kind = np.dtype(\"float64\")\n    assert f(kind) == 1",
         ),
+        // One of several tests has another `int`.
+        (
+            branch("level is int"),
+            "assert f(int) == 1\n\n\ndef test_other():\n    from kinds import int\n    assert f(int) == 1",
+        ),
         (branch("kind(level) is int"), "assert f(3) == 1"),
+        // CPython builds these one-character strings anew.
+        (
+            branch("level.lower() is \"y\""),
+            "assert f(\"Y\") == 1\n    assert f(\"n\") == 2",
+        ),
+        (branch("str(level) is \"5\""), "assert f(5) == 1"),
+        (branch("f\"{level}\" is \"5\""), "assert f(5) == 1"),
+        (branch("level is \"5\""), "assert f(f\"{5}\") == 1"),
+        (
+            "def f(level):\n    low = level.lower()\n    if low is \"y\":\n        return 1\n    return 2\n"
+                .to_string(),
+            "assert f(\"Y\") == 1",
+        ),
+        (
+            format!(
+                "{}\n\ndef h(t):\n    return f(t)\n",
+                branch("level is \"build\"")
+            ),
+            "from m import h\n    assert f(\"build\") == 1\n    assert h(\"BUILD\".lower()) == 1",
+        ),
+        // A list may hold any string.
+        (
+            branch("level[0] is \"y\""),
+            "assert f([\"Y\".lower()]) == 1",
+        ),
+        // Another test reaches the owner with a value no row shows.
+        (
+            format!(
+                "{}\n\ndef g(text):\n    return f(text.lower())\n",
+                branch("level is \"build\"")
+            ),
+            "assert f(\"build\") == 1\n\n\ndef test_g():\n    from m import g\n    assert g(\"BUILD\") == 1",
+        ),
         (branch("level is 1000"), "assert f(1000) == 1"),
         (branch("level is not []"), "assert f([]) == 2"),
         (ENUM.replace("Enum", "IntEnum"), "assert f(1) == 1"),
