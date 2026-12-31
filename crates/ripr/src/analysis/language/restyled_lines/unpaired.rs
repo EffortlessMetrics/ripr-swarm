@@ -5,6 +5,8 @@ use super::{MAX_PAIRS, Pairs, Ranges, Statement, lines_of, outside};
 use crate::domain::Finding;
 use std::collections::BTreeSet;
 
+type Spans = Vec<(usize, usize)>;
+
 /// A statement that only one version has.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Unpaired {
@@ -35,7 +37,7 @@ impl<S: Statement> Entry<S> {
 }
 
 impl Pairs<'_> {
-    pub(super) fn take_alone(&mut self) -> (Vec<(usize, usize)>, Vec<(usize, usize)>) {
+    pub(super) fn take_alone(&mut self) -> (Spans, Spans) {
         (
             std::mem::take(&mut self.new.alone),
             std::mem::take(&mut self.old.alone),
