@@ -1,6 +1,7 @@
 //! The names an assertion's observed expression can see in its test file.
 
 use super::*;
+use crate::analysis::language::typescript::result_reach::may_skip_itself;
 
 pub(super) struct TestFile<'a> {
     program: &'a Program<'a>,
@@ -213,6 +214,12 @@ impl<'a> TestFile<'a> {
         self.counts_assertions
     }
 
+    /// Whether the file may skip a test, change what it gets, or give one of
+    /// its matchers another meaning.
+    pub(super) fn its_setup_is_unread(&self) -> bool {
+        unread_setup::leaves_the_run_unread(self.program)
+    }
+
     /// Whether the file leaves every module as it is.
     pub(super) fn mocks_nothing(&self) -> bool {
         self.facts.mocked.is_empty()
@@ -369,6 +376,9 @@ impl<'a> TestFile<'a> {
             names.extend(unread(&rest.rest.argument));
         }
         scopes.push(Scope::Names(names, &[]));
+        if test.is_some() && may_skip_itself(params, body, self.program.source_text) {
+            scopes.push(Scope::Unsure);
+        }
         scopes.extend(test);
         self.enter_statements(&body.statements, at, scopes)
     }

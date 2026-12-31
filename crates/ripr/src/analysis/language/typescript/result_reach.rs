@@ -291,7 +291,7 @@ fn assertions_that_run(test: &TypeScriptTest) -> Vec<String> {
                 _ => None,
             }
         })?;
-        if Skips::may_skip(params, body, source) {
+        if may_skip_itself(params, body, source) {
             return None;
         }
         plain_assertions(&body.statements, source)
@@ -328,8 +328,17 @@ fn plain_assertions(statements: &[Statement<'_>], source: &str) -> Option<Vec<St
     Some(found)
 }
 
-/// A test callback that may skip its own test: it calls `skip()`, `this.skip()`
-/// or `context.skip()`, or hands its context to other code.
+/// Whether a test callback may skip its own test: it calls `skip()`,
+/// `this.skip()` or `context.skip()`, or hands its context to other code.
+pub(super) fn may_skip_itself<'a>(
+    params: &'a FormalParameters<'a>,
+    body: &'a FunctionBody<'a>,
+    source: &str,
+) -> bool {
+    Skips::may_skip(params, body, source)
+}
+
+/// Reads one test callback for `may_skip_itself`.
 struct Skips<'a> {
     /// The callback's first parameter, when it is one name.
     context: Option<&'a str>,

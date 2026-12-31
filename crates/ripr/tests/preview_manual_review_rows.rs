@@ -289,7 +289,10 @@ fn a_strong_typescript_check_is_inspected_before_adding_an_input() -> Result<(),
   return input.endsWith("/") || input === "" ? input : input + "/";
 }
 "#;
+    // The setup file may replace a matcher, so ripr cannot say that the change
+    // breaks the test.
     let test = r#"import { expect, test } from "vitest";
+import "./setup";
 import { withTrailingSlash } from "../src/utils";
 
 test("falsy value", () => {
@@ -309,6 +312,7 @@ test("falsy value", () => {
                     "test/trailing.test.ts",
                     &test.replace("withTrailingSlash", owner),
                 ),
+                ("test/setup.ts", "export {};\n"),
             ],
             &[("src/utils.ts", &after.replace("withTrailingSlash", owner))],
         )?;

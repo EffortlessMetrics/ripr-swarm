@@ -489,8 +489,29 @@ fn lookup_table_entry_is_exposed_when_a_test_looks_up_a_changed_key() -> Result<
     Ok(())
 }
 
+/// A member of the result shows the changed price too: 95 was "95", 99 is not.
+#[test]
+fn a_member_of_the_looked_up_value_that_the_change_breaks_is_credited() -> Result<(), String> {
+    let test = vitest(
+        "import { fetchUnitPrice } from \"../src/cart\";",
+        "  expect((await fetchUnitPrice(\"pear\")).toFixed(0)).toBe(\"95\");",
+    );
+    let finding = unit_price_finding(
+        "lookup-member-of-result",
+        &test,
+        "  return table[sku] ?? 0;",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
 /// Rule 2 negatives: an exact assertion on an unchanged key, a key the test
-/// computes, a member of the result, or a weak matcher keeps the change
+/// computes, or a weak matcher keeps the change
 /// `weakly_exposed`; each strong miss names the changed key.
 #[test]
 fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), String> {
@@ -511,10 +532,6 @@ fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), St
         (
             "lookup-template-key",
             "  await expect(fetchUnitPrice(`pear`)).resolves.toBe(95);",
-        ),
-        (
-            "lookup-member-of-result",
-            "  expect((await fetchUnitPrice(\"pear\")).toFixed(0)).toBe(\"95\");",
         ),
         (
             "lookup-self-compare",
@@ -567,8 +584,10 @@ fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), St
             "  await expect(fetchUnitPrice(`pear`)).resolves.toBe(95);",
         ),
         (
+            // A test that may end the run earns nothing from running both
+            // versions, which would see that the change breaks it.
             "lookup-member-of-result-message",
-            "  expect((await fetchUnitPrice(\"pear\")).toFixed(0)).toBe(\"95\");",
+            "  process.exitCode ??= 0;\n  expect((await fetchUnitPrice(\"pear\")).toFixed(0)).toBe(\"95\");",
         ),
         // A strong exact pin on an unchanged key beside a weak or a
         // non-exact strong assertion on the changed key.

@@ -37,9 +37,16 @@ fn run_beside(
     } else {
         HEAD
     };
-    ts_write_file(&root.join("test/f.test.ts"), &format!("{head}{tests}"))?;
+    // `("a", "..")` breaks with the change. The setup file may do anything, so
+    // no reading that runs both versions speaks before the one under test.
+    let set_up = |tests: &str| {
+        let vitest = "from \"vitest\";";
+        tests.replacen(vitest, &format!("{vitest} import \"./setup\";"), 1)
+    };
+    let tests = set_up(&format!("{head}{tests}"));
+    ts_write_file(&root.join("test/f.test.ts"), &tests)?;
     if let Some((path, text)) = beside {
-        ts_write_file(&root.join(path), text)?;
+        ts_write_file(&root.join(path), &set_up(text))?;
     }
     let line = 3;
     let changed_line = |text: &str| crate::analysis::diff::ChangedLine {

@@ -52,6 +52,10 @@ fn vitest(imports: &str, body: &str) -> String {
     format!("import {{ expect, it }} from \"vitest\";\n{imports}\n\n{body}\n")
 }
 
+/// A setup file that may do anything, so the reading that runs both versions
+/// says nothing and leaves the word to the rule under test.
+const UNREAD_SETUP: &str = "import \"./setup\";\n";
+
 fn assert_credited(finding: &Finding, label: &str) {
     assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
 }
@@ -114,7 +118,7 @@ fn declared_arrow_body_keeps_its_fallbacks() -> Result<(), String> {
     // A curried arrow's body is another function.
     let curried = "export const scale = (a: number) => (b: number) => a * 3 * b;\n";
     let test = vitest(
-        "import { scale } from \"../src/curried\";",
+        &format!("{UNREAD_SETUP}import {{ scale }} from \"../src/curried\";"),
         "it(\"scales\", () => {\n  expect(scale(2)(3)).toBe(12);\n});",
     );
     let finding = finding_for_edit(
@@ -190,11 +194,18 @@ fn compound_assignment_to_the_returned_state_is_a_return_change() -> Result<(), 
 fn compound_assignment_keeps_its_fallbacks() -> Result<(), String> {
     let refuse = |label: &str, source: &str, old: &str, line: usize| -> Result<(), String> {
         let test = vitest(
-            "import { run } from \"../src/run\";",
+            &format!("{UNREAD_SETUP}import {{ run }} from \"../src/run\";"),
             "it(\"runs\", () => {\n  expect(run(3)).toBe(6);\n});",
         );
         let finding = finding_for_edit(label, "run", source, line, old, &test)?;
         assert_not_credited(&finding, label);
+        // Without that setup, running both versions tells which of these
+        // sources gave 6 before the change and 9 with it.
+        let test = test.replace(UNREAD_SETUP, "");
+        let finding = finding_for_edit(label, "run", source, line, old, &test)?;
+        let breaks = ["state-branch", "state-two-returns", "state-nested-function"];
+        let is_credited = finding.class == ExposureClass::Exposed;
+        assert_eq!(is_credited, breaks.contains(&label), "{label} read whole");
         Ok(())
     };
     // The returned expression is not the assigned target.
@@ -684,7 +695,7 @@ fn the_remaining_rule_15_guards_each_keep_their_fallback() -> Result<(), String>
         written,
         3,
         "  return n > 5 ? 10 : 2;",
-        &arm_test("pick(9)", "10"),
+        &format!("{UNREAD_SETUP}{}", arm_test("pick(9)", "10")),
     )?;
     assert_not_credited(&finding, "a rewritten parameter is not the argument");
     let source = "export function pick(n: number): number {\n  return n > 5 ? 11 : 2;\n}\n";

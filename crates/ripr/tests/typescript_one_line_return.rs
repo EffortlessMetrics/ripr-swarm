@@ -242,17 +242,15 @@ fn a_computed_comparison_in_a_guard_is_judged_by_running_both_versions() -> Resu
 }
 
 /// The two versions return different values for `ok(8, 9)`, and still no
-/// assertion here passes on the changed code and fails on the old because of
-/// the comparison.
+/// assertion here passes on one of them alone.
 #[test]
 fn a_test_that_cannot_tell_the_versions_apart_earns_nothing() -> Result<(), String> {
     const FLAG: &str = "export function ok(value: number, min: number) { return @; }\n";
     const GUARD: &str = "export function ok(value: number, min: number) {\n  const near = value + 1;\n  if (@) {\n    return 7;\n  }\n  return value;\n}\n";
     for (layout, body) in [
-        // No version returns the expected value, or only the old one does.
+        // No version returns the expected value.
         (FLAG, "expect(ok(8, 9)).toBe('no');"),
         (GUARD, "expect(ok(8, 9)).toBe(999);"),
-        (GUARD, "expect(ok(8, 9)).toBe(7);"),
         // The assertion may not run.
         (
             FLAG,
