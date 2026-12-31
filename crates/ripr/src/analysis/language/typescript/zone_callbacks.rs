@@ -46,13 +46,18 @@ enum Wrapper {
     WaitForAsync,
 }
 
-/// Whether the file may hold a wrapped callback.
+/// Whether the file may hold a wrapped callback, or checks through the context
+/// its runner hands to a test (#23429).
 pub(crate) fn may_wrap_callbacks(source: &str) -> bool {
-    source.contains(PACKAGE)
+    source.contains(PACKAGE) || super::context_expect::may_expect_through_context(source)
 }
 
-/// The source with every readable wrapped callback in its plain form.
+/// The source with every readable wrapped callback in its plain form. A file
+/// without Angular's wrappers has its context checks rewritten instead.
 pub(crate) fn unwrapped_callbacks(program: &Program<'_>, source: &str) -> Option<Rewritten> {
+    if !source.contains(PACKAGE) {
+        return super::context_expect::plain_context_expects(program, source);
+    }
     let mut names = Names::default();
     names.visit_program(program);
     let bound = names.bound;

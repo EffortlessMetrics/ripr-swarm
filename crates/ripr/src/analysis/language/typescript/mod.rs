@@ -439,6 +439,8 @@ mod workspace_packages;
 mod wrapped_identifier_write;
 mod zone_callbacks;
 
+mod context_expect;
+
 mod vitest_reexport;
 
 // Re-export all submodule items unconditionally so that every sibling
