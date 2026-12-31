@@ -637,3 +637,103 @@ fn roles_labels_names_and_patterns_answer_like_testing_library() {
         );
     }
 }
+
+/// The name an input gets from its label is more than the label's text: names
+/// inside it count, blocks add spaces, and a button shows its own value.
+#[test]
+fn an_input_is_named_by_a_label_of_plain_text_only() {
+    let nested = Err("name from nested elements");
+    let own = Err("name of an input");
+    let value = Err("name of an input button");
+    for (label, input, name, named) in [
+        ("<label htmlFor=\"m\">Mail</label>", "", "Mail", Ok(true)),
+        (
+            "<label htmlFor=\"m\"><b>Mail</b></label>",
+            "",
+            "Mail",
+            Ok(true),
+        ),
+        ("<label>Mail <input /></label>", "none", "Mail", Ok(true)),
+        (
+            "<label><input /><span>Mail</span></label>",
+            "none",
+            "Mail",
+            Ok(true),
+        ),
+        (
+            "<label><span>Mail <input /></span></label>",
+            "none",
+            "Post",
+            Ok(false),
+        ),
+        (
+            "<label htmlFor=\"m\">Mail <span aria-label=\"required\">*</span></label>",
+            "",
+            "Mail *",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\"><img alt=\"Mail\" /></label>",
+            "",
+            "Mail",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\"><div>First</div><div>Name</div></label>",
+            "",
+            "First Name",
+            nested,
+        ),
+        (
+            "<label>First<input />Name</label>",
+            "none",
+            "FirstName",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\">Mail <input type=\"hidden\" /></label>",
+            "",
+            "Mail",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\" aria-label=\"Mail\">Post</label>",
+            "",
+            "Post",
+            own,
+        ),
+        (
+            "<label htmlFor=\"m\" title=\"Mail\">Post</label>",
+            "",
+            "Post",
+            own,
+        ),
+        (
+            "<label htmlFor=\"m\">Send</label>",
+            "type=\"submit\"",
+            "Send",
+            value,
+        ),
+    ] {
+        let input = match input {
+            "none" => String::new(),
+            more => format!("<input id=\"m\" {more} />"),
+        };
+        let source = format!("export function C() {{\n  return <main>{label}{input}</main>;\n}}");
+        let role = match input.contains("submit") {
+            true => "button",
+            false => "textbox",
+        };
+        let check =
+            format!("expect(screen.getByRole('{role}', {{ name: '{name}' }})).toBeEnabled();");
+        assert_eq!(
+            run(&source, &format!("render(<C />);\n{check}")),
+            named,
+            "{source} {check}"
+        );
+    }
+    // `getByLabelText` reads the text alone.
+    let source = "export function C() {\n  return <main><label htmlFor=\"m\">Mail <span aria-label=\"required\">*</span></label><input id=\"m\" /></main>;\n}";
+    let check = "render(<C />);\nexpect(screen.getByLabelText('Mail *')).toBeEnabled();";
+    assert_eq!(run(source, check), Ok(true));
+}

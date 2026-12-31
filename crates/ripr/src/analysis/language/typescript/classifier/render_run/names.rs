@@ -2,7 +2,7 @@
 //! text patterns that queries match with (RIPR-SPEC-0471).
 
 use super::dom::{answers, normalized};
-use super::react::{PageElement, prop};
+use super::react::{PageChild, PageElement, prop};
 use super::value::{Run, Val, unknown};
 use std::rc::Rc;
 
@@ -141,9 +141,13 @@ impl<'a> PageElement<'a> {
         }
         match self.tag {
             "input" | "textarea" | "select" => {
+                let kind = self.attribute("type")?;
+                if matches!(kind.as_deref(), Some("submit" | "button" | "reset")) {
+                    return unknown("name of an input button");
+                }
                 let labels = self.labels(page)?;
                 match labels.as_slice() {
-                    [label] => Ok(label.clone()),
+                    [label] if !label.names_itself() => label.name_from_content(Some(self)),
                     _ => unknown("name of an input"),
                 }
             }
@@ -152,26 +156,49 @@ impl<'a> PageElement<'a> {
                 .map(|alt| normalized(&alt))
                 .unwrap_or_default()),
             "button" | "a" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                let inner = self.descendants();
-                let empty = inner.iter().all(|inner| inner.children.is_empty());
-                let wrapped = inner.len() == 1 && self.own_text().is_empty();
-                let inline = inner.iter().all(|inner| {
-                    matches!(inner.tag, "span" | "strong" | "em" | "b" | "i")
-                        && prop(&inner.props, "aria-label").is_none()
-                        && prop(&inner.props, "title").is_none()
-                        && prop(&inner.props, "role").is_none()
-                });
-                if !inline || !(empty || wrapped) {
-                    return unknown("name from nested elements");
-                }
-                Ok(normalized(&self.text_content()))
+                self.name_from_content(None)
             }
             _ => unknown("name of this element"),
         }
     }
 
-    /// The text of each `<label>` for this form control.
-    pub(super) fn labels(&self, page: &PageElement<'a>) -> Run<Vec<String>> {
+    fn names_itself(&self) -> bool {
+        ["aria-label", "title", "role"]
+            .iter()
+            .any(|name| prop(&self.props, name).is_some())
+    }
+
+    /// The name that plain text inside gives, leaving out the form control the
+    /// text is for. Nested elements may add spaces or names of their own.
+    fn name_from_content(&self, control: Option<&PageElement<'a>>) -> Run<String> {
+        let is_control = |one: &PageElement<'a>| control.is_some_and(|it| it.path == one.path);
+        let mut inner = self.descendants();
+        // The control between two texts separates them.
+        let has_text = |children: &[PageChild<'a>]| {
+            let mut children = children.iter();
+            children.any(|child| matches!(child, PageChild::Text(text) if !text.trim().is_empty()))
+        };
+        let splits = |one: &PageElement<'a>| {
+            let mut parts = one
+                .children
+                .split(|child| matches!(child, PageChild::Element(it) if is_control(it)));
+            parts.next().is_some_and(has_text) && parts.next().is_some_and(has_text)
+        };
+        let split = splits(self) || inner.iter().any(|one| splits(one));
+        inner.retain(|one| !is_control(one));
+        let empty = inner.iter().all(|inner| inner.children.is_empty());
+        let wrapped = inner.len() == 1 && self.own_text().is_empty();
+        let inline = inner.iter().all(|inner| {
+            matches!(inner.tag, "span" | "strong" | "em" | "b" | "i") && !inner.names_itself()
+        });
+        if split || !inline || !(empty || wrapped) {
+            return unknown("name from nested elements");
+        }
+        Ok(normalized(&self.text_content()))
+    }
+
+    /// Each `<label>` for this form control.
+    fn labels<'p>(&self, page: &'p PageElement<'a>) -> Run<Vec<&'p PageElement<'a>>> {
         let id = self.attribute("id")?;
         let mut found = Vec::new();
         for label in page.descendants() {
@@ -194,7 +221,7 @@ impl<'a> PageElement<'a> {
             {
                 return unknown("control inside a label");
             }
-            found.push(normalized(&label.text_content()));
+            found.push(label);
         }
         Ok(found)
     }
@@ -213,7 +240,8 @@ impl<'a> PageElement<'a> {
         if labels.len() > 1 || !matches!(self.tag, "input" | "textarea" | "select" | "button") {
             return unknown("label");
         }
-        answers(wanted, &labels.concat())
+        let text: String = labels.iter().map(|label| label.text_content()).collect();
+        answers(wanted, &normalized(&text))
     }
 }
 

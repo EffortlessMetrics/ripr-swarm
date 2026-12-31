@@ -81,7 +81,9 @@ A role query is answered for the common roles, and only when nothing on the page
 may hide an element: no `hidden`, `aria-hidden`, `style`, `inert`,
 `aria-labelledby`, `details` or `dialog`. An accessible name is read from
 `aria-label`, one label, `alt`, or plain text; a name put together in another way
-stops the run.
+stops the run. So does a label with a nested block, image or `aria-label`, whose
+text is not the name it gives, and the name of an `<input>` that is a button.
+`getByLabelText` reads the label's text alone.
 
 Anything else stops the run without an answer: a hook, a rest pattern, an import
 of another file or package, a module with top-level effects, an
