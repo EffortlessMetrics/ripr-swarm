@@ -90,7 +90,8 @@ pub(crate) fn source_value_evidence_line_with_file(
     let context = fact.context.as_str().replace('_', " ");
     format!(
         "source {context} value {value} at {}:{}",
-        crate::output::path::display_source_path(file),
+        // The file name stays on this row of the evidence list (#17514).
+        crate::output::path::prose_path_text(&crate::output::path::display_source_path(file)),
         fact.line
     )
 }

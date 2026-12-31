@@ -638,10 +638,12 @@ fn substituted_case_assertions(
             substituted,
             text.get(body_span.end..callback_span.end)?
         );
+        let original_callback = text.get(callback_span.start..callback_span.end)?;
         assertions.extend(reparse_row_assertions(
             text,
             callback_span.start,
             &callback_text,
+            original_callback,
             bindings,
             returns_to_runner,
         )?);
@@ -1398,6 +1400,53 @@ pub(crate) fn reparse_row_assertions(
     original: &str,
     callback_start: usize,
     callback_text: &str,
+    original_callback: &str,
+    bindings: &TypeScriptAssertionBindings,
+    returns_to_runner: bool,
+) -> Option<Vec<TypeScriptAssertion>> {
+    let mut assertions = parse_row_callback_assertions(
+        original,
+        callback_start,
+        callback_text,
+        bindings,
+        returns_to_runner,
+    )?;
+    let original_assertions = parse_row_callback_assertions(
+        original,
+        callback_start,
+        original_callback,
+        bindings,
+        returns_to_runner,
+    )?;
+    if assertions.len() == original_assertions.len() {
+        for (assertion, source) in assertions.iter_mut().zip(original_assertions.iter()) {
+            carry_row_observed_offsets(assertion, source);
+        }
+    } else {
+        // Optional-parameter tables substitute one `if` / `else` arm at a time,
+        // so the rewritten callback can hold fewer assertions than the source.
+        for assertion in &mut assertions {
+            let source = original_assertions
+                .iter()
+                .find(|other| other.line == assertion.line)?;
+            carry_row_observed_offsets(assertion, source);
+        }
+    }
+    Some(assertions)
+}
+
+fn carry_row_observed_offsets(assertion: &mut TypeScriptAssertion, source: &TypeScriptAssertion) {
+    assertion.observed_start = source.observed_start;
+    assertion.observed_file_len = source
+        .observed_expression
+        .as_ref()
+        .map(|expression| expression.len() as u32);
+}
+
+fn parse_row_callback_assertions(
+    original: &str,
+    callback_start: usize,
+    callback_text: &str,
     bindings: &TypeScriptAssertionBindings,
     returns_to_runner: bool,
 ) -> Option<Vec<TypeScriptAssertion>> {
@@ -1441,9 +1490,25 @@ pub(crate) fn reparse_row_assertions(
             // expression-bodied assertion floating.
             expression_body && returns_to_runner,
         );
-        // Substitution preserves lines, not original byte offsets.
+        // The callback starts at the same byte offset in the file and in the
+        // synthesized wrap, so these observed offsets are file offsets.
         for assertion in &mut assertions {
-            assertion.observed_start = None;
+            assertion.observed_start = match (
+                assertion.observed_start,
+                assertion.observed_expression.as_deref(),
+            ) {
+                (Some(start), Some(observed)) if (start as usize) >= callback_start => {
+                    let start = start as usize;
+                    (original
+                        .get(start..)
+                        .is_some_and(|file| file.starts_with(observed))
+                        && synthesized
+                            .get(start..)
+                            .is_some_and(|masked| masked.starts_with(observed)))
+                    .then_some(start as u32)
+                }
+                _ => None,
+            };
         }
         return Some(assertions);
     }

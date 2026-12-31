@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0087"
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs::class_accepting_old_throw",
+  "crates/ripr/src/output/typescript_packet_projection.rs::bare_throw_variant_target",
+]
+tests = [
+  "crates/ripr/tests/typescript_error_class_only_change.rs::bare_throw_packets_distinguish_the_previous_error",
+]
