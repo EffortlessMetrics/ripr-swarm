@@ -1,0 +1,12 @@
+# An edit that only adds, drops or retypes a typing.cast (#21934), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_cast_only_edit.rs::an_edit_to_the_cast_alone_is_not_a_finding",
+  "crates/ripr/tests/python_cast_only_edit.rs::a_cast_dropped_with_its_import_is_not_a_finding",
+  "crates/ripr/tests/python_cast_only_edit.rs::an_edit_that_may_do_more_than_the_cast_keeps_its_finding",
+  "crates/ripr/tests/python_cast_only_edit.rs::a_cast_in_a_class_body_runs_before_the_names_below_it",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/cast_only.rs",
+]

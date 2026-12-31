@@ -58,6 +58,8 @@ fn resolve_path_drops_the_roots_own_cur_dir() {
     );
 }
 
+mod rust_stale_evidence;
+
 use super::freshness::producing_ripr_version;
 use super::git_support::{command_problem, fetch_base_command, git_rev_exists, run_git_within};
 use super::*;
@@ -1700,8 +1702,12 @@ fn first_pr_check_refuses_relocated_context_with_old_root_decoy() -> Result<(), 
         "{error}"
     );
     assert!(error.contains("different repository directory"), "{error}");
+    // The command names the folder's full path, also when the caller gave a
+    // Windows short name such as `RUNNER~1`.
+    let named_root =
+        crate::output::path::human_path(&moved.canonicalize().map_err(|error| error.to_string())?);
     assert!(
-        error.contains(&format!("--root {}", shell_arg(&args[1]))),
+        error.contains(&format!("--root {}", shell_arg(&named_root))),
         "{error}"
     );
     assert!(
@@ -3555,7 +3561,12 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
     let scoped_packet = render_start_here_packet(&repo, &FirstPrOptions::default());
     cleanup(&repo)?;
 
-    assert_eq!(packet["status"], "blocked", "{packet}");
+    assert_eq!(packet["status"], "manual_review", "{packet}");
+    assert_eq!(packet["selected"]["state"], "manual_review", "{packet}");
+    assert_eq!(
+        packet["selected"]["output_state"], "manual_review_needed",
+        "{packet}"
+    );
     assert_eq!(
         packet["selected"]["reason_code"], "changed_gaps_without_repair_start",
         "{packet}"
@@ -3640,6 +3651,81 @@ fn limited_changed_line_card_hands_over_the_check_command() -> Result<(), String
 }
 
 #[test]
+fn manual_review_only_selection_passes_first_pr_check() -> Result<(), String> {
+    let repo = temp_repo("first-pr-manual-review-check")?;
+    write_no_top_gap_ledger(&repo)?;
+    let mut report = review_comments_report(vec![]);
+    report["suppressed"] = json!([{"reason": "static_limitation", "on_changed_line": true,
+        "file": "src/lib.rs", "line": 5, "message": "No static path reaches `discount`."}]);
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report)?;
+    let options = FirstPrOptions::default();
+    write_first_pr(&repo, &options)?;
+    let packet = read_packet(&repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON))?;
+    assert_eq!(packet["status"], "manual_review", "{packet}");
+    assert_eq!(packet["selected"]["state"], "manual_review", "{packet}");
+    assert_eq!(
+        packet["selected"]["output_state"], "manual_review_needed",
+        "{packet}"
+    );
+    let message = packet["selected"]["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("reaches `discount`. Inspect the changed behavior"),
+        "reason sentence boundary: {message}"
+    );
+    let mut check_options = options;
+    check_options.check = true;
+    check_first_pr(&repo, &check_options)?;
+    cleanup(&repo)
+}
+
+#[test]
+fn missing_artifact_packet_still_fails_first_pr_check() -> Result<(), String> {
+    let repo = temp_repo("first-pr-missing-still-blocked")?;
+    let options = FirstPrOptions::default();
+    write_first_pr(&repo, &options)?;
+    let mut check_options = options;
+    check_options.check = true;
+    check_blocked_packet_is_current(&repo, &check_options)?;
+    cleanup(&repo)
+}
+
+#[test]
+fn check_output_source_currentness_unavailable_still_fails_first_pr_check() -> Result<(), String> {
+    let repo = temp_repo("first-pr-check-output-still-blocked")?;
+    write_json(&repo.join(DEFAULT_CHECK_OUTPUT), json!({"root": "."}))?;
+    let options = FirstPrOptions {
+        root: repo.to_string_lossy().into_owned(),
+        check_output: Some(DEFAULT_CHECK_OUTPUT.to_string()),
+        ..FirstPrOptions::default()
+    };
+    let selection = Selection::blocked_with_reason(
+        "blocked_artifact",
+        "source_currentness_unavailable",
+        "preview corpus currentness is unavailable".to_string(),
+        None,
+    );
+    let packet =
+        render_start_here_packet_with_selection(&repo, &options, selection, Vec::new(), None);
+    write_json(
+        &repo.join(DEFAULT_OUT_DIR).join(START_HERE_JSON),
+        packet.clone(),
+    )?;
+    fs::write(
+        repo.join(DEFAULT_OUT_DIR).join(START_HERE_MD),
+        render_start_here_markdown(&packet),
+    )
+    .map_err(|err| err.to_string())?;
+    let mut check_options = options;
+    check_options.check = true;
+    check_blocked_packet_is_current(&repo, &check_options)?;
+    assert_eq!(
+        packet["selected"]["output_state"], "missing_artifacts",
+        "{packet}"
+    );
+    cleanup(&repo)
+}
+
+#[test]
 fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result<(), String> {
     let repo = temp_repo("first-pr-withheld-line")?;
     write_no_top_gap_ledger(&repo)?;
@@ -3648,6 +3734,9 @@ fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result
         "file":"src/pricing.rs", "line":88, "message":"no_static_path for discount"}]);
     write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
     let packet = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(packet["status"], "manual_review");
+    assert_eq!(packet["selected"]["state"], "manual_review");
+    assert_eq!(packet["selected"]["output_state"], "manual_review_needed");
     assert_eq!(
         packet["selected"]["reason_code"],
         "changed_gaps_without_repair_start"
@@ -3655,12 +3744,20 @@ fn first_pr_reads_changed_line_limitations_without_promoting_context() -> Result
     assert!(
         packet["selected"]["message"]
             .as_str()
-            .is_some_and(|s| s.contains("no_static_path for discount"))
+            .is_some_and(|s| s.contains("no_static_path for discount. Inspect the changed"))
     );
     assert!(
         packet["selected"]["next_command"]
             .as_str()
             .is_some_and(|s| s.contains("--base origin/main --format human-full"))
+    );
+    // A row message that already ends its sentence gets no second full stop.
+    report["suppressed"][0]["message"] = json!("no_static_path for discount.");
+    write_json(&repo.join(DEFAULT_REVIEW_COMMENTS), report.clone())?;
+    let sentence = render_start_here_packet(&repo, &FirstPrOptions::default());
+    assert_eq!(
+        sentence["selected"]["message"], packet["selected"]["message"],
+        "{sentence}"
     );
     report["suppressed"][0]
         .as_object_mut()

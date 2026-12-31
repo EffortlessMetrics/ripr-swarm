@@ -167,8 +167,12 @@ fn place(root: &Path, row: &[&Finding]) -> String {
         ));
     }
     if !old.is_empty() {
+        let old_file = row
+            .iter()
+            .find_map(|finding| finding.old_file_text())
+            .map_or_else(String::new, |name| format!(" of {name}"));
         text.push_str(&format!(
-            " (old line{} {})",
+            " (old line{} {}{old_file})",
             plural(old.len()),
             super::line_runs_text(old.into_iter(), LINE_RUNS_LISTED)
         ));

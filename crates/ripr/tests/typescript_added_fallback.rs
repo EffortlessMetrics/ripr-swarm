@@ -411,8 +411,7 @@ fn an_or_fallback_on_a_parameter_needs_a_falsy_or_null_argument() -> Result<(), 
                 "expect(label(who)).toBe('bob');",
                 "weakly_exposed",
             ),
-            // A parameter default would absorb these on both versions. This
-            // owner has none, which running it shows (#22921).
+            // Read by running the call on both versions (#22621).
             ("or-omitted", "expect(label()).toBe('anon');", "exposed"),
             (
                 "or-undefined",
@@ -519,18 +518,19 @@ fn a_fallback_on_a_field_reads_the_object_literal_argument() -> Result<(), Strin
 }
 
 #[test]
-fn a_fallback_on_a_computed_operand_is_credited_by_running_it() -> Result<(), String> {
+fn a_fallback_on_a_computed_operand_is_never_read_as_supplied() -> Result<(), String> {
+    // The argument is empty, the operand is not: both versions return `'-'`.
     let owner =
-        "export function pick(a: string, b: string): string {\n  return a.trim() || b;\n}\n";
+        "export function pick(a: string, b: string): string {\n  return a.concat('-') || b;\n}\n";
     assert_rows(
         "pick",
         owner,
-        (2, "  return a.trim();"),
-        "a.trim()",
+        (2, "  return a.concat('-');"),
+        "a.concat('-')",
         &[(
             "computed-operand",
-            "expect(pick('', 'z')).toBe('z');",
-            "exposed",
+            "expect(pick('', 'z')).toBe('-');",
+            "weakly_exposed",
         )],
     )
 }
@@ -698,7 +698,8 @@ fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Resu
             "weakly_exposed",
         )],
     )?;
-    let reassigned = "export function label(name: string): string {\n  name = name.trim();\n  return name || 'anon';\n}\n";
+    // The argument is empty, the reassigned operand is not.
+    let reassigned = "export function label(name: string): string {\n  name = 'n' + name;\n  return name || 'anon';\n}\n";
     assert_rows(
         "label",
         reassigned,
@@ -706,8 +707,8 @@ fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Resu
         "name",
         &[(
             "reassigned-empty",
-            "expect(label('')).toBe('anon');",
-            "exposed",
+            "expect(label('')).toBe('n');",
+            "weakly_exposed",
         )],
     )
 }
@@ -965,8 +966,7 @@ fn a_renamed_destructured_field_or_block_callback_is_not_the_argument() -> Resul
 }
 
 #[test]
-fn template_literals_numeric_key_spellings_and_nan_are_not_read_as_witnesses() -> Result<(), String>
-{
+fn template_literals_and_numeric_key_spellings_are_not_read_as_witnesses() -> Result<(), String> {
     // A nested template's commas would split into fake entries.
     assert_rows(
         "pick",
@@ -1010,7 +1010,7 @@ fn template_literals_numeric_key_spellings_and_nan_are_not_read_as_witnesses() -
             ),
         ],
     )?;
-    // Nothing in this test shadows the `NaN` global.
+    // `NaN` counts while the test file does not bind that name (#22621).
     assert_rows(
         "value",
         "export function value(opts: { n?: number }): number {\n  return opts.n || 99;\n}\n",
@@ -1100,7 +1100,7 @@ fn parenthesized_spaced_and_parameter_default_writes_unbind_the_argument() -> Re
             "export function label({signature}): string {{\n  return name || 'anon';\n}}\n"
         );
         // A default that runs leaves 'Bob' on both versions; the arrow body
-        // never runs here, which running the owner shows (#22921).
+        // never runs here, which running the call shows (#22621).
         let result = if matches!(
             label,
             "arrow-body-default-writes-operand" | "own-default-only"
@@ -1235,7 +1235,8 @@ fn a_field_written_with_a_fallback_before_the_fallback_unbinds_the_argument() ->
 fn a_fallback_behind_a_short_circuit_guard_is_not_witnessed_by_the_operand_alone()
 -> Result<(), String> {
     // `a && (b || 'd')` never evaluates the fallback when `a` is falsy, so an
-    // empty `b` beside a falsy guard does not discriminate the edit.
+    // empty `b` beside a falsy guard does not discriminate the edit. Beside a
+    // truthy one, running the call on both versions does (#22621).
     let owner = "export function pick(a: boolean, b: string): string | boolean {\n  return a && (b || 'd');\n}\n";
     assert_rows(
         "pick",
@@ -1258,7 +1259,7 @@ fn a_fallback_behind_a_short_circuit_guard_is_not_witnessed_by_the_operand_alone
 }
 
 #[test]
-fn a_field_that_holds_undefined_takes_the_fallback() -> Result<(), String> {
+fn a_bare_undefined_is_a_witness_unless_the_test_shadows_it() -> Result<(), String> {
     let owner = "export function title(opts: { name?: string }): string {\n  return opts.name || 'untitled';\n}\n";
     assert_rows(
         "title",
@@ -1270,6 +1271,11 @@ fn a_field_that_holds_undefined_takes_the_fallback() -> Result<(), String> {
                 "undefined-field",
                 "expect(title({ name: undefined })).toBe('untitled');",
                 "exposed",
+            ),
+            (
+                "shadowed-undefined-field",
+                "const undefined = 'untitled'; expect(title({ name: undefined })).toBe('untitled');",
+                "weakly_exposed",
             ),
             (
                 "void-zero-field",

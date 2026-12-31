@@ -2,6 +2,19 @@
 use super::*;
 use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
 use serial_test::serial;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+#[cfg(unix)]
+fn unix_sh_command<I, S>(args: I) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<std::ffi::OsStr>,
+{
+    let mut command = Command::new("sh");
+    command.args(args);
+    command
+}
 
 #[test]
 fn git_commands_disable_terminal_and_gcm_credential_prompts() {
@@ -1094,9 +1107,8 @@ fn poll_child_returns_promptly_for_a_fast_exiting_child() -> Result<(), String> 
         if best < bound {
             break;
         }
-        let mut command = Command::new("sh");
+        let mut command = unix_sh_command(["-c", "sleep 0.01"]);
         command
-            .args(["-c", "sleep 0.01"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1427,8 +1439,9 @@ fn drain_pipe_reader_reports_bounded_edge_states() -> Result<(), String> {
     let (sender, receiver) = mpsc::channel();
     drop(sender);
     let handle = std::thread::spawn(|| {});
+    let stop = Arc::new(AtomicBool::new(false));
     let disconnected = drain_pipe_reader(
-        Some((handle, receiver)),
+        Some((handle, receiver, stop)),
         false,
         Some(Instant::now()),
         "stderr",
@@ -1453,8 +1466,9 @@ fn drain_pipe_reader_reports_bounded_edge_states() -> Result<(), String> {
     let handle = std::thread::spawn(move || {
         let _ = release_receiver.recv();
     });
+    let stop = Arc::new(AtomicBool::new(false));
     let timed_out = drain_pipe_reader(
-        Some((handle, output_receiver)),
+        Some((handle, output_receiver, stop)),
         true,
         Some(Instant::now()),
         "stdout",
@@ -1471,8 +1485,9 @@ fn drain_pipe_reader_reports_bounded_edge_states() -> Result<(), String> {
     let handle = std::thread::spawn(move || {
         let _ = release_receiver.recv();
     });
+    let stop = Arc::new(AtomicBool::new(false));
     let completed = drain_pipe_reader(
-        Some((handle, output_receiver)),
+        Some((handle, output_receiver, stop)),
         false,
         Some(Instant::now()),
         "stderr",
@@ -1588,10 +1603,8 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
     }
     let dir = tempfile::tempdir().map_err(|err| format!("create marker dir: {err}"))?;
     let marker = dir.path().join("descendant-ended");
-    let mut command = Command::new("sh");
-    command
-        .args(["-c", "(sleep 3; : > \"$1\") & wait", "sh"])
-        .arg(&marker);
+    let mut command = unix_sh_command(["-c", "(sleep 3; : > \"$1\") & wait", "sh"]);
+    command.arg(&marker);
     let result = collect_output_with_optional_deadline_and_limit(
         command,
         // One second, not a few tens of milliseconds: it gives `sh` room to
@@ -1621,6 +1634,150 @@ fn timeout_does_not_wait_for_a_pipe_holding_descendant() -> Result<(), String> {
             return Err("no descendant outlived the timeout kill to create the marker".to_string());
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// #22079: when the direct child exits on its own but a background helper still
+/// holds stdout, the collector must not wait on `recv()` past the remaining call
+/// deadline.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stdout_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let result = collect_output_with_optional_deadline_and_limit(
+        unix_sh_command(["-c", "sleep 60 & exit 0"]),
+        Some(Duration::from_millis(200)),
+        64 * 1024,
+        "stdout-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a pipe-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a pipe that never drains must fail after the remaining deadline".to_string(),
+            );
+        }
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #21635: detached uncapped readers must not keep growing buffers after drain gives up.
+#[test]
+fn pipe_reader_stops_buffering_after_drain_gives_up() -> Result<(), String> {
+    struct Flood {
+        read_calls: Arc<AtomicUsize>,
+    }
+
+    impl std::io::Read for Flood {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.read_calls.fetch_add(1, Ordering::Relaxed);
+            buffer.fill(b'x');
+            Ok(buffer.len())
+        }
+    }
+
+    let read_calls = Arc::new(AtomicUsize::new(0));
+    let reader = spawn_pipe_reader(Flood {
+        read_calls: Arc::clone(&read_calls),
+    });
+    let drain_deadline = Instant::now() + Duration::from_millis(40);
+    let drained = drain_pipe_reader(
+        Some(reader),
+        true,
+        Some(drain_deadline),
+        "stdout",
+        "stop-buffering-test",
+    )?;
+    if !drained.is_empty() {
+        return Err("timed-out drain should return empty output".to_string());
+    }
+    let after_drain = read_calls.load(Ordering::Relaxed);
+    std::thread::sleep(Duration::from_millis(80));
+    let after_wait = read_calls.load(Ordering::Relaxed);
+    if after_wait > after_drain.saturating_add(2) {
+        return Err(format!(
+            "detached reader kept reading after drain gave up: {after_drain} -> {after_wait}"
+        ));
+    }
+    Ok(())
+}
+
+/// #22079: same bounded post-exit drain for stderr when the child exited cleanly.
+#[cfg(unix)]
+#[test]
+fn clean_exit_with_stderr_holding_descendant_respects_remaining_deadline() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let result = collect_output_with_deadline(
+        unix_sh_command(["-c", "sleep 60 1>&2 & exit 0"]),
+        Some(Duration::from_millis(200)),
+        "stderr-pipe-holding-after-exit",
+    );
+    if started.elapsed() > Duration::from_secs(2) {
+        return Err(format!(
+            "collector blocked for {:?} waiting on a stderr-holding descendant",
+            started.elapsed()
+        ));
+    }
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => {
+            return Err(
+                "a stderr pipe that never drains must fail after the remaining deadline"
+                    .to_string(),
+            );
+        }
+    };
+    if !err.is_git_invocation_timeout() {
+        return Err(format!(
+            "expected the named git invocation timeout, got: {err}"
+        ));
+    }
+    Ok(())
+}
+
+/// #22079: a fast clean exit with no pipe-holding descendant is unchanged.
+#[cfg(unix)]
+#[test]
+fn clean_fast_exit_with_deadline_still_collects_output() -> Result<(), String> {
+    if reexec_harness() {
+        return Ok(());
+    }
+    let started = Instant::now();
+    let output = collect_output_with_optional_deadline_and_limit(
+        unix_sh_command(["-c", "printf ok"]),
+        Some(Duration::from_millis(300)),
+        64 * 1024,
+        "fast-clean-exit",
+    )?;
+    if started.elapsed() > Duration::from_secs(1) {
+        return Err(format!(
+            "fast clean exit should return promptly, took {:?}",
+            started.elapsed()
+        ));
+    }
+    if !output.status.success() {
+        return Err(format!("expected success status, got {}", output.status));
+    }
+    if output.stdout != b"ok" {
+        return Err(format!("unexpected stdout: {:?}", output.stdout));
     }
     Ok(())
 }

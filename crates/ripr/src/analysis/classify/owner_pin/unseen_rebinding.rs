@@ -118,7 +118,7 @@ pub(super) fn first_line_hides_file(
 }
 
 /// The (parent, child) pairs of every `mod` declaration above `file`.
-fn ancestry(index: &RustIndex, syntax: &OwnerPinSyntax, file: &Path) -> Ancestry {
+pub(super) fn ancestry(index: &RustIndex, syntax: &OwnerPinSyntax, file: &Path) -> Ancestry {
     if let Some(known) = syntax.ancestry.borrow().get(file) {
         return std::sync::Arc::clone(known);
     }
@@ -325,6 +325,83 @@ fn scope_rebinding(
             .map_or(Rebound::No, |(file, stack)| Rebound::Module(file, stack)),
         rebound => rebound,
     }
+}
+
+/// The direct items of every module spelled `stack` in `file`, without
+/// modules some build drops.
+pub(super) fn module_items(index: &RustIndex, file: &Path, stack: &[String]) -> Vec<ast::Item> {
+    let Some(tree) = index
+        .source_syntax
+        .get(index, file)
+        .and_then(|syntax| syntax.tree())
+    else {
+        return Vec::new();
+    };
+    let mut level: Vec<ast::Item> = tree.items().collect();
+    for segment in stack {
+        level = level
+            .into_iter()
+            .filter_map(|item| match item {
+                // A module some build drops is not entered.
+                ast::Item::Module(module)
+                    if module
+                        .name()
+                        .is_some_and(|name| strip_raw(name.text()) == segment.as_str())
+                        && !gated(&module, true) =>
+                {
+                    module.item_list()
+                }
+                _ => None,
+            })
+            .flat_map(|list| list.items())
+            .collect();
+    }
+    level
+}
+
+/// The offset of the top-level `#[macro_use] mod`, under no `cfg`, by
+/// which `scope_file` itself mounts `definition_file`: after it, a
+/// `macro_rules!` at the top of that file is in textual scope.
+///
+/// A definition that a file above brings into scope is not looked for:
+/// another target may compile `scope_file` without it, also through a
+/// mount this index does not show.
+pub(super) fn macro_use_mount_offset(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    definition_file: &Path,
+    scope_file: &Path,
+) -> Option<u32> {
+    let names: Vec<&str> = mounts(index, syntax)
+        .range((scope_file.to_path_buf(), String::new())..)
+        .take_while(|((parent, _), _)| parent == scope_file)
+        .filter(|(_, children)| children.iter().any(|(child, _)| child == definition_file))
+        .map(|((_, name), _)| name.as_str())
+        .collect();
+    if names.is_empty() {
+        return None;
+    }
+    let tree = index.source_syntax.get(index, scope_file)?.tree()?;
+    tree.items().find_map(|item| match item {
+        ast::Item::Module(module)
+            if module.item_list().is_none()
+                && !gated(&module, true)
+                && module
+                    .name()
+                    .is_some_and(|name| names.contains(&strip_raw(name.text())))
+                && module.attrs().any(|attr| {
+                    attr.syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect::<String>()
+                        == "#[macro_use]"
+                }) =>
+        {
+            Some(module.syntax().text_range().start().into())
+        }
+        _ => None,
+    })
 }
 
 /// What a test body's own block makes of the head of its `use`.
@@ -546,7 +623,7 @@ struct Walk<'a> {
 /// spelling, so that some build may drop the item. `cfg(all())` never
 /// does, and `cfg(test)` does not for a viewer in the same crate
 /// (`test_on`), whose tests are what is being read.
-fn gated(node: &impl HasAttrs, test_on: bool) -> bool {
+pub(super) fn gated(node: &impl HasAttrs, test_on: bool) -> bool {
     node.attrs().any(|attr| {
         let text: String = attr
             .syntax()
@@ -700,10 +777,12 @@ impl<'a> Walk<'a> {
     /// nothing mounts, or the file itself.
     fn roots(&self, file: &Path) -> Vec<PathBuf> {
         let pairs = ancestry(self.index, self.syntax, file);
+        let children: std::collections::BTreeSet<&PathBuf> =
+            pairs.iter().map(|(_, child)| child).collect();
         let roots: Vec<PathBuf> = pairs
             .iter()
             .map(|(parent, _)| parent)
-            .filter(|parent| !pairs.iter().any(|(_, child)| child == *parent))
+            .filter(|parent| !children.contains(parent))
             .cloned()
             .collect();
         if roots.is_empty() {
@@ -900,34 +979,7 @@ impl<'a> Walk<'a> {
 
     /// The direct items of every module spelled `stack` in `file`.
     fn items(&self, file: &Path, stack: &[String]) -> Vec<ast::Item> {
-        let Some(tree) = self
-            .index
-            .source_syntax
-            .get(self.index, file)
-            .and_then(|syntax| syntax.tree())
-        else {
-            return Vec::new();
-        };
-        let mut level: Vec<ast::Item> = tree.items().collect();
-        for segment in stack {
-            level = level
-                .into_iter()
-                .filter_map(|item| match item {
-                    // A module some build drops is not entered.
-                    ast::Item::Module(module)
-                        if module
-                            .name()
-                            .is_some_and(|name| strip_raw(name.text()) == segment.as_str())
-                            && !gated(&module, true) =>
-                    {
-                        module.item_list()
-                    }
-                    _ => None,
-                })
-                .flat_map(|list| list.items())
-                .collect();
-        }
-        level
+        module_items(self.index, file, stack)
     }
 
     /// Whether module `stack` of `file` declares `mod name` that

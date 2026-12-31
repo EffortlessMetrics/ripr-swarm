@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a top-level attribute store in one folder's `conftest.py` no longer lets ripr credit an exact test in another folder when the substituting test under that conftest is set aside. Pytest can import every `conftest.py` while collecting the tree, so such a store reaches other folders too; an unrestored store now blocks that sibling drop the same way a `.start(` patch does (#22187).
