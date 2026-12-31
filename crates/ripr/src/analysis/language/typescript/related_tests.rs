@@ -1743,6 +1743,15 @@ impl ReExportIndex {
         // test imports `alias`, not the owner name (#4104-B).
         if import_module == owner_module {
             let key = (import_module, imported_name.to_string());
+            // `export const alias = ownerName` gives the owner a second name
+            // just as the rename does (#21415).
+            if self
+                .value_aliases
+                .get(&key)
+                .is_some_and(|local| *local == owner.name)
+            {
+                return true;
+            }
             let Some((original_name, source_module)) = self.entries.get(&key) else {
                 return false;
             };
@@ -4450,6 +4459,17 @@ fn reexport_owner_call_locals_from<'t>(
             // An enclosing `describe`/`beforeEach` binding of the local name
             // shadows the import for every test in that scope.
             if enclosing_scope_shadows(test, local) {
+                return false;
+            }
+            // `vi.spyOn(module, 'alias').mockReturnValue(..)` replaces what a
+            // call of the alias returns (#21415).
+            if imported_name != owner.name
+                && (test_spies_owner_with_fabrication_for_owner(test, imported_name, false)
+                    || super::function_replacement::exported_name_replaced_in_file(
+                        test,
+                        imported_name,
+                    ))
+            {
                 return false;
             }
             reexport_index.resolve_to_owner(
@@ -9326,7 +9346,12 @@ fn related_candidate<'a>(
         alias_map,
         workspace_root,
     );
-    TypeScriptRelatedCandidate::with_owner_path(test, relation, owner_path)
+    let candidate = TypeScriptRelatedCandidate::with_owner_path(test, relation, owner_path);
+    if !relation.uses_oracle() {
+        return candidate;
+    }
+    let locals = reexport_owner_call_locals(test, owner, reexport_index, alias_map, workspace_root);
+    candidate.with_second_names(locals.into_iter().filter(|local| *local != owner.name))
 }
 
 /// What a candidate with `relation` establishes about the changed owner
