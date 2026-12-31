@@ -737,6 +737,7 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
                     PythonRelationKind::SyntacticCall
                         | PythonRelationKind::ImportAliasCall
                         | PythonRelationKind::LocalBinding
+                        | PythonRelationKind::InlineFactoryReturn
                 ) && super::call_failure::before_entry(site.owner, owner_source, c.test)
             })
             .map(|c| c.test)
