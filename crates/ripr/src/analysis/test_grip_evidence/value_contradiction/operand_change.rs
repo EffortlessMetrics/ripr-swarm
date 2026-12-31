@@ -217,11 +217,13 @@ pub(super) fn an_asserted_operand_shows_change(
         wrappers: Vec::new(),
         owner: versions,
         body_owner,
+        receiver: None,
         edit: None,
         test_body: test.body.as_str(),
         assertion: "",
         initializers: RefCell::default(),
         helper_ignores_argument: &|_| false,
+        constants: Rc::default(),
     };
     test.assertions.iter().any(|assertion| {
         reading.assertion = assertion.text.trim();
