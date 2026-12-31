@@ -470,6 +470,7 @@ test = [
   { name = "python_caller_reach", path = "tests/python_caller_reach.rs", test = false },
   { name = "python_case_variant_sibling", path = "tests/python_case_variant_sibling.rs", test = false },
   { name = "python_cast_only_edit", path = "tests/python_cast_only_edit.rs", test = false },
+  { name = "python_class_through_module", path = "tests/python_class_through_module.rs", test = false },
   { name = "python_closure_argument", path = "tests/python_closure_argument.rs", test = false },
   { name = "python_collection_selection", path = "tests/python_collection_selection.rs", test = false },
   { name = "python_compound_statement_exit", path = "tests/python_compound_statement_exit.rs", test = false },

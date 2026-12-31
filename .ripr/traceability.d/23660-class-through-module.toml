@@ -1,0 +1,10 @@
+# A class built through its imported module lends its constructor's field (#23660), RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_class_through_module.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/constructor_rows.rs",
+  "crates/ripr/src/analysis/language/python/boundary/constructor_rows/receiver_fields.rs",
+]

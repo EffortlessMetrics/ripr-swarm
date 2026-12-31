@@ -20,6 +20,8 @@
 //! - the test runs under no code that substitutes an imported name (a
 //!   conftest's `p.m.Account.__init__ = _init`, `fixture_substitution`), and
 //!   its file writes no dunder or same-named attribute;
+//! - the test imports the class by name, or names it through its module
+//!   (`m.Account(100)`) and uses that module for nothing else;
 //! - the test builds the class exactly once, with arguments the constructor
 //!   rows read whole, and every call of the method in the test is on that
 //!   object: inline (`Account(100).can_withdraw(..)`) or through one local
@@ -49,7 +51,7 @@ use super::super::{
     resolve_gate_operand,
 };
 use super::{
-    candidate_call_rows, class_definition, class_scope_bindings, collect_stores,
+    calls_one_of, candidate_call_rows, class_definition, class_scope_bindings, collect_stores,
     file_names_class_outside_tests, imports_class_from_elsewhere, init_inputs, may_build_otherwise,
     owner_call_names, reads_value_built_elsewhere, self_escapes,
 };
@@ -466,7 +468,8 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
             || reads_value_built_elsewhere(test, &names)
             || file_names_class_outside_tests(test, class, &names)
             || imports_class_from_elsewhere(test, &stand_in, class)
-            || !imports_class_from_owner_module(test, &stand_in, class)
+            || !(imports_class_from_owner_module(test, &stand_in, class)
+                || names_only_through_module(test, &names, class))
             || !calls_only_on_the_one_build(&test.body_text, &names, &owner.name)
         {
             continue;
@@ -528,6 +531,34 @@ fn imports_class_from_owner_module(
     test.imports.iter().any(|import| {
         import.imported == class && import_source_module_matches_owner(import, stand_in, &test.file)
     })
+}
+
+/// Whether the test can name the class only through its imported module
+/// (`m.Cap`, #23660). The call names are already checked against the owner's
+/// module. No code of the file may assign to an attribute of the class's name
+/// (`m.Cap = Fake`), and the test body may use the module for the one build
+/// and nothing else: `patch.object(m, "Cap")` or `swap(m)` could put another
+/// class behind the name.
+fn names_only_through_module(
+    test: &crate::analysis::language::python::PythonTest,
+    names: &[String],
+    class: &str,
+) -> bool {
+    if names.iter().any(|name| !name.contains('.'))
+        || test.constant_rebinding.assigns_attribute(class)
+    {
+        return false;
+    }
+    let Some((_, body)) = parse_test_function_scope(&test.body_text) else {
+        return false;
+    };
+    let mut roots = 0usize;
+    visit_exprs_in_statements(&body, &mut |expression| {
+        roots += usize::from(matches!(expression, Expr::Name(name) if names.iter().any(
+            |spelling| spelling.split('.').next() == Some(name.id.as_str())
+        )));
+    });
+    roots == 1
 }
 
 /// Whether only `__init__` writes `self.<field>`: no other method of the
@@ -729,12 +760,7 @@ fn calls_only_on_the_one_build(body_text: &str, names: &[String], method: &str) 
     let Some((_, body)) = parse_test_function_scope(body_text) else {
         return false;
     };
-    let is_build = |expression: &Expr| {
-        matches!(expression, Expr::Call(call) if matches!(
-            call.func.as_ref(),
-            Expr::Name(name) if names.iter().any(|spelling| spelling == name.id.as_str())
-        ))
-    };
+    let is_build = |expression: &Expr| matches!(expression, Expr::Call(call) if calls_one_of(&call.func, names));
     let mut builds = 0usize;
     let mut nested = false;
     visit_exprs_in_statements(&body, &mut |expression| {

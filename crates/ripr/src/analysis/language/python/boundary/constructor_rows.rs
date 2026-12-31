@@ -1719,6 +1719,21 @@ fn plain_dataclass_header(lines: &[&str], class: &str) -> Option<usize> {
     .then_some(header)
 }
 
+/// Whether `callee` is one of the class's call names, bare (`Cap`) or through
+/// its imported module (`m.Cap`, `acme.m.Cap`).
+fn calls_one_of(callee: &Expr, names: &[String]) -> bool {
+    fn spelled(callee: &Expr, name: &str) -> bool {
+        match (callee, name.rsplit_once('.')) {
+            (Expr::Name(root), None) => root.id.as_str() == name,
+            (Expr::Attribute(attribute), Some((module, last))) => {
+                attribute.attr.as_str() == last && spelled(&attribute.value, module)
+            }
+            _ => false,
+        }
+    }
+    names.iter().any(|name| spelled(callee, name))
+}
+
 /// The test body's local names bound other than by a plain assignment of a
 /// literal, a list/tuple/set/dict display or comprehension, or a direct
 /// call of the class (`names`): a method called on one of these may build
@@ -1742,9 +1757,7 @@ fn opaque_locals(test: &PythonTest, names: &[String]) -> Option<BTreeSet<String>
         | Expr::ListComp(_)
         | Expr::SetComp(_)
         | Expr::DictComp(_) => true,
-        Expr::Call(call) => {
-            matches!(call.func.as_ref(), Expr::Name(callee) if names.iter().any(|name| name == callee.id.as_str()))
-        }
+        Expr::Call(call) => calls_one_of(&call.func, names),
         _ => false,
     };
     let mut opaque = BTreeSet::new();

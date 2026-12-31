@@ -22,6 +22,8 @@ mod python_caller_reach;
 mod python_case_variant_sibling;
 #[path = "python_cast_only_edit.rs"]
 mod python_cast_only_edit;
+#[path = "python_class_through_module.rs"]
+mod python_class_through_module;
 #[path = "python_closure_argument.rs"]
 mod python_closure_argument;
 #[path = "python_collection_selection.rs"]
