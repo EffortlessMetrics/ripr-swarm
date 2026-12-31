@@ -1,0 +1,9 @@
+# A module name is searched only in files with an attributed module (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/facts/macro_visibility/declaration_tests.rs::a_module_name_is_searched_only_in_files_with_an_attributed_module",
+]
+code = [
+  "crates/ripr/src/analysis/facts/macro_visibility.rs",
+]

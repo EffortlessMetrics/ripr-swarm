@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_wait_for.rs|Command::new|1|typescript-preview|#21732: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures to compare assertions inside an awaited waitFor callback with the direct spelling and with callbacks that prove nothing; no shell, network, or user-repository mutation.

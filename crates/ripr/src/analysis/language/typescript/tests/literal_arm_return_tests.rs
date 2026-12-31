@@ -546,12 +546,13 @@ fn an_assertion_expecting_the_arms_new_result_keeps_exposed() -> Result<(), Stri
 }
 
 /// The arm rule left the finding alone. A rule that reads which calls enter
-/// the arm (#21282) may still withdraw the credit of a test that never does.
+/// the arm (#21282, #20797) may still withdraw the credit of a test that never
+/// does, or say that no input is shown to reach the return.
 fn assert_arm_rule_left(label: &str, finding: &Finding) {
     assert!(
         matches!(
             finding.class,
-            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed | ExposureClass::InfectionUnknown
         ),
         "{label}: {:?} {:?}",
         finding.class,
@@ -594,7 +595,6 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "    const result = dir('silver');\n    expect(result).toBe(7);\n",
         ),
         ("shared-computed", "    expect(dir(pick())).toBe(7);\n"),
-        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
         (
             "shared-double-quote",
             "    expect(dir(\"silver\")).toBe(7);\n",
@@ -604,18 +604,13 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "    expect(dir('gold')).toBe(7);\n    expect(dir('silver')).toBe(7);\n",
         ),
     ] {
-        let finding = run(label, body)?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_arm_rule_left(label, &run(label, body)?);
     }
-    // A comma inside a block or line comment is not an argument slot: the
-    // argument list stays unreadable, so the shared-result exclusion does not
+    // A spread is no plain argument, and a comma inside a block or line comment
+    // is not an argument slot: the argument list stays unreadable, so the shared-result exclusion does not
     // apply. `gold` never enters the `silver` arm, which another rule may read.
     for (label, body) in [
+        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
         (
             "shared-comment-comma",
             "    expect(dir('gold' /* , 'silver' */)).toBe(7);\n",

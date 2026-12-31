@@ -18,6 +18,10 @@ mod sarif_uri_identity;
 mod scanner_path_states;
 #[path = "scoped_drill_in.rs"]
 mod scoped_drill_in;
+#[path = "sealed_assertion_21140.rs"]
+mod sealed_assertion_21140;
+#[path = "selector_miss_editor_fixture.rs"]
+mod selector_miss_editor_fixture;
 #[path = "self_type_respelling.rs"]
 mod self_type_respelling;
 #[path = "setter_field_read_21911.rs"]
@@ -34,6 +38,10 @@ mod should_panic_limit;
 mod sibling_effect_oracle;
 #[path = "sibling_module_forward_credit.rs"]
 mod sibling_module_forward_credit;
+#[path = "sibling_module_import.rs"]
+mod sibling_module_import;
+#[path = "single_exit_unwrap_pin.rs"]
+mod single_exit_unwrap_pin;
 #[path = "slice_boundary.rs"]
 mod slice_boundary;
 #[path = "slice_counter_oracle_independence.rs"]
@@ -64,6 +72,10 @@ mod starter_examples;
 mod string_continuation_text_probe_family;
 #[path = "subdirectory_root_repair_route.rs"]
 mod subdirectory_root_repair_route;
+#[path = "summary_comment_ledger_row.rs"]
+mod summary_comment_ledger_row;
+#[path = "suppression_warning_pointer.rs"]
+mod suppression_warning_pointer;
 #[path = "tail_witness_cfg_twin.rs"]
 mod tail_witness_cfg_twin;
 #[path = "task_first_facade.rs"]
@@ -84,6 +96,8 @@ mod tier_value_flow_13037;
 mod tokio_select_versions_20595;
 #[path = "trait_owner_rival_receiver.rs"]
 mod trait_owner_rival_receiver;
+#[path = "trait_value_held_by_tests.rs"]
+mod trait_value_held_by_tests;
 #[path = "troubleshooting_guide.rs"]
 mod troubleshooting_guide;
 #[path = "try_operand_in_test_assertion.rs"]
@@ -112,6 +126,10 @@ mod unindexed_guidance;
 mod unindexed_member_own_path;
 #[path = "unit_struct_super_import.rs"]
 mod unit_struct_super_import;
+#[path = "unmoved_argument_20444.rs"]
+mod unmoved_argument_20444;
+#[path = "unobserved_change.rs"]
+mod unobserved_change;
 #[path = "unowned_literal_edit.rs"]
 mod unowned_literal_edit;
 #[path = "unpolled_future_limit.rs"]
@@ -126,6 +144,12 @@ mod unread_boundary_input;
 mod unread_owner_result_field_repair_start;
 #[path = "unsafe_context.rs"]
 mod unsafe_context;
+#[path = "untaken_field_default.rs"]
+mod untaken_field_default;
+#[path = "untouched_part_read_22068.rs"]
+mod untouched_part_read_22068;
+#[path = "untracked_module_closing_line.rs"]
+mod untracked_module_closing_line;
 #[path = "unwritten_array_element.rs"]
 mod unwritten_array_element;
 #[path = "user_journeys.rs"]
@@ -158,5 +182,9 @@ mod workflow_publish_interruption;
 mod workspace_feature_unification;
 #[path = "wrapped_call_arguments_helper_chain.rs"]
 mod wrapped_call_arguments_helper_chain;
+#[path = "wrapper_fixed_argument.rs"]
+mod wrapper_fixed_argument;
+#[path = "wrapping_helper_20329.rs"]
+mod wrapping_helper_20329;
 #[path = "zero_factor_product_19699.rs"]
 mod zero_factor_product_19699;

@@ -134,6 +134,13 @@ pub(super) fn collect_owners_from_statements(
                         owner.nested_called_by_parent = reading.called && parent_chain_called;
                         owner.nested_result_discarded =
                             reading.result_discarded || parent_result_discarded;
+                        owner.nested_returned_by_parent = !reading.called
+                            && !reading.rebinds
+                            && enclosing_returns_nested_name(
+                                statements,
+                                &function.name,
+                                &sibling_nested_names(statements, &function.name),
+                            );
                     }
                 }
                 let parent_qualified = out
@@ -163,6 +170,13 @@ pub(super) fn collect_owners_from_statements(
                         owner.nested_called_by_parent = reading.called && parent_chain_called;
                         owner.nested_result_discarded =
                             reading.result_discarded || parent_result_discarded;
+                        owner.nested_returned_by_parent = !reading.called
+                            && !reading.rebinds
+                            && enclosing_returns_nested_name(
+                                statements,
+                                &function.name,
+                                &sibling_nested_names(statements, &function.name),
+                            );
                     }
                 }
                 let parent_qualified = out
@@ -360,6 +374,78 @@ struct PythonOwnerContext<'a> {
     module_constants: &'a [PythonModuleConstant],
 }
 
+/// Whether the enclosing body returns only the nested def by bare name
+/// (`return conv`, #21866): some path returns the target, no path returns a
+/// sibling nested def, and no path returns another bare name (`return float`).
+fn enclosing_returns_nested_name(
+    body: &[Stmt],
+    nested_name: &str,
+    sibling_nested: &[String],
+) -> bool {
+    let mut returns_target = false;
+    let mut returns_sibling = false;
+    let mut returns_other_named_value = false;
+    enclosing_own_scope_returns(body, &mut |value| {
+        let Some(Expr::Name(name)) = value else {
+            return;
+        };
+        if name.id.as_str() == nested_name {
+            returns_target = true;
+        } else if sibling_nested
+            .iter()
+            .any(|sibling| sibling == name.id.as_str())
+        {
+            returns_sibling = true;
+        } else {
+            returns_other_named_value = true;
+        }
+    });
+    returns_target && !returns_sibling && !returns_other_named_value
+}
+
+fn sibling_nested_names(body: &[Stmt], nested_name: &str) -> Vec<String> {
+    body.iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::FunctionDef(function) if function.name.as_str() != nested_name => {
+                Some(function.name.to_string())
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.as_str() != nested_name => {
+                Some(function.name.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Each `return` in `stmts` and nested blocks, not entering nested defs.
+fn enclosing_own_scope_returns(stmts: &[Stmt], visit: &mut impl FnMut(Option<&Expr>)) {
+    for stmt in stmts {
+        if let Stmt::Return(ret) = stmt {
+            visit(ret.value.as_deref());
+        }
+        let blocks: Vec<&[Stmt]> = match stmt {
+            Stmt::If(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::While(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::For(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::AsyncFor(stmt) => vec![&stmt.body, &stmt.orelse],
+            Stmt::With(stmt) => vec![&stmt.body],
+            Stmt::AsyncWith(stmt) => vec![&stmt.body],
+            Stmt::Try(stmt) => {
+                let mut blocks: Vec<&[Stmt]> = vec![&stmt.body, &stmt.orelse, &stmt.finalbody];
+                for ast::ExceptHandler::ExceptHandler(handler) in &stmt.handlers {
+                    blocks.push(&handler.body);
+                }
+                blocks
+            }
+            Stmt::Match(stmt) => stmt.cases.iter().map(|case| case.body.as_slice()).collect(),
+            _ => Vec::new(),
+        };
+        for block in blocks {
+            enclosing_own_scope_returns(block, visit);
+        }
+    }
+}
+
 /// Whether the statements that run when the enclosing function runs call the
 /// nested def `name` by name (#12141). `statements` is the enclosing body. The
 /// bodies of nested defs and classes, at any depth through `if`/`with`/`for`/
@@ -458,6 +544,7 @@ fn body_calls_nested_def(source: &str, statements: &[Stmt], name: &str) -> Neste
         && calls == raw_name_uses(source, statements, name);
     NestedCallReading {
         called,
+        rebinds,
         result_discarded,
     }
 }
@@ -495,6 +582,8 @@ fn raw_name_uses(source: &str, statements: &[Stmt], name: &str) -> usize {
 struct NestedCallReading {
     /// The statements that run with the enclosing body call the nested def.
     called: bool,
+    /// The enclosing body rebinds the nested name before any call.
+    rebinds: bool,
     /// Every such call is an expression statement, so the nested function's
     /// result reaches nothing the enclosing function returns or exposes.
     result_discarded: bool,
@@ -899,7 +988,13 @@ fn owner_from_function(
         } else {
             (Vec::new(), Vec::new())
         };
-    let value_refs = super::module_callees::own_scope_value_refs(body, args);
+    let value_refs = super::module_callees::own_scope_value_refs(
+        body,
+        args,
+        context.class_context.and_then(|_| {
+            super::same_class_callees::method_receiver_name(&parameters, &decorators)
+        }),
+    );
     let alias_callees = if transparent_decorators || click_command || routed_handler {
         super::module_callees::own_scope_alias_calls(body, &parameters)
     } else {
@@ -946,6 +1041,7 @@ fn owner_from_function(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
         module_constants: constants_visible_in_function(
             context.module_constants,
@@ -996,6 +1092,7 @@ fn owner_from_function(
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body,
         route_dispatch_ambiguous: false,
@@ -1127,6 +1224,7 @@ fn owner_from_class(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
@@ -1149,6 +1247,7 @@ fn owner_from_class(
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -1191,6 +1290,7 @@ pub(super) fn module_owner(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
@@ -1213,6 +1313,7 @@ pub(super) fn module_owner(
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
+        nested_returned_by_parent: false,
         trusted_stdlib_click_alias: false,
         route_returns_body: false,
         route_dispatch_ambiguous: false,
@@ -1305,6 +1406,8 @@ pub(super) struct TestImportContext<'a> {
     /// The module's never-rebound `NAME = <value>` bindings a parametrize
     /// decorator may name (#10685).
     pub(super) module_values: &'a PythonModuleNames<'a>,
+    /// Top-level module statements for module `CASES` parametrize reads (#21909).
+    pub(super) module_statements: &'a [Stmt],
     pub(super) admission: &'a PythonAdmissionContext,
     pub(super) standard_unittest_root: Option<&'static str>,
     /// The stock TestCase root when no class statement can replace the bound
@@ -1317,6 +1420,10 @@ pub(super) struct TestImportContext<'a> {
     /// The class names `IsolatedAsyncioTestCase` as a direct base, so
     /// unittest also runs its `asyncSetUp` hook before each test.
     pub(super) async_case: bool,
+    /// Set for the second read of a module's top level that collects only the
+    /// classes an imported base may make a unittest case
+    /// (`project_case_bases.rs`).
+    pub(super) assumed: Option<&'a super::project_case_bases::AssumedCases>,
 }
 
 /// `@unittest.skip(...)`, `skipIf(...)` and `skipUnless(...)` decide whether
@@ -1473,6 +1580,8 @@ pub(super) fn collect_tests_from_statements(
         module_values: import_context.module_values,
         class_names: class_names.as_deref().unwrap_or_default(),
         class_opaque: class_names.is_none(),
+        module_source: Some(source),
+        module_statements: Some(import_context.module_statements),
     };
     let local_classes = LocalTestClasses::of(
         file,
@@ -1480,6 +1589,7 @@ pub(super) fn collect_tests_from_statements(
         statements,
         import_context.definition,
         base_parametrize_scope,
+        import_context.assumed,
     );
     let setup_receivers = if class_context.is_some() {
         super::setup_receivers::setup_receivers(
@@ -1500,6 +1610,11 @@ pub(super) fn collect_tests_from_statements(
     for (index, stmt) in statements.iter().enumerate() {
         if let Some(previous) = index.checked_sub(1) {
             apply_definition_import(file, &statements[previous], &mut definition_imports);
+        }
+        if import_context.assumed.is_some_and(|assumed| {
+            !matches!(stmt, Stmt::ClassDef(class) if assumed.classes.contains(class.name.as_str()))
+        }) {
+            continue;
         }
         let first_pushed = out.len();
         match stmt {
@@ -1699,6 +1814,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     may_be_skipped: false,
                     assertions,
@@ -1713,7 +1829,7 @@ pub(super) fn collect_tests_from_statements(
                     ),
                     taken_exit,
                     warning_may_fail: false,
-                    django_views: Vec::new(),
+                    django_requests: Default::default(),
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1908,6 +2024,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     may_be_skipped: false,
                     assertions,
@@ -1922,7 +2039,7 @@ pub(super) fn collect_tests_from_statements(
                     ),
                     taken_exit,
                     warning_may_fail: false,
-                    django_views: Vec::new(),
+                    django_requests: Default::default(),
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {
@@ -1944,6 +2061,7 @@ pub(super) fn collect_tests_from_statements(
                             body: imports,
                             definition: &definition_imports,
                             module_values: import_context.module_values,
+                            module_statements: import_context.module_statements,
                             admission,
                             standard_unittest_root: if class_context.is_none() {
                                 super::oracles::unittest_list::eligible_class_root(
@@ -1968,6 +2086,7 @@ pub(super) fn collect_tests_from_statements(
                             },
                             subclassed: class_is_listed_as_base(statements, class_name),
                             async_case: names_isolated_async_case(class),
+                            assumed: None,
                         },
                         out,
                     );
@@ -1995,12 +2114,14 @@ pub(super) fn collect_tests_from_statements(
                                     .map(Vec::as_slice)
                                     .unwrap_or(&definition_imports),
                                 module_values: import_context.module_values,
+                                module_statements: import_context.module_statements,
                                 admission,
                                 standard_unittest_root: None,
                                 almost_unittest_root: None,
                                 // A consumer class runs the mixin's tests under its own hooks.
                                 subclassed: true,
                                 async_case: false,
+                                assumed: None,
                             },
                             &mut from_mixin,
                         );
@@ -2626,6 +2747,7 @@ impl<'a> LocalTestClasses<'a> {
         statements: &'a [Stmt],
         initial_imports: &[PythonImport],
         parametrize_scope: ParametrizeScope<'_>,
+        assumed: Option<&super::project_case_bases::AssumedCases>,
     ) -> Self {
         let scope = ScopeClasses::of(statements);
         let mut found = Self {
@@ -2654,6 +2776,13 @@ impl<'a> LocalTestClasses<'a> {
             for (name, (_, class)) in &scope.defs {
                 if !own_unittest.contains(name)
                     && (is_unittest_class(class)
+                        || assumed.is_some_and(|assumed| {
+                            class
+                                .bases
+                                .iter()
+                                .filter_map(expr_full_name)
+                                .any(|base| assumed.bases.contains(&base))
+                        })
                         || scope
                             .local_bases(name)
                             .iter()
@@ -2811,6 +2940,55 @@ impl<'a> LocalTestClasses<'a> {
     }
 }
 
+/// The top-level classes with `test*` members that only an imported base can
+/// make a unittest case, with the dotted paths of those bases
+/// (`project_case_bases.rs`, #21496). A `Test*` class is left out: pytest
+/// collects it whatever its base is.
+pub(super) fn classes_with_imported_bases(
+    statements: &[Stmt],
+    imports: &[PythonImport],
+) -> (
+    super::project_case_bases::AssumedCases,
+    Vec<super::project_case_bases::ImportedBaseClass>,
+) {
+    let scope = ScopeClasses::of(statements);
+    let mut assumed = super::project_case_bases::AssumedCases::default();
+    let mut classes = Vec::new();
+    for &name in scope.defs.keys() {
+        let family: Vec<&ast::StmtClassDef> = scope
+            .ancestors_or_self(name)
+            .iter()
+            .filter_map(|ancestor| scope.defs.get(ancestor).map(|(_, class)| *class))
+            .collect();
+        if name.starts_with("Test")
+            || family.iter().any(|class| is_unittest_class(class))
+            || family
+                .iter()
+                .all(|class| test_member_names(class).is_empty())
+        {
+            continue;
+        }
+        let mut paths = Vec::new();
+        for base in family.iter().flat_map(|class| &class.bases) {
+            if let Some(base) = expr_full_name(base)
+                && let Some(path) =
+                    super::project_case_bases::imported_path(&base, statements, imports)
+            {
+                assumed.bases.insert(base);
+                paths.push(path);
+            }
+        }
+        if !paths.is_empty() {
+            assumed.classes.insert(name.to_string());
+            classes.push(super::project_case_bases::ImportedBaseClass {
+                class: name.to_string(),
+                bases: paths,
+            });
+        }
+    }
+    (assumed, classes)
+}
+
 /// The `test*` members of each top-level class no runner collects in this
 /// module, read as unittest tests of that class (`Mixin.test_x`), for a
 /// `TestCase` subclass in a sibling test module that inherits it
@@ -2830,8 +3008,10 @@ pub(super) fn collect_exported_mixin_tests(
         module_values: import_context.module_values,
         class_names: &[],
         class_opaque: false,
+        module_source: Some(source),
+        module_statements: Some(statements),
     };
-    let local_classes = LocalTestClasses::of(file, source, statements, &[], scope);
+    let local_classes = LocalTestClasses::of(file, source, statements, &[], scope, None);
     let classes = ScopeClasses::of(statements);
     for stmt in statements {
         let Stmt::ClassDef(class) = stmt else {
@@ -2862,12 +3042,14 @@ pub(super) fn collect_exported_mixin_tests(
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
                 module_values: import_context.module_values,
+                module_statements: import_context.module_statements,
                 admission: import_context.admission,
                 standard_unittest_root: None,
                 almost_unittest_root: None,
                 // A consumer class runs the mixin's tests under its own hooks.
                 subclassed: true,
                 async_case: false,
+                assumed: None,
             },
             &mut from_mixin,
         );
@@ -2946,8 +3128,11 @@ pub(super) fn imported_mixin_uses(
         module_values,
         class_names: &[],
         class_opaque: false,
+        module_source: Some(source),
+        module_statements: Some(statements),
     };
-    let local_classes = LocalTestClasses::of(file, source, statements, &[], parametrize_scope);
+    let local_classes =
+        LocalTestClasses::of(file, source, statements, &[], parametrize_scope, None);
     let scope = ScopeClasses::of(statements);
     let module_imports = collect_imports_from_statements(file, statements);
     let mark_aliases = super::test_activation::mark_aliases(statements, &module_imports);

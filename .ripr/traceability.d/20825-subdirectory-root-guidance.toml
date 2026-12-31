@@ -6,6 +6,7 @@ tests = [
   "crates/ripr/tests/subdirectory_root_guidance.rs::single_crate_subdirectory_is_sent_to_the_package_root",
   "crates/ripr/tests/subdirectory_root_guidance.rs::workspace_member_subdirectory_is_sent_to_the_workspace_root",
   "crates/ripr/tests/subdirectory_root_guidance.rs::roots_with_their_own_manifest_are_unchanged",
+  "crates/ripr/tests/subdirectory_root_guidance.rs::status_from_a_subdirectory_names_the_root_pilot_analyzes",
   "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::a_git_file_bounds_the_walk_like_a_git_directory",
   "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::nothing_is_adopted_without_a_git_marker",
   "crates/ripr/src/analysis/workspace/enclosing_package/tests.rs::a_root_with_a_manifest_at_or_below_it_is_not_enclosed",
@@ -18,5 +19,6 @@ tests = [
 [[extend]]
 id = "RIPR-SPEC-0007"
 tests = [
+  "crates/ripr/tests/subdirectory_root_guidance.rs::status_from_a_subdirectory_names_the_root_pilot_analyzes",
   "crates/ripr/tests/subdirectory_root_guidance.rs::single_crate_subdirectory_is_sent_to_the_package_root",
 ]

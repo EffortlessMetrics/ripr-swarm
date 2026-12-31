@@ -492,7 +492,15 @@ pub(in crate::analysis) fn build_finding_with_origins(
             ) && weak_oracle_test_supplies_boundary_input(context, &evidence, &related_tests),
             collection_contents_check_side_effect,
         )
-    };
+    }
+    .map(|step| {
+        // Named by full path: this file's import list is a frequent merge clash.
+        crate::analysis::classify::error_path_step_for_listed_tests(
+            step,
+            context.probe,
+            &related_tests,
+        )
+    });
     let invalid_propagation_witness = evidence.propagation_witness().is_some_and(|diagnostic| {
         diagnostic.is_invalid() || !diagnostic.witness().digest_matches()
     });

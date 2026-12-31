@@ -1,5 +1,16 @@
 # Golden Output Changes
 
+## Pending — macro_passthrough_sibling_item_macro_binding (22376)
+
+Reason:
+RIPR-SPEC-0122 #22376: compact Hidden rows print a finding id when `explain FILE:LINE` would refuse; human golden refreshed to current default screen
+
+Command:
+`cargo xtask goldens bless macro_passthrough_sibling_item_macro_binding --reason "#22376 hidden explain shared line id"`
+
+Updated:
+- `expected/human.txt`
+
 ## Pending — macro_passthrough_sibling_item_macro_binding (1)
 
 Reason:

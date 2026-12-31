@@ -121,6 +121,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
 
 fn python_repair_card() -> PythonRepairCard {
     PythonRepairCard {
+        line_break_names: Default::default(),
         card_version: "python_repair_card.v1".to_string(),
         source: "check_python_preview".to_string(),
         canonical_gap_id:
@@ -7773,9 +7774,10 @@ fn rust_not_analyzed_needs_rust_on_no_production_file_and_no_seam() -> Result<()
         (true, 1, 0, false),
         (true, 0, 1, false),
     ] {
-        let language = if enabled { "rust" } else { "python" };
+        // Rust left out: every build reads an empty list (#20634).
+        let languages = if enabled { "\"rust\"" } else { "" };
         let config =
-            crate::config::tests_only_parse(&format!("[languages]\nenabled = [\"{language}\"]\n"))?;
+            crate::config::tests_only_parse(&format!("[languages]\nenabled = [{languages}]\n"))?;
         assert_eq!(
             RustNotAnalyzed::from_inventory(Path::new("."), &config, files, seams, 2, &[], &[])
                 .is_some(),

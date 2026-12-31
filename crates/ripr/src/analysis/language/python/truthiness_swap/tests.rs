@@ -154,6 +154,10 @@ fn plain_read_statements_are_a_closed_allow_list() {
     assert!(has_fstring("s = f'{d}'"));
     assert!(has_fstring("print(Rf\"{d}\")"));
     assert!(!has_fstring("s = 'if'") && !has_fstring("buf = b'a'"));
+    // A string that is or ends in `f` closes with no f-string (#23015).
+    assert!(!has_fstring("pad(\"f\", 0)") && !has_fstring("pad('of f', 0)"));
+    assert!(!has_fstring("pad(\"\"\"a 'f' b\"\"\")  # don't f\"x\""));
+    assert!(has_fstring("pad(\"f\", f\"{d}\")") && has_fstring("x = 'a' f'{d}'"));
     for (text, name, aliases) in [
         ("\u{ff58} = 0", "x", true),
         ("x = 'a'", "x", false),

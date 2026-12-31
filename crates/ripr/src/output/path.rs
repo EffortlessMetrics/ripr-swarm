@@ -10,8 +10,13 @@ pub(crate) use ripr_contract::path_identity::{
 pub(crate) use crate::path_text::{human_path, human_path_text, strip_windows_verbatim_prefix};
 
 /// Show an in-root human location from the invocation directory (#15473, #15566).
-/// At the root or outside it, retain the shared finding spelling.
+/// At the root or outside it, retain the shared finding spelling. A line break
+/// in the name is spelled, so the location stays on its row (#17514).
 pub(crate) fn human_location_text(root: &Path, file: &Path) -> String {
+    prose_path_text(&human_location_spelling(root, file))
+}
+
+fn human_location_spelling(root: &Path, file: &Path) -> String {
     let shared = crate::analysis::finding_location_text(root, file);
     // A producer may supply an already-relative path outside the root prefix.
     // Its fallback can also start with "./", which is not a root marker here.
@@ -505,6 +510,101 @@ pub(crate) fn display_path_text(path: &str) -> String {
 /// terminal escape so the analysis producers that write recovery prose can use
 /// it without importing the output layer.
 pub(crate) use crate::terminal_text::prose_path_text;
+
+mod name_sites;
+pub(crate) use name_sites::NameSites;
+
+/// The file paths a report built from many fragments can quote that hold a
+/// line break. [`Self::keep_on_one_line`] respells each of them the way
+/// [`prose_path_text`] does, where the finished text quotes it as a name
+/// ([`NameSites`]). A test title is not a name of this kind: the fragment that
+/// prints one spells it, so no title can change text it did not write.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct LineBreakNames(std::collections::BTreeSet<String>);
+
+impl LineBreakNames {
+    /// The file names a set of findings can print.
+    pub(crate) fn of_findings<'a>(
+        root: &Path,
+        findings: impl IntoIterator<Item = &'a crate::domain::Finding>,
+    ) -> Self {
+        let mut names = Self::default();
+        for finding in findings {
+            names.add_path(root, &finding.probe.location.file);
+            for test in &finding.related_tests {
+                names.add_path(root, &test.file);
+            }
+        }
+        names
+    }
+
+    /// The root-relative spelling; [`NameSites::note_path`] covers the
+    /// shorter spellings of it.
+    pub(crate) fn add_path(&mut self, root: &Path, file: &Path) {
+        let relative = repository_relative_path(root, file);
+        let relative = relative.strip_prefix(".").unwrap_or(relative);
+        for spelling in [
+            relative.to_string_lossy().into_owned(),
+            display_path(relative),
+        ] {
+            if spelling.contains(['\r', '\n']) {
+                self.0.insert(spelling);
+            }
+        }
+    }
+
+    /// `fragment`, one field of a preview repair card that quotes some of
+    /// these names, with each spelled the way [`prose_path_text`] does. It
+    /// also covers a name with no text before its first break, so pass one
+    /// field, never a finished report.
+    pub(crate) fn spell_in(&self, fragment: &str) -> String {
+        let mut names: Vec<&String> = self.0.iter().collect();
+        // Longest first: one name can be the tail of another.
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        names.into_iter().fold(fragment.to_string(), |text, name| {
+            text.replace(name.as_str(), &prose_path_text(name))
+        })
+    }
+
+    /// The Python adapter's reason for a module-level change quotes the file
+    /// name whole, also when nothing precedes its first break. One pass over
+    /// the report: each occurrence of the phrase looks its name up.
+    fn spell_module_reasons(&self, report: String) -> String {
+        const PHRASE: &str = "module-level behavior in `";
+        // A name can hold backticks, so try the next few closing positions.
+        const CLOSINGS: usize = 8;
+        let mut pieces = report.split(PHRASE);
+        let mut out = pieces.next().unwrap_or_default().to_string();
+        for piece in pieces {
+            out.push_str(PHRASE);
+            let end = piece
+                .match_indices('`')
+                .take(CLOSINGS)
+                .map(|(end, _)| end)
+                .find(|end| self.0.contains(&piece[..*end]));
+            match end {
+                Some(end) => {
+                    out.push_str(&prose_path_text(&piece[..end]));
+                    out.push_str(&piece[end..]);
+                }
+                None => out.push_str(piece),
+            }
+        }
+        out
+    }
+
+    pub(crate) fn keep_on_one_line(&self, mut report: String) -> String {
+        if self.0.is_empty() {
+            return report;
+        }
+        report = self.spell_module_reasons(report);
+        let mut sites = NameSites::in_text(&report);
+        for name in &self.0 {
+            sites.note_path(name);
+        }
+        sites.kept_on_one_line()
+    }
+}
 
 /// Compare output destinations after collapsing `.` / `..` so `--out ./a.json`
 /// and `--out-jsonl a.json` are treated as the same file.

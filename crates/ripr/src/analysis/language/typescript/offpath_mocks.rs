@@ -388,10 +388,9 @@ fn has_computed_import(source: &str) -> bool {
         .iter()
         .any(|keyword| {
             source.match_indices(keyword).any(|(at, _)| {
-                let head_is_word = source[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.');
+                let head_is_word = source[..at].chars().next_back().is_some_and(|ch| {
+                    crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.'
+                });
                 if head_is_word {
                     return false;
                 }
@@ -475,9 +474,15 @@ pub(super) fn import_specifiers(source: &str) -> Vec<String> {
             continue;
         }
         let literal = &rest[..len];
+        let path_like = (literal.starts_with('.') || literal.starts_with('/'))
+            && literal.contains('/')
+            && literal
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.contains('.'));
         if literal.is_empty()
             || literal.len() > MAX_SPECIFIER_LEN
-            || literal.contains(char::is_whitespace)
+            || (!path_like && literal.contains(char::is_whitespace))
             || literal.contains('\\')
             || literal.contains("${")
         {

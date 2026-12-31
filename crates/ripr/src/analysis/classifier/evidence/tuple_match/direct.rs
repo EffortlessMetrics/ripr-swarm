@@ -372,8 +372,8 @@ fn direct_name(expression: &ast::Expr) -> Option<String> {
     let text = path.syntax().text().to_string();
     let mut chars = text.chars();
     let first = chars.next()?;
-    if !(first.is_ascii_alphabetic() || first == '_')
-        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    if !(first.is_alphabetic() || first == '_')
+        || !chars.all(|c| crate::analysis::is_name_letter(c) || c == '_')
     {
         return None;
     }
