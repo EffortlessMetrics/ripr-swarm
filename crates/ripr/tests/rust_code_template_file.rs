@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const TEMPLATE: &str = "{%- for f in ci.functions() %}\n#[no_mangle]\npub extern \"C\" fn {{ f.name() }}() {}\n{%- endfor %}\n";
 const BROKEN: &str = "macro_rules! assert_eq { () => {} }\nfn a( {\n";
+const LIFETIME: &str =
+    "macro_rules! assert_eq { () => {} }\ntrait Owned: Send + 'static {}\nfn a( {\n";
 const LIB: &str = "pub fn size(n: u32) -> u32 {\n    if n >= 5 {\n        1\n    } else {\n        0\n    }\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn at_limit() {\n        assert_eq!(size(5), 1);\n        assert_eq!(size(4), 0);\n    }\n}\n";
 const DIFF: &str = "diff --git a/a/src/lib.rs b/a/src/lib.rs\n--- a/a/src/lib.rs\n+++ b/a/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn size(n: u32) -> u32 {\n-    if n > 5 {\n+    if n >= 5 {\n         1\n";
 
@@ -95,11 +97,13 @@ fn a_code_template_does_not_cast_doubt_on_assert_eq() -> Result<(), String> {
 
 #[test]
 fn a_file_that_is_no_template_keeps_the_doubt() -> Result<(), String> {
-    let (class, text) = check(&[("a/src/templates/x.rs", BROKEN)])?;
-    assert_ne!(class, "exposed", "{text}");
-    assert!(
-        text.contains("a/src/templates/x.rs did not parse cleanly"),
-        "{text}"
-    );
+    for source in [BROKEN, LIFETIME] {
+        let (class, text) = check(&[("a/src/templates/x.rs", source)])?;
+        assert_ne!(class, "exposed", "{text}");
+        assert!(
+            text.contains("a/src/templates/x.rs did not parse cleanly"),
+            "{text}"
+        );
+    }
     Ok(())
 }

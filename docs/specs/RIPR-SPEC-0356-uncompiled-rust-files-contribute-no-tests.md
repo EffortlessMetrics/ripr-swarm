@@ -110,8 +110,8 @@ template saved as `.rs`, wherever it lies and whoever names it (#23142).
 Askama's `#[template(path = "x.rs")]` names such a file, and it often lies
 below `src/`, so the conditions above do not cover it. Outside the tokens of a
 macro call and of an attribute, `{%`, a `{#` comment, and `fn`, `struct`,
-`enum`, `trait`, `mod` or `static` followed by `{` are errors in every edition:
-a crate that loaded the file would not build, so it defines no macro. A file
+`enum`, `trait` or `mod` followed by `{` are errors in every edition (a
+`'static {` lifetime is not): a crate that loaded the file would not build, so it defines no macro. A file
 that defines a `macro` or leaves such tokens open, and one that the parser
 refuses for any other reason, keeps its uncertainty. Its indexing and its
 lexical-fallback note stay as they are.

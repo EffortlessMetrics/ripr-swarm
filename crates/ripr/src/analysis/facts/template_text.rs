@@ -8,8 +8,9 @@
 use super::role_composition::{MountToken, mount_tokens};
 
 /// Item keywords that a name must follow. `fn {` or `struct {` is an error
-/// wherever it stands.
-const NAMED_ITEMS: &[&str] = &["fn", "struct", "enum", "trait", "mod", "static"];
+/// wherever it stands. `static` is left out: the tokens drop the apostrophe
+/// of a lifetime, so `T: Send + 'static {` spells it too.
+const NAMED_ITEMS: &[&str] = &["fn", "struct", "enum", "trait", "mod"];
 
 /// Whether `source` holds template syntax that no file Rust compiles can
 /// hold: `{%`, a `{#` comment, or an item keyword with `{` for its name.
