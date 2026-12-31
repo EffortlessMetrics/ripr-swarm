@@ -4872,6 +4872,8 @@ function. The type may also be written with its module (`lamp::State::new(1)`)
 when that path is imported or starts at the crate. A body that calls
 `Vec::new()`, or `text.parse()` when no workspace method has the name, does not
 count as one that may run the owner.
+A type that an integration test file declares itself is left to the reading of
+such files.
 
 A changed `match` arm that no related test enters reads as weak also when
 another function has the method's name (#22961), a method of any other type or a
