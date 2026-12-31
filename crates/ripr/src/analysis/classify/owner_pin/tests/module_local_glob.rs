@@ -3,7 +3,41 @@
 //! standard-macro credit of those tests and no others. Anything that leaves
 //! the module ancestry unestablished keeps the workspace-wide refusal.
 
+//!
+//! Every crate root here is `#![no_std]`: only there can a glob bring in the
+//! `vec!` these tests call (#23502).
+
 use super::*;
+
+/// [`super::index`] with a `#![no_std]` library root.
+fn index(files: &[(&str, &str)]) -> RustIndex {
+    let files: Vec<(&str, String)> = files
+        .iter()
+        .map(|(path, source)| match *path {
+            LIB => (*path, format!("#![no_std] {source}")),
+            path => (path, (*source).to_string()),
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, source)| (*path, source.as_str()))
+        .collect();
+    super::index(&files)
+}
+
+/// With the standard prelude the same glob brings in no `vec!` (#23502).
+#[test]
+fn a_glob_beside_the_standard_prelude_blocks_no_test() {
+    let own = format!("use rayon::prelude::*;\n{SUITE_BODY}");
+    let public = "pub use rayon::prelude::*;\n";
+    for files in [
+        [(LIB, ROOT_LIB), (GLOBS, PLAIN), (SUITE, own.as_str())],
+        [(LIB, ROOT_LIB), (GLOBS, public), (SUITE, SUITE_BODY)],
+    ] {
+        assert_eq!(refusal_of(&super::index(&files), SUITE), None, "{files:?}");
+        assert!(is_binding(&refusal_of(&index(&files), SUITE)), "{files:?}");
+    }
+}
 
 const GLOBS: &str = "src/globs.rs";
 const SUITE: &str = "src/suite.rs";
@@ -319,7 +353,8 @@ fn a_withheld_file_keeps_its_glob_workspace_wide() {
         withheld.glob_any_name,
         "a withheld file has no module edges"
     );
-    assert!(withheld.trusted.contains("vec") && !withheld.trusted.contains("assert_eq"));
+    assert!(withheld.expansion.contains_key("vec") && !withheld.trusted.contains("vec"));
+    assert!(withheld.trusted.contains("json") && !withheld.trusted.contains("assert_eq"));
     assert!(withheld.by_root.is_empty());
 }
 

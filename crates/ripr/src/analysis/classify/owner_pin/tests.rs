@@ -6436,7 +6436,7 @@ fn a_withheld_unparsable_sibling_disables_crate_root_routing() {
     );
     withheld.disable_crate_root_routing();
     assert!(withheld.by_root.is_empty());
-    assert!(withheld.trusted.contains("vec"));
+    assert!(withheld.expansion.contains_key("vec"));
 }
 
 #[test]
@@ -6451,13 +6451,13 @@ fn a_withheld_first_glob_cannot_certify_field_macro_safety() {
         &Default::default(),
     ));
     assert!(matches!(
-        withheld.sites.get("vec").map(|(_, site)| &site.kind),
+        withheld.sites.get("json").map(|(_, site)| &site.kind),
         Some(MacroBindingKind::ForeignGlob(_))
     ));
     let syntax = OwnerPinSyntax::default().with_withheld(withheld);
     assert!(
         syntax
-            .field_blocking_macro_site(index.tests().at(0), 3, "vec", &index)
+            .field_blocking_macro_site(index.tests().at(0), 3, "json", &index)
             .is_some()
     );
 }
@@ -8262,7 +8262,8 @@ fn saturation_hint_skips_workspace_owned_globs() {
 /// trusted name and saturates the ambiguity set from the pass's likely
 /// files; the private `matches` definition in `src/lib.rs` is a
 /// crate-local rebinding there; and the two `tests/*.rs` files are
-/// separate test-target roots the crate-local site must not reach.
+/// separate test-target roots the crate-local site must not reach. They are
+/// `#![no_std]`, so a glob can bring in the `vec!` they call (#23502).
 const CONVERGENCE_GLOB: &str = "src/globs.rs";
 const CONVERGENCE_OTHER_TESTS: &str = "tests/other_tests.rs";
 
@@ -8278,11 +8279,11 @@ fn convergence_index() -> RustIndex {
         ),
         (
             TESTS,
-            "use demo::gate;\n\n#[test]\nfn pins() {\n    let _ = vec![0u8];\n    assert_eq!(gate(10), true);\n}\n",
+            "#![no_std] use demo::gate;\n\n#[test]\nfn pins() {\n    let _ = vec![0u8];\n    assert_eq!(gate(10), true);\n}\n",
         ),
         (
             CONVERGENCE_OTHER_TESTS,
-            "use demo::gate;\n\n#[test]\nfn pins_elsewhere() {\n    let _ = vec![0u8];\n    assert_eq!(gate(11), true);\n}\n",
+            "#![no_std] use demo::gate;\n\n#[test]\nfn pins_elsewhere() {\n    let _ = vec![0u8];\n    assert_eq!(gate(11), true);\n}\n",
         ),
     ])
 }
@@ -15181,9 +15182,9 @@ fn prelude_refusal(
     let manifest = format!(
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\n{dependencies}"
     );
-    // `vec!` is a name a glob can bind; a glob cannot rebind the bare
-    // `assert_eq!` (#16060).
-    let tests = "use demo::weight;\n\n#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(weight(4), 12);\n}\n";
+    // Without `std`'s prelude `vec!` is a name a glob can bind (#23502); a
+    // glob cannot rebind the bare `assert_eq!` (#16060).
+    let tests = "#![no_std] use demo::weight;\n\n#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(weight(4), 12);\n}\n";
     let mut files = vec![("Cargo.toml", manifest.as_str())];
     if let Some(lock) = lock {
         files.push(("Cargo.lock", lock));

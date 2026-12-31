@@ -3718,8 +3718,8 @@ fn is_assertion_free_prelude_glob(item: &ast::UseTree) -> bool {
 /// supply (E0659, every edition since 2018, std and `#![no_std]`; each name
 /// was checked with rustc). `#[no_implicit_prelude]` lifts that rule, and it
 /// reports its own site. A glob can still bind every other trusted name:
-/// `vec`, `format`, `print`, `println`, `eprint`, `eprintln` and `dbg`,
-/// which a `#![no_std]` prelude lacks, and the claims, expect-test and
+/// [`STD_ONLY_PRELUDE_MACROS`], which a `#![no_std]` prelude lacks (the
+/// classifier looks past the glob elsewhere, #23502), and the claims, expect-test and
 /// `json` macros, which no prelude has.
 pub(crate) const CORE_PRELUDE_MACROS: &[&str] = &[
     "assert",

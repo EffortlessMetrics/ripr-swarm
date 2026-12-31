@@ -5725,6 +5725,12 @@ fn workspace_macro_binding_site_for(
         // The same rule as the decision: a crate-local site in another
         // recognized root does not reach this test.
         let reaches = |site: &MacroBindingSite| {
+            if std_glob_site(name, site)
+                && (idle_std_glob(name, site, path, roots, index)
+                    || test_file.is_some_and(|file| !may_lack_std_prelude(roots, file, index)))
+            {
+                return false;
+            }
             if site.module_local
                 && !roots.disabled
                 && index.execution_context(path).is_some()

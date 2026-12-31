@@ -2349,9 +2349,9 @@ fn open_files_already_selected_count_once() {
 #[test]
 fn dependent_scope_folds_in_withheld_macro_bindings() -> Result<(), String> {
     use dependent_scope::DependentScopeMode;
-    // `vec!` is a name a glob can bind; a glob cannot rebind the bare
-    // `assert_eq!` (#16060).
-    let gauge_test = "#[test]\nfn gauge_pins_both_arms() {\n    \
+    // Without `std`'s prelude `vec!` is a name a glob can bind (#23502); a
+    // glob cannot rebind the bare `assert_eq!` (#16060).
+    let gauge_test = "#![no_std]\n#[test]\nfn gauge_pins_both_arms() {\n    \
                           let _ = vec![0u8];\n    \
                           assert_eq!(scope_a::quarble_gauge(true), true);\n    \
                           assert_eq!(scope_a::quarble_gauge(false), false);\n}\n";

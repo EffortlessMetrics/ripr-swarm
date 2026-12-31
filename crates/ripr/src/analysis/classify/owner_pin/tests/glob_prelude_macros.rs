@@ -138,12 +138,15 @@ fn a_foreign_glob_does_not_refuse_the_standard_assertions() {
             );
         }
     }
-    // The same glob still refuses a test that calls a name it can bind.
+    // The same glob still refuses a test that calls a name it can bind:
+    // `vec!`, where the crate has no standard prelude (#23502).
     let with_vec = plain.replace("{\n    assert!", "{\n    let _ = vec![0u8];\n    assert!");
     assert!(with_vec.contains("let _ = vec![0u8];"));
     assert_eq!(weight_refusal(&with_vec, &[]), None);
+    let with_glob = format!("use rayon::prelude::*;\n{with_vec}");
+    assert_eq!(weight_refusal(&with_glob, &[]), None);
     assert!(matches!(
-        weight_refusal(&format!("use rayon::prelude::*;\n{with_vec}"), &[]),
+        weight_refusal(&format!("#![no_std]\n{with_glob}"), &[]),
         Some(AssertionRefusal::Syntax(
             AssertionContextRefusal::MacroBinding(name)
         )) if name == "vec"
