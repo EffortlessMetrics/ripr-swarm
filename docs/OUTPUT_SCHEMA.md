@@ -12272,7 +12272,10 @@ Field contract:
   and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
   edit, or a checkout of another commit) or `worktree_head_unverified`
   limitation and a non-claim, and a `warnings` entry says the guidance is not
-  bound to that commit (#19023). Gap-ledger rendering emits `scope =
+  bound to that commit (#19023). When the name given as `--base` or `--head` is
+  both a tag and a branch at different commits, a `warnings` entry starting with
+  `ambiguous_revision_name:` says that Git read the tag, and `gate evaluate`
+  repeats it, so the result is not `pass` (#21186). Gap-ledger rendering emits `scope =
   "gap_ledger_artifact"` and `run_status = "artifact_scope"` with `basis =
   "supplied_gap_decision_ledger"`, ledger anchor files, the supplied GapRecord
   count in `classified_seams_considered`, and the
