@@ -331,7 +331,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         constant_rebinding: Default::default(),
         taken_exit: None,
         warning_may_fail: false,
-        django_views: Vec::new(),
+        django_requests: Default::default(),
         collected_from: None,
         doctest_example: false,
         may_be_skipped: false,

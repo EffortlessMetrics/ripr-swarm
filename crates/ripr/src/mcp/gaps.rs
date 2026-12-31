@@ -542,6 +542,9 @@ pub(crate) struct GapItem {
     /// ambiguous; the refusal's stub command then names `--seam-id` instead.
     /// An ambiguous line with no single validated seam has no `stub_route`.
     pub(crate) stub_seam_id: Option<String>,
+    /// The finding's line when `stub_route` names another line's gap; the
+    /// refusal then says so, as `ripr agent stub`'s `at_target` does.
+    pub(crate) stub_requested_line: Option<usize>,
     /// The old condition `ripr check` would name with `--was` on the same stub
     /// route (#22115).
     pub(crate) stub_route_was: Option<String>,
@@ -678,6 +681,7 @@ impl GapItem {
         // for the ambiguity probe. An ambiguous `--at` line names the
         // validated seam id, or drops the route when no single seam stubs.
         let stub_route = crate::app::test_stub::stub_route_location(finding, root);
+        let mut stub_requested_line = None;
         let (stub_route, stub_seam_id, stub_route_was) = if stub_route.is_some()
             && matches!(
                 repair_readiness.ineligibility,
@@ -687,6 +691,10 @@ impl GapItem {
                 crate::app::test_stub::stub_route_mcp_projection(root, finding, changed);
             match choice {
                 crate::app::test_stub::StubRouteSeamChoice::Location => (stub_route, None, was),
+                crate::app::test_stub::StubRouteSeamChoice::Line { line, kind } => {
+                    stub_requested_line = stub_route.as_ref().map(|(_, at, _)| *at);
+                    (stub_route.map(|(file, _, _)| (file, line, kind)), None, was)
+                }
                 crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => {
                     (stub_route, Some(id), was)
                 }
@@ -708,6 +716,7 @@ impl GapItem {
             list_summary_bytes,
             stub_route,
             stub_seam_id,
+            stub_requested_line,
             stub_route_was,
             evidence_core,
             evidence_bytes,

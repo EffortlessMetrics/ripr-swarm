@@ -1775,7 +1775,7 @@ impl OwnerCallIdentity {
         let mut unsettled = false;
         for qualifier in qualifiers {
             let matches = match qualifier {
-                None => Matches::Any,
+                None => self.resolve_spelled(&[], &scope),
                 Some(segments) => self.resolve_spelled(&segments, &scope),
             };
             match self.target_of(&matches) {
@@ -2012,9 +2012,30 @@ impl OwnerCallIdentity {
             }
             if scope.fn_body {
                 // A glob in a function body may bind the name there,
-                // shadowing every enclosing module.
+                // shadowing every enclosing module (#22064).
                 if !scope.globs.is_empty() {
-                    return Matches::Any;
+                    if scope.globs.len() > 1 {
+                        return Matches::Any;
+                    }
+                    let mut body_globs = Matches::none();
+                    for glob in &scope.globs {
+                        match glob {
+                            Some(glob) => {
+                                body_globs = body_globs.union(self.matches_module(use_target(
+                                    glob,
+                                    base,
+                                    scope,
+                                    crate_names,
+                                )));
+                            }
+                            None => return Matches::Any,
+                        }
+                    }
+                    match body_globs {
+                        Matches::Any => return Matches::Any,
+                        Matches::Some(set) if set.is_empty() => {}
+                        other => return from_globs.union(other),
+                    }
                 }
                 continue;
             }
@@ -2202,6 +2223,35 @@ impl OwnerCallIdentity {
             .map(|(index, _)| index)
             .collect();
         Matches::Some(set)
+    }
+
+    /// Whether the test function body's only glob import narrows the owner's
+    /// bare name to the owner alone (#22064).
+    fn body_single_glob_narrows_to_owner_alone(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> bool {
+        let scope = self.test_scope(test, index);
+        let Some(scopes) = scope.scopes.as_deref() else {
+            return false;
+        };
+        let file_segments = scope.file_segments.as_deref();
+        let Some(body_scope) = scopes.scopes.iter().find(|scope| scope.fn_body) else {
+            return false;
+        };
+        if body_scope.globs.len() != 1 {
+            return false;
+        }
+        let Some(Some(glob)) = body_scope.globs.first() else {
+            return false;
+        };
+        let base = file_segments.map(|file| join(file, &body_scope.modules));
+        let module = use_target(glob, base.as_deref(), body_scope, &scope.crate_names);
+        let Matches::Some(set) = self.matches_module(module) else {
+            return false;
+        };
+        set == BTreeSet::from([0])
     }
 }
 
@@ -7071,6 +7121,42 @@ pub(super) fn owner_call_identity_unplaceable(index: &RustIndex, owner: &Functio
         && shared_solo_owner_call_identity(index, owner).is_none()
 }
 
+/// Whether a test at the file root may call the owner through a single
+/// body-local glob of the owner's dependency, despite a same-named
+/// file-root function in the test file (#22064).
+pub(in crate::analysis) fn test_body_glob_overrides_file_root_fn_rival(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    if test.file == owner.file
+        || owner.item.container != FunctionContainer::Free
+        || !index.functions().iter().any(|function| {
+            function.file == test.file
+                && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
+                && function.item.container == FunctionContainer::Free
+                && function.item.has_body
+        })
+    {
+        return false;
+    }
+    let Some(facts) = index.files().get(&test.file) else {
+        return false;
+    };
+    let modules = LocalModules::scan(
+        facts.data().source.as_ref(),
+        unraw_identifier(&owner.name),
+        &test.name,
+        test.start_line,
+        &test.body,
+    );
+    modules.has_single_body_glob_at_file_root()
+        && owner_or_solo_call_identity(index, owner).is_some_and(|identity| {
+            identity.body_single_glob_narrows_to_owner_alone(test, index)
+                && identity.resolve_call(test, index, &[]) == CallTarget::Owner
+        })
+}
+
 /// Whether the owner's bare name is bound outside the owner's own crate in
 /// `test`: an explicit import from a sibling, dependency or otherwise
 /// unplaceable first segment, or a same-file definition in a file outside
@@ -7125,6 +7211,7 @@ pub(super) fn name_bound_outside_owner_crate(
         && scopes.scopes.iter().any(|scope| {
             !scope.fn_body && scope.defines.contains(owner.name.trim_start_matches("r#"))
         })
+        && !test_body_glob_overrides_file_root_fn_rival(index, owner, test)
     {
         return true;
     }
@@ -8348,6 +8435,7 @@ fn local_rival_module_reading(
     owner: &FunctionSummary,
     test: &TestSummary,
 ) -> bool {
+    // Before `LocalModules::scan`, which reads the whole test file (#22550).
     let defines_rival = index.functions().iter().any(|function| {
         function.file == test.file
             && unraw_identifier(&function.name) == unraw_identifier(&owner.name)
@@ -8713,7 +8801,10 @@ impl LocalModules {
                 }
                 (None, true) => match text {
                     Some(text) => {
-                        found.unreadable_owner_use |= mentions_word(text, owner);
+                        // `use dep::{self, *};` may bring in the owner as
+                        // `use dep::*;` does (#22064).
+                        found.unreadable_owner_use |=
+                            mentions_word(text, owner) || text.contains('*');
                         found.unreadable_uses.push(text.to_string());
                     }
                     None => {
@@ -8763,6 +8854,16 @@ impl LocalModules {
     fn glob_reaches_rival(&self, module: &[String]) -> bool {
         self.public_rivals.contains(module)
             || (self.rivals.contains(module) && self.scope.starts_with(module))
+    }
+
+    /// Whether the test body has exactly one glob `use` at the file-root test
+    /// module (#22064 shape check only; export is settled separately).
+    fn has_single_body_glob_at_file_root(&self) -> bool {
+        !self.nested_blocked
+            && self.scope.is_empty()
+            && self.defining.contains(&Vec::new())
+            && self.body_uses.len() == 1
+            && self.body_uses[0].glob
     }
 
     /// What an explicit import binds `name` to at the test. The test's own

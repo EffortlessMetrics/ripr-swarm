@@ -1373,6 +1373,116 @@ fn join_separator_tuple_rows_supply_the_array_separator_and_expected_value_toget
     Ok(())
 }
 
+/// A function handed to Angular's `assertInInjectionContext(..)` is only read
+/// for its name, and a returned function may be declared under the same name
+/// (Hono): neither calls the owner, so the missing boundary is named (#20486).
+/// The same shapes with a call of the name keep the recursive reading.
+#[test]
+fn a_mention_that_runs_nothing_is_not_recursion() -> Result<(), String> {
+    const ANGULAR: &str = "import { assertInInjectionContext } from '@angular/core';\n";
+    const RENAMED: &str =
+        "import { assertInInjectionContext as inContext } from '@angular/core';\n";
+    const OWN: &str = "import { assertInInjectionContext } from './own';\n";
+    const RUN: &str = "return size > 10 ? 2 : 1;";
+    let plain = |first: &str| {
+        format!("export function charge(size: number): number {{\n  {first}\n  {RUN}\n}}\n")
+    };
+    let returned = |name: &str, first: &str| {
+        format!(
+            "export function charge(rate: number) {{\n  return function {name}(size: number): number {{\n    {first}\n    {RUN}\n  }};\n}}\n"
+        )
+    };
+    // (label, imports, owner, the call the test checks, read as recursion)
+    let cases = [
+        (
+            "angular",
+            ANGULAR,
+            plain("assertInInjectionContext(charge);"),
+            "charge(5)",
+            false,
+        ),
+        (
+            "angular-renamed",
+            RENAMED,
+            plain("inContext(charge);"),
+            "charge(5)",
+            false,
+        ),
+        (
+            "angular-and-call",
+            ANGULAR,
+            plain("assertInInjectionContext(charge); if (size < 0) charge(-size);"),
+            "charge(5)",
+            true,
+        ),
+        (
+            "angular-called",
+            ANGULAR,
+            plain("assertInInjectionContext(charge(1));"),
+            "charge(5)",
+            true,
+        ),
+        (
+            "own-function",
+            OWN,
+            plain("assertInInjectionContext(charge);"),
+            "charge(5)",
+            true,
+        ),
+        (
+            "member",
+            ANGULAR,
+            plain("own.assertInInjectionContext(charge);"),
+            "charge(5)",
+            true,
+        ),
+        (
+            "returned",
+            "",
+            returned("charge", "note(size);"),
+            "charge(1)(5)",
+            false,
+        ),
+        (
+            "returned-and-call",
+            "",
+            returned("charge", "if (size < 0) charge(-size);"),
+            "charge(1)(5)",
+            true,
+        ),
+    ];
+    for (label, imports, body, call, recursion) in cases {
+        let owner = format!("{imports}{body}");
+        let line = owner
+            .lines()
+            .position(|line| line.trim() == RUN)
+            .ok_or("missing comparison")?;
+        let old = owner
+            .lines()
+            .nth(line)
+            .ok_or("missing comparison")?
+            .replacen('>', ">=", 1);
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ charge }} from '../src/lib';\ntest('charge', () => {{\n  expect({call}).toBe(1);\n}});\n"
+        );
+        let found = owner_finding(
+            label,
+            &[("src/lib.ts", &owner), ("tests/lib.test.ts", &test)],
+            "src/lib.ts",
+            (line + 1, &old),
+            "charge",
+        )?;
+        assert_eq!(found.class, "weakly_exposed", "{label}: {}", found.text);
+        assert_eq!(
+            found.text.contains("refers to its own name"),
+            recursion,
+            "{label}: {}",
+            found.text
+        );
+    }
+    Ok(())
+}
+
 /// `function minLength` returning `{ reference: minLength, ... }` calls
 /// nothing: the missing boundary is named (#20486). Every other use of the
 /// name, any way the owner body could read the property back, and a test that

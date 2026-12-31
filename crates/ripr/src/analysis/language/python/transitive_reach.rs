@@ -119,6 +119,18 @@ pub(super) fn apply_python_no_static_path_limit(
         .extend(limitation_detail_lines(&witness, &owner.name, route));
 }
 
+/// Whether [`apply_python_no_static_path_limit`] names a path through the
+/// owner's class or the function around it. Its value-reference route says
+/// less than `caller_reach.rs`, which names the test's file too (#21456).
+pub(super) fn has_named_reach_witness(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    tests: &[PythonTest],
+) -> bool {
+    find_python_transitive_witness(owner, owners, tests).is_some()
+        || find_enclosing_factory_witness(owner, owners, tests).is_some()
+}
+
 /// How a witness test may lead to the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WitnessRoute {
@@ -155,12 +167,15 @@ fn find_enclosing_factory_witness(
     tests: &[PythonTest],
 ) -> Option<PythonTransitiveWitness> {
     let mut inner = owner;
+    let mut best: Option<PythonTransitiveWitness> = None;
     for _ in 0..MAX_ENCLOSING_FUNCTIONS {
         if inner.owner_kind != Some(OwnerKind::Function) || inner.nested_called_by_parent {
-            return None;
+            break;
         }
-        let (parent_path, _) = inner.qualified_name.rsplit_once('.')?;
-        let parent = owners.iter().find(|candidate| {
+        let Some((parent_path, _)) = inner.qualified_name.rsplit_once('.') else {
+            break;
+        };
+        let Some(parent) = owners.iter().find(|candidate| {
             candidate.file == inner.file
                 && candidate.qualified_name == parent_path
                 && matches!(
@@ -169,13 +184,16 @@ fn find_enclosing_factory_witness(
                 )
                 && candidate.start_line < inner.start_line
                 && inner.end_line <= candidate.end_line
-        })?;
+        }) else {
+            break;
+        };
         if let Some(witness) = enclosing_function_witness(parent, owners, tests) {
-            return Some(witness);
+            // Climbing outward: keep the outermost witness (#17437 cachetools depth).
+            best = Some(witness);
         }
         inner = parent;
     }
-    None
+    best
 }
 
 /// Whether a relation says the test runs the owner, for the enclosing-factory
@@ -190,6 +208,14 @@ fn relation_calls_the_owner(relation: PythonRelationKind) -> bool {
             | PythonRelationKind::FixtureName
             | PythonRelationKind::ActivationLimited
     )
+}
+
+/// Like [`relation_calls_the_owner`], but inline factory-return relations
+/// (#21866) still link the nested owner they return; they must not pick the
+/// enclosing-factory limitation entry (`cached(store)(f)` names `cached`, not
+/// the middle `decorator` factory).
+fn enclosing_factory_relation_calls_the_owner(relation: PythonRelationKind) -> bool {
+    relation_calls_the_owner(relation) && relation != PythonRelationKind::InlineFactoryReturn
 }
 
 /// The first test (by file, line and name) that reaches `parent`, an
@@ -207,7 +233,8 @@ fn enclosing_function_witness(
         .iter()
         .filter(|test| {
             super::test_activation::never_runs(test).is_none()
-                && related_test_relation(test, parent).is_some_and(relation_calls_the_owner)
+                && related_test_relation(test, parent)
+                    .is_some_and(enclosing_factory_relation_calls_the_owner)
                 // A method name alone does not identify the class
                 // (`other.escape(...)`): the test must also import it.
                 && class.is_none_or(|class| !owner_class_locals(test, parent, class).is_empty())
@@ -229,7 +256,7 @@ fn enclosing_function_witness(
         helper_owner_call_candidates(parent, owners, tests)
             .into_iter()
             .filter(|found| {
-                relation_calls_the_owner(found.candidate.relation)
+                enclosing_factory_relation_calls_the_owner(found.candidate.relation)
                     && super::test_activation::never_runs(found.candidate.test).is_none()
             })
             .map(|found| PythonTransitiveWitness {

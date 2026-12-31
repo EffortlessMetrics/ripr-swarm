@@ -12,6 +12,7 @@ test = [
   { name = "actix_async_test_attribute", path = "tests/actix_async_test_attribute.rs", test = false },
   { name = "added_field_read_owner", path = "tests/added_field_read_owner.rs", test = false },
   { name = "added_module_owner", path = "tests/added_module_owner.rs", test = false },
+  { name = "after_phase_check_reading", path = "tests/after_phase_check_reading.rs", test = false },
   { name = "agent_command_journey", path = "tests/agent_command_journey.rs", test = false },
   { name = "agent_compact_navigation", path = "tests/agent_compact_navigation.rs", test = false },
   { name = "agent_packet_json_schema", path = "tests/agent_packet_json_schema.rs", test = false },
@@ -45,8 +46,10 @@ test = [
   { name = "backslash_file_name_repair_route", path = "tests/backslash_file_name_repair_route.rs", test = false },
   { name = "badge_json_schema", path = "tests/badge_json_schema.rs", test = false },
   { name = "base_owner_cfg_gates", path = "tests/base_owner_cfg_gates.rs", test = false },
+  { name = "baseline_edited_by_change", path = "tests/baseline_edited_by_change.rs", test = false },
   { name = "baseline_owner_opt_out", path = "tests/baseline_owner_opt_out.rs", test = false },
   { name = "baseline_update_config_error", path = "tests/baseline_update_config_error.rs", test = false },
+  { name = "binary_main_next_step", path = "tests/binary_main_next_step.rs", test = false },
   { name = "bitflags_trait_receiver", path = "tests/bitflags_trait_receiver.rs", test = false },
   { name = "bitwise_or_return_pin", path = "tests/bitwise_or_return_pin.rs", test = false },
   { name = "block_on_async_block_assertions", path = "tests/block_on_async_block_assertions.rs", test = false },
@@ -80,6 +83,7 @@ test = [
   { name = "cfg_attr_factory_receiver", path = "tests/cfg_attr_factory_receiver.rs", test = false },
   { name = "cfg_disabled_module_mount", path = "tests/cfg_disabled_module_mount.rs", test = false },
   { name = "cfg_exclusive_alternative_links", path = "tests/cfg_exclusive_alternative_links.rs", test = false },
+  { name = "changed_constant_reader", path = "tests/changed_constant_reader.rs", test = false },
   { name = "changed_line_branch_16524", path = "tests/changed_line_branch_16524.rs", test = false },
   { name = "check_agent_repair_route_agree", path = "tests/check_agent_repair_route_agree.rs", test = false },
   { name = "check_boundary_value_elision", path = "tests/check_boundary_value_elision.rs", test = false },
@@ -264,6 +268,7 @@ test = [
   { name = "helper_name_clash_test_target", path = "tests/helper_name_clash_test_target.rs", test = false },
   { name = "helper_oracle_confirmation", path = "tests/helper_oracle_confirmation.rs", test = false },
   { name = "helper_wrapper_reach", path = "tests/helper_wrapper_reach.rs", test = false },
+  { name = "hidden_explain_shared_line", path = "tests/hidden_explain_shared_line.rs", test = false },
   { name = "hostile_repos", path = "tests/hostile_repos.rs", test = false },
   { name = "human_output_no_route_names", path = "tests/human_output_no_route_names.rs", test = false },
   { name = "immutable_candidate_falsifier", path = "tests/immutable_candidate_falsifier.rs", test = false },
@@ -288,6 +293,7 @@ test = [
   { name = "invisible_change_let_bound_argument", path = "tests/invisible_change_let_bound_argument.rs", test = false },
   { name = "invisible_change_prose_mentions", path = "tests/invisible_change_prose_mentions.rs", test = false },
   { name = "invisible_change_repeated_local_argument", path = "tests/invisible_change_repeated_local_argument.rs", test = false },
+  { name = "issue_22209_same_variant_routes", path = "tests/issue_22209_same_variant_routes.rs", test = false },
   { name = "iterator_adaptor_propagation", path = "tests/iterator_adaptor_propagation.rs", test = false },
   { name = "iterator_call_credit", path = "tests/iterator_call_credit.rs", test = false },
   { name = "javascript_commonjs_untaken_branch", path = "tests/javascript_commonjs_untaken_branch.rs", test = false },
@@ -375,6 +381,7 @@ test = [
   { name = "method_hop_relations", path = "tests/method_hop_relations.rs", test = false },
   { name = "mixed_macro_reach", path = "tests/mixed_macro_reach.rs", test = false },
   { name = "module_qualified_hop_forwarding", path = "tests/module_qualified_hop_forwarding.rs", test = false },
+  { name = "moved_card_commands_20561", path = "tests/moved_card_commands_20561.rs", test = false },
   { name = "multi_file_integration_crate", path = "tests/multi_file_integration_crate.rs", test = false },
   { name = "multi_line_use_entry_probe", path = "tests/multi_line_use_entry_probe.rs", test = false },
   { name = "mut_parameter_boundary", path = "tests/mut_parameter_boundary.rs", test = false },
@@ -433,6 +440,7 @@ test = [
   { name = "perl_two_binary_harness", path = "tests/perl_two_binary_harness.rs", test = false },
   { name = "pilot_configured_off_start", path = "tests/pilot_configured_off_start.rs", test = false },
   { name = "pilot_missing_changed_files", path = "tests/pilot_missing_changed_files.rs", test = false },
+  { name = "pilot_report_link_containment", path = "tests/pilot_report_link_containment.rs", test = false },
   { name = "pilot_subdirectory_scope", path = "tests/pilot_subdirectory_scope.rs", test = false },
   { name = "pinned_shape_limit", path = "tests/pinned_shape_limit.rs", test = false },
   { name = "placeholder_note_reads", path = "tests/placeholder_note_reads.rs", test = false },
@@ -448,6 +456,7 @@ test = [
   { name = "predicate_owner_value_masked", path = "tests/predicate_owner_value_masked.rs", test = false },
   { name = "predicate_record_field_masked", path = "tests/predicate_record_field_masked.rs", test = false },
   { name = "preview_language_diff_reads_no_rust", path = "tests/preview_language_diff_reads_no_rust.rs", test = false },
+  { name = "printed_error_message", path = "tests/printed_error_message.rs", test = false },
   { name = "private_inherent_receiver", path = "tests/private_inherent_receiver.rs", test = false },
   { name = "probe_read_trace", path = "tests/probe_read_trace.rs", test = false },
   { name = "proc_macro_no_static_path", path = "tests/proc_macro_no_static_path.rs", test = false },
@@ -463,6 +472,7 @@ test = [
   { name = "python_20393_python_early_raise_call_branch", path = "tests/python_20393_python_early_raise_call_branch.rs", test = false },
   { name = "python_argument_raise_first", path = "tests/python_argument_raise_first.rs", test = false },
   { name = "python_bom_source", path = "tests/python_bom_source.rs", test = false },
+  { name = "python_caller_reach", path = "tests/python_caller_reach.rs", test = false },
   { name = "python_case_variant_sibling", path = "tests/python_case_variant_sibling.rs", test = false },
   { name = "python_cast_only_edit", path = "tests/python_cast_only_edit.rs", test = false },
   { name = "python_closure_argument", path = "tests/python_closure_argument.rs", test = false },
@@ -570,6 +580,7 @@ test = [
   { name = "returned_comparison_boundary", path = "tests/returned_comparison_boundary.rs", test = false },
   { name = "returned_element_field_pin", path = "tests/returned_element_field_pin.rs", test = false },
   { name = "returned_render_buffer", path = "tests/returned_render_buffer.rs", test = false },
+  { name = "review_moved_threshold_20561", path = "tests/review_moved_threshold_20561.rs", test = false },
   { name = "review_test_changes", path = "tests/review_test_changes.rs", test = false },
   { name = "ripr_check_action", path = "tests/ripr_check_action.rs", test = false },
   { name = "rival_name_boundary_input", path = "tests/rival_name_boundary_input.rs", test = false },
@@ -578,6 +589,7 @@ test = [
   { name = "root_type_rival_receiver", path = "tests/root_type_rival_receiver.rs", test = false },
   { name = "rstest_string_case_columns", path = "tests/rstest_string_case_columns.rs", test = false },
   { name = "rust_assertion_provider_macro_inventory", path = "tests/rust_assertion_provider_macro_inventory.rs", test = false },
+  { name = "rust_body_glob_file_root_rival", path = "tests/rust_body_glob_file_root_rival.rs", test = false },
   { name = "rust_discovery_comments", path = "tests/rust_discovery_comments.rs", test = false },
   { name = "rust_generic_instantiation_receiver", path = "tests/rust_generic_instantiation_receiver.rs", test = false },
   { name = "rust_include_compilation_unit", path = "tests/rust_include_compilation_unit.rs", test = false },
@@ -637,6 +649,7 @@ test = [
   { name = "tier_value_flow_13037", path = "tests/tier_value_flow_13037.rs", test = false },
   { name = "tokio_select_versions_20595", path = "tests/tokio_select_versions_20595.rs", test = false },
   { name = "trait_owner_rival_receiver", path = "tests/trait_owner_rival_receiver.rs", test = false },
+  { name = "trait_value_held_by_tests", path = "tests/trait_value_held_by_tests.rs", test = false },
   { name = "troubleshooting_guide", path = "tests/troubleshooting_guide.rs", test = false },
   { name = "try_operand_in_test_assertion", path = "tests/try_operand_in_test_assertion.rs", test = false },
   { name = "trybuild_fixture_disclosure", path = "tests/trybuild_fixture_disclosure.rs", test = false },
@@ -678,6 +691,7 @@ test = [
   { name = "typescript_effect_literal_pair", path = "tests/typescript_effect_literal_pair.rs", test = false },
   { name = "typescript_effect_owner_result_alias", path = "tests/typescript_effect_owner_result_alias.rs", test = false },
   { name = "typescript_effect_unrelated_state_assertion", path = "tests/typescript_effect_unrelated_state_assertion.rs", test = false },
+  { name = "typescript_entry_differential", path = "tests/typescript_entry_differential.rs", test = false },
   { name = "typescript_environment_conditional_assertion", path = "tests/typescript_environment_conditional_assertion.rs", test = false },
   { name = "typescript_equal_partial_expected", path = "tests/typescript_equal_partial_expected.rs", test = false },
   { name = "typescript_erased_signature", path = "tests/typescript_erased_signature.rs", test = false },
@@ -691,6 +705,8 @@ test = [
   { name = "typescript_inline_guard_throw", path = "tests/typescript_inline_guard_throw.rs", test = false },
   { name = "typescript_jest_script_config_verify", path = "tests/typescript_jest_script_config_verify.rs", test = false },
   { name = "typescript_jsx_owner_render", path = "tests/typescript_jsx_owner_render.rs", test = false },
+  { name = "typescript_jsx_render_credit", path = "tests/typescript_jsx_render_credit.rs", test = false },
+  { name = "typescript_jsx_unread_check", path = "tests/typescript_jsx_unread_check.rs", test = false },
   { name = "typescript_literal_inputs_agree", path = "tests/typescript_literal_inputs_agree.rs", test = false },
   { name = "typescript_loaded_module_prototype_write", path = "tests/typescript_loaded_module_prototype_write.rs", test = false },
   { name = "typescript_loaded_static_member_write", path = "tests/typescript_loaded_static_member_write.rs", test = false },
@@ -915,6 +931,8 @@ name = "ripr"
 path = "src/main.rs"
 
 [dependencies]
+tree-sitter = { version = "=0.27.1", optional = true }
+tree-sitter-go = { version = "=0.25.0", optional = true }
 # Authenticate Cargo version requirements before crediting a doctest dependency.
 semver = "1"
 # ADR 0027 (#8382/#12726): internal contract crate, published in lockstep with
@@ -1037,6 +1055,7 @@ lang-rust = ["dep:ra_ap_syntax", "dep:unicode-properties", "ripr-contract/lang-r
 lang-typescript = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_syntax", "ripr-contract/lang-typescript"]
 lang-python = ["dep:rustpython-parser", "ripr-contract/lang-python"]
 lang-perl = ["ripr-contract/lang-perl"]
+lang-go = ["go-identity-preview", "dep:tree-sitter", "dep:tree-sitter-go"]
 go-identity-preview = ["ripr-contract/go-identity-preview"]
 
 [dev-dependencies]

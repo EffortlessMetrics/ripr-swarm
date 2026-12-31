@@ -169,3 +169,34 @@ fn lockfile_proof_refuses_a_lock_that_does_not_settle_the_edge() -> Result<(), S
     assert!(!workspace.member_trusted()?, "another checksum");
     Ok(())
 }
+
+#[test]
+fn one_lockfile_is_parsed_once_for_every_directory_and_crate() -> Result<(), String> {
+    // #11613: a check asks about each directory and crate name, and parsed
+    // the whole lockfile again for every one.
+    let workspace = Workspace::new(MEMBER, LOCK_MEMBER, "")?;
+    let root = &workspace.0;
+    let last = LastLockfile::new();
+    let count = |directory: &str, name: &str| {
+        locked_packages_with(&last, &root.join(directory), name).map(|packages| packages.len())
+    };
+    let before = LOCKFILE_PARSES.with(std::cell::Cell::get);
+    let parses = || LOCKFILE_PARSES.with(std::cell::Cell::get) - before;
+    for directory in ["", "member", "member/src", "plain"] {
+        assert_eq!(count(directory, "serde_json"), Some(1), "{directory}");
+        assert_eq!(count(directory, "plain"), Some(1), "{directory}");
+        assert_eq!(count(directory, "absent"), Some(0), "{directory}");
+    }
+    assert_eq!(parses(), 1, "twelve questions about one lockfile");
+    // An edited lockfile answers for itself, and so does a broken one.
+    let lock = root.join("Cargo.lock");
+    std::fs::write(&lock, "version = 4\n").map_err(|error| error.to_string())?;
+    assert_eq!(count("member", "serde_json"), None);
+    std::fs::write(&lock, "[[package]]\nname = 'absent'\n").map_err(|error| error.to_string())?;
+    assert_eq!(count("member", "serde_json"), Some(0));
+    assert_eq!(count("member", "absent"), Some(1));
+    std::fs::write(&lock, "not a lockfile").map_err(|error| error.to_string())?;
+    assert_eq!(count("member", "absent"), None);
+    assert_eq!(parses(), 4, "each new text is parsed once");
+    Ok(())
+}

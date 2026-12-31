@@ -40,13 +40,13 @@ use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate, python_text
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
 use super::static_limits::has_identifier_boundary;
 use super::{PythonAssertion, PythonOwner, PythonParameter, PythonTest, expr_full_name};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::{
     domain::{OracleStrength, OwnerKind, ValueContext},
     value_origins::LocatedValueFact as ValueFact,
 };
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
-use rustpython_parser::{Mode, parse};
 
 /// A function body that is one guarded return of literals:
 /// `if <parameter> <op> <operand>: return <then>` then `return <else>`.
@@ -1099,16 +1099,7 @@ fn owner_call_count_on_line(line: &str, owner: &PythonOwner, test: &PythonTest) 
 }
 
 fn owner_call_names(owner: &PythonOwner, test: &PythonTest) -> Vec<String> {
-    let mut names = vec![owner.name.clone()];
-    names.extend(
-        test.imports
-            .iter()
-            .filter(|import| import.imported == owner.name)
-            .map(|import| import.alias.clone()),
-    );
-    names.sort();
-    names.dedup();
-    names
+    super::boundary::owner_call_names(owner, test, false)
 }
 
 fn return_change_has_no_effect_store(old_line: &str, new_line: &str, owner: &PythonOwner) -> bool {

@@ -92,6 +92,11 @@ pub fn serve() -> Result<(), String> {
     // Classifying a saved change reads whole test files for their
     // assertions; unchanged files keep their reading between saves.
     crate::analysis::enable_process_assertion_readings();
+    // Index passes that read one file's text for an answer keep it too.
+    crate::analysis::enable_process_text_memos();
+    // Every refresh runs on one analysis thread; its per-run syntax memo
+    // keeps the products that are pure in their text key between refreshes.
+    crate::analysis::keep_pure_run_products_between_runs();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
