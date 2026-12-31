@@ -669,7 +669,8 @@ fn prototype_passed_to_call(
 }
 
 /// Whether a prototype of `source` may reach other code. One that is only
-/// read (`Object.prototype.hasOwnProperty`), compared or quoted does not.
+/// read (`Object.prototype.hasOwnProperty`), compared or quoted does not, and
+/// a member written on one is counted by its name (`N.prototype.keep = 1`).
 fn hands_over_a_prototype(source: &str, aliases: &[String]) -> bool {
     if !aliases.is_empty() || source.contains("etPrototypeOf") {
         return true;
@@ -687,7 +688,7 @@ fn hands_over_a_prototype(source: &str, aliases: &[String]) -> bool {
             let compared = base.ends_with("==") || next.starts_with("==") || next.starts_with("!=");
             let read = after.strip_prefix('.').is_some_and(|member| {
                 let name = member.trim_start_matches(is_javascript_identifier_char);
-                name.len() < member.len() && !assignment_follows(name)
+                name.len() < member.len()
             });
             !(quoted || compared || read)
         })
