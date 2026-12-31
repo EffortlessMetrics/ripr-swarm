@@ -126,6 +126,8 @@ mod equal_constant_respelling;
 mod error_path_match_arm_alternative;
 #[path = "error_path_sibling_variant.rs"]
 mod error_path_sibling_variant;
+#[path = "error_payload_21720.rs"]
+mod error_payload_21720;
 #[path = "error_payload_type_name_18664.rs"]
 mod error_payload_type_name_18664;
 #[path = "error_sibling_pin_type_name_18691.rs"]
@@ -198,6 +200,8 @@ mod fmt_related_guidance;
 mod focused_test_result;
 #[path = "foreign_crate_call.rs"]
 mod foreign_crate_call;
+#[path = "format_display_side_21721.rs"]
+mod format_display_side_21721;
 #[path = "forwarded_closure_helper.rs"]
 mod forwarded_closure_helper;
 #[path = "framework_oracle_limit.rs"]

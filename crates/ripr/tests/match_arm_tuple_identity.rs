@@ -314,9 +314,10 @@ fn constant_scrutinee_does_not_borrow_unused_argument_values() -> Result<(), Str
 /// Without a rebinding the arm stays unverified; with one, the replacement
 /// compares nothing and the arm loses the assertion (#18471).
 #[test]
-fn inherited_assertion_namespace_cannot_certify_the_tuple_arm() -> Result<(), String> {
+fn an_inherited_assertion_macro_does_not_certify_the_tuple_arm() -> Result<(), String> {
     for (prefix, expected, discriminate) in [
-        ("", ExposureClass::WeaklyExposed, "weak"),
+        // No macro is in scope at the `mod` line, so the call is read (#21775).
+        ("", ExposureClass::Exposed, "yes"),
         (
             "#[cfg(test)]\nmacro_rules! assert_eq { ($($ignored:tt)*) => {{}}; }\n",
             ExposureClass::ReachableUnrevealed,
@@ -342,13 +343,12 @@ fn inherited_assertion_namespace_cannot_certify_the_tuple_arm() -> Result<(), St
         let finding = changed_request_only_arm(&output)?;
         assert_eq!(
             finding.class, expected,
-            "a child-file parse cannot establish its inherited assertion namespace: {prefix:?}"
+            "a child file inherits the assertion namespace of its parent: {prefix:?}"
         );
         let reading = &finding.ripr.reveal.discriminate;
         assert_eq!(reading.state.as_str(), discriminate, "{prefix:?}");
-        assert_eq!(
-            reading.summary.contains("observation_unverified"),
-            prefix.is_empty(),
+        assert!(
+            !reading.summary.contains("observation_unverified"),
             "{prefix:?}: {reading:?}"
         );
         // Only the unreplaced assertion supplies an oracle; the refusal names

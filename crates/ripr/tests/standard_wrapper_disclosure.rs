@@ -17,14 +17,15 @@ impl Drop for TempRepo {
     }
 }
 
-const LIB: &str = "mod a_nested;\nmod suite;\n\npub fn weight(x: u32) -> u32 {\n    x * 4\n}\n\npub fn check(f: impl FnOnce() -> bool) -> bool {\n    f()\n}\n";
+/// `no_std`, so that a glob import can bind `vec!` (#21719).
+const LIB: &str = "#![no_std] extern crate std; mod a_nested;\nmod suite;\n\npub fn weight(x: u32) -> u32 {\n    x * 4\n}\n\npub fn check(f: impl FnOnce() -> bool) -> bool {\n    f()\n}\n";
 /// A standard `assert!` over a closure that asserts with `assert_eq!`.
 const NESTED: &str = "#[test]\nfn nested() {\n    assert!(crate::check(|| {\n        assert_eq!(1, 1);\n        true\n    }));\n}\n";
 /// The same test with the inner assertion outside the `assert!` arguments.
 const UNNESTED: &str = "#[test]\nfn nested() {\n    let ok = crate::check(|| {\n        assert_eq!(1, 1);\n        true\n    });\n    assert!(ok);\n}\n";
 const GLOB: &str = "use rayon::prelude::*;\n";
 const WEIGHS: &str = "#[test]\nfn weighs() {\n    assert_eq!(crate::weight(4), 12);\n}\n";
-/// `WEIGHS` calling `vec!`, a name a glob can bind. A glob cannot rebind the
+/// `WEIGHS` calling `vec!`, a name a glob can bind here. A glob cannot rebind the
 /// bare `assert_eq!` (#16060).
 const WEIGHS_VEC: &str =
     "#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(crate::weight(4), 12);\n}\n";

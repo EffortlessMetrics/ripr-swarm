@@ -47,12 +47,14 @@ mod block_tail;
 mod build_output;
 mod call_term_fold;
 mod display_field;
+pub(in crate::analysis::classify) mod error_payload;
 mod loop_range_bound;
 mod macro_use_crate;
 mod named_use;
 mod namesake_field_getter;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
+mod built_text;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
 mod converting_exit;
@@ -67,6 +69,7 @@ mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
 mod followed_diff;
+mod glob_beside_others;
 pub(in crate::analysis) use followed_diff::EditedFiles;
 mod free_module_path;
 mod helper_arguments;
@@ -82,6 +85,8 @@ mod scalar_exits;
 mod settled_crates;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
+mod test_locals;
+pub(in crate::analysis) use test_locals::ExpectedNames;
 mod single_exit_unwrap;
 mod tuple_receiver;
 pub(super) mod type_binding;
@@ -238,6 +243,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// `Err(\n    E::V(..),\n)` construction, so the gate was read against
     /// that enclosing construction and the line's own text holds no `Err(`.
     err_payload_line: bool,
+    /// #21720: the changed exit returns a text as its error, so
+    /// `.unwrap_err().to_string()` reads that text unchanged.
+    text_error: bool,
 }
 
 /// The tuple-struct owner's text, changed line and old text, and whether
@@ -749,6 +757,10 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// #19968: per assertion of an indexed test, the shared admission's
     /// answer. It depends on no probe, so every probe reads one answer.
     refusals: refusal_memo::RefusalMemo,
+    /// #21775: per test and owner, the owner calls its top-level exact
+    /// assertions compare. Every changed arm of the owner reads one answer.
+    compared_calls:
+        SyncMemo<BTreeMap<test_locals::ComparedCallsKey, Arc<Vec<test_locals::ComparedCall>>>>,
     withheld: WithheldMacroBindings,
     /// #21350: what the diff edits; none for an index read without a diff.
     edited_files: Option<EditedFiles>,
@@ -8396,6 +8408,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            text_error: false,
         })
     }
 
@@ -8866,6 +8879,10 @@ impl OwnerReturnPin {
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
+            text_error: matches!(
+                error_payload::changed_error_payload(probe, owner),
+                Some(error_payload::ErrorPayload::Text | error_payload::ErrorPayload::Format)
+            ),
         })
     }
 
@@ -8985,6 +9002,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            text_error: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -9158,6 +9176,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            text_error: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -9286,6 +9305,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            text_error: false,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -10195,7 +10215,8 @@ impl OwnerReturnPin {
         // refuses.
         let unwrap_wrapper = match &self.path {
             ReturnPathGate::WholeValueField(gate) => gate.wrapper,
-            ReturnPathGate::ErrVariant { .. } => Some("Err"),
+            // #21720: every other exit is `Ok(..)`, on which these panic.
+            ReturnPathGate::ErrVariant { .. } | ReturnPathGate::Head("Err") => Some("Err"),
             ReturnPathGate::Head(head @ ("Ok" | "Some"))
             | ReturnPathGate::EarlyHead(head @ ("Ok" | "Some")) => {
                 // The opposite exit is read by spelling too: an imported
@@ -10221,7 +10242,12 @@ impl OwnerReturnPin {
             _ => None,
         };
         let unwrap_read: fn(&str) -> Option<&str> =
-            if matches!(self.path, ReturnPathGate::ErrVariant { .. }) {
+            if self.text_error && matches!(self.path, ReturnPathGate::Head("Err")) {
+                error_payload::unwrapped_text_err_call
+            } else if matches!(
+                self.path,
+                ReturnPathGate::ErrVariant { .. } | ReturnPathGate::Head("Err")
+            ) {
                 unwrapped_err_call
             } else {
                 unwrapped_call
@@ -10253,6 +10279,7 @@ impl OwnerReturnPin {
         probe.selected.set(substituted.is_some());
         let substituted_expected;
         let helper_expected: String;
+        let built_expected: String;
         let tuple_expected: String;
         let tuple_call: String;
         // #14194 review: a rendered, indexed or unwrapped twin supplies the
@@ -10621,6 +10648,21 @@ impl OwnerReturnPin {
                 rendered,
             ) {
                 (_, _, Some(pin)) if renders || indexes => pin,
+                // #21724: the text the test builds beside the owner call.
+                (Some(call), None, _) if renders => {
+                    let Some(text) = built_text::written(operands[1]) else {
+                        return false;
+                    };
+                    built_expected = text;
+                    (call, built_expected.as_str(), Some(operands[0]))
+                }
+                (None, Some(call), _) if renders => {
+                    let Some(text) = built_text::written(operands[0]) else {
+                        return false;
+                    };
+                    built_expected = text;
+                    (call, built_expected.as_str(), Some(operands[1]))
+                }
                 // A `vec!` in the expected value leaves
                 // the direct readings below.
                 _ if renders => return false,
@@ -10732,6 +10774,14 @@ impl OwnerReturnPin {
                                     ReturnPathGate::Head(_) | ReturnPathGate::EarlyHead(_)
                                 )) =>
                         {
+                            // An error compared as a text keeps its value through
+                            // a final `.to_string()`.
+                            let compared = operands;
+                            let operands = if self.text_error {
+                                operands.map(error_payload::same_text)
+                            } else {
+                                operands
+                            };
                             let bound_whole = |at: usize| {
                                 // #20742: `let r = owner(..);` compared as
                                 // `r.unwrap_err()` reads the bare call's error,
@@ -10815,11 +10865,11 @@ impl OwnerReturnPin {
                             match (bound_whole(0), bound_whole(1)) {
                                 (Some((call, unwraps, text)), None) => {
                                     unwrapped = unwraps;
-                                    (call, operands[1], text)
+                                    (call, compared[1], text)
                                 }
                                 (None, Some((call, unwraps, text))) => {
                                     unwrapped = unwraps;
-                                    (call, operands[0], text)
+                                    (call, compared[0], text)
                                 }
                                 _ => return false,
                             }
@@ -12586,7 +12636,8 @@ impl FreeOwnerBinding<'_> {
         // A verified test-local function beside the test wins module globs.
         // Body bindings above and explicit module imports/twins still refuse.
         // This helper-only route is uncached: production identity is unchanged.
-        if local_helper && test.file == *self.owner_file && scope.stack == owner_inline {
+        let beside_owner = test.file == *self.owner_file && scope.stack == owner_inline;
+        if local_helper && beside_owner {
             return bindings.is_empty();
         }
         if !bindings.is_empty() {
@@ -12599,14 +12650,26 @@ impl FreeOwnerBinding<'_> {
                 && self.use_names_owner(bindings[0], context, &owner_inline, index, syntax);
         }
         if !globs.is_empty() {
+            // An item of the module itself hides what every glob brings in.
+            if beside_owner && self.is_always_compiled(index) {
+                return true;
+            }
             let context = ScopeContext {
                 file: &test.file,
                 source: test_source,
                 stack: &scope.stack,
             };
-            return globs
+            return (globs
                 .iter()
                 .all(|glob| self.glob_delivers_owner(glob, context, &owner_inline, index, syntax))
+                || self.one_glob_brings_the_owner_in(
+                    &globs,
+                    scope,
+                    context,
+                    &owner_inline,
+                    index,
+                    syntax,
+                ))
                 // #21514: an `include!` or a local macro call beside the
                 // glob that writes the name takes the call from it.
                 && !(!scope.macro_args.is_empty()
@@ -12624,7 +12687,7 @@ impl FreeOwnerBinding<'_> {
         // Neither: the owner is lexically visible only beside the test.
         // Anywhere else the bare name is unresolved, the prelude, or a
         // macro-emitted import ripr cannot see — never the owner.
-        test.file == *self.owner_file && scope.stack == owner_inline
+        beside_owner
     }
 
     /// The closed empty-string property has an explicit file-root import and
@@ -15566,7 +15629,7 @@ const NON_RETURNING_MACROS: &[&str] = TRUSTED_MACRO_NAMES;
 
 // `json` is a construction candidate only in assertion context. It must never
 // enter the owner-side generic non-returning list: an opaque owner macro can exit.
-fn assertion_context_macros() -> Vec<&'static str> {
+pub(super) fn assertion_context_macros() -> Vec<&'static str> {
     NON_RETURNING_MACROS
         .iter()
         .copied()

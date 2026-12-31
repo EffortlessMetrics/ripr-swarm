@@ -294,7 +294,9 @@ fn a_fragment_two_modules_include_is_judged_like_any_other() -> Result<(), Strin
 #[test]
 fn an_unread_mounting_or_binding_fragment_keeps_the_refusal() -> Result<(), String> {
     let nested = "mod frag { include!(\"fixtures/frag.rs\"); }\n";
-    let uses_owner = integration(&format!("{nested}use demo::b::score;"));
+    // In a crate with the `std` prelude no glob import can bind `vec!` (#21719).
+    let no_std = "#![no_std]\nextern crate std;\n";
+    let uses_owner = integration(&format!("{no_std}{nested}use demo::b::score;"));
     check(
         &[
             (
@@ -349,6 +351,7 @@ fn an_unread_mounting_or_binding_fragment_keeps_the_refusal() -> Result<(), Stri
             (
                 "the test crate's own test beside its binding fragment",
                 vec![
+                    ("src/lib.rs", format!("{no_std}{LIB}")),
                     ("src/b.rs", OWNER.to_string()),
                     ("tests/it.rs", uses_owner),
                     ("tests/fixtures/frag.rs", GLOB.to_string()),
@@ -357,10 +360,11 @@ fn an_unread_mounting_or_binding_fragment_keeps_the_refusal() -> Result<(), Stri
             (
                 "a file the binding test crate also compiles",
                 vec![
+                    ("src/lib.rs", format!("{no_std}{LIB}")),
                     ("src/b.rs", own_unit()),
                     (
                         "tests/it.rs",
-                        format!("{nested}#[path = \"../src/b.rs\"]\nmod b;\n"),
+                        format!("{no_std}{nested}#[path = \"../src/b.rs\"]\nmod b;\n"),
                     ),
                     ("tests/fixtures/frag.rs", GLOB.to_string()),
                 ],

@@ -136,5 +136,7 @@ mod build_env_macro_in_test;
 mod build_fixed_early_return;
 #[path = "builder_default_override.rs"]
 mod builder_default_override;
+#[path = "built_expected_text_21724.rs"]
+mod built_expected_text_21724;
 #[path = "byte_peek_assertion.rs"]
 mod byte_peek_assertion;

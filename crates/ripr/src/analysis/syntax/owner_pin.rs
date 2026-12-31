@@ -1961,6 +1961,17 @@ fn macro_binding_sites_in_tree(
     let queries_logging = trusted
         .iter()
         .any(|name| LEVELED_LOGGING_MACROS.contains(name));
+    // #21719: a crate with the `std` macro prelude keeps `format!` and `vec!`
+    // as well. A public glob may also be read by a crate without it.
+    let std_prelude = std::cell::OnceCell::new();
+    let glob_may_bind = |name: &str, private: bool| {
+        !is_core_prelude_macro(name)
+            && !(private
+                && STD_PRELUDE_MACROS.contains(&name)
+                && *std_prelude.get_or_init(|| {
+                    drop_in_verified(crate::analysis::facts::drop_in::STD_MACRO_PRELUDE)
+                }))
+    };
     for node in &binding_free.site_nodes {
         // `extern crate other as std;` at a crate root rebinds the name for
         // every file, so a standard-root glob elsewhere cannot be trusted.
@@ -2629,7 +2640,7 @@ fn macro_binding_sites_in_tree(
                         ambiguous.extend(
                             all(line, MacroBindingKind::ForeignGlob(path), private)
                                 .into_iter()
-                                .filter(|(name, _)| !is_core_prelude_macro(name))
+                                .filter(|(name, _)| glob_may_bind(name, private))
                                 .map(|(name, mut site)| {
                                     site.module_local = confined;
                                     (name, site)
@@ -2640,7 +2651,7 @@ fn macro_binding_sites_in_tree(
                     ambiguous.extend(
                         trusted
                             .iter()
-                            .filter(|name| !is_core_prelude_macro(name))
+                            .filter(|name| glob_may_bind(name, private))
                             .map(|name| {
                                 (
                                     (*name).to_string(),
@@ -3812,6 +3823,12 @@ pub(crate) const CORE_PRELUDE_MACROS: &[&str] = &[
     "unreachable",
     "write",
     "writeln",
+];
+
+/// The trusted macro names that the `std` macro prelude adds. The same rule
+/// covers them in a crate that links `std` implicitly (#21719).
+const STD_PRELUDE_MACROS: &[&str] = &[
+    "dbg", "eprint", "eprintln", "format", "print", "println", "vec",
 ];
 
 /// Whether `name` is in [`CORE_PRELUDE_MACROS`].
