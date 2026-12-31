@@ -4101,6 +4101,26 @@ mutant calibrates the rule; ripr reports only the static shape.
 
 ### Verdict ladder
 
+An annotation-only variable in a function body gives no finding either
+(#23256), like the module-scope one in the list below. The rule reads the
+parsed file:
+the changed line must open with an annotated plain name that is a statement
+of a `def` body, the nearest `def` or `class` around it being that `def`,
+with the same target and value on both sides. Python does not evaluate or
+store that annotation. A class body keeps its finding, also inside a
+function, and so do an attribute target (`self.x: int = n`), a line inside a
+bracket or string, a line continued with a backslash, a local under a
+`match` arm or `try`/`except*`, a line with a second statement after a `;`,
+and (at module scope too) an annotation that is more than names, dotted
+names, constants, subscripts, tuples, lists and `|`, such as one with a
+walrus, a `yield` or a call. A tool
+that checks local annotations while the tests run (typeguard, beartype's
+import hook) is not read. The tests are
+`local_annotation_only_change_in_a_function_emits_no_probe` in
+`crates/ripr/src/analysis/language/python/tests.rs` and the fixtures
+`python_noop_local_annotation` and
+`python_local_annotation_class_in_function`.
+
 No finding is produced for docstring, comment or blank changes, header-only
 lines of a multi-line `def`, annotation-only changes (of a one-line `def`
 header, or of one line directly in a multi-line header's parameter list or
