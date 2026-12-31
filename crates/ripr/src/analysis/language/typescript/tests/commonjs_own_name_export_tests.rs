@@ -9,7 +9,7 @@ const DECLARED: &str =
     "function triple(x) {\n  return x * 3;\n}\nfunction other(x) {\n  return x;\n}\n";
 const CONST: &str =
     "const triple = (x) => {\n  return x * 3;\n};\nfunction other(x) {\n  return x;\n}\n";
-const READS: [(&str, &str); 3] = [
+const READS: [(&str, &str); 5] = [
     (
         "member",
         "const k = require('../src/k.js');\ntest('t', () => {\n  expect(k.triple(2)).toBe(6);\n});\n",
@@ -21,6 +21,14 @@ const READS: [(&str, &str); 3] = [
     (
         "whole",
         "const t = require('../src/k.js');\ntest('t', () => {\n  expect(t(2)).toBe(6);\n});\n",
+    ),
+    (
+        "renamed",
+        "const { triple: t } = require('../src/k.js');\ntest('t', () => {\n  expect(t(2)).toBe(6);\n});\n",
+    ),
+    (
+        "loaded",
+        "test('t', async () => {\n  const { triple } = await import('../src/k.js');\n  expect(triple(2)).toBe(6);\n});\n",
     ),
 ];
 
@@ -102,6 +110,42 @@ fn a_name_that_may_hold_another_value_is_not_the_owner() -> Result<(), String> {
             let label = format!("{label}-{read}");
             let class = class_for(&label, &format!("{DECLARED}{exports}"), test)?;
             assert_eq!(class, ExposureClass::NoStaticPath, "{label}");
+        }
+    }
+    Ok(())
+}
+
+/// secure-json-parse looks for `"\\u005f.."` with a regular expression. Its text
+/// is no code; the same letters in code still refuse the whole export.
+#[test]
+fn the_text_of_a_regular_expression_is_no_code() -> Result<(), String> {
+    let exports = "module.exports = triple;\nmodule.exports.triple = triple;\n";
+    for (label, line, expected) in [
+        (
+            "pattern-escape",
+            "const RX = /\"\\\\u005f\"/;\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "pattern-word",
+            "const RX = /module|eval/;\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "code-escape",
+            "const \\u0061b = 1;\n",
+            ExposureClass::NoStaticPath,
+        ),
+        (
+            "after-the-pattern",
+            "const RX = /x/; module.exports = other;\n",
+            ExposureClass::NoStaticPath,
+        ),
+    ] {
+        for (read, test) in &READS[..2] {
+            let label = format!("{label}-{read}");
+            let class = class_for(&label, &format!("{DECLARED}{exports}{line}"), test)?;
+            assert_eq!(class, expected, "{label}");
         }
     }
     Ok(())

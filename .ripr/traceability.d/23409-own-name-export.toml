@@ -4,4 +4,5 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/src/analysis/language/typescript/tests/commonjs_own_name_export_tests.rs::a_whole_export_with_its_own_name_is_reached_both_ways",
   "crates/ripr/src/analysis/language/typescript/tests/commonjs_own_name_export_tests.rs::a_name_that_may_hold_another_value_is_not_the_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/commonjs_own_name_export_tests.rs::the_text_of_a_regular_expression_is_no_code",
 ]

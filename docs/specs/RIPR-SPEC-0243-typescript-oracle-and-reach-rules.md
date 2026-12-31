@@ -4666,7 +4666,7 @@ another way are refused on purpose: `require.main === module`, UMD
 `arguments`, a `require` that is not called directly (`const r = require`,
 `require['main']`), bracket access on `process` and the string `'module'`.
 Three reads are not routes to the module object and are read as blank by the
-gate, by their parsed spans (#20506). The first is text that is only text: the
+gate, by their parsed spans (#20506), and so is a regular expression (#23409). The first is text that is only text: the
 string and template literals of an error's or `console`'s arguments, of an
 equality comparison, of a `case` and of a returned value (`throw new
 TypeError('wrong number of arguments')`, `return 'arguments'`). A key

@@ -8083,10 +8083,11 @@ pub(crate) fn awaited_dynamic_import_source(init: &str) -> Option<String> {
 /// Whether `const { <owner> } = await import(<owner module>)` binds the
 /// owner: only a plain named export of a top-level function does. A default
 /// export, a CommonJS whole-function or default export, or a class member is
-/// not a property of the module namespace under the owner's name.
+/// not a property of the module namespace under the owner's name. A whole
+/// export that is also its own property (#23409) is.
 pub(crate) fn dynamic_import_destructure_binds_owner(owner: &TypeScriptOwner) -> bool {
-    !owner.exported_as_default
-        && !owner.commonjs_default_export
+    let is_own_property = owner.commonjs_default_export && !owner.commonjs_whole_function;
+    (is_own_property || !owner.exported_as_default && !owner.commonjs_default_export)
         && import_of_owner_name_reaches_declaration(&owner.name, owner)
         && owner.class_name.is_none()
 }
@@ -9978,7 +9979,9 @@ fn import_references_owner_call(
     // RIPR-SPEC-0243 rule 19: `require()` of a CommonJS `module.exports =
     // <function>` module returns the function itself, so the bare local call
     // reaches the owner. The shadow guard matches the default-import arm.
-    if commonjs_default_binding(import, owner) {
+    if commonjs_default_binding(import, owner)
+        && (owner.commonjs_whole_function || contains_call_name(body_text, &import.local))
+    {
         return contains_call_name(body_text, &import.local)
             && !local_identifier_declared_in_test_body(body_text, &import.local)
             && !test.written_locals_in_file.contains(&import.local);

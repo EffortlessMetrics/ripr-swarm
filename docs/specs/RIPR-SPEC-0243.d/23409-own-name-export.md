@@ -16,6 +16,9 @@ not the owner when the property may hold something else:
 - the file writes `exports[..]` or `parse[..]`, or hands either object to
   `Object.assign`, `defineProperty` or `defineProperties`.
 
+The file gate of rule 19 reads the text of a regular expression as blank:
+`/\\u005f|module/` spells no name.
+
 Not read: an inline `module.exports = function parse () {}` with
 `module.exports.parse = module.exports`.
 
