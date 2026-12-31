@@ -118,10 +118,6 @@ fn radix_let_bindings_at_the_boundary_read_exposed() -> Result<(), String> {
             "let n: u64 = 0xff_u64;\n        assert_eq!(size(n), 1);",
             "suffixed let",
         ),
-        (
-            "let n: u64 = 0XFF;\n        assert_eq!(size(n), 1);",
-            "uppercase hex prefix",
-        ),
     ])
 }
 

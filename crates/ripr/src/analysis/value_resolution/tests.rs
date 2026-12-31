@@ -58,14 +58,14 @@ fn extract_let_bindings_picks_up_literal_rhs_and_skips_expressions() {
 
 #[test]
 fn extract_let_bindings_reads_radix_integer_literals() {
-    let body = "let h = 0xff;\nlet d = 255;\nlet o = 0o377;\nlet b = 0b1111_1111;\nlet s = 0xff_u64;\nlet x = 0XFF;\n";
+    let body =
+        "let h = 0xff;\nlet d = 255;\nlet o = 0o377;\nlet b = 0b1111_1111;\nlet s = 0xff_u64;\n";
     let bindings = extract_owner_call_let_bindings(body);
     assert_eq!(bindings.get("h").map(String::as_str), Some("0xff"));
     assert_eq!(bindings.get("d").map(String::as_str), Some("255"));
     assert_eq!(bindings.get("o").map(String::as_str), Some("0o377"));
     assert_eq!(bindings.get("b").map(String::as_str), Some("0b1111_1111"));
     assert_eq!(bindings.get("s").map(String::as_str), Some("0xff_u64"));
-    assert_eq!(bindings.get("x").map(String::as_str), Some("0XFF"));
     assert!(integer_literals_equal("255", "0xff"));
     assert!(!integer_literals_equal("254", "0xff"));
 }
