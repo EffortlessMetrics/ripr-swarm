@@ -190,7 +190,7 @@ fn cargo_authority_uses_real_committed_overlay() -> Result<(), String> {
     write(
         &repo.0,
         ".cargo/config.toml",
-        "[source.crates-io]\nreplace-with='other'\n",
+        "[patch.crates-io]\nmy_macros={path='other'}\n",
     )?;
     let overlay = probe(&repo.0, DEADLINE)?.ok_or("untracked config must produce an overlay")?;
     with_overlay(Some(Arc::new(overlay)), || {
