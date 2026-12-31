@@ -70,16 +70,17 @@ def test_ref_name_only():
 ";
 
 /// A test that reaches the owner through a value helper in its own file: a
-/// `helper_owner_call` row that survives beside a name-proximity row.
+/// `helper_owner_call` row that survives beside a name-proximity row. A helper
+/// without `*args` is read as the call itself (#23136).
 const VALUE_HELPER_TEST: &str = "from src.slug import _ref
 
 
-def _decoded():
-    return _ref(None)
+def _decoded(*args):
+    return _ref(*args)
 
 
 def test_decoded_value():
-    assert _decoded() == \"x\"
+    assert _decoded(None) == \"x\"
 ";
 
 fn workspace(label: &str, test_name: &str, test_source: &str) -> Result<PathBuf, String> {

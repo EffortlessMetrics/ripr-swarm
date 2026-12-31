@@ -2133,7 +2133,7 @@ fn classify_change_for_owner_inner<'a>(
                     owner_source,
                 )
             });
-            !super::weaker_tests::may_notice(
+            !super::weaker_checks::may_notice(
                 owner,
                 &related_candidates,
                 &focus,
