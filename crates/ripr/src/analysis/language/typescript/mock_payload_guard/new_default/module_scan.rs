@@ -12,6 +12,7 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_syntax::scope::ScopeFlags;
+use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::Path;
 
@@ -142,6 +143,8 @@ pub(super) struct ModuleScan {
     pub(super) opaque: bool,
     /// A module chosen at run time, or loaded into names not read here.
     pub(super) opaque_load: bool,
+    /// `const mock = vi.fn()` and mocks from an immediate `vi.hoisted`.
+    pub(super) file_mocks: Vec<String>,
 }
 
 impl ModuleScan {
@@ -158,6 +161,9 @@ impl ModuleScan {
                 found: Self::default(),
                 test: None,
                 factory: None,
+                const_decl: false,
+                mock_return_scopes: vec![HashMap::new()],
+                mock_return_member_scopes: vec![Vec::new()],
             };
             scan.found.plain_functions = plain_functions(&parsed.program)
                 .iter()
@@ -303,6 +309,11 @@ struct Scanner<'s> {
     found: ModuleScan,
     test: Option<Lines>,
     factory: Option<Factory>,
+    const_decl: bool,
+    /// Locals bound from `mock.mockClear()` and similar, scoped per function.
+    mock_return_scopes: Vec<HashMap<String, String>>,
+    /// `shared.record` style bindings from object literals, scoped likewise.
+    mock_return_member_scopes: Vec<Vec<(String, String, String)>>,
 }
 
 impl Scanner<'_> {
@@ -324,6 +335,67 @@ impl Scanner<'_> {
     }
 
     /// `mock` stands for the method here.
+    fn enter_mock_return_scope(&mut self) {
+        self.mock_return_scopes.push(HashMap::new());
+        self.mock_return_member_scopes.push(Vec::new());
+    }
+
+    fn leave_mock_return_scope(&mut self) {
+        self.mock_return_scopes.pop();
+        self.mock_return_member_scopes.pop();
+    }
+
+    fn register_mock_return_alias(&mut self, alias: &str, mock: &str) {
+        if let Some(scope) = self.mock_return_scopes.last_mut() {
+            scope.insert(alias.to_string(), mock.to_string());
+        }
+    }
+
+    fn mock_return_alias_for(&self, alias: &str) -> Option<String> {
+        self.mock_return_scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(alias).cloned())
+    }
+
+    fn mock_return_member_for(&self, object: &str, property: &str) -> Option<String> {
+        self.mock_return_member_scopes
+            .iter()
+            .rev()
+            .find_map(|scope| {
+                scope.iter().find_map(|(obj, prop, mock)| {
+                    (obj == object && prop == property).then(|| mock.clone())
+                })
+            })
+    }
+
+    fn register_mock_return_binding(&mut self, name: &str, value: &Expression<'_>) {
+        let value = value.get_inner_expression();
+        if let Some(mock) = mock_method_returning_self(value) {
+            self.register_mock_return_alias(name, mock);
+            return;
+        }
+        let Expression::ObjectExpression(object) = value else {
+            return;
+        };
+        for property in &object.properties {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                continue;
+            };
+            if property.computed || property.kind != PropertyKind::Init {
+                continue;
+            }
+            let Some(key) = property.key.static_name() else {
+                continue;
+            };
+            if let Some(mock) = mock_method_returning_self(&property.value)
+                && let Some(scope) = self.mock_return_member_scopes.last_mut()
+            {
+                scope.push((name.to_string(), key.to_string(), mock.to_string()));
+            }
+        }
+    }
+
     fn bind(&mut self, mock: &str) {
         let export = self
             .factory
@@ -489,7 +561,90 @@ fn is_runner(name: &str) -> bool {
     matches!(name, "vi" | "jest")
 }
 
+fn is_mock_factory(expr: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = expr.get_inner_expression() else {
+        return false;
+    };
+    named_member(&call.callee).is_some_and(|(object, member)| is_runner(object) && member == "fn")
+}
+
+fn hoisted_return<'e>(call: &'e CallExpression<'_>) -> Option<&'e Expression<'e>> {
+    if !named_member(&call.callee)
+        .is_some_and(|(object, member)| is_runner(object) && member == "hoisted")
+    {
+        return None;
+    }
+    let Expression::ArrowFunctionExpression(arrow) = call
+        .arguments
+        .first()?
+        .as_expression()?
+        .get_inner_expression()
+    else {
+        return None;
+    };
+    match arrow.body.statements.as_slice() {
+        [Statement::ExpressionStatement(statement)] if arrow.expression => {
+            Some(&statement.expression)
+        }
+        [Statement::ReturnStatement(statement)] => statement.argument.as_ref(),
+        _ => None,
+    }
+}
+
+fn hoisted_mock_name(id: &BindingPattern<'_>, body: &Expression<'_>) -> Option<String> {
+    match id {
+        BindingPattern::BindingIdentifier(binding) if is_mock_factory(body) => {
+            Some(binding.name.to_string())
+        }
+        BindingPattern::ObjectPattern(pattern) if pattern.rest.is_none() => {
+            let Expression::ObjectExpression(object) = body.get_inner_expression() else {
+                return None;
+            };
+            if object.properties.len() != 1 || pattern.properties.len() != 1 {
+                return None;
+            }
+            let property = &object.properties[0];
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                return None;
+            };
+            if property.computed || property.kind != PropertyKind::Init {
+                return None;
+            }
+            let key = property.key.static_name()?;
+            if !is_mock_factory(&property.value) {
+                return None;
+            }
+            let pattern_property = &pattern.properties[0];
+            if pattern_property.computed {
+                return None;
+            }
+            let pattern_key = pattern_property.key.static_name()?;
+            if pattern_key != key {
+                return None;
+            }
+            let BindingPattern::BindingIdentifier(local) = &pattern_property.value else {
+                return None;
+            };
+            Some(local.name.to_string())
+        }
+        _ => None,
+    }
+}
+
 /// `object.member` with a plain name in front.
+/// Vitest/Jest helpers that return the same mock for fluent chaining.
+fn mock_method_returning_self<'e>(value: &'e Expression<'_>) -> Option<&'e str> {
+    let Expression::CallExpression(call) = value.get_inner_expression() else {
+        return None;
+    };
+    let (mock, member) = named_member(&call.callee)?;
+    matches!(
+        member,
+        "mockClear" | "mockReset" | "mockRestore" | "mockReturnValue" | "mockName"
+    )
+    .then_some(mock)
+}
+
 fn named_member<'e>(value: &'e Expression<'_>) -> Option<(&'e str, &'e str)> {
     let Expression::StaticMemberExpression(member) = value.get_inner_expression() else {
         return None;
@@ -717,6 +872,18 @@ impl<'a> Visit<'a> for Scanner<'_> {
         self.visit_function(&method.value, ScopeFlags::Function);
     }
 
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        self.enter_mock_return_scope();
+        walk::walk_function(self, function, flags);
+        self.leave_mock_return_scope();
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.enter_mock_return_scope();
+        walk::walk_arrow_function_expression(self, arrow);
+        self.leave_mock_return_scope();
+    }
+
     fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
         // A field of that name sits on the instance, in front of a spy.
         self.key(&property.key, property.computed, Mention::Other);
@@ -821,6 +988,13 @@ impl<'a> Visit<'a> for Scanner<'_> {
         walk::walk_assignment_expression(self, assignment);
     }
 
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        let prev = self.const_decl;
+        self.const_decl = declaration.kind == VariableDeclarationKind::Const;
+        walk::walk_variable_declaration(self, declaration);
+        self.const_decl = prev;
+    }
+
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
         self.visit_binding_pattern(&declarator.id);
         let Some(value) = &declarator.init else {
@@ -839,6 +1013,24 @@ impl<'a> Visit<'a> for Scanner<'_> {
             let names = vec![(export.to_string(), id.name.to_string())];
             self.load(specifier, LoadKind::Import, names);
             return;
+        }
+        if self.const_decl {
+            match (&declarator.id, value.get_inner_expression()) {
+                (BindingPattern::BindingIdentifier(binding), expr) if is_mock_factory(expr) => {
+                    self.found.file_mocks.push(binding.name.to_string());
+                }
+                (id, Expression::CallExpression(call)) => {
+                    if let Some(body) = hoisted_return(call)
+                        && let Some(mock) = hoisted_mock_name(id, body)
+                    {
+                        self.found.file_mocks.push(mock);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let BindingPattern::BindingIdentifier(binding) = &declarator.id {
+            self.register_mock_return_binding(binding.name.as_str(), value);
         }
         let instance = match &declarator.id {
             BindingPattern::BindingIdentifier(id) => constructed(value)
@@ -1024,6 +1216,18 @@ impl<'a> Visit<'a> for Scanner<'_> {
         // `mock.mockClear()('x')` calls the mock, `mock.mock.calls.push(..)`
         // adds a call it did not get.
         let callee = call.callee.get_inner_expression();
+        if let Expression::Identifier(id) = callee
+            && let Some(mock) = self.mock_return_alias_for(id.name.as_str())
+        {
+            self.used(&mock, Use::Other);
+        }
+        if let Expression::StaticMemberExpression(member) = callee
+            && let Expression::Identifier(object) = member.object.get_inner_expression()
+            && let Some(mock) =
+                self.mock_return_member_for(object.name.as_str(), member.property.name.as_str())
+        {
+            self.used(&mock, Use::Other);
+        }
         let adds_a_call = match callee {
             Expression::CallExpression(_) => true,
             Expression::StaticMemberExpression(member) => {
@@ -1033,7 +1237,17 @@ impl<'a> Visit<'a> for Scanner<'_> {
             _ => false,
         };
         if adds_a_call && let Some(root) = root_name(callee) {
-            self.used(root, Use::Other);
+            let mock = self
+                .mock_return_alias_for(root)
+                .unwrap_or_else(|| root.to_string());
+            self.used(&mock, Use::Other);
+        }
+        for argument in &call.arguments {
+            if let Some(argument) = argument.as_expression()
+                && let Some(mock) = mock_method_returning_self(argument)
+            {
+                self.used(mock, Use::Other);
+            }
         }
         // `require.context(..)`.
         if named_member(&call.callee).is_some_and(|(object, _)| object == "require") {
@@ -1145,3 +1359,6 @@ fn constructed_name<'e>(made: &'e NewExpression<'_>) -> Option<&'e str> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -2780,6 +2780,14 @@ fn review_comments_gap_ledger_reports_ineligible_records_and_caps() -> Result<()
 
     assert_eq!(value["summary"]["comments"], 3);
     assert_eq!(value["summary"]["summary_only"], 10);
+    assert_eq!(
+        value["analysis_scope"]["cap_omitted_seams"], 1,
+        "one eligible record should be summary_cap suppressed past the render cap"
+    );
+    assert_eq!(
+        value["analysis_scope"]["cap_omitted_seams_may_include_changed_lines"],
+        true
+    );
     let suppressed = value["suppressed"]
         .as_array()
         .ok_or("suppressed should be an array")?;

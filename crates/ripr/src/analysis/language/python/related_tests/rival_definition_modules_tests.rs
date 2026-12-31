@@ -162,3 +162,37 @@ fn index_apply_matches_legacy_filtering_for_duplicate_module_paths() -> Result<(
     }
     Ok(())
 }
+
+#[test]
+fn a_method_shares_the_table_unless_a_rival_may_wrap_it() -> Result<(), String> {
+    let method = "class Encoder:\n    def encode(self, x):\n        return x\n";
+    let plain = "def encode(x):\n    return x\n";
+    let wrapper = "def encode(x):\n    return Encoder().encode(x)\n";
+    for (api, method_rivals, shares) in [(plain, true, true), (wrapper, false, false)] {
+        let mut owners = extract_owners(Path::new("pkg/enc.py"), method);
+        owners.extend(extract_owners(Path::new("pkg/api.py"), api));
+        owners.extend(extract_owners(Path::new("lib/other.py"), plain));
+        apply_rival_definition_modules(&mut owners, &[]);
+        let find = |name: &str, file: &str| {
+            owners
+                .iter()
+                .find(|owner| owner.qualified_name == name && owner.file == Path::new(file))
+                .map(|owner| &owner.rival_definition_modules)
+                .ok_or_else(|| format!("missing {name} in {file}"))
+        };
+        let encoder = find("Encoder.encode", "pkg/enc.py")?;
+        let other = find("encode", "lib/other.py")?;
+        assert_eq!(
+            encoder.iter().any(|module| module == "pkg.api"),
+            method_rivals,
+            "{api}"
+        );
+        assert!(encoder.iter().any(|module| module == "lib.other"), "{api}");
+        assert!(other.iter().any(|module| module == "pkg.api"), "{api}");
+        let (Some(for_method), Some(for_function)) = (encoder.shared(), other.shared()) else {
+            return Err(format!("expected shared tables: {api}"));
+        };
+        assert_eq!(Arc::ptr_eq(for_method, for_function), shares, "{api}");
+    }
+    Ok(())
+}

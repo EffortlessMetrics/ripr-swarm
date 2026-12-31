@@ -679,6 +679,42 @@ fn declared_test_bench_and_example_paths_are_macro_boundaries() -> Result<(), St
 }
 
 #[test]
+fn discovered_main_rs_test_targets_are_macro_boundaries() -> Result<(), String> {
+    // #22636: Cargo discovers `tests/<name>/main.rs` as a target of its own.
+    const PACKAGE: &str = "[package]\nname='demo'\nversion='0.0.0'\nedition='2021'\n";
+    for (extra, file, expected) in [
+        ("", "tests/it/main.rs", true),
+        ("", "benches/it/main.rs", true),
+        ("", "examples/it/main.rs", true),
+        ("", "tests/it/other.rs", false),
+        ("", "tests/deep/it/main.rs", false),
+        ("", "src/it/main.rs", false),
+        ("autotests=false\n", "tests/it/main.rs", false),
+        (
+            "[[test]]\nname='other'\npath='suite/other.rs'\n",
+            "tests/it/main.rs",
+            true,
+        ),
+        // Each of these roots could load the file as one of its modules.
+        ("[lib]\npath='lib.rs'\n", "tests/it/main.rs", false),
+        ("[lib]\npath='tests/lib.rs'\n", "tests/it/main.rs", false),
+        ("[lib]\npath='tests/it/lib.rs'\n", "tests/it/main.rs", false),
+        (
+            "[lib]\npath='tests/it/main.rs'\n",
+            "tests/it/main.rs",
+            false,
+        ),
+    ] {
+        let manifest = format!("{PACKAGE}{extra}");
+        let root = temp_workspace("main-rs-test-root", &[("Cargo.toml", &manifest)])?;
+        let observed = MemberCrates::new(&root).is_non_importable_target_root(Path::new(file));
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(observed, expected, "{file}: {manifest}");
+    }
+    Ok(())
+}
+
+#[test]
 fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<(), String> {
     let root = temp_workspace(
         "binary-library-under-target",
@@ -698,6 +734,24 @@ fn binary_macro_boundaries_refuse_library_targets_in_build_output() -> Result<()
         ],
     )?;
     assert!(!MemberCrates::new(&root).is_binary_target_root(Path::new("fuzz/parse.rs")));
+    let _ = std::fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #21936: a configuration `HEAD` holds decides, also once the disk lost it.
+#[test]
+fn a_committed_cargo_configuration_missing_on_disk_keeps_features_unknown() -> Result<(), String> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    let files = [("Cargo.toml", PRICING), (".cargo/config", "")];
+    let root = temp_workspace("lost-config", &files)?;
+    for (committed, known) in [(None, true), (Some(&b""[..]), false)] {
+        let entries = [(".cargo/config", None), (".cargo/config.toml", committed)];
+        let overlay = CommittedSourceOverlay::from_entries(&root, entries);
+        let features = with_overlay(Some(overlay.into()), || {
+            MemberCrates::new(&root).features_possibly_enabled(Path::new("src/lib.rs"))
+        });
+        assert_eq!(features.is_some(), known, "{committed:?}");
+    }
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }

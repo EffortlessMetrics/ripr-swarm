@@ -14,6 +14,7 @@
 //! winning. When the repository cannot answer (no repository, the tool
 //! unavailable) the file keeps winning, as before.
 
+use crate::analysis::committed_source::entry_kind_at;
 use std::path::Path;
 
 /// The supported module extensions `file_module_exists` probes.
@@ -42,7 +43,7 @@ pub(super) fn join_is_free_or_ignored_emit(root: &Path, joined: &str, module: &s
         MODULE_EXTENSIONS
             .iter()
             .map(|extension| format!("{stem}.{extension}"))
-            .filter(|path| std::fs::symlink_metadata(root.join(path)).is_ok())
+            .filter(|path| entry_kind_at(&root.join(path)).is_ok())
             .collect()
     };
     let mut files = if module.is_empty() {
@@ -50,9 +51,9 @@ pub(super) fn join_is_free_or_ignored_emit(root: &Path, joined: &str, module: &s
     } else {
         present(module)
     };
-    let directory = match std::fs::symlink_metadata(root.join(joined)) {
+    let directory = match entry_kind_at(&root.join(joined)) {
         Err(_) => false,
-        Ok(metadata) if metadata.file_type().is_dir() => true,
+        Ok(kind) if kind.is_dir() => true,
         Ok(_) => {
             files.push(joined.to_string());
             false
@@ -60,7 +61,7 @@ pub(super) fn join_is_free_or_ignored_emit(root: &Path, joined: &str, module: &s
     };
     if directory && files.is_empty() {
         let manifest = root.join(joined).join("package.json");
-        if std::fs::symlink_metadata(&manifest).is_ok()
+        if entry_kind_at(&manifest).is_ok()
             && super::bounded_read::read_on_disk_capped(&manifest)
                 .ok()
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())

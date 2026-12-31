@@ -248,6 +248,16 @@ the package root. Each launcher runs only the installed binary: `npx` without
 `--no-install` and `bunx` fetch a missing package from the registry (npx skips
 its prompt in a non-interactive shell), which would run an unlocked version.
 
+One more option comes from the package itself (#17346). When `scripts.test` is
+one plain `jest` or `vitest` command that names a config (`--config <path>`,
+`--config=<path>` or `-c <path>`), the command passes the same config directly
+after the runner: `<launch> jest --config <path> --coverage=false <file>` or
+`<launch> vitest run --config <path> <file>`. The path must stay inside the
+package and hold only ASCII letters, digits, spaces and `.` `_` `/` `-` `@`
+`+`. A script that names any other path gets no `verify_command`, because the
+command without the flag would load a different config. The command validators
+apply the same path test and accept the flag once, in that place only.
+
 `npm test -- <file>`, `pnpm test -- <file>` and `yarn test <file>` run the
 manifest's `scripts.test`, so they are never emitted when that script is the
 `npm init` placeholder (`echo "Error: no test specified" && exit 1`).

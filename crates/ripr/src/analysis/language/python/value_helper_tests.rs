@@ -240,7 +240,7 @@ fn given_a_value_helper_test_beside_a_same_module_caller_test_then_both_rows_sta
     ));
     let finding = classify_change(Path::new(CORE), 2, "    return n + 10", &owners, &tests)
         .ok_or_else(|| "expected a finding for the changed owner line".to_string())?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     let mut names: Vec<&str> = finding
         .related_tests
         .iter()
@@ -258,7 +258,7 @@ fn given_a_value_helper_test_beside_a_same_module_caller_test_then_both_rows_sta
 }
 
 #[test]
-fn given_a_value_helper_test_beside_a_cross_module_caller_test_then_the_reading_stays_weak()
+fn given_a_value_helper_test_beside_a_cross_module_caller_test_then_no_gap_is_claimed()
 -> Result<(), String> {
     let mut owners = extract_owners(Path::new(CORE), CORE_PY);
     owners.extend(extract_owners(
@@ -277,7 +277,7 @@ fn given_a_value_helper_test_beside_a_cross_module_caller_test_then_the_reading_
         .ok_or_else(|| "expected a finding for the changed owner line".to_string())?;
     assert_eq!(
         finding.class,
-        ExposureClass::WeaklyExposed,
+        ExposureClass::StaticUnknown,
         "{:?}",
         finding.evidence
     );
