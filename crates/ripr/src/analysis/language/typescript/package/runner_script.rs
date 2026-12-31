@@ -48,6 +48,35 @@ pub(super) fn runner_script(manifest: &serde_json::Value) -> Option<(TsFramework
     found
 }
 
+/// The config each Vitest script passes that `scripts.test` calls, in the order
+/// of the calls, when it calls more than one (#22942). `None` for a script that
+/// leaves the config to Vitest. Each of them runs its own test files, so the
+/// first one's config need not run the related test.
+pub(super) fn called_vitest_configs(manifest: &serde_json::Value) -> Vec<Option<String>> {
+    let Some((TsFramework::Vitest, _)) = runner_script(manifest) else {
+        return Vec::new();
+    };
+    let text = |name: &str| manifest.get("scripts")?.get(name)?.as_str();
+    let configs: Vec<Option<String>> = text("test")
+        .and_then(called_scripts)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|name| text(name))
+        .filter_map(|script| match plain_runner(script)? {
+            (TsFramework::Vitest, true) => {
+                Some(Some(super::script_config::runner_config(script)?.1))
+            }
+            (TsFramework::Vitest, false) => Some(None),
+            _ => None,
+        })
+        .collect();
+    if configs.len() > 1 {
+        configs
+    } else {
+        Vec::new()
+    }
+}
+
 /// The scripts that `script` calls when it does nothing else.
 fn called_scripts(script: &str) -> Option<Vec<String>> {
     script

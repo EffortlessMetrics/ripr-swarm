@@ -429,6 +429,7 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         own_config_framework: None,
         own_test_script_runs_file: false,
         script_framework_config: None,
+        called_script_configs: Vec::new(),
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     };
@@ -454,6 +455,7 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         own_config_framework: None,
         own_test_script_runs_file: false,
         script_framework_config: None,
+        called_script_configs: Vec::new(),
         confidence: TsPackageConfidence::None,
         limitations: vec![TsPackageLimitation::PackageRootNotFound],
     };
@@ -855,6 +857,7 @@ fn make_discovery(
         own_config_framework: None,
         own_test_script_runs_file: false,
         script_framework_config: None,
+        called_script_configs: Vec::new(),
         confidence: TsPackageConfidence::High,
         limitations: Vec::new(),
     }
@@ -1849,6 +1852,7 @@ fn route_discovery(
         own_config_framework,
         own_test_script_runs_file,
         script_framework_config: None,
+        called_script_configs: Vec::new(),
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     }

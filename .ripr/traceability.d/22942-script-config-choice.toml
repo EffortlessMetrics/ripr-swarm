@@ -1,0 +1,10 @@
+# Registers which config of several Vitest scripts the verify command names
+# (#22942).
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/tests/typescript_package_test_script.rs::the_config_that_runs_the_test_is_the_one_in_the_command",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/package/script_config.rs",
+]

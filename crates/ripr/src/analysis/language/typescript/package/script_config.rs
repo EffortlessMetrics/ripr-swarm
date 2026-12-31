@@ -2,9 +2,12 @@
 //! (`jest --config ./scripts/jest/jest.config.js`), so the single-file verify
 //! command loads the same config (#17346).
 
+use super::super::vitest_config_selection::{Selection, config_selection, selects};
 use super::{
-    PackageDiscovery, TsFramework, local_binary_launcher, script_commands, script_executable,
+    PackageDiscovery, TsFramework, local_binary_launcher, normalized_path, script_commands,
+    script_executable,
 };
+use std::path::Path;
 
 /// The runner and unquoted config path that `scripts.test` passes with
 /// `--config <path>`, `--config=<path>` or `-c <path>`.
@@ -21,6 +24,11 @@ pub(super) fn script_framework_config(pkg_json: &str) -> Option<(TsFramework, St
         Some(script) => script.as_str(),
         None => value.get("scripts")?.get("test")?.as_str()?,
     };
+    runner_config(script)
+}
+
+/// [`script_framework_config`] of one script's text.
+pub(super) fn runner_config(script: &str) -> Option<(TsFramework, String)> {
     let commands = script_commands(script)?;
     let [words] = commands.as_slice() else {
         return None;
@@ -52,18 +60,86 @@ pub(super) fn script_framework_config(pkg_json: &str) -> Option<(TsFramework, St
     Some((framework, path.to_string()))
 }
 
+/// One of the Vitest configs that the scripts called by `scripts.test` use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CalledConfig {
+    /// `None` where the script leaves the config to Vitest.
+    path: Option<String>,
+    /// The files it runs; `None` when the config is not read exactly.
+    selection: Option<Selection>,
+}
+
+/// The configs of [`super::runner_script::called_vitest_configs`], read from
+/// the package at `root`.
+pub(super) fn called_configs(pkg_json: &str, root: &Path) -> Vec<CalledConfig> {
+    let Ok(manifest) = serde_json::from_str(pkg_json) else {
+        return Vec::new();
+    };
+    super::runner_script::called_vitest_configs(&manifest)
+        .into_iter()
+        .map(|path| {
+            let selection = match &path {
+                // `include` stands relative to the directory Vitest starts in,
+                // wherever the config lies.
+                Some(path) if crate::domain::verify_config_path_is_package_local(path) => {
+                    let file = root.join(path);
+                    super::read_config_capped(root, &file)
+                        .ok()
+                        .and_then(|text| config_selection(&file, &text))
+                }
+                Some(_) => None,
+                None => match super::pnpm_root_vitest::root_config(root) {
+                    Some(Some((file, text))) => config_selection(&file, &text),
+                    Some(None) => Some(Selection::default()),
+                    None => None,
+                },
+            };
+            CalledConfig { path, selection }
+        })
+        .collect()
+}
+
+/// The config to run `file` with, a path relative to the package: the first
+/// that is read and selects it, else the first that is not read. `None` when
+/// every config is read and leaves the file out (#22942).
+fn config_for<'c>(configs: &'c [CalledConfig], file: &str) -> Option<&'c CalledConfig> {
+    let runs = |config: &CalledConfig| {
+        config
+            .selection
+            .as_ref()
+            .map(|selection| selects(selection, file))
+    };
+    configs
+        .iter()
+        .find(|config| runs(config) == Some(true))
+        .or_else(|| configs.iter().find(|config| runs(config).is_none()))
+}
+
 /// `command` with `--config <path>` directly after the runner when
 /// `scripts.test` passes that runner a config, else unchanged (#17346).
 ///
 /// `None` when the script names a config the command cannot carry (outside
 /// the package, or not quotable on the host): the command without it would
-/// load another config.
+/// load another config. `None` too when `scripts.test` calls several scripts
+/// and no config of theirs runs the file.
 pub(super) fn with_script_config(
     command: String,
     discovery: &PackageDiscovery,
+    test_file: &Path,
     windows: bool,
 ) -> Option<String> {
-    let Some((framework, path)) = &discovery.script_framework_config else {
+    let called = &discovery.called_script_configs;
+    let chosen;
+    let config = if called.is_empty() || discovery.framework_hint != Some(TsFramework::Vitest) {
+        discovery.script_framework_config.as_ref()
+    } else {
+        let package = discovery.package_root.as_deref()?;
+        let file = test_file.strip_prefix(package).unwrap_or(test_file);
+        let path = config_for(called, &normalized_path(file))?.path.clone();
+        chosen = path.map(|path| (TsFramework::Vitest, path));
+        chosen.as_ref()
+    };
+    let Some((framework, path)) = config else {
         return Some(command);
     };
     if discovery.framework_hint != Some(*framework) {

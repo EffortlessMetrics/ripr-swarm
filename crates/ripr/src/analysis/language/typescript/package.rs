@@ -76,6 +76,9 @@ pub(crate) struct PackageDiscovery {
     /// resolved framework is that runner, and is withheld when the path
     /// cannot be printed (#17346).
     pub(crate) script_framework_config: Option<(TsFramework, String)>,
+    /// The Vitest configs of the scripts that `scripts.test` calls, when it
+    /// calls more than one; the related test decides between them (#22942).
+    pub(crate) called_script_configs: Vec<script_config::CalledConfig>,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -324,6 +327,7 @@ pub(crate) fn resolve_package_discovery(
                 own_config_framework: None,
                 own_test_script_runs_file: false,
                 script_framework_config: None,
+                called_script_configs: Vec::new(),
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -345,6 +349,7 @@ pub(crate) fn resolve_package_discovery(
             own_config_framework: None,
             own_test_script_runs_file: false,
             script_framework_config: None,
+            called_script_configs: Vec::new(),
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -373,6 +378,7 @@ pub(crate) fn resolve_package_discovery(
                 own_config_framework: None,
                 own_test_script_runs_file: false,
                 script_framework_config: None,
+                called_script_configs: Vec::new(),
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -426,6 +432,7 @@ pub(crate) fn resolve_package_discovery(
         own_config_framework: detect_config_file_framework(&pkg_root),
         own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
         script_framework_config: script_config::script_framework_config(&pkg_json_text),
+        called_script_configs: script_config::called_configs(&pkg_json_text, &pkg_root),
         confidence,
         limitations,
     }
@@ -1881,7 +1888,7 @@ fn verify_command_for_discovery_on(
             }
         }
     };
-    script_config::with_script_config(cmd, discovery, windows)
+    script_config::with_script_config(cmd, discovery, test_file, windows)
 }
 
 /// [`verify_command_for_discovery`] with the Node registration evidence for
