@@ -185,11 +185,13 @@ fn may_run(selection: &Selection, config_dir: &str, file: &str, absolute_roots: 
         return false;
     }
     // Jest writes the absolute root into the expression as it is, so a
-    // special character in it changes what the pattern matches.
+    // special character in it changes what the pattern matches. `~` is not
+    // one; short Windows folder names such as `PROGRA~1` hold it.
     let plain_root = !absolute_roots.is_empty()
         && absolute_roots.iter().all(|root| {
-            root.chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | '.' | ':' | ' '))
+            root.chars().all(|c| {
+                c.is_alphanumeric() || matches!(c, '/' | '_' | '-' | '.' | ':' | ' ' | '~')
+            })
         });
     if selection
         .ignored

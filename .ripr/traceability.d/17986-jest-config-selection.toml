@@ -7,6 +7,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/jest_config_selection/tests.rs::a_readable_config_bounds_the_run",
   "crates/ripr/src/analysis/language/typescript/jest_config_selection/tests.rs::an_unreadable_config_is_refused",
   "crates/ripr/src/analysis/language/typescript/jest_config_selection/tests.rs::only_a_literal_ignore_expression_is_read",
+  "crates/ripr/src/analysis/language/typescript/jest_config_selection/tests.rs::a_windows_checkout_path_reads_root_dir_patterns",
 ]
 fixtures = [
   "fixtures/typescript_jest_config_excluded_file",

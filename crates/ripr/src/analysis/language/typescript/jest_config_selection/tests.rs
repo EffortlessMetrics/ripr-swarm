@@ -106,3 +106,25 @@ fn only_a_literal_ignore_expression_is_read() {
     // A checkout path that is itself an expression changes the match.
     assert!(!ignores("<rootDir>/test/", file, "test/m.test.js", false));
 }
+
+/// On Windows the canonical root starts with `\\?\` and the temporary folder
+/// often has a short name with `~`. Neither may switch off `<rootDir>`.
+#[test]
+fn a_windows_checkout_path_reads_root_dir_patterns() -> Result<(), String> {
+    use crate::analysis::language::typescript::runner_test_exclude::canonical_spelling;
+
+    let canonical = format!(r"\\?\{}:\work\my repo", 'D');
+    let spelled = canonical_spelling(Path::new(&canonical), true);
+    assert_eq!(spelled, "D:/work/my repo");
+    let source = "module.exports = { modulePathIgnorePatterns: ['<rootDir>/test/'] };\n";
+    let selection = js_selection(Path::new("jest.config.js"), source)
+        .ok_or_else(|| "the config is readable".to_string())?;
+    let run = |root: &str, file: &str| may_run(&selection, "", file, &[root.to_string()]);
+    for root in [spelled.as_str(), "D:/work/MYREPO~1"] {
+        assert!(!run(root, "test/m.test.js"), "{root}");
+        assert!(run(root, "unit/m.test.js"), "{root}");
+    }
+    // A character with a meaning in an expression still leaves the file in.
+    assert!(run("/work/repo(1)", "test/m.test.js"));
+    Ok(())
+}

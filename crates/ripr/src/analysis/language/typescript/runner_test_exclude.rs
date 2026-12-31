@@ -649,11 +649,17 @@ pub(super) fn absolute_root_spellings(root: &Path) -> Vec<String> {
         out.push(normalized_path(&path));
     }
     if let Ok(path) = root.canonicalize() {
-        out.push(normalized_path(&path));
+        out.push(canonical_spelling(&path, cfg!(windows)));
     }
     out.sort();
     out.dedup();
     out
+}
+
+/// A canonical path as Jest spells it: Windows' `canonicalize` puts a `\\?\`
+/// in front of the drive letter, which is no part of the path Jest matches.
+pub(super) fn canonical_spelling(path: &Path, windows: bool) -> String {
+    normalized_path(&crate::analysis::plain_drive_verbatim_path(path, windows))
 }
 
 /// Whether Jest may run `file` (normalized, workspace-relative) for one
