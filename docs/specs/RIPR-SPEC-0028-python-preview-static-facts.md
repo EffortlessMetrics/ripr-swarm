@@ -1133,6 +1133,11 @@ unchanged: the same two bounds and limit, a caller in another module read as
 `cross_module_caller_call`. A method that bare-calls the function is not
 taken as a caller; it is left unfollowed like the method callers below.
 
+Files that ripr writes itself do not count (#23148): its cache quotes the changed
+line, and stands beside a module at the top of the project. There, `target`,
+`build`, `dist`, `venv`, `node_modules`, `site-packages` and `docs` directly in
+the project folder are left out as in the search of the whole project.
+
 Every condition withholds. The receiver is a positional or keyword-only
 parameter annotated with the class's bare name, quoted or not, and bound
 nowhere else in the function; or a local with exactly one binding in the
