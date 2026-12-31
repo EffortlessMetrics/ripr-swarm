@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- On Windows, `ripr check --committed` no longer reads uncommitted files when the repository folder is given by a short name or through a junction. An untracked source file could turn a commit's `no_static_path` finding into `exposed` (#23453).
+- `ripr check --committed` gives the same answer under each name of the repository folder. Through a link, a junction or a Windows short name, an uncommitted or deleted source file could turn a commit's `no_static_path` finding into `exposed` (#23453).
