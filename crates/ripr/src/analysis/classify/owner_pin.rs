@@ -5552,6 +5552,10 @@ impl AssertionRefusal {
                         MacroBindingKind::BodyBindsAny {
                             macro_name,
                             binding,
+                        }
+                        | MacroBindingKind::BodyGlob {
+                            macro_name,
+                            binding,
                         } => format!(
                             "the body of `{macro_name}!` at {place} carries `{binding}`, which its expansion may apply, bringing in a different `{name}!`"
                         ),
@@ -5697,6 +5701,7 @@ fn field_site_blocks(site: &MacroBindingSite) -> bool {
                 | MacroBindingKind::MacroArgument(_)
                 | MacroBindingKind::MacroBody(_)
                 | MacroBindingKind::BodyBindsAny { .. }
+                | MacroBindingKind::BodyGlob { .. }
                 | MacroBindingKind::WrapperRedefinition(_)
                 | MacroBindingKind::ArgumentAttribute { .. }
         )

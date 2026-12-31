@@ -664,10 +664,13 @@ pub(crate) enum MacroBindingKind {
     /// A macro definition's body defines or imports the name, so each
     /// expansion may bind it; the text is the macro defined (#5991).
     MacroBody(String),
-    /// A macro definition's body carries `macro_use`, `no_implicit_prelude`
-    /// or a glob import from outside this crate, which each expansion may
-    /// apply (#5991).
+    /// A macro definition's body carries `macro_use` or `no_implicit_prelude`,
+    /// which each expansion may apply (#5991).
     BodyBindsAny { macro_name: String, binding: String },
+    /// A macro definition's body holds a glob import from outside this crate.
+    /// It binds what [`Self::ForeignGlob`] binds, wherever it expands: rustc
+    /// refuses a bare core prelude macro beside such a glob too (E0659, #23179).
+    BodyGlob { macro_name: String, binding: String },
 }
 
 impl MacroBindingKind {
@@ -685,6 +688,7 @@ impl MacroBindingKind {
                 | Self::ForeignGlob(_)
                 | Self::ArgumentAttribute { .. }
                 | Self::BodyBindsAny { .. }
+                | Self::BodyGlob { .. }
                 | Self::WrapperRedefinition(_)
         )
     }
@@ -693,7 +697,7 @@ impl MacroBindingKind {
     /// any name but the core prelude macros, which a glob cannot rebind at a
     /// bare call (#16060), so it is the one may-shadow-any site that does not.
     pub(crate) fn binds_every_trusted_name(&self) -> bool {
-        self.binds_any_name() && !matches!(self, Self::ForeignGlob(_))
+        self.binds_any_name() && !matches!(self, Self::ForeignGlob(_) | Self::BodyGlob { .. })
     }
 }
 
@@ -981,7 +985,10 @@ pub(crate) fn macro_binding_candidates(source: &ast::SourceFile) -> MacroBinding
                 .and_then(|item| item.name())
                 .or_else(|| ast::MacroDef::cast(node.clone()).and_then(|item| item.name()))
                 .is_some_and(|name| trusted(name.text()).is_some());
-            if body.any.is_some() || body.binds_fragment.is_some() && trusted_name {
+            if body.any.is_some()
+                || body.glob.is_some()
+                || body.binds_fragment.is_some() && trusted_name
+            {
                 return MacroBindingCandidates::Any;
             }
             names.extend(body.names);
@@ -1998,7 +2005,20 @@ fn macro_binding_sites_in_tree(
             // textual scope bounds it, and an exported macro or a
             // `#[macro_export]` in the body reaches other crates.
             let crate_local = !body.exports && !is_exported_macro(node);
-            for name in body.names {
+            let mut names_in_body = body.names;
+            if let Some(binding) = body.glob {
+                let kind = MacroBindingKind::BodyGlob {
+                    macro_name: macro_name.clone(),
+                    binding,
+                };
+                ambiguous.extend(
+                    all(line_of(node), kind, crate_local)
+                        .into_iter()
+                        .filter(|(name, _)| !is_core_prelude_macro(name)),
+                );
+                names_in_body.retain(|name| is_core_prelude_macro(name));
+            }
+            for name in names_in_body {
                 ambiguous.push((
                     name,
                     MacroBindingSite {
@@ -4699,9 +4719,11 @@ pub(crate) fn literal_root_macro_exports(source: &str) -> BTreeMap<String, usize
 /// What a macro definition's body may bind wherever it expands (#5991).
 #[derive(Default)]
 struct MacroBodyBindings {
-    /// A word the expansion may apply to any name: `macro_use`,
-    /// `no_implicit_prelude`, or a glob `use` whose root is not this crate.
+    /// A word the expansion may apply to any name: `macro_use` or
+    /// `no_implicit_prelude`.
     any: Option<String>,
+    /// The first glob `use` whose root is not this crate.
+    glob: Option<String>,
     /// Trusted names the body defines (`macro_rules! assert_eq`, `macro
     /// assert_eq`) or imports (`use x::assert_eq;`, `use x::y as assert_eq;`).
     names: Vec<String>,
@@ -4824,6 +4846,7 @@ fn macro_body_bindings(
     let mut names: Vec<String> = Vec::new();
     let mut exports = false;
     let mut binds_fragment = None;
+    let mut glob = None;
     let mut add = |name: &str| {
         if trusted(name) && !names.iter().any(|known| known == name) {
             names.push(name.to_string());
@@ -4887,17 +4910,14 @@ fn macro_body_bindings(
                     word(start).filter(|word| matches!(*word, "crate" | "self" | "super"))
                 };
                 for at in start..end {
-                    if kind(at) == Some(STAR) && root.is_none() {
+                    if kind(at) == Some(STAR) && root.is_none() && glob.is_none() {
                         let path: String = tokens
                             .get(index + 1..end)
                             .unwrap_or_default()
                             .iter()
                             .map(|token| token.text())
                             .collect();
-                        return Some(MacroBodyBindings {
-                            any: Some(format!("use {path}")),
-                            ..MacroBodyBindings::default()
-                        });
+                        glob = Some(format!("use {path}"));
                     }
                     // A fragment that is the effective imported leaf names
                     // what the expansion imports: past the root
@@ -4926,6 +4946,7 @@ fn macro_body_bindings(
     }
     Some(MacroBodyBindings {
         any: None,
+        glob,
         names,
         exports,
         binds_fragment,
