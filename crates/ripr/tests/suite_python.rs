@@ -62,6 +62,8 @@ mod python_export_list;
 mod python_guarded_arm_caller_rows;
 #[path = "python_guarded_rebinding_boundary.rs"]
 mod python_guarded_rebinding_boundary;
+#[path = "python_guarded_test_imports.rs"]
+mod python_guarded_test_imports;
 #[path = "python_helper_chain_reach_limit.rs"]
 mod python_helper_chain_reach_limit;
 #[path = "python_hypothesis_state_machine_registration.rs"]
@@ -98,6 +100,8 @@ mod python_nested_project_verify_cwd;
 mod python_new_function_test_repair;
 #[path = "python_none_identity_skip_raise.rs"]
 mod python_none_identity_skip_raise;
+#[path = "python_object_under_module_name.rs"]
+mod python_object_under_module_name;
 #[path = "python_operand_activation.rs"]
 mod python_operand_activation;
 #[path = "python_other_behavior_assertion.rs"]

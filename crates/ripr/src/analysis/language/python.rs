@@ -469,6 +469,7 @@ mod export_list;
 mod file_class_ancestry;
 mod forwarded_param;
 mod generated_machine;
+mod guarded_imports;
 mod hypothesis;
 #[cfg(test)]
 mod imported_raise_class_tests;
@@ -476,6 +477,7 @@ mod method_default;
 mod method_result_local;
 mod mixin_run_hooks;
 mod module_constants;
+mod module_name_taken;
 mod module_parse;
 mod nested_result;
 mod new_error_test;
@@ -2410,6 +2412,8 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
+        let changed: Vec<&Path> = changed_paths.iter().map(Path::new).collect();
+        module_name_taken::mark_lost_modules(&mut all_tests, &workspace_read.sources, &changed);
         print_readers::mark_output_reads(&mut all_tests, &workspace_read.sources, |file| {
             changed_paths.contains(&normalized_path(file))
         });
