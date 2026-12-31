@@ -1299,6 +1299,12 @@ fn the_rebinding_scan_reads_stored_scans_and_keeps_its_answer() -> Result<(), St
             let _ = take_binding_free_index_count();
             let direct = transparent_macro_name_rebound_scan(names, &index, &|_| true, None);
             let direct_scans = take_binding_free_index_count();
+            // Pinned, so the three runs cannot agree on a wrong answer.
+            assert_eq!(
+                direct,
+                label != "spells-in-a-token-tree",
+                "{label}/{list}: the answer without a store"
+            );
             answers.insert(direct);
             scanned_and_unbound |= !direct && direct_scans > 0;
             let dir = std::env::temp_dir().join(format!(
