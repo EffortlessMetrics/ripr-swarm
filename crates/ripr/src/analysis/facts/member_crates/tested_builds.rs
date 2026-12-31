@@ -283,7 +283,9 @@ impl ProjectBuilds {
                 None if elsewhere => None,
                 None => Some(PathBuf::new()),
             };
-            let own = flags.enter(step);
+            let Some(own) = flags.enter(step) else {
+                continue;
+            };
             self.add_commands(step, text, directory, own, true);
         }
     }
@@ -376,17 +378,19 @@ impl ProjectBuilds {
 }
 
 /// The `RUSTFLAGS` that hold for a workflow, for its current job and for one
-/// step.
+/// step, and whether `if: false` turns that job off.
 #[derive(Default)]
 struct WorkflowFlags {
     workflow: Option<BTreeSet<String>>,
     job: Option<BTreeSet<String>>,
+    job_is_off: bool,
 }
 
 impl WorkflowFlags {
-    /// The flags of the commands in `part`. What stands to the left of the
+    /// The flags of the commands in `part`, `None` for a part that never runs.
+    /// What stands to the left of the
     /// step's own keys belongs to the job after it.
-    fn enter(&mut self, part: &str) -> Option<BTreeSet<String>> {
+    fn enter(&mut self, part: &str) -> Option<Option<BTreeSet<String>>> {
         let indent = |line: &str| line.len() - line.trim_start().len();
         let step = part
             .lines()
@@ -394,6 +398,7 @@ impl WorkflowFlags {
             .filter(|line| line.trim_start().starts_with("- "))
             .map(indent);
         let mut own = None;
+        let mut off = self.job_is_off;
         let mut after = Vec::new();
         for line in part.lines().filter(|line| !is_comment(line)) {
             if line.trim().is_empty() {
@@ -401,6 +406,7 @@ impl WorkflowFlags {
             }
             if step.is_some_and(|step| after.is_empty() && indent(line) >= step) {
                 own = keyed_cfgs(line).or(own);
+                off |= is_if_false(line);
             } else {
                 after.push(line);
             }
@@ -411,15 +417,25 @@ impl WorkflowFlags {
         for line in after {
             if indent(line) == 2 && line.trim_end().ends_with(':') {
                 self.job = None;
+                self.job_is_off = false;
             }
+            self.job_is_off |= is_if_false(line);
             match keyed_cfgs(line) {
                 Some(cfgs) if indent(line) <= 2 => self.workflow = Some(cfgs),
                 Some(cfgs) => self.job = Some(cfgs),
                 None => {}
             }
         }
-        answer
+        (!off).then_some(answer)
     }
+}
+
+/// `if: false`, the key of a step or a job that is switched off.
+fn is_if_false(line: &str) -> bool {
+    line.trim_start()
+        .trim_start_matches("- ")
+        .strip_prefix("if:")
+        .is_some_and(|value| matches!(value.trim(), "false" | "${{ false }}"))
 }
 
 /// The names after `--cfg` in a flag list or a `rustflags` array.

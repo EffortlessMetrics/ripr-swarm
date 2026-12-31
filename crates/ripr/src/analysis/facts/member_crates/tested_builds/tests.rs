@@ -212,6 +212,20 @@ fn rustflags_hold_for_the_commands_they_reach() {
 }
 
 #[test]
+fn a_switched_off_step_or_job_runs_nothing() {
+    let step =
+        "      - run: cargo test\n        if: false\n      - run: cargo test --all-features\n";
+    let all = vec![TestCommand {
+        all_features: true,
+        ..at_root(&[])
+    }];
+    let steps = format!("jobs:\n  a:\n    steps:\n{step}");
+    assert_eq!(workflow(&steps), all);
+    let jobs = "jobs:\n  a:\n    if: ${{ false }}\n    steps:\n      - run: cargo test\n  b:\n    steps:\n      - run: cargo test --all-features\n";
+    assert_eq!(workflow(jobs), all);
+}
+
+#[test]
 fn a_condition_is_open_only_for_the_platform() {
     let features = BTreeSet::from(["on".to_string()]);
     let cfgs = BTreeSet::from(["loom".to_string()]);
