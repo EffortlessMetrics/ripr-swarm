@@ -5187,7 +5187,15 @@ file has the same limit. This is a recorded limit. The rows are in
   crate when that crate is an integration test, bench or example root, which
   nothing can import (a `[lib] path` moved under `tests/` is a library and
   does not count), and its crate-local sites stay charged to that crate;
-  inside a library or binary it keeps the workspace-wide refusal. A dynamic
+  inside a library or binary it keeps the workspace-wide refusal. Build output,
+  spelled `include!(concat!(env!("OUT_DIR"), "literal", ..))` with no `..` in
+  a literal, is what the package's own build script wrote. It turns placement
+  off for every crate of that package and for no other package, as long as no
+  Rust source ripr reads holds a string or `quote!` tokens that spell a
+  `#[path]`, a `cfg_attr` or an `include!`, which could mount a repository
+  file through the output. Inside that package a test still keeps the
+  credit it has under the expansion rule (#16197): generated code cannot
+  rebind a core prelude macro silently. Any other dynamic
   expression, a missing, unreadable or oversized target, a path that
   resolves outside the repository through a symlink, a fragment that
   mounts a file, and a fragment that is itself a module of some crate keep
@@ -5198,6 +5206,9 @@ file has the same limit. This is a recorded limit. The rows are in
   `a_read_inert_fragment_in_the_library_leaves_its_tests_credited`,
   `a_fragment_two_modules_include_is_judged_like_any_other`,
   `an_unread_mounting_or_binding_fragment_keeps_the_refusal`,
+  `build_output_unplaces_its_own_package_only`,
+  `build_output_leaves_its_own_tests_credited`,
+  `output_that_may_mount_a_file_unplaces_every_package`,
   `a_fragments_namesake_is_never_taken_for_the_owner`,
   `a_library_rooted_under_tests_is_not_an_unimportable_crate`,
   `a_fragment_symlinked_out_of_the_repository_is_not_read`,
