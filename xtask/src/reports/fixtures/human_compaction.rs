@@ -110,7 +110,7 @@ pub(super) fn compact(expected: &str) -> String {
         }
     }
     let text = out.join("\n");
-    super::hidden_block::compact(&text).unwrap_or(text)
+    super::repeated_parts::compact(&super::hidden_block::compact(&text).unwrap_or(text))
 }
 
 /// The `Next step` at the start of `lines` without its closing refusal, wrapped
@@ -119,7 +119,6 @@ fn compact_next_step(lines: &[&str]) -> Option<(String, usize)> {
     const REFUSAL: &str = " no actionable repair packet is emitted";
     const NO_CAUSE: &str = " until verify, receipt, and edit-boundary fields are available";
     const LINE_BUDGET: usize = 180;
-    const WRAP_COLUMN: usize = 100;
     let prefix = ["  Next step: ", "  Next step — "]
         .into_iter()
         .find(|prefix| lines.first().is_some_and(|line| line.starts_with(prefix)))?;
@@ -165,9 +164,20 @@ fn compact_next_step(lines: &[&str]) -> Option<(String, usize)> {
             .collect();
         return Some((format!("{prefix}{}", kept.join("\n    ")), used));
     }
+    Some((wrapped(prefix, head), used))
+}
+
+/// `{prefix}{text}` on one line, or wrapped as the renderer wraps its prose.
+pub(super) fn wrapped(prefix: &str, text: &str) -> String {
+    const LINE_BUDGET: usize = 180;
+    const WRAP_COLUMN: usize = 100;
+    let width = |text: &str| text.chars().count();
+    if width(prefix) + width(text) <= LINE_BUDGET {
+        return format!("{prefix}{text}");
+    }
     let mut wrapped = prefix.to_string();
     let (mut column, mut start) = (width(prefix), true);
-    for word in head.split(' ') {
+    for word in text.split(' ') {
         if !start && column + 1 + width(word) > WRAP_COLUMN {
             wrapped.push_str("\n    ");
             (column, start) = (4, true);
@@ -180,7 +190,7 @@ fn compact_next_step(lines: &[&str]) -> Option<(String, usize)> {
         column += width(word);
         start = false;
     }
-    Some((wrapped, used))
+    wrapped
 }
 
 fn compact_summary(line: &str) -> Option<String> {

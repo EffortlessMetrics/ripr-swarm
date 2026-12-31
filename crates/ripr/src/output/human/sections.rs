@@ -425,6 +425,20 @@ pub(crate) fn render_finding_digest_with_config(
     )
 }
 
+/// The generic reasons of a `Why no path:` and a `Why unknown:` line.
+const NO_RELATED_TEST_HINT: &str = "no related test was found that reaches this change";
+const UNDETERMINED_STATE_HINT: &str = "the analysis could not determine a static exposure state";
+
+/// `  {label}: {value}` on one line, or wrapped when it exceeds the budget.
+pub(super) fn labeled_prose(label: &str, value: &str) -> String {
+    let prefix = format!("  {label}: ");
+    if prefix.chars().count() + value.chars().count() <= LINE_BUDGET {
+        format!("{prefix}{value}\n")
+    } else {
+        format!("{}\n", wrap_human_prose(value, &prefix, "    "))
+    }
+}
+
 /// `findings` is the whole report: the changed statement of `finding` may
 /// continue on lines that are findings of their own.
 fn render_finding_digest_block(
@@ -454,14 +468,14 @@ fn render_finding_digest_block(
         severity,
         finding.confidence
     ));
-    if let Some(line) = crate::domain::why_capped_line(&finding.confidence_basis, finding.language)
-    {
-        out.push_str(&format!("  {line}\n"));
-    }
     // #2614: add a brief classification hint so the digest reader understands
     // WHY the finding is at this class without reading the full form.
+    let why_class = why_class_line(finding);
+    if let Some(line) = why_capped::digest_line(finding, why_class.as_deref()) {
+        out.push_str(&format!("  {line}\n"));
+    }
     let digest_missing = digest_missing_entry(finding);
-    if let Some(line) = why_class_line(finding) {
+    if let Some(line) = why_class {
         out.push_str(&format!("  {line}\n"));
     }
     // The refusal names a file and a blocker; a cut would drop the blocker,
@@ -499,13 +513,7 @@ fn render_finding_digest_block(
         None => out.push_str(&format!("  Changed behavior: {}\n", one_line(changed))),
     }
     if let Some((label, value)) = &digest_missing {
-        let prefix = format!("  {label}: ");
-        if prefix.chars().count() + value.chars().count() <= LINE_BUDGET {
-            out.push_str(&format!("{prefix}{value}\n"));
-        } else {
-            out.push_str(&wrap_human_prose(value, &prefix, "    "));
-            out.push('\n');
-        }
+        out.push_str(&labeled_prose(label, value));
     }
     if let Some(test) = crate::output::related_test_miss::headline_related_test_for_finding(finding)
         .map(|headline| named_test::named_by_the_action(finding).unwrap_or(headline))
@@ -2266,7 +2274,7 @@ fn classification_hint(
         }
         ExposureClass::NoStaticPath => {
             if ripr.reach.state == StageState::No {
-                Some("no related test was found that reaches this change".to_string())
+                Some(NO_RELATED_TEST_HINT.to_string())
             } else {
                 Some("no static path from a related test to this change was found".to_string())
             }
@@ -2284,7 +2292,7 @@ fn classification_hint(
                 .to_string(),
         ),
         ExposureClass::StaticUnknown => {
-            Some("the analysis could not determine a static exposure state".to_string())
+            Some(UNDETERMINED_STATE_HINT.to_string())
         }
         ExposureClass::Exposed => None, // self-explanatory: strong oracle observes the change
     }
@@ -2321,6 +2329,7 @@ fn should_render_language_metadata(finding: &Finding) -> bool {
 
 mod changed_statement;
 mod named_test;
+mod why_capped;
 
 #[cfg(test)]
 mod classification_hint_tests;

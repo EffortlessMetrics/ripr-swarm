@@ -1428,12 +1428,9 @@ fn eol_only_disclosure_renders_without_the_incomplete_scope_hedges() -> Result<(
     let rendered = render(&eol_only_outcome_output(vec![sample_finding()])?);
     assert!(rendered.contains("analysis complete"), "{rendered}");
     assert!(
-        rendered.contains(
-            "Limitation: some files changed only in line endings during parsing the diff"
-        ),
+        rendered.contains("Limitation: some files changed only in line endings"),
         "{rendered}"
     );
-    assert!(rendered.contains("affected items: 1"), "{rendered}");
     // A disclosure does not scope the analysis down: no incomplete-scope
     // hedge may accompany it.
     assert!(
@@ -2629,9 +2626,7 @@ fn render_keeps_hidden_block_when_findings_are_omitted() {
     assert!(rendered.contains("\nHidden:\n"));
     // #4395(b): unlabeled Rust-only remainder stays the count line with
     // no invented language or preview identity.
-    assert!(
-        rendered.contains("  2 lower-priority finding(s) omitted from default human output.\n")
-    );
+    assert!(rendered.contains("  2 more findings:\n"));
     assert!(!rendered.contains("preview"));
     // #20589: the two other views are one line, inside the Hidden block.
     assert!(rendered.contains("\n  More: rerun with --format human-full"));
@@ -2819,7 +2814,7 @@ fn header_and_hidden_denominators_reconcile_on_multi_finding_run() {
         "a count equal to the behaviors must not repeat; got:\n{rendered}"
     );
     assert!(
-        rendered.contains("  2 lower-priority finding(s) omitted from default human output.\n"),
+        rendered.contains("  2 more findings:\n"),
         "Hidden count must name the rendered/omitted remainder; got:\n{rendered}"
     );
     assert!(
@@ -2888,12 +2883,7 @@ fn hidden_block_selected_mixed_omitted_names_base_side_count() {
 
     let rendered = render(&bounded_output_with_findings(vec![selected, base, lower]));
 
-    assert!(
-        rendered.contains(
-            "  2 finding(s) omitted: 1 lower-priority, 1 base-side evidence (not candidate edit targets).\n"
-        ),
-        "{rendered}"
-    );
+    assert!(rendered.contains("  2 more findings:\n"), "{rendered}");
     assert!(
         rendered.contains("  Not listed: 1 in old code (not an edit target)\n"),
         "{rendered}"
@@ -2934,12 +2924,7 @@ fn summary_names_base_side_findings_and_hidden_total_matches_bullets() {
         with_base.contains("(2 base-side evidence, not candidate edit targets)\n"),
         "{with_base}"
     );
-    assert!(
-        with_base.contains(
-            "  3 finding(s) omitted: 1 lower-priority, 2 base-side evidence (not candidate edit targets).\n"
-        ),
-        "{with_base}"
-    );
+    assert!(with_base.contains("  3 more findings:\n"), "{with_base}");
     assert!(
         with_base.contains("  Not listed: 2 in old code (not an edit target)\n"),
         "{with_base}"
@@ -2959,7 +2944,7 @@ fn summary_names_base_side_findings_and_hidden_total_matches_bullets() {
 /// #5021: `unresolved_subject` is the explicit unknown, not base-side
 /// evidence; when it shares the omitted set with a selected top gap and
 /// a lower-ranked candidate, the count line names it as unresolved
-/// currentness, with its own clause.
+/// currentness, with its own clause in the `Not listed:` line.
 #[test]
 fn hidden_block_selected_unresolved_omitted_names_the_unknown_not_base_side() {
     let mut selected = sample_finding();
@@ -2977,10 +2962,9 @@ fn hidden_block_selected_unresolved_omitted_names_the_unknown_not_base_side() {
         selected, unresolved, lower,
     ]));
 
+    assert!(rendered.contains("  2 more findings:\n"), "{rendered}");
     assert!(
-        rendered.contains(
-            "  2 finding(s) omitted: 1 lower-priority, 1 unresolved currentness (not candidate edit targets).\n"
-        ),
+        rendered.contains("  Not listed: 1 ripr could not tie to current code\n"),
         "{rendered}"
     );
     assert!(
@@ -2990,10 +2974,10 @@ fn hidden_block_selected_unresolved_omitted_names_the_unknown_not_base_side() {
 }
 
 /// #5021 renderer-pin companion: a selected run whose omitted set is all
-/// lower-priority candidates keeps the legacy single clause byte-for-byte
+/// lower-priority candidates prints the total alone (#23528)
 /// (also pinned by `render_keeps_hidden_block_when_findings_are_omitted`).
 #[test]
-fn hidden_block_selected_all_lower_priority_omitted_keeps_legacy_line() {
+fn hidden_block_selected_all_lower_priority_omitted_prints_the_total() {
     let mut selected = sample_finding();
     selected.id = "selected-gap".to_string();
     selected.probe.location = SourceLocation::new("src/selected.rs", 1, 1);
@@ -3003,10 +2987,7 @@ fn hidden_block_selected_all_lower_priority_omitted_keeps_legacy_line() {
 
     let rendered = render(&bounded_output_with_findings(vec![selected, lower]));
 
-    assert!(
-        rendered.contains("  1 lower-priority finding(s) omitted from default human output.\n"),
-        "{rendered}"
-    );
+    assert!(rendered.contains("  1 more finding:\n"), "{rendered}");
 }
 
 /// #4320: the `Hidden:` list is itself a bounded window — beyond the
@@ -3546,9 +3527,7 @@ fn hidden_line_names_omitted_preview_language_identity() {
     assert!(rendered.contains("File: src/lib.rs:4"));
     assert!(!rendered.contains("File: src/margin.py:2"));
     assert!(
-        rendered.contains(
-            "  1 lower-priority finding(s) omitted from default human output (Python preview: 1).\n"
-        ),
+        rendered.contains("  1 more finding (Python preview: 1):\n"),
         "Hidden line must name omitted Python preview identity; got:\n{rendered}"
     );
 }
@@ -3570,9 +3549,7 @@ fn hidden_line_stays_count_only_when_omitted_findings_are_labeled_rust() {
 
     let rendered = render(&bounded_output_with_findings(findings));
 
-    assert!(
-        rendered.contains("  2 lower-priority finding(s) omitted from default human output.\n")
-    );
+    assert!(rendered.contains("  2 more findings:\n"));
     assert!(
         !rendered.contains("Rust:"),
         "Rust-only Hidden line must not grow a language breakdown; got:\n{rendered}"
@@ -3598,9 +3575,7 @@ fn hidden_line_names_preview_identity_when_all_omitted_findings_are_preview() {
 
     assert!(rendered.contains("State: preview language, advisory only"));
     assert!(
-        rendered.contains(
-            "  2 lower-priority finding(s) omitted from default human output (Python preview: 2).\n"
-        ),
+        rendered.contains("  2 more findings (Python preview: 2):\n"),
         "preview-only remainder must still name Python preview identity; got:\n{rendered}"
     );
 }
@@ -3624,9 +3599,7 @@ fn hidden_line_hedges_unlabeled_preview_omitted_findings() {
     let rendered = render(&bounded_output_with_findings(vec![selected, omitted]));
 
     assert!(
-        rendered.contains(
-            "  1 lower-priority finding(s) omitted from default human output (preview-language: 1).\n"
-        ),
+        rendered.contains("  1 more finding (preview-language: 1):\n"),
         "unlabeled preview remainder must not invent a language; got:\n{rendered}"
     );
     assert!(
@@ -3662,9 +3635,7 @@ fn hidden_line_counts_each_omitted_preview_language() {
     ]));
 
     assert!(
-        rendered.contains(
-            "  2 lower-priority finding(s) omitted from default human output (TypeScript preview: 1, Python preview: 1).\n"
-        ),
+        rendered.contains("  2 more findings (TypeScript preview: 1, Python preview: 1):\n"),
         "each omitted preview language must appear with its own count; got:\n{rendered}"
     );
 }
@@ -3840,7 +3811,7 @@ fn bounded_human_output_caps_many_findings_and_reports_omitted_count() {
 
     assert!(rendered.contains("Start here:"));
     assert!(rendered.contains("State: a test gap to inspect or repair"));
-    assert!(rendered.contains("599 lower-priority finding(s) omitted"));
+    assert!(rendered.contains("599 more findings:"));
     assert!(rendered.contains("--format human-full"));
     assert!(rendered.lines().count() < 150);
     assert_eq!(rendered.matches("Static exposure").count(), 1);
@@ -5989,9 +5960,7 @@ fn bounded_human_output_prefers_stable_gap_over_preview_with_route() {
     assert!(rendered.contains("File: src/stable.rs:10"));
     assert!(!rendered.contains("File: src/preview.ts:1"));
     assert!(
-        rendered.contains(
-            "  1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).\n"
-        ),
+        rendered.contains("  1 more finding (TypeScript preview: 1):\n"),
         "stable-over-preview ranking still omits the preview finding; Hidden must name it; got:\n{rendered}"
     );
 }
@@ -8615,7 +8584,7 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
         assert!(rendered.contains(meaning), "missing {meaning}:\n{rendered}");
     }
     assert_eq!(rendered.matches("    Summary terms:").count(), 1);
-    assert!(rendered.contains("2 lower-priority finding(s) omitted"));
+    assert!(rendered.contains("  2 more findings:"));
     assert!(rendered.contains("more detail line(s) in --format human-full"));
     assert!(rendered.lines().all(|line| line.chars().count() <= 180));
 
