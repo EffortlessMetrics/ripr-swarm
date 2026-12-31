@@ -1292,3 +1292,20 @@ fn a_promise_is_compared_by_what_it_holds() {
     assert!(!observed.agree(&promise(false), &promise(true)));
     assert!(observed.very_one(&promise(false), &promise(true)).is_none());
 }
+
+#[test]
+fn a_returned_function_differs_when_it_is_written_otherwise() {
+    let test = "import { f } from \"./m\";\nit(\"t\", () => { expect(f(1)[0]).toBe(1); });\n";
+    let read = |source: &str, old: &str, new: &str| {
+        let source = format!("export function f(n: number) {{\n  {source}\n}}\n");
+        unseen(&source, old, new, test, &["f(1)[0]"]).is_some()
+    };
+    assert!(read("return [n, () => @@];", "n * 2", "n * 3"));
+    assert!(read("return [n, /@@/];", "a", "b"));
+    // Written the same, nobody knows what the two give.
+    assert!(!read(
+        "const k = @@; return [n, () => k];",
+        "n * 2",
+        "n * 3"
+    ));
+}

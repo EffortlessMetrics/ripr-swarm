@@ -5,6 +5,7 @@
 use super::budget;
 use super::collections::Collection;
 use super::pattern::Pattern;
+use oxc_span::ContentEq;
 use std::cmp::Ordering;
 use std::rc::Rc;
 
@@ -527,9 +528,32 @@ impl<'a> Value<'a> {
     /// neither the order of the members nor one that holds `undefined`, and Chai's
     /// `equal` takes `0` and `-0` for the same.
     pub(super) fn always_differs(&self, other: &Self) -> bool {
+        let lists = |a: &[Self], b: &[Self]| {
+            a.len() != b.len() || a.iter().zip(b).any(|(a, b)| a.always_differs(b))
+        };
         match (self, other) {
-            (Value::Arr(a), Value::Arr(b)) => {
-                a.len() != b.len() || a.iter().zip(b.iter()).any(|(a, b)| a.always_differs(b))
+            (Value::Arr(a), Value::Arr(b))
+            | (Value::Args(a), Value::Args(b))
+            | (Value::Iterated(a, _), Value::Iterated(b, _)) => lists(a, b),
+            (Value::Thrown(a), Value::Thrown(b)) => a.0 != b.0 || lists(&a.1, &b.1),
+            (Value::Promise(a), Value::Promise(b)) => a.always_differs(b),
+            // Written the same, two functions may still hold other values, and
+            // two objects known by their class may differ or not.
+            (Value::Func(a), Value::Func(b)) => {
+                !a.body.content_eq(b.body) || !a.params.content_eq(b.params)
+            }
+            (Value::Regex(a), Value::Regex(b)) => a != b,
+            (Value::Host(a), Value::Host(b)) => a != b,
+            (Value::Keyed(a), Value::Keyed(b)) if !self.same_content(other) => {
+                let (Some(a_held), Some(b_held)) = (a.entries(), b.entries()) else {
+                    return false;
+                };
+                a.is_map != b.is_map
+                    || a_held.len() != b_held.len()
+                    || a_held
+                        .iter()
+                        .zip(&b_held)
+                        .any(|(a, b)| a.0.always_differs(&b.0) || a.1.always_differs(&b.1))
             }
             (Value::Obj(a), Value::Obj(b)) => {
                 let absent = Value::Undefined;
@@ -549,24 +573,7 @@ impl<'a> Value<'a> {
                 false
             }
             (Value::Hole, Value::Undefined) | (Value::Undefined, Value::Hole) => false,
-            _ => !self.same_content(other) && !(self.is_opaque() && other.is_opaque()),
-        }
-    }
-
-    /// Whether the value is, or holds, one that is known only in part.
-    fn is_opaque(&self) -> bool {
-        match self {
-            Value::Arr(items) | Value::Args(items) => items.iter().any(Value::is_opaque),
-            Value::Obj(members) => members.iter().any(|(_, member)| member.is_opaque()),
-            Value::Keyed(collection) => collection.entries().is_none_or(|entries| {
-                entries
-                    .iter()
-                    .any(|(key, value)| key.is_opaque() || value.is_opaque())
-            }),
-            Value::Promise(value) => value.is_opaque(),
-            Value::Thrown(thrown) => thrown.1.iter().any(Value::is_opaque),
-            Value::Func(_) | Value::Regex(_) | Value::Host(_) | Value::Iterated(..) => true,
-            _ => false,
+            _ => !self.same_content(other),
         }
     }
 
