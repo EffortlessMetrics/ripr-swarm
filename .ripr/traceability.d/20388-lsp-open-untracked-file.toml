@@ -1,0 +1,19 @@
+[[extend]]
+id = "RIPR-SPEC-0116"
+tests = [
+  "crates/ripr/tests/lsp_lifecycle/open_untracked_file.rs::open_untracked_file_beside_a_tracked_edit_is_marked_until_added",
+  "crates/ripr/tests/lsp_lifecycle/open_untracked_file.rs::untracked_file_opened_after_the_analysis_is_marked",
+  "crates/ripr/tests/lsp_lifecycle/open_untracked_file.rs::untracked_marker_stays_for_a_push_client_after_an_unchanged_refresh",
+]
+code = [
+  "crates/ripr/src/analysis/committed_source.rs",
+  "crates/ripr/src/lsp/diagnostics.rs",
+  "crates/ripr/src/lsp/backend.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0127"
+tests = [
+  "crates/ripr/tests/lsp_lifecycle/open_untracked_file.rs::open_untracked_file_beside_a_tracked_edit_is_marked_until_added",
+]
+code = ["crates/ripr/src/lsp/diagnostic_catalog.rs"]

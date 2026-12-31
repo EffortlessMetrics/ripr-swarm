@@ -1972,6 +1972,10 @@ fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
             );
             &formatter_step
         }
+        // #22540: nothing but the printed help shows the changed words.
+        _ if stub_refusal == TestStubRefusal::HelpText.reason() => {
+            "if these words matter to a user or a script, print the command's help in the test and assert the changed text in it; otherwise no test is needed"
+        }
         // #14349: the input pair depends on the changed predicate's shape.
         // Only an ordering comparison has a limit to sit below, on and above.
         ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {
@@ -2609,8 +2613,8 @@ pub(super) fn finding_line_text(finding: &Finding) -> String {
 /// (#15335), because the head anchor points at code that was never removed;
 /// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
-    match finding.base_line {
-        Some(old) => format!(" (old line {old})"),
+    match finding.old_line_text() {
+        Some(old) => format!(" ({old})"),
         None => format!(":{}", finding_line_text(finding)),
     }
 }

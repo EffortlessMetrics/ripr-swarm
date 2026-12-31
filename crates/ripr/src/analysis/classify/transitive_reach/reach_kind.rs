@@ -48,7 +48,9 @@ pub(in crate::analysis) fn reach_kind_for_test_call(
         return ReachKind::IndexedReachingCaller;
     }
     if !production_indexed(name)
-        && name.starts_with(|character: char| character.is_ascii_lowercase() || character == '_')
+        && name.starts_with(|character: char| {
+            crate::analysis::starts_value_name(character) || character == '_'
+        })
     {
         return ReachKind::UnindexedLowercaseOrUnderscore;
     }
