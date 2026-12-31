@@ -34,7 +34,7 @@ pub(super) fn conditional_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf>>
         for literal in unresolved_module_path_literals(&facts.source)? {
             let target = below(directory, &literal)?;
             let source = indexed_source(index, &target)?;
-            mounts.extend(loaded_with(index, &target, source)?);
+            mounts.extend(loaded_with(index, file, &target, source)?);
         }
         // Without the attribute, the module is at its default place, beside
         // the file or below the directory of its name.
@@ -45,7 +45,7 @@ pub(super) fn conditional_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf>>
                     parent.join(name).join("mod.rs"),
                 ] {
                     if let Some(source) = indexed_source(index, &target) {
-                        mounts.extend(loaded_with(index, &target, source)?);
+                        mounts.extend(loaded_with(index, file, &target, source)?);
                     }
                 }
             }
@@ -55,8 +55,14 @@ pub(super) fn conditional_mounts(index: &RustIndex) -> Option<BTreeSet<PathBuf>>
 }
 
 /// `target`, and every indexed file its own modules may be: those below its
-/// directory when it declares any.
-fn loaded_with(index: &RustIndex, target: &Path, source: &str) -> Option<BTreeSet<PathBuf>> {
+/// directory when it declares any. `file`, which loads it, is none of them: a
+/// module cannot hold itself.
+fn loaded_with(
+    index: &RustIndex,
+    file: &Path,
+    target: &Path,
+    source: &str,
+) -> Option<BTreeSet<PathBuf>> {
     let mut files = BTreeSet::from([target.to_path_buf()]);
     if !source_may_declare_file_module(source) {
         return (!mounts_by_path(source)).then_some(files);
@@ -64,7 +70,7 @@ fn loaded_with(index: &RustIndex, target: &Path, source: &str) -> Option<BTreeSe
     let directory = target.parent()?;
     for (path, facts) in index.files().iter() {
         let path = plain(path);
-        if path.starts_with(directory) {
+        if path != file && path.starts_with(directory) {
             files.insert(path.to_path_buf());
             if mounts_by_path(&facts.source) {
                 return None;
