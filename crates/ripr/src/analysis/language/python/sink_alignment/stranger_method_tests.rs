@@ -520,56 +520,8 @@ fn a_method_that_runs_code_of_another_file_keeps_its_credit() -> Result<(), Stri
             "",
             true,
         ),
-        // The field is set from another file, and something reads it.
-        (
-            "import other",
-            format!(
-                "    def __init__(self, message):\n        self.message = message\n        self.view = other.view()\n\n{}",
-                returns("self.view.show()")
-            ),
-            "",
-            true,
-        ),
-        (
-            "import other",
-            format!(
-                "    def __init__(self, message):\n        self.message = message\n        self.view = other.view()\n\n{}",
-                returns("vars(self)['view'].show()")
-            ),
-            "",
-            true,
-        ),
-        (
-            "import other",
-            format!(
-                "    def __init__(self, message):\n        self.message = message\n        self.kept = self.view = other.view()\n\n{own}"
-            ),
-            "",
-            true,
-        ),
-        (
-            "import other",
-            format!(
-                "    def __init__(self, message):\n        self.view = other.view()\n        self.message = self.view.show()\n\n{own}"
-            ),
-            "",
-            true,
-        ),
-        (
-            "import other\n\n\nclass Box:\n    def __init__(self):\n        self.view = other.view()",
-            returns("str(Box())"),
-            "",
-            true,
-        ),
-        // The method does not read the field.
-        (
-            "import other",
-            format!(
-                "    def __init__(self, message):\n        self.message = message\n        self.view = other.view()\n\n{own}"
-            ),
-            "",
-            false,
-        ),
+        // The statement binds `INT` and reads nothing of it.
+        ("", own.clone(), "INT = Outer('q')", false),
         // A table that the method does not read.
         ("", format!("    known = {{'q': str}}\n\n{own}"), "", false),
         (
@@ -717,6 +669,70 @@ fn a_base_whose_other_method_leaves_the_file_is_no_evidence() -> Result<(), Stri
         ]);
         let found = class_from(&source, "m.py", &[], "from m import FileError", &test)?;
         assert_eq!(found, expected, "{method}");
+    }
+    Ok(())
+}
+
+/// `self.view = view()` does not count where nothing reads the field, and only
+/// there: `view` comes from another file.
+#[test]
+fn a_field_that_nothing_reads_is_no_way_to_the_changed_class() -> Result<(), String> {
+    let plain = "return f'{self.message}'";
+    for (base, set, read, kept) in [
+        ("UsageError", "self.view = view()", plain, false),
+        ("ValueError", "self.view = view('q', 1)", plain, false),
+        ("UsageError", "self.view: object = view()", plain, false),
+        (
+            "UsageError",
+            "self.view = view()",
+            "return self.view.show()",
+            true,
+        ),
+        (
+            "UsageError",
+            "self.view = view()",
+            "return str(vars(self))",
+            true,
+        ),
+        ("UsageError", "self.kept = self.view = view()", plain, true),
+        // The statement may do more than store.
+        ("UsageError", "self.view = view(self)", plain, true),
+        ("UsageError", "self.view = self.fill()", plain, true),
+        (
+            "UsageError",
+            "self.view = message.insert(0, view())",
+            plain,
+            true,
+        ),
+        ("UsageError", "self.view = (message := view())", plain, true),
+        // Code of the library may read the field.
+        (
+            "OSError",
+            "self.strerror = view()",
+            "return super().__str__()",
+            true,
+        ),
+        (
+            "string.Template",
+            "self.template = view()",
+            "return self.substitute()",
+            true,
+        ),
+    ] {
+        let source = format!(
+            "import string\nfrom other import view\n\n\n{OWNER}\n\nclass Outer({base}):\n    def __init__(self, message):\n        {set}\n        self.message = message\n\n    def fill(self):\n        self.message = view()\n\n    def format_message(self):\n        {read}\n"
+        );
+        let test = body(&[
+            "message = Outer('q').format_message()",
+            "assert message == 'q'",
+        ]);
+        let expected = if kept {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        let found = class_from(&source, "m.py", &[], "from m import Outer", &test)?;
+        assert_eq!(found, expected, "{base}: {set}: {read}");
     }
     Ok(())
 }

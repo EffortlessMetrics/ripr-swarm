@@ -17,7 +17,7 @@ use super::super::super::call_failure::builtin;
 use super::super::super::module_constants::{visit_statement_exprs, visit_statements, walk_expr};
 use super::super::super::module_value::names_stdlib_module;
 use super::refilled::may_be_refilled;
-use super::unread_field::{FieldReads, stored_field};
+use super::unread_field::{FieldReads, all_readers_show, is_loaded, locals_of, stored_field};
 use super::{defined, methods_named};
 use rustpython_parser::ast::{self, Expr, ExprContext, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
@@ -210,19 +210,28 @@ impl<'a> WayOut<'a> {
         chain: &[&'a ast::StmtClassDef],
         read: &FieldReads,
     ) -> Option<Walk<'a>> {
+        let shown = all_readers_show(chain, |name| self.parts.contains_key(name));
         while let Some(statement) = walk.pending.pop() {
             if walk.lost {
                 return None;
             }
             let mut skipped = BTreeSet::new();
             // An object of another class may be handed on, and read elsewhere.
-            let mut own = matches!(statement, Stmt::FunctionDef(_));
+            let mut locals = match statement {
+                Stmt::FunctionDef(function) if shown => Some(locals_of(function)),
+                _ => None,
+            };
             let statement = std::slice::from_ref(statement);
             visit_statements(statement, &mut |inner| {
-                own &= !matches!(inner, Stmt::ClassDef(_));
+                if matches!(inner, Stmt::ClassDef(_)) {
+                    locals = None;
+                }
             });
             let mut skip = |inner: &Stmt| {
-                let field = stored_field(inner, chain).filter(|field| own && !read.hold(field));
+                let field = locals
+                    .as_ref()
+                    .and_then(|locals| stored_field(inner, chain, locals))
+                    .filter(|field| !read.hold(field));
                 skipped.extend(field.map(str::to_string));
                 field.is_some()
             };
@@ -244,7 +253,8 @@ impl<'a> WayOut<'a> {
 
     fn expr(&self, expr: &Expr, walk: &mut Walk<'a>, chain: &[&'a ast::StmtClassDef]) {
         match expr {
-            Expr::Name(name) => self.name(name.id.as_str(), walk),
+            // `INT = IntParamType()` binds `INT` and reads nothing of it.
+            Expr::Name(name) if is_loaded(name) => self.name(name.id.as_str(), walk),
             Expr::Attribute(attribute) => {
                 let name = attribute.attr.as_str();
                 walk.lost |= HIDDEN.contains(&name) || chain.is_empty() && name == self.method;

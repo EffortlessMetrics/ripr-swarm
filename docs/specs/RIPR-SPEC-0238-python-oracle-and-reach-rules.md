@@ -1831,10 +1831,12 @@ file, no method of the changed name and no value that another place may supply
 bound to `None`, a list, dict or set, empty or not, or the result of a call other
 than a known fixed one (`CURRENT = ContextVar("current")`, but not
 `WORD = re.compile("q")`), a name some function rebinds with `global`, and a
-function under `@singledispatch`. What a method of the class stores in a field
-that nothing it runs reads (`self.show_color = resolve_color_default()`) does not
-count. It stays as well when the file writes the method as an
-attribute.
+function under `@singledispatch`. A field that is set to a call of a plain name
+with no argument but literals
+(`self.show_color = resolve_color_default()`) does not count when nothing the
+method runs reads the field, and every base of the class is in the file or a
+builtin without fields of its own (`Exception`, not `OSError`).
+The credit stays as well when the file writes the method as an attribute.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or
