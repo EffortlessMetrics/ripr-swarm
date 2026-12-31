@@ -24,6 +24,8 @@ use super::mock_call_checks::{
     OwnerNames, bound_once, is_name, is_pinned, repeats, stores, values_differ,
 };
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
+use super::related_tests::import_source_module_matches_owner;
+use super::result_unread_store::module_classes;
 use super::sink_alignment::{dedent_python, parse_test_function_scope};
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start};
@@ -43,6 +45,9 @@ pub(super) struct ArgumentWrite {
     /// The line is the owner's only use of the parameter that may add or move
     /// an item.
     only_change: bool,
+    /// The plain classes of the owner's module, with the attributes whose store
+    /// runs code of the class.
+    classes: Vec<(String, Vec<String>)>,
 }
 
 /// One write: `p.a = value`, `p[key] += value`, `p.append(value)`.
@@ -223,6 +228,10 @@ impl ArgumentWrite {
                 && whole.appends <= 1
                 && whole.stores <= usize::from(!matches!(new.place, Place::End)),
             names: OwnerNames::of(body),
+            classes: match new.place {
+                Place::Field(_) => module_classes(source),
+                _ => Vec::new(),
+            },
             old,
             new,
         })
@@ -241,6 +250,56 @@ impl ArgumentWrite {
                 .value(&new.value, names)
                 .and_then(|value| value.integer())
                 .is_some_and(|step| step != 0)
+    }
+
+    /// Whether the object `made` builds holds the very value the line writes.
+    /// A class that is not read here, or that has a setter, `__setattr__` or a
+    /// base class, may store another one.
+    fn keeps_what_it_is_given(&self, test: &PythonTest, owner: &PythonOwner, made: &Expr) -> bool {
+        let call = match (made, &self.new.place) {
+            (Expr::List(_), Place::End | Place::Item(_)) | (Expr::Dict(_), Place::Item(_)) => {
+                return true;
+            }
+            (Expr::Call(call), _) => call,
+            _ => return false,
+        };
+        let Some(name) = expr_full_name(&call.func) else {
+            return false;
+        };
+        let known: &[&str] = match &self.new.place {
+            Place::End => &["list", "collections.deque"],
+            Place::Item(_) => &[
+                "dict",
+                "list",
+                "collections.OrderedDict",
+                "collections.defaultdict",
+            ],
+            Place::Field(_) => &[
+                "types.SimpleNamespace",
+                "unittest.mock.MagicMock",
+                "unittest.mock.Mock",
+            ],
+        };
+        if known.contains(&imported_path(test, &name).as_str()) {
+            return true;
+        }
+        let Place::Field(field) = &self.new.place else {
+            return false;
+        };
+        let from_owner = || {
+            let imported = test.imports.iter().any(|import| {
+                (import.imported == "*" || import.imported == name)
+                    && import_source_module_matches_owner(import, owner, &test.file)
+            });
+            let class = self.classes.iter().find(|(known, _)| *known == name)?;
+            imported.then_some(&class.1)
+        };
+        test.module_classes
+            .iter()
+            .find(|class| class.name == name)
+            .map(|class| &class.intercepted)
+            .or_else(from_owner)
+            .is_some_and(|intercepted| !intercepted.iter().any(|name| name == "*" || name == field))
     }
 
     fn value(&self, text: &str, names: &Names) -> Option<Value> {
@@ -295,7 +354,7 @@ impl ArgumentReads {
             .1;
         if keeps(&body, local)
             || !only_reads(after, local)
-            || class_changes_stores(test, &bound, &write.new.place)
+            || !write.keeps_what_it_is_given(test, owner, &bound)
         {
             return None;
         }
@@ -442,18 +501,26 @@ impl ArgumentReads {
     }
 }
 
-/// Whether the test's own class, which `made` calls, runs code when the part
-/// is written: a property setter, `__setattr__` or `__setitem__` may store
-/// another value than the one it is given.
-fn class_changes_stores(test: &PythonTest, made: &Expr, place: &Place) -> bool {
-    let Expr::Call(call) = made else {
-        return false;
+/// `name` as the test's import spells it in full: `Mock` or `mock.Mock` is
+/// `unittest.mock.Mock`. Empty for a name the test file binds again.
+fn imported_path(test: &PythonTest, name: &str) -> String {
+    let (first, rest) = name.split_once('.').unwrap_or((name, ""));
+    if test.constant_rebinding.rebinds(first)
+        || test.module_classes.iter().any(|class| class.name == first)
+    {
+        return String::new();
+    }
+    let import = test.imports.iter().find(|import| import.alias == first);
+    let full = match import {
+        Some(import) if import.source_module.is_empty() => import.imported.clone(),
+        Some(import) => format!("{}.{}", import.source_module, import.imported),
+        None => first.to_string(),
     };
-    test.module_classes
-        .iter()
-        .filter(|class| is_name(&call.func, &class.name))
-        .flat_map(|class| &class.intercepted)
-        .any(|name| name == "*" || matches!(place, Place::Field(field) if field == name))
+    if rest.is_empty() {
+        full
+    } else {
+        format!("{full}.{rest}")
+    }
 }
 
 fn calls_owner(statements: &[Stmt], callees: &[String]) -> bool {

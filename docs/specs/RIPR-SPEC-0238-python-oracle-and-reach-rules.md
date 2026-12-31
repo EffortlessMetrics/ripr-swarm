@@ -2471,9 +2471,13 @@ mutant calibrates the rule; ripr reports only the static shape.
       arguments that differ for the input of the test. Where both lines'
       argument can be worked out from the literals of the test's call
       (`argument_values.rs`: arithmetic, comparisons, `and` / `or`, plain
-      builtins and text methods), the two values decide: `n > 5` made
-      `n > 3` does not credit with `n = 10`. A condition that cannot be
-      worked out does not credit; any other argument keeps the text rule.
+      builtins and text methods, literal defaults, and literals the test
+      file binds once), the two values decide: `n > 5` made `n > 3` does not
+      credit with `n = 10`. Two parameters given the same name (`f(c, x, x)`)
+      hold one value. Where the values are not known,
+      `assert_called_once_with` keeps the credit it has under the text rule.
+      For the other checks a condition or an unread default then does not
+      credit, and any other argument keeps the text rule.
     - `p.a = v`, `p[k] = v` (or `+=` / `-=`) or `p.append(v)` on an owner
       parameter `p` (`argument_state.rs`, #23296): the same part of the local
       `L` the test passes as `p`. The changed line and its old line write the
@@ -2487,8 +2491,13 @@ mutant calibrates the rule; ripr reports only the static shape.
       bare truth check does when one line writes a true value and the other a
       false one. A whole `L == {..}` credits an item, a whole `L == [..]` an
       appended value; `L[-1]` or `L[i]` does where the list starts out known
-      and nothing else is appended. The two lines must write different values
-      for the input of the test, read as for a mock's arguments above.
+      and nothing else is appended. What `L` is bound to must keep the value
+      it is given: a list or dict, `SimpleNamespace`, a mock, or a class of
+      the test file or the owner's module that is read, has no base class and
+      has no setter or `__setattr__` for the part. An alias, a factory or a
+      class of another file does not credit. The two lines must write
+      different values for the input of the test, read as for a mock's
+      arguments above.
     - `self.a = ...` or an augmented assignment in a method owner:
       `L.a`, where `L` is a local bound to the owner's class whose
       method the test calls (rule 9's bound receiver).

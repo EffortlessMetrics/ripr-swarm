@@ -1006,6 +1006,18 @@ pub(super) fn owner_call_arguments<'a>(
         .collect()
 }
 
+/// For each owner call the test makes, whether it spreads its arguments.
+pub(super) fn owner_call_spreads(test: &PythonTest, owner: &PythonOwner) -> Vec<bool> {
+    owner_calls(test, owner)
+        .into_iter()
+        .map(|(_, arglist)| {
+            split_top_level_args(arglist)
+                .iter()
+                .any(|argument| argument.trim().starts_with('*'))
+        })
+        .collect()
+}
+
 /// Fixtures that never capture what the owner prints.
 pub(super) const NON_CAPTURING_FIXTURES: [&str; 6] = [
     "tmp_path",

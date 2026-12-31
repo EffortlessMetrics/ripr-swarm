@@ -86,7 +86,74 @@ impl Value {
     }
 }
 
-pub(super) type Names = BTreeMap<String, Value>;
+/// What the names of one run stand for.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Names {
+    values: BTreeMap<String, Value>,
+    /// Names whose value is not known, with how it is written.
+    unknown: BTreeMap<String, Unknown>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Unknown {
+    /// The name the call hands on for it.
+    Given(String),
+    /// The parameter keeps its default.
+    Default,
+    Other,
+}
+
+impl Names {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn get(&self, name: &str) -> Option<&Value> {
+        self.values.get(name)
+    }
+
+    pub(super) fn is_bound(&self, name: &str) -> bool {
+        self.values.contains_key(name) || self.unknown.contains_key(name)
+    }
+
+    /// Binds `name`; a list may change after it is bound, so its value is not
+    /// kept.
+    pub(super) fn bind(&mut self, name: String, value: Option<Value>, otherwise: Unknown) {
+        match value.filter(|value| !matches!(value, Value::List(_))) {
+            Some(value) => {
+                self.unknown.remove(&name);
+                self.values.insert(name, value);
+            }
+            None => {
+                self.values.remove(&name);
+                self.unknown.insert(name, otherwise);
+            }
+        }
+    }
+
+    fn unknown(&self, expr: &Expr) -> Option<&Unknown> {
+        match expr {
+            Expr::Name(name) => self.unknown.get(name.id.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether `expr` is a parameter whose default is not read.
+    pub(super) fn is_unread_default(&self, expr: &Expr) -> bool {
+        self.unknown(expr) == Some(&Unknown::Default)
+    }
+
+    /// Whether the two give different values. `None` when that is not known.
+    pub(super) fn differ(&self, old: &Expr, new: &Expr) -> Option<bool> {
+        if let (Some(old), Some(new)) = (value_of(old, self), value_of(new, self)) {
+            return Some(!old.equals(&new));
+        }
+        // The test hands one object on under both names.
+        matches!((self.unknown(old), self.unknown(new)),
+            (Some(Unknown::Given(old)), Some(Unknown::Given(new))) if old == new)
+        .then_some(false)
+    }
+}
 
 /// Whether `expr` is a condition: with a value that is not known it is still
 /// one of only two.
@@ -281,7 +348,7 @@ fn called(call: &ast::ExprCall, names: &Names, depth: usize) -> Option<Value> {
     }
     let read = |inner: &Expr| value_at(inner, names, depth + 1);
     match call.func.as_ref() {
-        Expr::Name(name) if !names.contains_key(name.id.as_str()) => {
+        Expr::Name(name) if !names.is_bound(name.id.as_str()) => {
             let arguments = call.args.iter().map(read).collect::<Option<Vec<_>>>()?;
             match (name.id.as_str(), arguments.as_slice()) {
                 ("abs", [Value::Float(value)]) => Some(Value::Float(value.abs())),
@@ -289,6 +356,11 @@ fn called(call: &ast::ExprCall, names: &Names, depth: usize) -> Option<Value> {
                 ("bool", [value]) => Some(Value::Bool(value.truthy())),
                 ("str", [value]) => as_text(value).map(Value::Text),
                 ("int" | "round", [Value::Int(value)]) => Some(Value::Int(*value)),
+                ("int", [Value::Text(text)])
+                    if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()) =>
+                {
+                    Some(Value::Int(text.parse().ok()?))
+                }
                 ("len", [Value::Text(text)]) => {
                     Some(Value::Int(i128::try_from(text.chars().count()).ok()?))
                 }

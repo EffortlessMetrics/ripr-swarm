@@ -46,7 +46,7 @@ impl Drop for Scratch {
 /// `rest`; the test builds `object`, hands it over with `1` and runs `check`.
 fn class_of(old: &str, new: &str, rest: &str, object: &str, check: &str) -> Result<String, String> {
     let test = format!(
-        "from pkg.lib import f\n\n\nclass O:\n    a = 1\n    n = 1\n    b = 0\n\n\nclass Low:\n    def __setattr__(self, k, v):\n        object.__setattr__(self, k, min(v, 3))\n\n\ndef test_b():\n    o = {object}\n    f(o, 1)\n    {check}\n"
+        "from types import SimpleNamespace\nfrom unittest import mock\n\nfrom pkg.lib import f\n\n\nclass O:\n    a = 1\n    n = 1\n    b = 0\n\n\nclass Low:\n    def __setattr__(self, k, v):\n        object.__setattr__(self, k, min(v, 3))\n\n\nAlias = Low\n\n\nclass Inherits(Low):\n    pass\n\n\ndef make():\n    return Low()\n\n\nclass Cap:\n    @property\n    def b(self):\n        return min(self.v, 3)\n\n    @b.setter\n    def b(self, v):\n        self.v = v\n\n\ndef test_b():\n    o = {object}\n    f(o, 1)\n    {check}\n"
     );
     let diff = format!(
         "diff --git a/pkg/lib.py b/pkg/lib.py\n--- a/pkg/lib.py\n+++ b/pkg/lib.py\n@@ -2,1 +2,1 @@\n-    {old}\n+    {new}\n"
@@ -149,6 +149,21 @@ fn a_read_of_the_written_part_is_credited() -> Result<(), String> {
         ("o.n += 1", "o.n -= 1", "", "O()", "assert o.n == 2"),
         ("o.b = True", "o.b = False", "", "O()", "assert o.b is True"),
         ("o.b = True", "o.b = False", "", "O()", "assert o.b"),
+        (
+            "o.b = 3",
+            "o.b = 4",
+            "",
+            "SimpleNamespace()",
+            "assert o.b == 3",
+        ),
+        ("o.b = 3", "o.b = 4", "", "mock.Mock()", "assert o.b == 3"),
+        (
+            "o['b'] = 3",
+            "o['b'] = 4",
+            "",
+            "dict()",
+            "assert o['b'] == 3",
+        ),
     ] {
         assert_eq!(
             class_of(old, new, rest, object, check)?,
@@ -209,6 +224,24 @@ fn a_read_of_another_part_is_not_credited() -> Result<(), String> {
 fn a_part_that_may_be_written_again_is_not_credited() -> Result<(), String> {
     for (new, old, rest, object, check) in [
         ("o.b = 3", "o.b = 4", "", "Low()", "assert o.b == 3"),
+        ("o.b = 3", "o.b = 4", "", "Inherits()", "assert o.b == 3"),
+        ("o.b = 3", "o.b = 4", "", "Alias()", "assert o.b == 3"),
+        ("o.b = 3", "o.b = 4", "", "make()", "assert o.b == 3"),
+        ("o.b = 3", "o.b = 4", "", "Cap()", "assert o.b == 3"),
+        (
+            "o['b'] = 3",
+            "o['b'] = 4",
+            "",
+            "Low()",
+            "assert o['b'] == 3",
+        ),
+        (
+            "o.append(n + 1)",
+            "o.append(n)",
+            "",
+            "Low()",
+            "assert o == [2]",
+        ),
         (
             "o.b = 3",
             "o.b = 4",
