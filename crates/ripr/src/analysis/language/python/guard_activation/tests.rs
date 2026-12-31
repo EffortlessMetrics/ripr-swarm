@@ -854,6 +854,10 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
         // Loop and context headers bind without an `=`.
         ("for total, other in zip(rows, strict=True):", true),
         ("with open_pair(mode=1) as (total, other):", true),
+        // A `with` item on a line of its own, and a class pattern, bind
+        // beside a keyword `=` that is not theirs.
+        ("    open_one() as total, open_two(mode=1) as other,", true),
+        ("case Point(x=total, y=1):", true),
     ] {
         assert_eq!(line_rebinds_parameter(line, "total"), binds, "{line}");
     }

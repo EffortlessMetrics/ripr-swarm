@@ -1658,16 +1658,18 @@ fn line_is_assignment(line: &str) -> bool {
 ///
 /// One line cannot always tell. It counts as a target, which keeps the
 /// fail-open refusal, when: the scan cannot follow the line to its end (an
-/// open string); the line is a `for` or `with` header, whose targets have no
-/// `=`; no `=` stands in code at all (the caller saw one in a comment or a
+/// open string); the line is a `for`, `with` or `case` header, whose targets
+/// have no `=` of their own; the name follows `as` (a `with` item on a line
+/// of its own); no `=` stands in code at all (the caller saw one in a comment or a
 /// string); or the statement goes on below (the name's bracket is still open,
 /// or the line ends in a backslash) and no `=` before the name puts it on the
 /// value side.
 fn target_precedes_assignment(line: &str, at: usize) -> bool {
     let header = line.trim_start();
-    if ["for ", "async for ", "with ", "async with "]
+    if ["for ", "async for ", "with ", "async with ", "case "]
         .iter()
         .any(|keyword| header.starts_with(keyword))
+        || line[..at.min(line.len())].trim_end().ends_with(" as")
     {
         return true;
     }
