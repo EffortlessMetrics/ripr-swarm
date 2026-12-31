@@ -490,6 +490,7 @@ test = [
   { name = "python_hypothesis_state_machine_registration", path = "tests/python_hypothesis_state_machine_registration.rs", test = false },
   { name = "python_if_condition_added", path = "tests/python_if_condition_added.rs", test = false },
   { name = "python_imported_raise_class_sole_site", path = "tests/python_imported_raise_class_sole_site.rs", test = false },
+  { name = "python_init_imports", path = "tests/python_init_imports.rs", test = false },
   { name = "python_installed_package_cross_project", path = "tests/python_installed_package_cross_project.rs", test = false },
   { name = "python_installed_package_path_rival", path = "tests/python_installed_package_path_rival.rs", test = false },
   { name = "python_length_repair_loop", path = "tests/python_length_repair_loop.rs", test = false },

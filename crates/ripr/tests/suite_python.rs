@@ -64,6 +64,8 @@ mod python_hypothesis_state_machine_registration;
 mod python_if_condition_added;
 #[path = "python_imported_raise_class_sole_site.rs"]
 mod python_imported_raise_class_sole_site;
+#[path = "python_init_imports.rs"]
+mod python_init_imports;
 #[path = "python_installed_package_cross_project.rs"]
 mod python_installed_package_cross_project;
 #[path = "python_installed_package_path_rival.rs"]

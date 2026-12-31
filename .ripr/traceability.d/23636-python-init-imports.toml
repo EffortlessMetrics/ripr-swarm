@@ -1,0 +1,10 @@
+# an import in a package initializer keeps the credit for a changed exception type (#23636), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_init_imports.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/exception_variant.rs",
+  "crates/ripr/src/analysis/language/python/import_identity.rs",
+]
