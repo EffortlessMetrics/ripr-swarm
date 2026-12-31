@@ -45,7 +45,7 @@ pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 pub(in crate::analysis) use value_contradiction::with_let_bound_values;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
-pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
+pub(in crate::analysis) use both_diff_versions::{BaselineOwner, test_fails_on_both_diff_versions};
 use local_operand_alias::boundary_local_operand_parameter_index;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
 use value_contradiction::{
@@ -64,9 +64,13 @@ pub(in crate::analysis) use value_contradiction::{
     tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
 };
 
+pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
+
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
+
+pub(in crate::analysis) use value_contradiction::NeutralStateOperand;
 
 pub(in crate::analysis) use value_contradiction::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
@@ -2105,6 +2109,8 @@ fn is_should_panic(test: &TestSummary) -> bool {
 
 #[cfg(test)]
 thread_local! {
+    /// Owner syntax reads for the masked-value check (#13577).
+    static CHAIN_OWNER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Times the masked-source memo was built on this thread (#10701 work pin).
     static MASK_BUILD_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Times credited-view owner reach was built on this thread (#12478).
@@ -3758,7 +3764,13 @@ fn reach_evidence(
             owner_fn,
             None,
             crate::analysis::classify::ProximityMacros(&rebound),
-            || owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner)),
+            || {
+                owner_fn.is_none_or(|owner| {
+                    context
+                        .unseen_reach_names()
+                        .may_be_entered_unseen(owner, context.index)
+                })
+            },
         );
         if shared.state != StageState::No {
             return shared;
@@ -5462,7 +5474,14 @@ fn boundary_constant_operand(
     let argument = boundary_operand_argument(owner_fn, &parameters, tested)?;
     let lookup = index.files().get(&owner_fn.file).map_or(
         super::value_resolution::NamedConstant::Undeclared,
-        |facts| super::value_resolution::named_constant(&facts.source, name),
+        |facts| {
+            super::value_resolution::owner_scoped_constant(
+                &facts.source,
+                name,
+                owner_fn.start_line,
+                super::value_resolution::ConstantSpelling::of(name, bound),
+            )
+        },
     );
     Some(BoundaryConstantOperand {
         name: name.to_string(),
@@ -6542,8 +6561,7 @@ fn discriminate_evidence(
             "No related tests; oracle cannot discriminate",
         );
     }
-    let boolean_pin = BooleanBoundaryPin::establish(seam, owner_fn, index);
-    let whole_value_field_pin = WholeValueFieldPin::establish(seam, owner_fn, index);
+    let pins = SeamOraclePins::establish(seam, owner_fn, index);
     let mut best = OracleStrength::None;
     let mut best_matching = OracleStrength::None;
     // The kind match of the best-ranked oracle, kept apart from whether that
@@ -6571,7 +6589,7 @@ fn discriminate_evidence(
                 owner_fn,
                 oracle,
                 test,
-                boolean_pin.as_ref(),
+                pins.boolean.as_ref(),
                 index,
                 pin_syntax,
             );
@@ -6586,8 +6604,7 @@ fn discriminate_evidence(
             // `best`, so the stage answered `Yes` while the record published
             // `Weak` — the disagreement this PR exists to remove.
             let branch_withheld = branch_gate_withholds(seam, oracle, test, owner_fn, index);
-            let owner_value_masked =
-                owner_value_is_masked(oracle, test, seam, owner_fn, boolean_pin.is_some(), index);
+            let owner_value_masked = owner_value_is_masked(oracle, test, &pins);
             let graded = if (branch_withheld || owner_value_masked)
                 && matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
             {
@@ -6615,7 +6632,7 @@ fn discriminate_evidence(
                     owner_fn,
                     index,
                     pin_syntax,
-                    whole_value_field_pin.as_ref(),
+                    pins.field.as_ref(),
                 )
                 && strength.rank() > best_matching.rank()
             {
@@ -6655,7 +6672,7 @@ fn discriminate_evidence(
             related,
             index,
             pin_syntax,
-            boolean_pin.as_ref(),
+            pins.boolean.as_ref(),
         )
     {
         return StageEvidence::new(
@@ -7139,19 +7156,53 @@ pub(crate) fn related_test_to_follow(evidence: &TestGripEvidence) -> Option<&Rel
 pub(crate) const OWNER_VALUE_MASKED_SEAM_NOTE: &str =
     "the assertion discards or masks the owner's returned value";
 
+/// The seam, owner and index stay fixed while a stage reads all related
+/// tests. A boolean tail bypasses the chain walk. Otherwise ask lazily,
+/// once even when the owner is ineligible (#13577). The value flow still
+/// depends on the individual assertion and its test.
+struct SeamOraclePins<'a> {
+    seam: &'a RepoSeam,
+    owner: Option<&'a FunctionSummary>,
+    index: &'a RustIndex,
+    boolean: Option<BooleanBoundaryPin<'a>>,
+    field: Option<WholeValueFieldPin<'a>>,
+    masking_owner: std::cell::OnceCell<Option<&'a FunctionSummary>>,
+}
+
+impl<'a> SeamOraclePins<'a> {
+    fn establish(
+        seam: &'a RepoSeam,
+        owner: Option<&'a FunctionSummary>,
+        index: &'a RustIndex,
+    ) -> Self {
+        Self {
+            seam,
+            owner,
+            index,
+            boolean: BooleanBoundaryPin::establish(seam, owner, index),
+            field: WholeValueFieldPin::establish(seam, owner, index),
+            masking_owner: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn masking_owner(&self) -> Option<&'a FunctionSummary> {
+        *self.masking_owner.get_or_init(|| {
+            self.owner.filter(|owner| {
+                self.boolean.is_some() || pure_if_chain_condition(self.seam, owner, self.index)
+            })
+        })
+    }
+}
+
 fn owner_value_is_masked(
     oracle: &OracleFact,
     test: &TestSummary,
-    seam: &RepoSeam,
-    owner: Option<&FunctionSummary>,
-    boolean_tail: bool,
-    index: &RustIndex,
+    pins: &SeamOraclePins<'_>,
 ) -> bool {
-    let Some(owner) =
-        owner.filter(|owner| boolean_tail || pure_if_chain_condition(seam, owner, index))
-    else {
+    let Some(owner) = pins.masking_owner() else {
         return false;
     };
+    let index = pins.index;
     crate::analysis::classify::owner_field_value_flow(
         test,
         oracle,
@@ -7193,6 +7244,8 @@ fn pure_if_chain_condition(seam: &RepoSeam, owner: &FunctionSummary, index: &Rus
     {
         return false;
     }
+    #[cfg(test)]
+    CHAIN_OWNER_READS.with(|count| count.set(count.get() + 1));
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(&owner.body) else {
         return false;
     };
@@ -8500,13 +8553,10 @@ fn test_target_evidence_memo<'a>(
 /// the mutant's asserted value as observed.
 fn best_oracle(
     test: &TestSummary,
-    seam: &RepoSeam,
-    owner_fn: Option<&FunctionSummary>,
-    index: &RustIndex,
+    pins: &SeamOraclePins<'_>,
     pin_syntax: &crate::analysis::classify::OwnerPinSyntax,
-    boolean_pin: Option<&BooleanBoundaryPin<'_>>,
-    whole_value_field_pin: Option<&WholeValueFieldPin<'_>>,
 ) -> (OracleKind, OracleStrength, Option<String>) {
+    let (seam, owner_fn, index) = (pins.seam, pins.owner, pins.index);
     let mut best_kind = OracleKind::Unknown;
     let mut best_strength = OracleStrength::None;
     let mut best_contradiction = None;
@@ -8525,8 +8575,14 @@ fn best_oracle(
         if !success_payload_assertion_can_see_return_arm(seam, oracle) {
             continue;
         }
-        let (strength, contradiction) =
-            effective_oracle_strength(owner_fn, oracle, test, boolean_pin, index, pin_syntax);
+        let (strength, contradiction) = effective_oracle_strength(
+            owner_fn,
+            oracle,
+            test,
+            pins.boolean.as_ref(),
+            index,
+            pin_syntax,
+        );
         // #12836: the classify stage grades a strong or medium oracle weak when
         // it does not pin this error-variant seam's own variant (`kind-match
         // false`). An exact pin on a sibling variant gets the same grade here,
@@ -8552,14 +8608,8 @@ fn best_oracle(
         // agree when the call misses this branch or masks the owner value.
         let strength = if matches!(strength, OracleStrength::Strong | OracleStrength::Medium)
             && (branch_gate_withholds(seam, oracle, test, owner_fn, index)
-                || owner_value_is_masked(
-                    oracle,
-                    test,
-                    seam,
-                    owner_fn,
-                    boolean_pin.is_some(),
-                    index,
-                )) {
+                || owner_value_is_masked(oracle, test, pins))
+        {
             OracleStrength::Weak
         } else {
             strength
@@ -8582,7 +8632,7 @@ fn best_oracle(
                 owner_fn,
                 index,
                 pin_syntax,
-                whole_value_field_pin,
+                pins.field.as_ref(),
             )
             && strength.rank() > best_matching_strength.rank()
         {

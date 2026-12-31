@@ -58,12 +58,14 @@ class PreparedHelp(unittest.TestCase):
             "GITHUB_RUN_ATTEMPT": "1", "GITHUB_JOB": "shards",
             "RUNNER_TEMP": str(cls.runner), "CARGO_HOME": str(cls.home),
             "CARGO_TARGET_DIR": str(cls.root / "target"), "CARGO_PROFILE_DEV_DEBUG": "0",
+            "CARGO_PROFILE_DEV_STRIP": "symbols",
             "CARGO_INCREMENTAL": "0", "RUSTUP_AUTO_INSTALL": "0",
         }
         for key in list(os.environ):
             if key in GUIDE.INDIRECT_COMPILER + GUIDE.FLAGS or key.startswith("CARGO_PROFILE_"):
                 cls.environment[key] = ""
         cls.environment["CARGO_PROFILE_DEV_DEBUG"] = "0"
+        cls.environment["CARGO_PROFILE_DEV_STRIP"] = "symbols"
         cls.environment["CARGO_PROFILE_TEST_DEBUG"] = "0"
         cls.patch = mock.patch.dict(os.environ, cls.environment)
         cls.patch.start()
@@ -71,7 +73,8 @@ class PreparedHelp(unittest.TestCase):
         # this private child fixture removes them instead of modifying its parent.
         for key in list(os.environ):
             if key.startswith("CARGO_PROFILE_") and key not in (
-                    "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"):
+                    "CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_DEV_STRIP",
+                    "CARGO_PROFILE_TEST_DEBUG"):
                 del os.environ[key]
         cls.native("git", "init", "-q")
         cls.native(cls.cargo, "generate-lockfile", "--offline")
@@ -304,6 +307,11 @@ class PreparedHelp(unittest.TestCase):
             with self.subTest(key=key), mock.patch.dict(os.environ, {key: value}):
                 self.refused("custom Rust flags|indirect compiler")
 
+    def test_a_dev_profile_that_differs_from_the_test_profile_is_refused(self):
+        for key, value in (("CARGO_PROFILE_DEV_DEBUG", "1"), ("CARGO_PROFILE_DEV_STRIP", "none")):
+            with self.subTest(key=key), mock.patch.dict(os.environ, {key: value}):
+                self.refused("wrong dev profile")
+
     def test_missing_capture_cannot_reuse_a_stale_file(self):
         GUIDE.prepare(self.root, self.directory)
         with self.assertRaisesRegex(GUIDE.Refusal, "no completed current native capture"):
@@ -320,6 +328,39 @@ class PreparedHelp(unittest.TestCase):
         with self.assertRaisesRegex(GUIDE.Refusal, "ambiguous normal product"):
             GUIDE.freeze(self.root, self.directory, self.captures)
         self.assertIsNone(GUIDE.verify(self.root, self.directory))
+
+    def without_product(self, capture):
+        records = [json.loads(line) for line in capture.splitlines() if line.strip()]
+        return "\n".join(json.dumps(record) for record in records
+                         if record.get("target", {}).get("kind") != ["bin"]
+                         or record["profile"]["test"]) + "\n"
+
+    def test_only_the_first_phase_may_leave_the_product_to_the_last(self):
+        GUIDE.prepare(self.root, self.directory)
+        records = [json.loads(line) for line in self.native_capture.splitlines() if line.strip()]
+        for record in records:
+            if record.get("target", {}).get("kind") == ["bin"]:
+                record["fresh"] = False
+        self.first_capture.write_text(self.without_product(self.native_first))
+        self.capture.write_text("\n".join(json.dumps(record) for record in records) + "\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            GUIDE.freeze(self.root, self.directory, self.captures)
+        self.assertEqual(GUIDE.verify(self.root, self.directory).read_bytes(), self.binary)
+
+        GUIDE.prepare(self.root, self.directory)
+        self.first_capture.write_bytes(self.native_first)
+        self.capture.write_text(self.without_product(self.native_capture))
+        with self.assertRaisesRegex(GUIDE.Refusal, "missing or ambiguous normal product"):
+            GUIDE.freeze(self.root, self.directory, self.captures)
+        self.assertIsNone(GUIDE.verify(self.root, self.directory))
+
+        # Without the first phase's record, a product the last phase only
+        # found on disk is not this job's build.
+        GUIDE.prepare(self.root, self.directory)
+        self.first_capture.write_text(self.without_product(self.native_first))
+        self.capture.write_bytes(self.native_capture)
+        with self.assertRaisesRegex(GUIDE.Refusal, "not rebuilt in this native preparation"):
+            GUIDE.freeze(self.root, self.directory, self.captures)
 
     def test_failed_completion_does_not_publish(self):
         GUIDE.prepare(self.root, self.directory)

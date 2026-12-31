@@ -18,7 +18,8 @@
 //! or shorthand, an assignment, a statement of its own), a parameter
 //! re-declared or shadowed in the body, a nested `function`, template
 //! substitutions, regular-expression literals, a non-ASCII parameter or
-//! body, and a substituted body that does not re-parse.
+//! body, or a substituted body that does not re-parse. An assertion that a
+//! guard on a row parameter governs is left out (`table_row_guards`, #22013).
 
 use super::*;
 
@@ -390,7 +391,13 @@ pub(crate) fn table_row_assertions(
     if !row_text_is_inert(call_text) {
         return None;
     }
-    let Some(rows) = literal_table_rows(each_call, source) else {
+    let rows = literal_table_rows(each_call, source).or_else(|| {
+        let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice() else {
+            return None;
+        };
+        literal_scalar_rows(table, source)
+    });
+    let Some(rows) = rows else {
         // RIPR-SPEC-0250 rule 4: a positional array cell is normally
         // unresolved. Admit it only for a confirmed Vitest string comparison.
         if bindings.vitest_string_equality()
@@ -413,7 +420,20 @@ pub(crate) fn table_row_assertions(
         // Object rows (`{ input, out }`) read through `row.key` (#11196).
         return object_each_assertions(each_call, callback, source, bindings);
     };
-    callback_case_assertions(callback, &rows, source, bindings, true)
+    if let Some(assertions) = callback_case_assertions(callback, &rows, source, bindings, true) {
+        return Some(assertions);
+    }
+    // #22013: when a row parameter guard governs an assertion, do not fall back
+    // to unsubstituted callback assertions that would credit every table row.
+    if let Some((params, _, body_span)) = plain_callback_parameters(callback)
+        && rows.iter().all(|row| row.len() == params.len())
+        && !callback_writes_row(callback, |name| params.iter().any(|p| p == name))
+        && let Some(body) = text.get(body_span)
+        && super::table_row_guards::row_guard_governs_an_assertion(body, &params)
+    {
+        return Some(Vec::new());
+    }
+    None
 }
 
 /// Vitest supplies no value for an omitted trailing parameter. In a callback
@@ -591,6 +611,18 @@ fn substituted_case_assertions(
     if has_unicode_space(body) {
         return None;
     }
+    // #22013: an assertion that a guard on a row parameter governs does not
+    // run for every row, so it is not read. The others keep their reading.
+    let unguarded = super::table_row_guards::without_row_guarded_assertions(
+        body,
+        params,
+        &bindings.assertion_names(),
+    );
+    let body = match &unguarded {
+        Some(found) if found.keeps_an_assertion => found.text.as_str(),
+        Some(_) => return None,
+        None => body,
+    };
     if params
         .iter()
         .any(|param| local_identifier_declared_in_test_body(body, param))
@@ -606,10 +638,12 @@ fn substituted_case_assertions(
             substituted,
             text.get(body_span.end..callback_span.end)?
         );
+        let original_callback = text.get(callback_span.start..callback_span.end)?;
         assertions.extend(reparse_row_assertions(
             text,
             callback_span.start,
             &callback_text,
+            original_callback,
             bindings,
             returns_to_runner,
         )?);
@@ -1330,7 +1364,12 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
             return None;
         }
         let source = SourceText::new(registration);
-        let rows = literal_table_rows(each_call, &source)?;
+        let rows = literal_table_rows(each_call, &source).or_else(|| {
+            let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice() else {
+                return None;
+            };
+            literal_scalar_rows(table, &source)
+        })?;
         let (params, _, body_span) = plain_callback_parameters(callback)?;
         if rows.iter().any(|row| row.len() != params.len())
             || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
@@ -1339,6 +1378,7 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
         }
         let body = registration.get(body_span)?;
         if has_unicode_space(body)
+            || super::table_row_guards::row_guard_governs_an_assertion(body, &params)
             || params
                 .iter()
                 .any(|param| local_identifier_declared_in_test_body(body, param))
@@ -1357,6 +1397,53 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
 /// original lines: every byte before the callback becomes a space (newlines
 /// kept) with `(` just before it, then the callback text and `);`.
 pub(crate) fn reparse_row_assertions(
+    original: &str,
+    callback_start: usize,
+    callback_text: &str,
+    original_callback: &str,
+    bindings: &TypeScriptAssertionBindings,
+    returns_to_runner: bool,
+) -> Option<Vec<TypeScriptAssertion>> {
+    let mut assertions = parse_row_callback_assertions(
+        original,
+        callback_start,
+        callback_text,
+        bindings,
+        returns_to_runner,
+    )?;
+    let original_assertions = parse_row_callback_assertions(
+        original,
+        callback_start,
+        original_callback,
+        bindings,
+        returns_to_runner,
+    )?;
+    if assertions.len() == original_assertions.len() {
+        for (assertion, source) in assertions.iter_mut().zip(original_assertions.iter()) {
+            carry_row_observed_offsets(assertion, source);
+        }
+    } else {
+        // Optional-parameter tables substitute one `if` / `else` arm at a time,
+        // so the rewritten callback can hold fewer assertions than the source.
+        for assertion in &mut assertions {
+            let source = original_assertions
+                .iter()
+                .find(|other| other.line == assertion.line)?;
+            carry_row_observed_offsets(assertion, source);
+        }
+    }
+    Some(assertions)
+}
+
+fn carry_row_observed_offsets(assertion: &mut TypeScriptAssertion, source: &TypeScriptAssertion) {
+    assertion.observed_start = source.observed_start;
+    assertion.observed_file_len = source
+        .observed_expression
+        .as_ref()
+        .map(|expression| expression.len() as u32);
+}
+
+fn parse_row_callback_assertions(
     original: &str,
     callback_start: usize,
     callback_text: &str,
@@ -1403,9 +1490,25 @@ pub(crate) fn reparse_row_assertions(
             // expression-bodied assertion floating.
             expression_body && returns_to_runner,
         );
-        // Substitution preserves lines, not original byte offsets.
+        // The callback starts at the same byte offset in the file and in the
+        // synthesized wrap, so these observed offsets are file offsets.
         for assertion in &mut assertions {
-            assertion.observed_start = None;
+            assertion.observed_start = match (
+                assertion.observed_start,
+                assertion.observed_expression.as_deref(),
+            ) {
+                (Some(start), Some(observed)) if (start as usize) >= callback_start => {
+                    let start = start as usize;
+                    (original
+                        .get(start..)
+                        .is_some_and(|file| file.starts_with(observed))
+                        && synthesized
+                            .get(start..)
+                            .is_some_and(|masked| masked.starts_with(observed)))
+                    .then_some(start as u32)
+                }
+                _ => None,
+            };
         }
         return Some(assertions);
     }

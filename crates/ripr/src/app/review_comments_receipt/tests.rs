@@ -868,6 +868,7 @@ fn in_progress_checkpoint_persists_the_open_phase_and_step() -> Result<(), Strin
         ("root_identity", Value::from("<root>")),
         ("base_sha", Value::from("<base>")),
         ("head_sha", Value::from("<head>")),
+        ("analyzer_version", Value::from("<build>")),
         ("reusable_cache_identity", Value::from("<cache>")),
         ("phase_timings_measured_through_unix_ms", Value::from(0)),
     ] {

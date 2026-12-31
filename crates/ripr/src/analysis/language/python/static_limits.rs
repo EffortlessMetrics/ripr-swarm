@@ -53,11 +53,16 @@ pub(super) struct PythonStaticLimit {
 /// their own diagnosis so the detailed report can recommend checking discovery.
 /// The conftest ignore controls (`COLLECT_IGNORE`, `UNEVALUATED_CONFTEST`) keep
 /// their own wording at the call site and never reach this function.
-fn collection_control_missing(test: &str, control: &str) -> Option<String> {
+fn collection_control_missing(
+    test: &str,
+    control: &str,
+    verify_detail: Option<&str>,
+) -> Option<String> {
     control
         .strip_prefix("pytest.collection(")?
         .strip_suffix(')')?;
     let (cause, next) = PYTHON_PYTEST_COLLECTION_LIMIT;
+    let next = verify_detail.unwrap_or(next);
     let detail = format!("The collection control `{control}` applies to `{test}`. {next}");
     Some(format!("{cause} {detail}"))
 }
@@ -440,7 +445,10 @@ pub(super) fn static_limit_for_focused_change(
                     }
                 )
             } else {
-                collection_control_missing(&test.qualified_name, decorator).unwrap_or_else(|| {
+                let verify_detail =
+                    super::test_activation::activation_control_verify_detail(test, decorator);
+                collection_control_missing(&test.qualified_name, decorator, verify_detail)
+                    .unwrap_or_else(|| {
                     format!(
                         "Static limit `test_activation_unresolved`: related test `{}` uses `{decorator}`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition.",
                         test.qualified_name
@@ -2779,14 +2787,20 @@ pub(super) fn opaque_decorated_caller_limit(
             let mut matched = false;
             let mut crossed: Option<&PythonOwner> = None;
             for (name, earlier) in &frontier {
-                if enclosing_function_shadows_bare_name(caller, name, owners) {
+                let calls = caller.module_callees.iter().any(|callee| callee == name);
+                let calls_opaquely = caller.opaque_callees.iter().any(|callee| callee == name);
+                // The shadow check looks through every owner, so it runs only
+                // for a caller that names the function (#11738).
+                if !(calls || calls_opaquely)
+                    || enclosing_function_shadows_bare_name(caller, name, owners)
+                {
                     continue;
                 }
-                if caller.module_callees.iter().any(|callee| callee == name) {
+                if calls {
                     matched = true;
                     crossed = crossed.or(*earlier);
                 }
-                if caller.opaque_callees.iter().any(|callee| callee == name) {
+                if calls_opaquely {
                     matched = true;
                     crossed = crossed.or(Some(earlier.unwrap_or(caller)));
                 }

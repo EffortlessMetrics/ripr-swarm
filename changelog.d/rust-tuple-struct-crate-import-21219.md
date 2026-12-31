@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test module that imports a workspace-unique tuple struct by `use crate::enc::E`, `use crate::E`, `use crate::enc::*`, or `use super::{E}` now types bare `E(..).method()` receivers as a direct owner call, not only `use super::*` or the file root's `use super::E` (#21219). A second struct or function of that name, a rename, or a `const`/`static` of the name keeps the test out.

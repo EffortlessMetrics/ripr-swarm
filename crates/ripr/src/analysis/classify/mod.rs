@@ -56,6 +56,8 @@ mod framework_oracle;
 mod gap_admission;
 mod gated_doctest;
 mod generic_dispatch;
+#[cfg(test)]
+mod issue_21935_tests;
 pub(in crate::analysis) use generic_dispatch::GenericDispatchReach;
 mod helper_transfer;
 mod hop_polling;
@@ -136,7 +138,9 @@ mod variant_field_pattern;
 mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
+pub(in crate::analysis) use activation::assertion_call_leaves_before_line;
 pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
+pub(in crate::analysis) use activation::prime_rebound_scans;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
@@ -173,8 +177,9 @@ pub(in crate::analysis) use binding_return_flow::{
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
     every_owner_call_casts_an_argument, has_same_test_boundary_oracle_pairing,
-    observed_owner_call_rows_on_line, same_test_pairing_missing_summary,
-    threshold_move_oracle_pairs, unpaired_return_gate, wrapper_return_boundary_pinned,
+    moved_constant_oracle_pairs, observed_owner_call_rows_on_line,
+    same_test_pairing_missing_summary, threshold_move_oracle_pairs, unpaired_return_gate,
+    wrapper_return_boundary_pinned,
 };
 pub(in crate::analysis) use builder_override::{
     constructor_starts_empty, function_returns_value, getter_plainly_reads,
@@ -203,8 +208,9 @@ pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
 pub(in crate::analysis) use decision::{
     WRAPPER_ERROR_BINDING_NEXT_STEP, asserted_error_next_step, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,
-    exact_oracle_gap_next_step, is_unsafe_obligation, missing_evidence, recommended_next_step,
-    recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
+    error_path_step_for_listed_tests, exact_oracle_gap_next_step, is_unsafe_obligation,
+    missing_evidence, recommended_next_step, recommended_next_step_with_boundary,
+    self_comparison_next_step, stop_reasons,
 };
 pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
 pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
@@ -286,8 +292,12 @@ pub(in crate::analysis) use out_parameter::{
 pub(in crate::analysis) use owner_baseline::{
     OwnerBaseline, agreeing_inputs_infection, sole_line_owner_baseline,
 };
+pub(in crate::analysis) use owner_pin::OldOwner;
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
+pub(in crate::analysis) use owner_pin::constant_body::{
+    changes_whole_boolean_body, returned_call_became_a_constant,
+};
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
@@ -390,7 +400,7 @@ pub(in crate::analysis) use reveal::{
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
-pub(in crate::analysis) use reveal::{LineReach, line_reach};
+pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{
     MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
     owner_returns_record, predicate_initialized_field,

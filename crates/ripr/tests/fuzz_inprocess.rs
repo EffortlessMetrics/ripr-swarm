@@ -1214,10 +1214,16 @@ fn large_integration_test_file_finishes_within_the_deadline() -> Result<(), Stri
         ("ripr.toml", languages_toml().as_bytes()),
         ("fuzz.diff", diff.as_bytes()),
     ])?;
+    // The hosted Windows runner needs over a minute for these 2,000 tests.
+    let deadline = if cfg!(windows) {
+        HANG_DEADLINE
+    } else {
+        REGRESSION_DEADLINE
+    };
     let artifact = workspace.root.join("artifact.json");
     workspace
         .check_within(
-            REGRESSION_DEADLINE,
+            deadline,
             &[
                 "--write-artifact".to_string(),
                 artifact.display().to_string(),

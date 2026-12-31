@@ -26,6 +26,7 @@ use super::{
     route,
 };
 mod admission;
+mod annotation_reads;
 #[cfg(test)]
 mod assertion_helper_tests;
 mod assertion_selection;
@@ -523,6 +524,7 @@ use discriminators::{
     python_return_dict_field_discriminator, python_string_literal_value, split_python_assignment,
     top_level_python_segments,
 };
+pub(crate) use no_behavior::def_line_has_parameter_default;
 use no_behavior::{
     BracketEvidence, header_param_line_defaults, is_annotation_only_header_line_change,
     is_python_import_line, is_python_structural_line, is_structural_def_header_text,
@@ -700,7 +702,7 @@ fn stamp_related_tests_changed_in_diff(
 
 /// Whether `text` holds `name` as a whole Python identifier.
 fn mentions_python_name(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let end = start + name.len();
@@ -1596,7 +1598,7 @@ fn significant_change_tokens(line_text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut current = String::new();
     for ch in line_text.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             current.push(ch);
         } else {
             push_identifier(&mut out, &mut current, STOP);
@@ -2299,6 +2301,14 @@ impl PythonAdapter {
         fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
             crate::analysis::disk_spelling::exists_exactly(&options.root.join(path))
         });
+        let package_star_exports =
+            module_constants::package_star_export_modules(&workspace_read.sources);
+        if !package_star_exports.is_empty() {
+            module_constants::expand_star_import_module_reach(
+                &mut module_attribute_writes,
+                &package_star_exports,
+            );
+        }
         module_constants::apply_foreign_module_attribute_writes(
             &mut all_tests,
             &module_attribute_writes,
@@ -2372,9 +2382,11 @@ impl PythonAdapter {
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
         related_tests::apply_class_facts(&mut all_owners);
-        bool_oracle::mark_repair_blocked_by_runtime_rewrite(&mut all_owners, &|file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
+        bool_oracle::mark_repair_blocked_by_runtime_rewrite(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            &|file| workspace_read.sources.get(file).map(String::as_str),
+        );
         // A client over a factory that returns a route's application, or over
         // an application that includes its router, is identified through
         // these aliases (#14144, #14145).
@@ -2789,6 +2801,25 @@ impl PythonAdapter {
             .filter(|changed| !changed.added_lines.is_empty() || !changed.removed_lines.is_empty())
             .map(|changed| changed.path.clone())
             .collect();
+        let annotation_tests = annotation_reads::target_tests(
+            &all_tests,
+            &all_owners,
+            &workspace_read.sources,
+            &unshadowed_modules,
+            || {
+                // A workspace module (including the edited one) can replace
+                // the helper without replacing the annotated function.
+                let typing = Path::new("typing.py");
+                import_identity::external_module_unshadowed(
+                    &options.root,
+                    &import_roots,
+                    extension_names.as_ref(),
+                    typing,
+                ) && !foreign_index
+                    .excluding(typing)
+                    .may_rebind("get_type_hints", typing)
+            },
+        );
         let entry_tests = if options.diff_file.is_some()
             && crate::analysis::committed_source::current_overlay().is_none()
             && import_path_admission.admitted()
@@ -2925,19 +2956,19 @@ impl PythonAdapter {
                     .map(String::as_str),
                 old_source.as_deref(),
             );
-            // So is a `def` header whose edit changes only annotations or
-            // layout (#21212).
-            let (new_header_ranges, old_header_ranges) =
-                header_annotations::annotation_only_header_lines(
-                    &changed.path,
-                    workspace_read
-                        .sources
-                        .get(&changed.path)
-                        .map(String::as_str),
-                    old_source.as_deref(),
-                );
-            new_export_ranges.extend(new_header_ranges);
-            old_export_ranges.extend(old_header_ranges);
+            // Align whole headers as before so an adjacent body deletion
+            // keeps its own base record when a test reads an annotation.
+            let headers = header_annotations::annotation_only_header_lines(
+                &changed.path,
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+                old_source.as_deref(),
+                annotation_tests.get(&changed.path),
+            );
+            new_export_ranges.extend(headers.new);
+            old_export_ranges.extend(headers.old);
             // And so is a line that only gains or loses the comma after an
             // element (#21212).
             let mut counterparts = changed.aligned_counterparts();
@@ -3075,6 +3106,16 @@ impl PythonAdapter {
             let old_string_line_ranges = old_source
                 .as_deref()
                 .and_then(no_behavior::multi_line_string_line_ranges);
+            // The two multiline-string readers lex the file again, so they
+            // are asked only about a line one of these ranges holds.
+            let near_multiline_string = |added: usize, removed: Option<usize>| {
+                string_line_ranges
+                    .as_deref()
+                    .is_some_and(|ranges| line_is_in_ranges(added, ranges))
+                    || removed
+                        .zip(old_string_line_ranges.as_deref())
+                        .is_some_and(|(line, ranges)| line_is_in_ranges(line, ranges))
+            };
             // #14156: the body of `if TYPE_CHECKING:` never runs, on either
             // side of the diff, and no call runs an `@overload` stub (#21265).
             let typing_shadowed =
@@ -3191,13 +3232,21 @@ impl PythonAdapter {
                 // another row in the same run changes (#21928).
                 let new_edit = literal_edits.added.get(&added.line).copied();
                 let old_edit = old_literal_edit(added.line);
-                if (covered[added_index] && new_edit.is_none() && old_edit.is_none())
+                let annotation_readers = headers.readers.get(&added.line);
+                if (covered[added_index]
+                    && new_edit.is_none()
+                    && old_edit.is_none()
+                    && annotation_readers.is_none())
                     || is_added_import(added)
                     || renamed_lines.contains(&added.line)
                 {
                     continue;
                 }
-                let old_line_text = old_line.map(|removed| removed.text.as_str());
+                // Reflow can pair a parameter with the wrong header fragment.
+                // The old value for a reader came from the same key in the AST.
+                let old_line_text = old_line
+                    .filter(|_| annotation_readers.is_none())
+                    .map(|removed| removed.text.as_str());
                 // Only a structural, default-carrying or annotated line can
                 // matter inside a multi-line header, so other lines skip the
                 // span lookup. The span comes before the annotation reading
@@ -3266,7 +3315,8 @@ impl PythonAdapter {
                     old_hash_data: old_edit == Some(LiteralEdit::HashText),
                     new_data_comma: new_edit == Some(LiteralEdit::Comma),
                     old_data_comma: old_edit == Some(LiteralEdit::Comma),
-                    new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
+                    new_line_in_docstring: annotation_readers.is_none()
+                        && line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
                         .as_deref()
                         .is_none_or(|ranges| line_is_in_ranges(added.line, ranges))
@@ -3275,7 +3325,10 @@ impl PythonAdapter {
                                 .as_deref()
                                 .is_none_or(|ranges| line_is_in_ranges(removed.line, ranges))
                         }),
-                    multiline_string_boundary_abstain: workspace_read
+                    multiline_string_boundary_abstain: near_multiline_string(
+                        added.line,
+                        old_line.map(|removed| removed.line),
+                    ) && workspace_read
                         .sources
                         .get(&changed.path)
                         .is_some_and(|source| {
@@ -3286,7 +3339,10 @@ impl PythonAdapter {
                                 old_line.map(|removed| removed.line),
                             )
                         }),
-                    multiline_string_return_literal_interior: workspace_read
+                    multiline_string_return_literal_interior: near_multiline_string(
+                        added.line,
+                        old_line.map(|removed| removed.line),
+                    ) && workspace_read
                         .sources
                         .get(&changed.path)
                         .is_some_and(|source| {
@@ -3330,7 +3386,8 @@ impl PythonAdapter {
                                     && !brackets.new_quiet(&other.text, other.line)
                             })
                     }),
-                    structural_def_header_line: in_multi_line_def_header
+                    structural_def_header_line: annotation_readers.is_none()
+                        && in_multi_line_def_header
                         && is_structural_def_header_text(&added.text),
                     multi_line_def_header_line: in_multi_line_def_header,
                     annotation_only_def_header_line,
@@ -3369,6 +3426,7 @@ impl PythonAdapter {
                     }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
+                    annotation_readers: annotation_readers.map_or(&[], Vec::as_slice),
                     entry_test_indices: entry
                         .filter(|(lines, _)| lines.contains(&added.line))
                         .map_or(&[], |(_, tests)| tests.as_slice()),
@@ -3797,7 +3855,12 @@ mod known_equality_helpers_tests;
 mod collection_config_tests;
 
 #[cfg(test)]
+mod collection_config_nested_project_tests;
+
+#[cfg(test)]
 mod conftest_admission_tests;
+#[cfg(test)]
+mod everyday_shapes_tests;
 
 #[cfg(test)]
 mod source_facts_tests;

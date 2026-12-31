@@ -23,7 +23,7 @@ fn selected(findings: Vec<Finding>) -> Option<usize> {
         .map(|finding| finding.probe.location.line)
 }
 
-const DECLARATIONS: [(&str, &str); 17] = [
+const DECLARATIONS: [(&str, &str); 16] = [
     ("module_function", "from app.limits import limit, limit_all"),
     ("class", "class Conf(Base):"),
     ("class", "    key: str"),
@@ -34,16 +34,36 @@ const DECLARATIONS: [(&str, &str); 17] = [
     ("method", "        ) as customer:"),
     ("method", "        ) as self.out,  # note"),
     ("method", "        ) as customer"),
-    (
-        "function",
-        "def load(key, sep=\":\", kinds={1: 2}) -> dict:  # note",
-    ),
     ("function", "def load("),
     ("function", ") -> dict[str, int]:"),
     ("function", "    ):"),
     ("function", "    ),"),
     ("function", "    )"),
     ("function", "    from app.limits import ("),
+];
+
+/// Lines that carry behavior on the `def` line itself (#22106).
+const DEF_BEARING_CODE: [(&str, &str); 8] = [
+    ("function", "def load(key, lim=3):"),
+    ("function", "def load(key, lim=4):"),
+    (
+        "function",
+        "def load(key, sep=\":\", kinds={1: 2}) -> dict:  # note",
+    ),
+    ("function", "def big(a): return a > 10"),
+    ("function", "def big(a): return a >= 10"),
+    ("function", "async def f(x): return x + 1"),
+    ("function", "def f(*, key=None):"),
+    ("function", "def lambda_fn(x): return x + 1"),
+];
+
+/// Still declaration-only headers when nothing on the line runs.
+const DEF_STILL_DECLARATIONS: [(&str, &str); 5] = [
+    ("method", "    def validate(self, attrs):"),
+    ("function", "def renamed(x, y):"),
+    ("function", "def typed(x: int) -> bool:"),
+    ("function", "def f(x):  # note"),
+    ("function", "async def load(key):"),
 ];
 
 #[test]
@@ -58,12 +78,47 @@ fn start_here_names_code_before_a_declaration_above_it() {
 }
 
 #[test]
+fn a_parameter_line_comes_after_the_code_that_uses_it() {
+    for expression in [
+        "        cert: CertTypes | None = None,",
+        "    func: object, *, legacy_noself: bool = False",
+        "    *names: str,",
+        "    sep: str = \", (\",  # note",
+        "    options: dict[str, int],",
+        // The first and the last line of an annotation that spans lines.
+        "        pre_load: (",
+        "        names: dict[  # note",
+        "        ) = None,",
+        "        ] = {},  # note",
+    ] {
+        let parameter = python(2, "function", expression);
+        assert!(is_python_declaration(&parameter), "{expression}");
+
+        let body = python(9, "method", "            cert=cert,");
+        assert_eq!(selected(vec![parameter, body]), Some(9), "{expression}");
+    }
+}
+
+#[test]
 fn code_inside_a_function_keeps_line_order() {
     for expression in [
         "    default = load(key)",
         "    classes = classify(key)",
         "    return important",
         "    raise ValueError(key)",
+        // Not a parameter: a call argument, an annotated assignment, a header
+        // of a block and an entry of a dictionary.
+        "        cert=cert,",
+        "    total: int = add(1, 2)",
+        "    total: int = add(",
+        "    ) = pair",
+        "    ) = first, second",
+        "    pair: list[int] = [1, 2]",
+        "    else: return a, b",
+        "        lambda: self.value,",
+        "        \"key\": value,",
+        "    note: str = \"a, b\"",
+        "    size: int = 1  # one, two",
         // A body, or a part of the value, on the same line (#21952).
         "def add(x): return x + 1",
         "def add(x, sep=\":\") -> int: return x + 1  # note",
@@ -101,4 +156,34 @@ fn another_language_is_not_read_as_python() {
     finding.language = Some(LanguageId::TypeScript);
 
     assert!(!is_python_declaration(&finding));
+}
+
+#[test]
+fn def_line_with_default_or_one_line_body_is_not_a_declaration() {
+    for (owner_kind, expression) in DEF_BEARING_CODE {
+        let def_line = python(1, owner_kind, expression);
+        assert!(
+            !is_python_declaration(&def_line),
+            "should rank as code: {expression}"
+        );
+        let print_line = python(6, "function", "    print(a, 1)");
+        assert_eq!(
+            selected(vec![def_line, print_line]),
+            Some(1),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
+fn plain_def_headers_still_rank_as_declarations() {
+    for (owner_kind, expression) in DEF_STILL_DECLARATIONS {
+        let declaration = python(1, owner_kind, expression);
+        assert!(
+            is_python_declaration(&declaration),
+            "should stay declaration-only: {expression}"
+        );
+        let code = python(6, "function", "    print(a, 1)");
+        assert_eq!(selected(vec![declaration, code]), Some(6), "{expression}");
+    }
 }

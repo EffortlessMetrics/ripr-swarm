@@ -61,6 +61,7 @@
 //! original (`wrap(X.prototype.total)`) withholds too: the changed body may
 //! run, but what the test observes is the wrapper's result.
 
+use super::fact_prefetch::{map_in_parallel, workers};
 use super::method_replacement_guard::REPLACEMENT_CALLS;
 use super::owners::extract_imports_for_test_file;
 use super::parse::parse_on_worker;
@@ -81,7 +82,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
-
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -116,6 +117,45 @@ struct ModuleFacts {
     prototype_writes: BTreeSet<String>,
     /// Members written on an imported binding itself.
     static_writes: BTreeSet<StaticWrite>,
+}
+
+/// The facts of one module and where its loads lead.
+struct Module {
+    facts: ModuleFacts,
+    /// The source each of `facts.loads` names, in their order. Resolved once:
+    /// the module is reached from every test file that loads it.
+    loaded: OnceCell<Vec<Option<String>>>,
+}
+
+impl Module {
+    fn new(facts: ModuleFacts) -> Rc<Self> {
+        Rc::new(Self {
+            facts,
+            loaded: OnceCell::new(),
+        })
+    }
+
+    fn loaded(&self, sources: &HashMap<String, &String>, file: &str) -> &[Option<String>] {
+        self.loaded.get_or_init(|| {
+            #[cfg(test)]
+            LOADS_RESOLVED.with(|count| count.set(count.get() + 1));
+            let dir = parent_dir(file);
+            self.facts
+                .loads
+                .iter()
+                .map(|specifier| {
+                    join_normalized(dir, specifier)
+                        .and_then(|path| resolve_in_snapshot(sources, &path))
+                })
+                .collect()
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Modules whose loads were resolved on this thread.
+    static LOADS_RESOLVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// One member written on an imported object.
@@ -356,18 +396,25 @@ pub(crate) fn apply_loaded_module_prototype_writes(
         .iter()
         .map(|(path, source)| (normalized_path(path), source))
         .collect();
-    let mut facts: HashMap<String, Rc<ModuleFacts>> = HashMap::new();
+    let mut facts: HashMap<String, Rc<Module>> = HashMap::new();
     let mut writers = false;
-    for (file, source) in &by_normalized {
-        if may_write(source) {
-            let found = module_facts(file, source);
-            writers |= !found.prototype_writes.is_empty()
-                || found
-                    .static_writes
-                    .iter()
-                    .any(|write| changed.files_of(write).is_some());
-            facts.insert(file.clone(), Rc::new(found));
-        }
+    // Every candidate is parsed on every run, so they are read on several
+    // threads; each result depends on that one file only.
+    let candidates: Vec<(&String, &String)> = by_normalized
+        .iter()
+        .filter(|(_, source)| may_write(source))
+        .map(|(file, source)| (file, *source))
+        .collect();
+    let read = map_in_parallel(&candidates, workers(), |(file, source)| {
+        module_facts(file, source)
+    });
+    for ((file, _), found) in candidates.into_iter().zip(read) {
+        writers |= !found.prototype_writes.is_empty()
+            || found
+                .static_writes
+                .iter()
+                .any(|write| changed.files_of(write).is_some());
+        facts.insert(file.clone(), Module::new(found));
     }
     if !writers {
         return;
@@ -439,7 +486,7 @@ fn may_load(source: &str) -> bool {
 /// already in its extraction facts and are not repeated.
 fn loaded_writes(
     sources: &HashMap<String, &String>,
-    facts: &mut HashMap<String, Rc<ModuleFacts>>,
+    facts: &mut HashMap<String, Rc<Module>>,
     entries: &mut HashMap<String, Vec<String>>,
     test_file: &str,
     setup: Vec<String>,
@@ -455,11 +502,12 @@ fn loaded_writes(
         .collect();
     for hop in 0..=MAX_LOAD_HOPS {
         for file in frontier {
-            let found = facts_for(sources, facts, &file);
+            let module = facts_for(sources, facts, &file);
+            let found = &module.facts;
             if hop > 0 {
                 written.extend(found.prototype_writes.iter().cloned());
                 if !entries.contains_key(&file) {
-                    let of_file = static_entries(sources, facts, changed, &file, &found);
+                    let of_file = static_entries(sources, facts, changed, &file, found);
                     entries.insert(file.clone(), of_file);
                 }
                 written.extend(entries.get(&file).into_iter().flatten().cloned());
@@ -467,16 +515,12 @@ fn loaded_writes(
             if hop == MAX_LOAD_HOPS {
                 continue;
             }
-            let dir = parent_dir(&file);
-            for specifier in &found.loads {
+            for loaded in module.loaded(sources, &file).iter().flatten() {
                 if seen.len() >= MAX_LOADED_FILES {
                     break;
                 }
-                if let Some(loaded) = join_normalized(dir, specifier)
-                    .and_then(|path| resolve_in_snapshot(sources, &path))
-                    && seen.insert(loaded.clone())
-                {
-                    next.push(loaded);
+                if seen.insert(loaded.clone()) {
+                    next.push(loaded.clone());
                 }
             }
         }
@@ -490,7 +534,7 @@ fn loaded_writes(
 /// member.
 fn static_entries(
     sources: &HashMap<String, &String>,
-    facts: &mut HashMap<String, Rc<ModuleFacts>>,
+    facts: &mut HashMap<String, Rc<Module>>,
     changed: &ChangedMembers,
     file: &str,
     found: &ModuleFacts,
@@ -533,7 +577,7 @@ fn static_entries(
 /// and what that module loads, directly or not.
 fn specifier_reach(
     sources: &HashMap<String, &String>,
-    facts: &mut HashMap<String, Rc<ModuleFacts>>,
+    facts: &mut HashMap<String, Rc<Module>>,
     file: &str,
     specifier: &str,
 ) -> Reach {
@@ -551,16 +595,14 @@ fn specifier_reach(
     reach.files.insert(target.clone());
     let mut pending = vec![target];
     while let Some(current) = pending.pop() {
-        let found = facts_for(sources, facts, &current);
-        reach.open |= found.opaque;
-        for specifier in &found.loads {
-            let loaded = join_normalized(parent_dir(&current), specifier)
-                .and_then(|path| resolve_in_snapshot(sources, &path));
+        let module = facts_for(sources, facts, &current);
+        reach.open |= module.facts.opaque;
+        for loaded in module.loaded(sources, &current) {
             match loaded {
-                Some(loaded) if reach.files.contains(&loaded) => {}
+                Some(loaded) if reach.files.contains(loaded) => {}
                 Some(loaded) if reach.files.len() < MAX_LOADED_FILES => {
                     reach.files.insert(loaded.clone());
-                    pending.push(loaded);
+                    pending.push(loaded.clone());
                 }
                 _ => reach.open = true,
             }
@@ -581,13 +623,13 @@ fn resolve_in_snapshot(sources: &HashMap<String, &String>, path: &str) -> Option
 /// analysis holds.
 fn facts_for(
     sources: &HashMap<String, &String>,
-    facts: &mut HashMap<String, Rc<ModuleFacts>>,
+    facts: &mut HashMap<String, Rc<Module>>,
     file: &str,
-) -> Rc<ModuleFacts> {
+) -> Rc<Module> {
     if let Some(found) = facts.get(file) {
         return Rc::clone(found);
     }
-    let found = Rc::new(
+    let found = Module::new(
         sources
             .get(file)
             .map(|source| module_facts(file, source))

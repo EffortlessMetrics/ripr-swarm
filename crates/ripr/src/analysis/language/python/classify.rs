@@ -260,6 +260,8 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) raised_literal: Option<&'a super::raised_response::RaisedLiteralEdit>,
     /// Only the tests that execute this exact module entry line as main.
     pub(super) entry_test_indices: &'a [usize],
+    /// Tests directly comparing a changed annotation at this physical line.
+    pub(super) annotation_readers: &'a [usize],
     /// The changed line raises a class its module imports plainly, and the
     /// workspace scan found that class defined once as a plain exception in
     /// one unshadowed source and named by no other production source
@@ -858,10 +860,18 @@ fn classify_change_for_owner_inner<'a>(
         return None;
     }
     let statement_text = bare_string_statement_text(line_text, no_behavior.brackets, owner_source);
-    let (family, delta) = classify_probe_shape_with_old(
-        statement_text.as_deref().unwrap_or(line_text),
-        old_line_text,
-    );
+    let annotation_read = !no_behavior.annotation_readers.is_empty();
+    let (family, delta) = if annotation_read {
+        (
+            ProbeFamily::StaticUnknown,
+            crate::domain::DeltaKind::Unknown,
+        )
+    } else {
+        classify_probe_shape_with_old(
+            statement_text.as_deref().unwrap_or(line_text),
+            old_line_text,
+        )
+    };
     // Analysis keeps `family`; only the finding's own presentation reads a
     // plain local value edit as a value (#13587).
     // The changed line's probe family (and, for a field change, its changed
@@ -871,9 +881,23 @@ fn classify_change_for_owner_inner<'a>(
     // evidence — reads that one selection.
     let focus = PythonAssertionFocus::for_change(family.clone(), line_text, old_line_text)
         .with_owner_source(owner_source, line, old_line_text);
-    let mut related_candidates = match related.as_deref_mut() {
-        Some(memo) => memo.candidates(owner, all_tests),
-        None => related_test_candidates(owner, all_tests),
+    // A call can check the return value without ever reading the signature.
+    let mut related_candidates = if annotation_read {
+        no_behavior
+            .annotation_readers
+            .iter()
+            .filter_map(|&index| all_tests.get(index))
+            .map(|test| PythonRelatedCandidate {
+                test,
+                relation: PythonRelationKind::AnnotationRead,
+                forwarder: None,
+            })
+            .collect()
+    } else {
+        match related.as_deref_mut() {
+            Some(memo) => memo.candidates(owner, all_tests),
+            None => related_test_candidates(owner, all_tests),
+        }
     };
     if owner.is_module_owner() {
         for &index in no_behavior.entry_test_indices {
@@ -3086,7 +3110,19 @@ fn classify_change_for_owner_inner<'a>(
                 (owners, all_tests),
             )
     });
-    let static_limit = if imported_literal_gap || environment.is_some() {
+    let static_limit = if annotation_read {
+        Some(PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: direct read of a changed annotation on `{}`",
+                owner.name
+            ),
+            missing: format!(
+                "A related test reads the changed annotation on `{}`. ripr cannot resolve its runtime value. Check whether the assertion distinguishes the old and new annotations.",
+                owner.name
+            ),
+        })
+    } else if imported_literal_gap || environment.is_some() {
         None
     } else {
         static_limit
@@ -5420,6 +5456,7 @@ fn classify_change_for_owner_inner<'a>(
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
+        base_file: None,
     };
     if focus.feeds_only_a_raise() && finding.canonical_gap.is_some() {
         // One name whether or not a check is missing. A gap that changes its
@@ -5568,7 +5605,7 @@ fn agreed_phrase(agreed: &[bool]) -> &'static str {
 /// leaves the row order as it was. A continuation line of a longer statement
 /// stores nothing as far as this line shows, so all its attributes read.
 fn self_attribute_names(line: &str) -> Vec<String> {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let targets_end = assignment_targets_end(line);
     let code = attribute_code_mask(line);
     let mut names = Vec::new();
@@ -5726,7 +5763,7 @@ fn assignment_targets_end(line: &str) -> Option<usize> {
     let bytes = line.as_bytes();
     let first_word = line
         .trim_start()
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .split(|c: char| !crate::analysis::is_name_letter(c) && c != '_')
         .next();
     if matches!(first_word, Some("return" | "yield" | "assert" | "raise")) {
         return None;
@@ -5802,7 +5839,7 @@ fn scan_line_code(line: &str, mut visit: impl FnMut(usize, u8, usize) -> bool) {
 
 /// Whether `text` holds `name` as a whole identifier, not inside a longer one.
 fn text_names_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices(name).any(|(index, _)| {
         !text[..index].chars().next_back().is_some_and(is_ident)
             && !text[index + name.len()..]
