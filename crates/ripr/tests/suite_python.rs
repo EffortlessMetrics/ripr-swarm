@@ -82,6 +82,8 @@ mod python_nested_project_verify_cwd;
 mod python_new_function_test_repair;
 #[path = "python_none_identity_skip_raise.rs"]
 mod python_none_identity_skip_raise;
+#[path = "python_object_under_module_name.rs"]
+mod python_object_under_module_name;
 #[path = "python_operand_activation.rs"]
 mod python_operand_activation;
 #[path = "python_other_behavior_assertion.rs"]
@@ -114,8 +116,6 @@ mod python_runpy_module_entry;
 mod python_src_layout_verify_confidence;
 #[path = "python_stale_raised_type_closure.rs"]
 mod python_stale_raised_type_closure;
-#[path = "python_taken_module_name.rs"]
-mod python_taken_module_name;
 #[path = "python_unread_boundary_input.rs"]
 mod python_unread_boundary_input;
 #[path = "python_unread_owner_result_field_repair_start.rs"]

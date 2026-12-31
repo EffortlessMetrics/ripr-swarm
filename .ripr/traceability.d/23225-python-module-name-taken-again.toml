@@ -2,8 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0028"
 tests = [
-  "crates/ripr/tests/python_taken_module_name.rs::a_name_another_object_has_taken_credits_no_test",
-  "crates/ripr/tests/python_taken_module_name.rs::a_name_that_still_holds_the_module_keeps_its_credit",
+  "crates/ripr/tests/python_object_under_module_name.rs::a_name_another_object_has_taken_credits_no_test",
+  "crates/ripr/tests/python_object_under_module_name.rs::a_name_that_still_holds_the_module_keeps_its_credit",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/module_name_taken.rs",
