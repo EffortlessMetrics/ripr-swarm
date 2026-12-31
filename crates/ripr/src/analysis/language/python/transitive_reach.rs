@@ -712,7 +712,6 @@ fn limitation_detail_lines(
     ]
 }
 
-#[path = "transitive_reach/related_entry.rs"]
 mod related_entry;
 
 #[cfg(test)]
