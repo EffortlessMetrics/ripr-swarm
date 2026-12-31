@@ -192,9 +192,9 @@ index 1111111..2222222 100644
         .ok_or("missing error_path probe")?;
     let owner = find_owner_function(&index, &path, error_path.location.line)
         .ok_or("missing from_str owner")?;
-    let selector_probe = error_path_selector_probe(error_path, owner, counterpart)
+    let selector_probe = error_path_selector_probe(error_path, owner, counterpart, Some(&changed))
         .ok_or("error_path_selector_probe returned None")?;
-    let selector = ArmSelector::establish(&selector_probe, owner)
+    let selector = ArmSelector::establish_with_diff(&selector_probe, owner, Some(&changed))
         .ok_or("ArmSelector::establish returned None")?;
     assert!(
         !selector.assertion_selects("assert_eq!(\"c\".parse::<U>(), Err(Bad));"),
@@ -210,7 +210,7 @@ index 1111111..2222222 100644
         "diff seeds the removed arm line as the error_path before text"
     );
     assert!(
-        error_path_selector_probe(error_path, owner, None).is_some(),
+        error_path_selector_probe(error_path, owner, None, Some(&changed)).is_some(),
         "whole-arm before text can supply the old pattern without a diff counterpart"
     );
     assert!(
@@ -290,15 +290,102 @@ index 1111111..2222222 100644
         .ok_or("missing error_path probe")?;
     let owner = find_owner_function(&index, &path, error_path.location.line)
         .ok_or("missing from_str owner")?;
-    let selector_probe = error_path_selector_probe(error_path, owner, counterpart)
+    let selector_probe = error_path_selector_probe(error_path, owner, counterpart, Some(&changed))
         .ok_or("error_path_selector_probe returned None")?;
-    let selector = ArmSelector::establish(&selector_probe, owner)
+    let selector = ArmSelector::establish_with_diff(&selector_probe, owner, Some(&changed))
         .ok_or("ArmSelector::establish returned None")?;
     assert!(
         !selector.pattern_only_edit_shares_fallback_error(),
         "an intervening arm returning E::Other sits before the shared _ => Err(E::Bad) fallback"
     );
     Ok(())
+}
+
+#[test]
+#[cfg(feature = "lang-rust")]
+fn pattern_only_shared_fallback_requires_sole_match_line_diff() -> Result<(), String> {
+    use crate::analysis::classify::arm_selection::sole_match_arm_line_diff;
+    use crate::analysis::diff::parse_unified_diff;
+    use crate::analysis::probes::probes_for_file_with_relations;
+    use crate::analysis::rust_index::{
+        RaRustSyntaxAdapter, RustIndex, RustSyntaxAdapter, find_owner_function,
+    };
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    const SOURCE: &str = "#[derive(Debug, PartialEq)]
+pub enum E { Bad, Low }
+
+#[derive(Debug, PartialEq)]
+pub enum U { A }
+
+fn f(s: &str) -> Result<U, E> {
+    match s {
+        \"b\" | \"c\" => Err(E::Bad),
+        _ => Err(E::Bad),
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,7 @@ pub enum U { A }
+ fn f(s: &str) -> Result<U, E> {
+     match s {
+-        \"b\" => Err(E::Bad),
+-        \"c\" => Err(E::Low),
++        \"b\" | \"c\" => Err(E::Bad),
+         _ => Err(E::Bad),
+     }
+ }
+";
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, SOURCE)?;
+    let index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        files: BTreeMap::from([(path.clone(), facts)]),
+        ..Default::default()
+    });
+    let changed = parse_unified_diff(DIFF)
+        .into_iter()
+        .find(|file| file.path == path)
+        .ok_or("missing changed file")?;
+    let probes = probes_for_file_with_relations(Path::new("."), &changed, &index, &[])
+        .into_iter()
+        .map(|seeded| seeded.probe)
+        .collect::<Vec<_>>();
+    let error_path = probes
+        .iter()
+        .find(|probe| probe.family == ProbeFamily::ErrorPath)
+        .ok_or("missing error_path probe")?;
+    let owner = find_owner_function(&index, &path, error_path.location.line).ok_or("missing owner")?;
+    assert!(
+        !sole_match_arm_line_diff(&changed, owner, error_path.location.line),
+        "merging a neighbour arm must not count as a sole-line match edit"
+    );
+    let counterpart = changed.replaced_line_counterpart(error_path.location.line);
+    let selector_probe = error_path_selector_probe(error_path, owner, counterpart, Some(&changed))
+        .ok_or("error_path_selector_probe returned None")?;
+    let selector = ArmSelector::establish_with_diff(&selector_probe, owner, Some(&changed))
+        .ok_or("ArmSelector::establish returned None")?;
+    assert!(
+        !selector.pattern_only_edit_shares_fallback_error(),
+        "shared fallback credit applies only on a sole-line match hunk"
+    );
+    Ok(())
+}
+
+#[test]
+fn binding_pattern_fallback_terminates_shared_error_scan() {
+    let body = "enum E { Bad }\nfn f(s: &str) -> Result<(), E> {\n    match s {\n        \"b\" | \"c\" => Err(E::Bad),\n        _other => Err(E::Bad),\n    }\n}";
+    let owner = self::owner(body, "f");
+    let mut probe = arm_probe("\"b\" | \"c\" =>", 4);
+    probe.before = Some("\"b\" =>".to_string());
+    let selector = ArmSelector::establish(&probe, &owner).expect("selector");
+    assert!(
+        selector.pattern_only_edit_shares_fallback_error(),
+        "_other binding without a guard is a catch-all fallback"
+    );
 }
 
 #[test]

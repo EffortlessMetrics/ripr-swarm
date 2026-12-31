@@ -128,6 +128,36 @@ impl ChangedFile {
     /// removed line interrupts (`-a -b +x -c +y`) keeps the same-coordinate
     /// match, the first removed line recorded at each added line's own
     /// coordinate.
+    /// How many added and removed diff lines touch `start..=end` by new-side
+    /// line number.
+    pub(crate) fn diff_touch_counts_in_new_side_range(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> (usize, usize) {
+        let in_range = |line: &ChangedLine| {
+            line.new_side_line >= start && line.new_side_line <= end
+        };
+        let added = self.added_lines.iter().filter(|line| in_range(line)).count();
+        let removed = self
+            .removed_lines
+            .iter()
+            .filter(|line| in_range(line))
+            .count();
+        (added, removed)
+    }
+
+    /// Exactly one added and one removed line inside the range — a
+    /// single-line replacement within it (#22314).
+    pub(crate) fn sole_line_replacement_in_new_side_range(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> bool {
+        let (added, removed) = self.diff_touch_counts_in_new_side_range(start, end);
+        added == 1 && removed == 1
+    }
+
     pub(crate) fn aligned_counterparts(&self) -> BTreeMap<usize, &ChangedLine> {
         let mut pairs = BTreeMap::new();
         let added_at: BTreeMap<usize, &ChangedLine> = self

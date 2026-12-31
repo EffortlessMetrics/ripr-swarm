@@ -1042,6 +1042,10 @@ pub(in crate::analysis) struct ArmSelector {
     /// credit reads the original `match` as the current one with this arm's
     /// pattern restored, so it needs the body to be the one that stood.
     original_same_body: bool,
+    /// When a file diff is attached, whether the enclosing `match` saw only
+    /// one added and one removed line. Broader hunks keep the shared-fallback
+    /// reading off so merged-arm edits stay `exposed` (#22314).
+    pattern_only_sole_match_diff: bool,
     /// Whether the enclosing `match` is the owner body's tail expression,
     /// so the arm's result is the owner's return value. Moved-input credit
     /// compares arm results as return values; a `let t = match ..;` read
@@ -1250,21 +1254,68 @@ pub(in crate::analysis) struct ObservedArmInputs {
 /// expression, or the probe has no paired old text.
 /// #22314: the selector probe for an `error_path` seam on a match arm,
 /// including a pattern-only edit that leaves the arm's `Err(..)` text alone.
+/// The source line span of every arm in the enclosing `match` on `arm_line`.
+fn match_arm_line_span(owner: &FunctionSummary, arm_line: usize) -> Option<(usize, usize)> {
+    let layout_cache = match_layout::owner_match_layout(owner);
+    let layout = layout_cache.as_ref().as_ref()?;
+    if layout.arm_index_for_line(arm_line).is_none()
+        && !layout.arms.iter().any(|arm| arm.line == arm_line)
+    {
+        return None;
+    }
+    let start = layout.arms.iter().map(|arm| arm.line).min()?;
+    let end = layout.arms.iter().map(|arm| arm.line).max()?;
+    Some((start, end))
+}
+
+pub(in crate::analysis) fn sole_match_arm_line_diff(
+    changed: &crate::analysis::diff::ChangedFile,
+    owner: &FunctionSummary,
+    arm_line: usize,
+) -> bool {
+    match_arm_line_span(owner, arm_line)
+        .is_some_and(|(start, end)| changed.sole_line_replacement_in_new_side_range(start, end))
+}
+
+fn pattern_only_error_path_allowed(
+    changed: Option<&crate::analysis::diff::ChangedFile>,
+    owner: &FunctionSummary,
+    arm_line: usize,
+) -> bool {
+    changed.is_none_or(|changed| sole_match_arm_line_diff(changed, owner, arm_line))
+}
+
+fn later_arm_is_fallback_catch_all(alternatives: &Option<Vec<PatternHead>>) -> bool {
+    alternatives.as_ref().is_some_and(|alternatives| {
+        alternatives
+            .iter()
+            .any(|head| matches!(head, PatternHead::CatchAll | PatternHead::Binding(_)))
+    })
+}
+
 pub(in crate::analysis) fn error_path_selector_probe(
     probe: &Probe,
     owner: &FunctionSummary,
     removed_line: Option<&crate::analysis::diff::ChangedLine>,
+    changed: Option<&crate::analysis::diff::ChangedFile>,
 ) -> Option<Probe> {
-    if probe
-        .before
-        .as_deref()
-        .is_some_and(|before| before.contains("=>"))
+    let pattern_only_allowed =
+        pattern_only_error_path_allowed(changed, owner, probe.location.line);
+    if pattern_only_allowed
+        && probe
+            .before
+            .as_deref()
+            .is_some_and(|before| before.contains("=>"))
     {
         return pattern_only_error_path_arm_probe(probe, owner, removed_line);
     }
     error_path_arm_probe(probe, owner)
         .and_then(|arm| (arm.before.as_deref() != Some(arm.expression.as_str())).then_some(arm))
-        .or_else(|| pattern_only_error_path_arm_probe(probe, owner, removed_line))
+        .or_else(|| {
+            pattern_only_allowed
+                .then(|| pattern_only_error_path_arm_probe(probe, owner, removed_line))
+                .flatten()
+        })
 }
 
 /// When the diff only changes a match arm's pattern and the `error_path`
@@ -1360,9 +1411,20 @@ impl ArmSelector {
     /// a guard, the enclosing `match` is not found, or its scrutinee is
     /// computed or rebound.
     pub(in crate::analysis) fn establish(probe: &Probe, owner: &FunctionSummary) -> Option<Self> {
+        Self::establish_with_diff(probe, owner, None)
+    }
+
+    pub(in crate::analysis) fn establish_with_diff(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        changed: Option<&crate::analysis::diff::ChangedFile>,
+    ) -> Option<Self> {
         if owner.name.is_empty() {
             return None;
         }
+        let pattern_only_sole_match_diff = changed.is_none_or(|changed| {
+            sole_match_arm_line_diff(changed, owner, probe.location.line)
+        });
         let pattern_text = arm_pattern_text(&probe.expression)?;
         let alternatives = top_level_alternatives(&pattern_text)?
             .into_iter()
@@ -1702,6 +1764,7 @@ impl ArmSelector {
             changed_body,
             later,
             original_same_body,
+            pattern_only_sole_match_diff,
             match_is_tail,
             result_remapped,
             body_change_conditional,
@@ -2447,7 +2510,10 @@ impl ArmSelector {
         let Some(Some(_)) = self.changed_from.as_ref() else {
             return false;
         };
-        if !self.original_same_body || !self.match_is_tail {
+        if !self.pattern_only_sole_match_diff
+            || !self.original_same_body
+            || !self.match_is_tail
+        {
             return false;
         }
         let Some(later_arms) = self.later.as_ref() else {
@@ -2457,11 +2523,7 @@ impl ArmSelector {
             return false;
         };
         for arm in later_arms {
-            if arm
-                .alternatives
-                .as_ref()
-                .is_some_and(|alternatives| alternatives.contains(&PatternHead::CatchAll))
-            {
+            if later_arm_is_fallback_catch_all(&arm.alternatives) {
                 return arm_bodies_share_error(changed_body, &arm.body);
             }
             if arm.alternatives.is_none() || !arm_bodies_share_error(changed_body, &arm.body) {

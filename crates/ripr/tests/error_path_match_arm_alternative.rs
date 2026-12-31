@@ -122,10 +122,187 @@ fn coincident_fallback_error_stays_weak() -> Result<(), String> {
         ExposureClass::Exposed,
         "error_path must not read exposed when the fallback returns the same error"
     );
-    assert_ne!(
+    assert_eq!(
         class_of(ProbeFamily::MatchArm, &rows)?,
+        ExposureClass::WeaklyExposed,
+        "match_arm on a pattern-only extension stays weakly_exposed"
+    );
+    Ok(())
+}
+
+fn multi_arm_hunk_findings(
+    owner_src: &str,
+    diff: &str,
+    test_body: &str,
+) -> Result<Vec<(ProbeFamily, ExposureClass)>, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root: PathBuf = std::env::temp_dir().join(format!(
+        "ripr-error-path-match-multi-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let lib = format!(
+        "{owner_src}
+#[cfg(test)]
+mod tests {{
+    use super::*;
+    #[test]
+    fn pins_c() {{
+{test_body}
+    }}
+}}
+"
+    );
+    let result = (|| -> Result<Vec<(ProbeFamily, ExposureClass)>, String> {
+        std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(root.join("src/lib.rs"), &lib).map_err(|error| error.to_string())?;
+        std::fs::write(root.join("diff.patch"), diff).map_err(|error| error.to_string())?;
+        let output = check_workspace(CheckInput {
+            root: root.clone(),
+            base: None,
+            diff_file: Some(root.join("diff.patch")),
+            mode: Mode::Ready,
+            format: OutputFormat::Json,
+            include_unchanged_tests: true,
+            ..CheckInput::default()
+        })?;
+        let mut rows = Vec::new();
+        for finding in &output.findings {
+            let on_changed_arm = finding.probe.expression.contains("\"b\" | \"c\"")
+                || (finding.probe.family == ProbeFamily::ErrorPath
+                    && finding.probe.expression.trim().starts_with("Err("));
+            if on_changed_arm {
+                rows.push((finding.probe.family.clone(), finding.class.clone()));
+            }
+        }
+        rows.sort_by(|left, right| format!("{:?}", left.0).cmp(&format!("{:?}", right.0)));
+        Ok(rows)
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+#[test]
+fn merged_neighbour_arm_keeps_error_path_exposed() -> Result<(), String> {
+    const OWNER: &str = "#[derive(Debug, PartialEq)]
+pub enum E { Bad, Low }
+
+#[derive(Debug, PartialEq)]
+pub enum U { A }
+
+pub fn f(s: &str) -> Result<U, E> {
+    match s {
+        \"b\" | \"c\" => Err(E::Bad),
+        _ => Err(E::Bad),
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,7 @@ pub enum U { A }
+ pub fn f(s: &str) -> Result<U, E> {
+     match s {
+-        \"b\" => Err(E::Bad),
+-        \"c\" => Err(E::Low),
++        \"b\" | \"c\" => Err(E::Bad),
+         _ => Err(E::Bad),
+     }
+ }
+";
+    let rows = multi_arm_hunk_findings(OWNER, DIFF, "        assert_eq!(f(\"c\"), Err(E::Bad));")?;
+    assert_eq!(
+        class_of(ProbeFamily::ErrorPath, &rows)?,
         ExposureClass::Exposed,
-        "match_arm control on the same line"
+        "merging a neighbour arm changes the answer for c"
+    );
+    Ok(())
+}
+
+#[test]
+fn changed_fallback_keeps_error_path_exposed() -> Result<(), String> {
+    const OWNER: &str = "#[derive(Debug, PartialEq)]
+pub enum E { Bad, Low }
+
+#[derive(Debug, PartialEq)]
+pub enum U { A }
+
+pub fn f(s: &str) -> Result<U, E> {
+    match s {
+        \"b\" | \"c\" => Err(E::Bad),
+        _ => Err(E::Bad),
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,8 +8,8 @@ pub enum U { A }
+ pub fn f(s: &str) -> Result<U, E> {
+     match s {
+-        \"b\" => Err(E::Bad),
+-        _ => Err(E::Low),
++        \"b\" | \"c\" => Err(E::Bad),
++        _ => Err(E::Bad),
+     }
+ }
+";
+    let rows = multi_arm_hunk_findings(
+        OWNER,
+        DIFF,
+        "        assert_eq!(f(\"c\"), Err(E::Bad));",
+    )?;
+    assert_eq!(
+        class_of(ProbeFamily::ErrorPath, &rows)?,
+        ExposureClass::Exposed,
+        "a co-changing fallback must not weaken error_path"
+    );
+    Ok(())
+}
+
+#[test]
+fn changed_middle_arm_keeps_error_path_exposed() -> Result<(), String> {
+    const OWNER: &str = "#[derive(Debug, PartialEq)]
+pub enum E { Bad, Low }
+
+#[derive(Debug, PartialEq)]
+pub enum U { A }
+
+pub fn f(s: &str) -> Result<U, E> {
+    match s {
+        \"b\" | \"c\" => Err(E::Bad),
+        \"d\" => Err(E::Bad),
+        _ => Err(E::Bad),
+    }
+}
+";
+    const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,9 +8,8 @@ pub enum U { A }
+ pub fn f(s: &str) -> Result<U, E> {
+     match s {
+         \"b\" => Err(E::Bad),
+-        \"c\" => Err(E::Low),
++        \"b\" | \"c\" => Err(E::Bad),
++        \"d\" => Err(E::Bad),
+         _ => Err(E::Bad),
+     }
+ }
+";
+    let rows = multi_arm_hunk_findings(OWNER, DIFF, "        assert_eq!(f(\"c\"), Err(E::Bad));")?;
+    assert_eq!(
+        class_of(ProbeFamily::ErrorPath, &rows)?,
+        ExposureClass::Exposed,
+        "a co-changing middle arm must not weaken error_path"
     );
     Ok(())
 }

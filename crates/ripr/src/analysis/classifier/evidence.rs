@@ -1840,7 +1840,12 @@ impl ClassifiedProbeEvidence {
                 let removed_line = context.owner_file_diff.and_then(|changed| {
                     changed.replaced_line_counterpart(context.probe.location.line)
                 });
-                error_path_selector_probe(context.probe, owner, removed_line)
+                error_path_selector_probe(
+                    context.probe,
+                    owner,
+                    removed_line,
+                    context.owner_file_diff,
+                )
             }),
             _ => None,
         };
@@ -1856,7 +1861,17 @@ impl ClassifiedProbeEvidence {
                 context.workspace_complete
                     && crate::analysis::classify::owner_is_unique_beside_tests(owner, context.index)
             })
-            .and_then(|owner| ArmSelector::establish(selector_probe.as_ref()?, owner))
+            .and_then(|owner| {
+                ArmSelector::establish_with_diff(
+                    selector_probe.as_ref()?,
+                    owner,
+                    if matches!(context.probe.family, ProbeFamily::ErrorPath) {
+                        context.owner_file_diff
+                    } else {
+                        None
+                    },
+                )
+            })
             .map(|selector| {
                 selector
                     .in_workspace(
