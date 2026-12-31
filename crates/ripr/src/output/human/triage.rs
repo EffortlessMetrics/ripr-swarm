@@ -2984,6 +2984,9 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
     let specific = specific
         .strip_prefix("is not agent-packet eligible: ")
         .unwrap_or(specific);
+    // An input that ripr can name is the better first step.
+    let manual_step = crate::output::typescript_preview_card::typescript_input_gap(finding)
+        .map_or(manual_step, |input| input.manual_step());
     let reason = super::sections::name_finding_language(
         finding,
         one_line(&super::evidence_lines::plain_internal_wording(specific)),
