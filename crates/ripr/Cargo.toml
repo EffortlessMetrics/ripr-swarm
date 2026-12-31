@@ -423,6 +423,7 @@ test = [
   { name = "mcp_sdk", path = "tests/mcp_sdk.rs", test = false },
   { name = "mcp_stdio", path = "tests/mcp_stdio.rs", test = false },
   { name = "mcp_workspace_config", path = "tests/mcp_workspace_config.rs", test = false },
+  { name = "member_glob_beside_file", path = "tests/member_glob_beside_file.rs", test = false },
   { name = "member_reexport_owner_call", path = "tests/member_reexport_owner_call.rs", test = false },
   { name = "member_relative_reexport", path = "tests/member_relative_reexport.rs", test = false },
   { name = "metamorphic_relations", path = "tests/metamorphic_relations.rs", test = false },
