@@ -95,7 +95,7 @@ struct Function<'a> {
     name: &'a str,
     body: &'a [Stmt],
     /// Reached through a block (`if`, `for`, `with`, `try`) of a function
-    /// around it.
+    /// around it, at any depth: nothing below such a block is an owner.
     under_block: bool,
 }
 
@@ -115,14 +115,14 @@ fn innermost_function(
     let (name, body) = match statement {
         Stmt::FunctionDef(function) => (function.name.as_str(), function.body.as_slice()),
         Stmt::AsyncFunctionDef(function) => (function.name.as_str(), function.body.as_slice()),
-        Stmt::ClassDef(class) => return innermost_function(&class.body, at, false, false),
+        Stmt::ClassDef(class) => return innermost_function(&class.body, at, false, in_block),
         _ => {
-            return blocks(statement)
-                .into_iter()
-                .find_map(|block| innermost_function(block, at, in_function, in_function));
+            return blocks(statement).into_iter().find_map(|block| {
+                innermost_function(block, at, in_function, in_block || in_function)
+            });
         }
     };
-    innermost_function(body, at, true, false).or(Some(Function {
+    innermost_function(body, at, true, in_block).or(Some(Function {
         name,
         body,
         under_block: in_block,

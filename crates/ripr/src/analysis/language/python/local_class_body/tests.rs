@@ -151,6 +151,37 @@ fn given_a_removed_line_then_it_is_read_in_the_old_file_under_any_function_name(
     assert_eq!(outer.qualified_name, "describe");
     assert_eq!(removed_class_holding(nested, outer, 5), None);
     assert_eq!(class_holding(nested, outer, 5), None);
+    // The same at any depth below the block: a function in a function, a
+    // method of a class, and a function in such a method.
+    for (deep, line) in [
+        (
+            "def describe(n):\n    if n:\n        def mid():\n            def inner():\n                class Row:\n                    extra = n + 1\n\n                return Row.extra\n\n            return inner()\n\n        return mid()\n",
+            6,
+        ),
+        (
+            "def describe(n):\n    with n:\n        class Outer:\n            def get(self):\n                class Row:\n                    extra = n + 1\n\n                return Row.extra\n\n        return Outer().get()\n",
+            6,
+        ),
+        (
+            "def describe(n):\n    if n:\n        class Outer:\n            def get(self):\n                def inner():\n                    class Row:\n                        extra = n + 1\n\n                    return Row.extra\n\n                return inner()\n\n        return Outer().get()\n",
+            7,
+        ),
+    ] {
+        let outer = &extract_owners(Path::new("app/rows.py"), deep)[0];
+        assert_eq!(outer.qualified_name, "describe", "{deep}");
+        assert_eq!(removed_class_holding(deep, outer, line), None, "{deep}");
+    }
+    // A method under a block of a class written directly in the function is
+    // an owner, so its own class is named.
+    let method = "def describe(n):\n    class Outer:\n        if n:\n            def get(self):\n                class Row:\n                    extra = n + 1\n\n                return Row.extra\n\n    return Outer().get()\n";
+    let get = extract_owners(Path::new("app/rows.py"), method)
+        .into_iter()
+        .find(|owner| owner.name == "get")
+        .ok_or("fixture must parse `get`")?;
+    assert_eq!(
+        removed_class_holding(method, &get, 6).as_deref(),
+        Some("Row")
+    );
     // A removed plain statement of the function names no class.
     let old = "def descr(n):\n    extra = n + 1\n    class Row:\n        size = 2\n\n    return Row.size\n";
     assert_eq!(removed_class_holding(old, owner, 2), None);
