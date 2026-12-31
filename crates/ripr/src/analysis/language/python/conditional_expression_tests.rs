@@ -12,7 +12,7 @@ use std::path::Path;
 
 const OWNER_FILE: &str = "src/greet.py";
 const TEST_FILE: &str = "tests/test_greet.py";
-const IMPORT: &str = "from src.greet import greet";
+const IMPORT: &str = "from src.greet import cap, greet";
 
 /// Classify the last line of `owner` against `test_body`.
 fn classify(owner: &str, old_line: &str, test_body: &str) -> Result<ExposureClass, String> {
@@ -110,13 +110,19 @@ fn a_changed_arm_is_no_moved_limit() -> Result<(), String> {
     // call that takes the changed arm notices the edit, one that takes the
     // other arm does not (#23493).
     let old = "    return n * 2 if n > 3 else n";
+    // Each row holds the calls with the answer of the new version.
     for (line, takes, skips) in [
-        ("    return n * 3 if n > 3 else n", 4, 2),
-        ("    return n * 3 if n > 3 else n  # triple", 4, 2),
-        ("    return n * 2 if n > 3 else n + 1", 2, 4),
+        ("    return n * 3 if n > 3 else n", (4, 12), (2, 2)),
+        (
+            "    return n * 3 if n > 3 else n  # triple",
+            (4, 12),
+            (2, 2),
+        ),
+        ("    return n * 2 if n > 3 else n + 1", (2, 3), (4, 8)),
     ] {
         let owner = format!("def cap(n):\n{line}");
-        let test = |n: i32| format!("def test_cap():\n    assert cap({n}) == 5\n");
+        let test =
+            |(n, answer): (i32, i32)| format!("def test_cap():\n    assert cap({n}) == {answer}\n");
         assert_eq!(
             classify(&owner, old, &test(takes))?,
             ExposureClass::Exposed,
