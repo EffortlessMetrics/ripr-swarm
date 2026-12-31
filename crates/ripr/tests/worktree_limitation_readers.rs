@@ -517,3 +517,72 @@ fn readers_are_unchanged_when_the_tree_is_the_head_commit() -> Result<(), String
         || format!("blocking footer changed:\n{}", readers.summary_blocking),
     )
 }
+
+/// #21184: `calibrated-gate` is the mode that blocks on a change nobody
+/// judged. Guidance read from files that are not the head commit's judged that
+/// commit no more than an unparsed file does, so it blocks there and no label
+/// lifts it. `acknowledgeable` keeps the warning, and the same baseline on the
+/// head commit itself does not block.
+#[test]
+fn calibrated_gate_blocks_when_the_guidance_was_not_read_from_the_head_commit() -> Result<(), String>
+{
+    const BASELINE_JSON: &str = "target/ripr/reports/baseline.json";
+    const BLOCKS: &str = "calibrated-gate blocks while the PR guidance was not shown to be read";
+    let fixture = build_changed_repo("calibrated")?;
+    let root = &fixture.0;
+    std::fs::create_dir_all(root.join("target/ripr/reports"))
+        .map_err(|error| format!("create reports: {error}"))?;
+    let gate = |mode: &str, extra: &[&str]| -> Result<(Value, Output), String> {
+        let mut args = vec![
+            "gate", "check", "--root", ".", "--base", "HEAD~1", "--mode", mode, "--out", GATE_JSON,
+        ];
+        args.extend_from_slice(extra);
+        let output = run(root, &args)?;
+        let report = read_json(&root.join(GATE_JSON))
+            .map_err(|error| format!("{error}\n{}", diagnose(&args, &output)))?;
+        Ok((report, output))
+    };
+
+    gate("acknowledgeable", &[])?;
+    run_ok(
+        root,
+        &[
+            "baseline",
+            "create",
+            "--from",
+            GATE_JSON,
+            "--out",
+            BASELINE_JSON,
+        ],
+    )?;
+    let calibrated = ["--baseline", BASELINE_JSON, "--label", "ripr-waive"];
+    let (clean, clean_output) = gate("calibrated-gate", &calibrated)?;
+    assert_eq!(clean_output.status.code(), Some(0), "{clean}");
+    assert!(!clean["warnings"].to_string().contains(BLOCKS), "{clean}");
+
+    dirty_a_tracked_file(root)?;
+    let (blocked, blocked_output) = gate("calibrated-gate", &calibrated)?;
+    assert_eq!(blocked["status"], "blocked", "{blocked}");
+    assert_eq!(blocked_output.status.code(), Some(3), "{blocked}");
+    assert_eq!(blocked["summary"]["blocking"], 0, "{blocked}");
+    let warnings = blocked["warnings"].to_string();
+    assert!(
+        warnings.contains(BLOCKS) && warnings.contains(DIFFERS),
+        "{warnings}"
+    );
+    let stderr = String::from_utf8_lossy(&blocked_output.stderr);
+    assert!(
+        stderr.contains("the PR guidance does not describe the head commit")
+            && stderr.contains("Check out that commit"),
+        "{stderr}"
+    );
+
+    let (advisory, advisory_output) = gate("acknowledgeable", &["--label", "ripr-waive"])?;
+    assert_eq!(advisory_output.status.code(), Some(0), "{advisory}");
+    let warnings = advisory["warnings"].to_string();
+    assert!(
+        warnings.contains(DIFFERS) && !warnings.contains(BLOCKS),
+        "{warnings}"
+    );
+    Ok(())
+}

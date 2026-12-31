@@ -153,9 +153,12 @@ pub(crate) fn try_extract_tests_with_expansion(
     // the tests that read it, on the line that opens each test.
     // #21890: a tagged-template table and a `describe.each` table become the
     // array table of the tests they run.
+    // #22426: a callback inside Angular's `fakeAsync(..)` or `waitForAsync(..)`
+    // becomes the test's own.
     let table_forms = super::table_forms::may_hold_table_form(source);
     let suite_values = super::suite_value::may_bind_suite_value(source);
-    let hoisted = if table_forms || suite_values || source.contains("require(") {
+    let wrapped = super::zone_callbacks::may_wrap_callbacks(source);
+    let hoisted = if table_forms || wrapped || suite_values || source.contains("require(") {
         match parse_on_worker(file, source, move |file, source, allocator| {
             // A rewrite that fails to parse degrades to the source before it.
             let parses = |text: &String| {
@@ -165,24 +168,24 @@ pub(crate) fn try_extract_tests_with_expansion(
                     .is_empty()
             };
             let mut tabled: Option<super::table_forms::Rewritten> = None;
-            if table_forms {
-                for step in [
-                    super::table_forms::tagged_tables_as_arrays,
-                    super::table_forms::suite_tables_as_test_tables,
-                ] {
-                    let text = tabled
-                        .as_ref()
-                        .map_or(source, |tabled| tabled.text.as_str());
-                    let ret = Parser::new(allocator, text, source_type_for(file)).parse();
-                    if !ret.errors.is_empty() {
-                        return None;
-                    }
-                    let next = step(&ret.program, text).filter(|next| parses(&next.text));
-                    tabled = match (tabled, next) {
-                        (Some(tabled), Some(next)) => Some(tabled.then(next)),
-                        (tabled, next) => next.or(tabled),
-                    };
+            let steps: [(bool, RewriteStep); 3] = [
+                (wrapped, super::zone_callbacks::unwrapped_callbacks),
+                (table_forms, super::table_forms::tagged_tables_as_arrays),
+                (table_forms, super::table_forms::suite_tables_as_test_tables),
+            ];
+            for (_, step) in steps.into_iter().filter(|(applies, _)| *applies) {
+                let text = tabled
+                    .as_ref()
+                    .map_or(source, |tabled| tabled.text.as_str());
+                let ret = Parser::new(allocator, text, source_type_for(file)).parse();
+                if !ret.errors.is_empty() {
+                    return None;
                 }
+                let next = step(&ret.program, text).filter(|next| parses(&next.text));
+                tabled = match (tabled, next) {
+                    (Some(tabled), Some(next)) => Some(tabled.then(next)),
+                    (tabled, next) => next.or(tabled),
+                };
             }
             let source = tabled
                 .as_ref()
@@ -231,6 +234,9 @@ pub(crate) fn try_extract_tests_with_expansion(
     }
     Ok(extraction)
 }
+
+/// One rewrite of a parsed file, or `None` when nothing in it applies.
+type RewriteStep = fn(&oxc_ast::ast::Program<'_>, &str) -> Option<super::table_forms::Rewritten>;
 
 /// `source` with suite values copied into their tests and in-body `require`
 /// calls hoisted, when either applies.
@@ -487,10 +493,7 @@ fn extract_tests_expanding_suite_factories(
             } else {
                 TableUses::default()
             },
-            file_has_focus: super::focused_registration::file_has_focused_registration(
-                &ret.program,
-                &imports,
-            ),
+            file_focus: super::focused_registration::file_focus(&ret.program, &imports),
             ..TestScope::default()
         };
         scope.fixtures = super::fixture_receivers::PlaywrightFixtures::of_program(
@@ -1487,7 +1490,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
     let mut registration_scope: Option<RegistrationScope> = None;
     for stmt in statements {
         if !returned {
-            collect_const_iterables(stmt, &mut iterables);
+            collect_literal_iterables(stmt, declares_block_name, &mut iterables);
         }
         let start = level.len();
         collect_scope_bindings(
@@ -1575,9 +1578,14 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         }
     }
     scope.levels.push(level);
-    scope.hook_levels.push(collect_mocha_setup_hooks(
+    scope.hook_levels.push(collect_mocha_setup_hook_bodies(
         statements, source, imports, scope,
     ));
+    scope
+        .runner_hook_levels
+        .push(collect_runner_setup_hook_bodies(
+            statements, source, imports, scope,
+        ));
     scope.registration_levels.push(
         declared_names
             .into_iter()
@@ -1643,7 +1651,17 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         if let Some(declared) = index.checked_sub(1).and_then(|at| statements.get(at))
             && let Some(tables) = scope.tables.last_mut()
         {
-            collect_const_tables(declared, tables);
+            collect_literal_tables(declared, tables);
+            // Before its initializer runs a `var` reads as `undefined`, and
+            // `for (const key in undefined)` runs no pass, so a `var` counts
+            // only for the statements after it.
+            if let Some(iterables) = scope.iterables.last_mut() {
+                collect_literal_iterables(
+                    declared,
+                    |kind| kind == oxc_ast::ast::VariableDeclarationKind::Var,
+                    iterables,
+                );
+            }
         }
         if !exit_guarded
             && let Some(exit) = first_exit.filter(|exit| index > *exit)
@@ -2016,12 +2034,16 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 resolved.into()
             };
             test.setup_hook_bodies = scope.hook_levels.iter().flatten().cloned().collect();
+            test.runner_setup_hook_bodies =
+                scope.runner_hook_levels.iter().flatten().cloned().collect();
             // #17986: a focused registration elsewhere in the file keeps the
             // runner from running this test.
-            let unfocused = scope.file_has_focus
-                && scope.focused_suites == 0
-                && !statement_call(stmt).is_some_and(super::focused_registration::call_is_focused);
-            if !scope.guards.is_empty() || alias_guard.is_some() || unfocused {
+            let focused_elsewhere = scope.file_focus.filter(|_| {
+                scope.focused_suites == 0
+                    && !statement_call(stmt)
+                        .is_some_and(super::focused_registration::call_is_focused)
+            });
+            if !scope.guards.is_empty() || alias_guard.is_some() || focused_elsewhere.is_some() {
                 // Fail-closed cap: the test still reaches its owner, but a
                 // registration that may not happen cannot credit an oracle.
                 // A conditional runner alias (`cond ? test.skip : test`) is
@@ -2031,7 +2053,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     .iter()
                     .map(String::as_str)
                     .chain(alias_guard.as_deref())
-                    .chain(unfocused.then_some(super::focused_registration::FOCUSED_ELSEWHERE))
+                    .chain(focused_elsewhere)
                     .collect();
                 test.conditional_registration = Some(conditions.join(" && "));
                 test.assertions.clear();
@@ -2052,19 +2074,52 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
     scope.iterables.pop();
     scope.registration_levels.pop();
     scope.hook_levels.pop();
+    scope.runner_hook_levels.pop();
     scope.levels.pop();
+}
+
+fn file_has_vitest_jest_setup_provenance(imports: &[TypeScriptImport]) -> bool {
+    imports.iter().any(|import| {
+        import_hook_name(import).is_some_and(|hook| {
+            matches!(hook, "beforeEach" | "beforeAll") && runner_module_trusts_hooks(&import.source)
+        })
+    })
+}
+
+/// Vitest/jest signal without mocha provenance: an explicit setup-hook import
+/// or runner imports / `vi.` / `jest.` usage that may rely on globals.
+fn file_admits_runner_setup_hook_extraction(imports: &[TypeScriptImport], source: &str) -> bool {
+    !file_has_mocha_provenance(imports, source)
+        && (file_has_vitest_jest_setup_provenance(imports)
+            || file_has_vitest_jest_runner_signal(imports, source))
+}
+
+fn file_has_vitest_jest_runner_signal(imports: &[TypeScriptImport], source: &str) -> bool {
+    imports.iter().any(|import| {
+        import.source == "vitest"
+            || runner_module_trusts_hooks(&import.source)
+            || import.source.starts_with("@jest/")
+    }) || member_use_in_text(source, "vi")
+        || member_use_in_text(source, "jest")
+}
+
+fn runner_module_trusts_hooks(source: &str) -> bool {
+    TEST_RUNNER_MODULES.contains(&source) || source.starts_with("@jest/") || source == "jest"
+}
+
+fn import_hook_name(import: &TypeScriptImport) -> Option<&str> {
+    import.imported.as_deref().or(Some(import.local.as_str()))
+}
+
+/// `true` when `import` is the test runner's binding for setup hook `hook`.
+fn trusted_runner_hook_import(import: &TypeScriptImport, hook: &str) -> bool {
+    import_hook_name(import) == Some(hook) && runner_module_trusts_hooks(&import.source)
 }
 
 /// RIPR-SPEC-0246 rule 7: the body source of each synchronous mocha setup
 /// hook (`before`, `beforeEach`, `beforeAll`) registered directly in this
-/// statement list, in source order. Mocha has no import for its globals, so
-/// provenance is explicit: the file imports `mocha` or a mocha-style
-/// assertion library (`chai`) and carries no jest/vitest/ava signal, and the
-/// hook identifier is not declared in scope or imported from elsewhere.
-/// A hook that is `async`, a generator, takes a parameter (`done`), has an
-/// expression body or contains `return` is not recorded: its work may finish
-/// after the test starts.
-fn collect_mocha_setup_hooks(
+/// statement list, in source order.
+fn collect_mocha_setup_hook_bodies(
     statements: &[Statement<'_>],
     source: &str,
     imports: &[TypeScriptImport],
@@ -2073,6 +2128,195 @@ fn collect_mocha_setup_hooks(
     if !file_has_mocha_provenance(imports, source) {
         return Vec::new();
     }
+    collect_admitted_setup_hook_bodies(
+        statements,
+        source,
+        imports,
+        scope,
+        &["before", "beforeEach", "beforeAll"],
+        SetupHookBodyAdmission::Mocha,
+        |import, hook| import.source == "mocha" && import.imported.as_deref() == Some(hook),
+    )
+}
+
+/// #22352: vitest/jest `beforeEach`/`beforeAll` bodies for object-literal
+/// member replacement. Not fed to mocha hook-owner abstention.
+fn collect_runner_setup_hook_bodies(
+    statements: &[Statement<'_>],
+    source: &str,
+    imports: &[TypeScriptImport],
+    scope: &TestScope,
+) -> Vec<String> {
+    if !file_admits_runner_setup_hook_extraction(imports, source) {
+        return Vec::new();
+    }
+    collect_admitted_setup_hook_bodies(
+        statements,
+        source,
+        imports,
+        scope,
+        &["beforeEach", "beforeAll"],
+        SetupHookBodyAdmission::Runner,
+        trusted_runner_hook_import,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum SetupHookBodyAdmission {
+    Mocha,
+    Runner,
+}
+
+/// Source of a hook callback when it is admitted for extraction.
+fn setup_hook_callback_text(
+    argument: &oxc_ast::ast::Argument<'_>,
+    source: &str,
+    admission: SetupHookBodyAdmission,
+) -> Option<String> {
+    match (argument, admission) {
+        (
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow),
+            SetupHookBodyAdmission::Runner,
+        ) if arrow.params.items.is_empty() && arrow.params.rest.is_none() && arrow.expression => {
+            let body = &arrow.body;
+            if !body.directives.is_empty() {
+                return None;
+            }
+            let [Statement::ExpressionStatement(statement)] = body.statements.as_slice() else {
+                return None;
+            };
+            source
+                .get(statement.span.start as usize..statement.span.end as usize)
+                .map(str::to_string)
+        }
+        (
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow),
+            SetupHookBodyAdmission::Runner,
+        ) if arrow.params.items.is_empty() && arrow.params.rest.is_none() && !arrow.expression => {
+            hook_block_body_text(&arrow.body.statements, source, false)
+        }
+        (oxc_ast::ast::Argument::FunctionExpression(function), SetupHookBodyAdmission::Runner)
+            if !function.generator
+                && function.params.items.is_empty()
+                && function.params.rest.is_none() =>
+        {
+            let body = function.body.as_ref()?;
+            hook_block_body_text(&body.statements, source, false)
+        }
+        (oxc_ast::ast::Argument::ArrowFunctionExpression(arrow), SetupHookBodyAdmission::Mocha)
+            if !arrow.r#async
+                && !arrow.expression
+                && arrow.params.items.is_empty()
+                && arrow.params.rest.is_none() =>
+        {
+            hook_block_body_text(&arrow.body.statements, source, true)
+        }
+        (oxc_ast::ast::Argument::FunctionExpression(function), SetupHookBodyAdmission::Mocha)
+            if !function.r#async
+                && !function.generator
+                && function.params.items.is_empty()
+                && function.params.rest.is_none() =>
+        {
+            let body = function.body.as_ref()?;
+            hook_block_body_text(&body.statements, source, true)
+        }
+        _ => None,
+    }
+}
+
+/// Top-level hook callback statements, one source slice per `Statement`.
+fn setup_hook_callback_statement_texts(
+    argument: &oxc_ast::ast::Argument<'_>,
+    source: &str,
+    admission: SetupHookBodyAdmission,
+) -> Option<Vec<String>> {
+    match (argument, admission) {
+        (
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow),
+            SetupHookBodyAdmission::Runner,
+        ) if arrow.params.items.is_empty() && arrow.params.rest.is_none() && arrow.expression => {
+            let body = &arrow.body;
+            if !body.directives.is_empty() {
+                return None;
+            }
+            let [Statement::ExpressionStatement(statement)] = body.statements.as_slice() else {
+                return None;
+            };
+            source
+                .get(statement.span.start as usize..statement.span.end as usize)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| vec![text.to_string()])
+        }
+        (
+            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow),
+            SetupHookBodyAdmission::Runner,
+        ) if arrow.params.items.is_empty() && arrow.params.rest.is_none() && !arrow.expression => {
+            hook_statement_texts(&arrow.body.statements, source, false)
+        }
+        (oxc_ast::ast::Argument::FunctionExpression(function), SetupHookBodyAdmission::Runner)
+            if !function.generator
+                && function.params.items.is_empty()
+                && function.params.rest.is_none() =>
+        {
+            let body = function.body.as_ref()?;
+            hook_statement_texts(&body.statements, source, false)
+        }
+        _ => None,
+    }
+}
+
+fn hook_statement_texts(
+    body: &[Statement<'_>],
+    source: &str,
+    reject_return: bool,
+) -> Option<Vec<String>> {
+    let mut statements = Vec::new();
+    for statement in body {
+        let text = source
+            .get(statement.span().start as usize..statement.span().end as usize)
+            .map(str::trim)
+            .unwrap_or_default();
+        if text.is_empty() {
+            continue;
+        }
+        if reject_return && identifier_in_text(text, "return") {
+            return None;
+        }
+        statements.push(text.to_string());
+    }
+    if statements.is_empty() {
+        None
+    } else {
+        Some(statements)
+    }
+}
+
+fn hook_block_body_text(
+    body: &[Statement<'_>],
+    source: &str,
+    reject_return: bool,
+) -> Option<String> {
+    let (first, last) = (body.first()?, body.last()?);
+    let text = source
+        .get(first.span().start as usize..last.span().end as usize)
+        .unwrap_or_default();
+    if text.is_empty() || (reject_return && identifier_in_text(text, "return")) {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+/// Bodies of parameterless setup hooks admitted by [`HookCalls`].
+fn collect_admitted_setup_hook_bodies(
+    statements: &[Statement<'_>],
+    source: &str,
+    imports: &[TypeScriptImport],
+    scope: &TestScope,
+    hook_names: &[&str],
+    admission: SetupHookBodyAdmission,
+    trusted_import: impl Fn(&TypeScriptImport, &str) -> bool,
+) -> Vec<String> {
     let mut bodies = Vec::new();
     for stmt in statements {
         let Statement::ExpressionStatement(statement) = stmt else {
@@ -2085,7 +2329,7 @@ fn collect_mocha_setup_hooks(
             continue;
         };
         let hook = callee.name.as_str();
-        if !matches!(hook, "before" | "beforeEach" | "beforeAll") {
+        if !hook_names.contains(&hook) {
             continue;
         }
         let declared = scope
@@ -2093,48 +2337,38 @@ fn collect_mocha_setup_hooks(
             .iter()
             .flatten()
             .any(|(name, _, phase)| name == hook && *phase == Phase::Declaration);
-        let imported_elsewhere = imports.iter().any(|import| {
-            import.local == hook
-                && !(import.source == "mocha" && import.imported.as_deref() == Some(hook))
-        });
-        if declared || imported_elsewhere || !scope.hook_calls.contains(call) {
+        let imported_elsewhere = imports
+            .iter()
+            .any(|import| import.local == hook && !trusted_import(import, hook));
+        if declared || imported_elsewhere {
             continue;
         }
         let Some(argument) = call.arguments.last() else {
             continue;
         };
-        let body = match argument {
-            oxc_ast::ast::Argument::ArrowFunctionExpression(arrow)
-                if !arrow.r#async
-                    && !arrow.expression
-                    && arrow.params.items.is_empty()
-                    && arrow.params.rest.is_none() =>
-            {
-                &arrow.body.statements
-            }
-            oxc_ast::ast::Argument::FunctionExpression(function)
-                if !function.r#async
-                    && !function.generator
-                    && function.params.items.is_empty()
-                    && function.params.rest.is_none() =>
-            {
-                let Some(body) = function.body.as_ref() else {
-                    continue;
-                };
-                &body.statements
-            }
-            _ => continue,
-        };
-        let (Some(first), Some(last)) = (body.first(), body.last()) else {
-            continue;
-        };
-        let text = source
-            .get(first.span().start as usize..last.span().end as usize)
-            .unwrap_or_default();
-        if text.is_empty() || identifier_in_text(text, "return") {
+        let runner_callback_admitted = matches!(admission, SetupHookBodyAdmission::Runner)
+            && setup_hook_callback_statement_texts(argument, source, admission).is_some();
+        if !scope.hook_calls.contains(call) && !runner_callback_admitted {
             continue;
         }
-        bodies.push(text.to_string());
+        match admission {
+            SetupHookBodyAdmission::Runner => {
+                let Some(statements) =
+                    setup_hook_callback_statement_texts(argument, source, admission)
+                else {
+                    continue;
+                };
+                bodies.extend(statements);
+            }
+            SetupHookBodyAdmission::Mocha => {
+                let Some(text) = setup_hook_callback_text(argument, source, admission) else {
+                    continue;
+                };
+                if !text.is_empty() {
+                    bodies.push(text);
+                }
+            }
+        }
     }
     bodies
 }
@@ -2204,6 +2438,8 @@ pub(crate) struct TestScope {
     /// describe), outermost first: the bodies of its mocha setup hooks
     /// (RIPR-SPEC-0246 rule 7).
     hook_levels: Vec<Vec<String>>,
+    /// Vitest/jest `beforeEach`/`beforeAll` bodies for the same scopes (#22352).
+    runner_hook_levels: Vec<Vec<String>>,
     /// Lexical registration declarations, including hoisted block `var`
     /// names, retained while descending into suites. The flag identifies
     /// file declarations eligible for the immutable import exemption.
@@ -2244,9 +2480,9 @@ pub(crate) struct TestScope {
     /// table's rows. Inside one, only the rows that took the branch remain,
     /// so a binding with more than one value is no longer read.
     row_branches: usize,
-    /// #17986: the file holds a focused (`.only`) registration its runner
-    /// honours, so its unfocused tests do not run.
-    file_has_focus: bool,
+    /// #17986: the condition text of a focused registration in the file that
+    /// its runner honours, so its unfocused tests do not run.
+    file_focus: Option<&'static str>,
     /// How many enclosing suites of the statements being walked are focused.
     focused_suites: usize,
     /// Per statement list being walked: the names it declares, and whether
@@ -4870,8 +5106,10 @@ pub(crate) fn test_from_statement<'s, 'a>(
         // admission context; fail-closed until then.
         assertion_admission: TypeScriptAssertionAdmission::Unresolved,
         factory_call_line: None,
+        runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
+        file_body_text: None,
     };
     if referenced.is_none()
         && let Some(registration) = registration
@@ -6169,9 +6407,40 @@ fn call_callee_is_active_for_declaration(
     })
 }
 
+fn registration_object_is_active(
+    expression: &Expression<'_>,
+    root: TestDeclarationRoot,
+    admission: Option<&super::admission::TypeScriptAdmissionContext>,
+    bindings: Option<&DeclarationBindings>,
+) -> bool {
+    if let Some(admission) = admission
+        && let Expression::Identifier(ident) = expression.get_inner_expression()
+        // An import under its own name (`test`) is not an alias: the plain
+        // reading below keeps naming it when the file reassigns `test.for`.
+        && !root.matches_identifier(ident.name.as_str())
+        && admission.binds_renamed_registration_root(ident.name.as_str(), |member| {
+            root.matches_identifier(member)
+        })
+    {
+        let shadowed =
+            bindings.is_some_and(|bindings| !bindings.active_file_binding(expression, root));
+        return !shadowed;
+    }
+    expression_is_active_declaration(expression, root)
+}
+
 fn each_declaration_callee<'a, 'b>(
     call: &'b oxc_ast::ast::CallExpression<'a>,
     root: TestDeclarationRoot,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    each_declaration_callee_with_admission(call, root, None, None)
+}
+
+fn each_declaration_callee_with_admission<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    root: TestDeclarationRoot,
+    admission: Option<&super::admission::TypeScriptAdmissionContext>,
+    bindings: Option<&DeclarationBindings>,
 ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
     let Expression::CallExpression(each_call) = &call.callee else {
         return None;
@@ -6180,7 +6449,7 @@ fn each_declaration_callee<'a, 'b>(
         return None;
     };
     (member.property.name.as_str() == "each"
-        && expression_is_active_declaration(&member.object, root))
+        && registration_object_is_active(&member.object, root, admission, bindings))
     .then_some(each_call)
 }
 
@@ -6188,8 +6457,17 @@ fn for_declaration_callee<'a, 'b>(
     call: &'b oxc_ast::ast::CallExpression<'a>,
     root: TestDeclarationRoot,
 ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    for_declaration_callee_with_admission(call, root, None, None)
+}
+
+fn for_declaration_callee_with_admission<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    root: TestDeclarationRoot,
+    admission: Option<&super::admission::TypeScriptAdmissionContext>,
+    bindings: Option<&DeclarationBindings>,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
     for_factory_with_root(call, |receiver| {
-        expression_is_active_declaration(receiver, root)
+        registration_object_is_active(receiver, root, admission, bindings)
     })
 }
 
@@ -6548,7 +6826,7 @@ fn declaration_binding_names(declaration: &oxc_ast::ast::VariableDeclaration<'_>
         .collect()
 }
 
-/// A literal a `const` is bound to, when it has at least one element or
+/// A literal a declared name is bound to, when it has at least one element or
 /// property that is not a spread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IterableLiteral {
@@ -6556,12 +6834,28 @@ pub(crate) enum IterableLiteral {
     Object,
 }
 
-/// Record `const name = <non-empty array or object literal>` declarations.
-fn collect_const_iterables(stmt: &Statement<'_>, out: &mut Vec<(String, IterableLiteral)>) {
+/// `const` or `let`: one binding per block, which throws when it is read
+/// before its declaration has run. Whether a `let` is ever assigned again is
+/// [`TableUses::container_is_stable`]'s to say: it counts every write.
+fn declares_block_name(kind: oxc_ast::ast::VariableDeclarationKind) -> bool {
+    use oxc_ast::ast::VariableDeclarationKind;
+    matches!(
+        kind,
+        VariableDeclarationKind::Const | VariableDeclarationKind::Let
+    )
+}
+
+/// Record `name = <non-empty array or object literal>` declarations whose
+/// keyword `accepts` takes.
+fn collect_literal_iterables(
+    stmt: &Statement<'_>,
+    accepts: impl Fn(oxc_ast::ast::VariableDeclarationKind) -> bool,
+    out: &mut Vec<(String, IterableLiteral)>,
+) {
     let Statement::VariableDeclaration(declaration) = stmt else {
         return;
     };
-    if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+    if !accepts(declaration.kind) {
         return;
     }
     for declarator in &declaration.declarations {
@@ -6577,13 +6871,15 @@ fn collect_const_iterables(stmt: &Statement<'_>, out: &mut Vec<(String, Iterable
 /// The literal tables one scope binds, by name.
 type TableScope = Vec<(String, Vec<TableValue>)>;
 
-/// Record `const name = <array or object literal>` declarations with the
-/// literal's shape (#18939).
-fn collect_const_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableValue>)>) {
+/// Record `name = <array or object literal>` declarations with the literal's
+/// shape (#18939).
+fn collect_literal_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableValue>)>) {
     let Statement::VariableDeclaration(declaration) = stmt else {
         return;
     };
-    if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+    if !declares_block_name(declaration.kind)
+        && declaration.kind != oxc_ast::ast::VariableDeclarationKind::Var
+    {
         return;
     }
     for declarator in &declaration.declarations {
@@ -6600,7 +6896,7 @@ fn collect_const_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableVa
 
 impl TestScope {
     /// The values `name` takes, when its innermost binding is literal table
-    /// data the file leaves as written: one value for a `const` literal, one
+    /// data the file leaves as written: one value for a declared literal, one
     /// per iteration for a loop binding. Every value listed does occur: a
     /// loop whose body can end it early binds nothing here
     /// ([`may_leave_loop`]), and a statement after a possible `continue` is
@@ -6879,8 +7175,8 @@ fn nonempty_literal(expression: &Expression<'_>) -> Option<IterableLiteral> {
 }
 
 /// The literal `expression` is known to evaluate to: a literal itself, or an
-/// identifier whose innermost binding in scope is a single `const`
-/// declaration of one (a hook write, a parameter, a loop variable or any
+/// identifier whose innermost binding in scope is a single declaration
+/// of one (a hook write, a parameter, a loop variable or any
 /// second binding of the name at that level makes it unknown).
 fn known_literal(expression: &Expression<'_>, scope: &TestScope) -> Option<IterableLiteral> {
     let expression = runtime_expression(expression);
@@ -7491,7 +7787,13 @@ impl UnextractedTestFinder<'_> {
         call: &oxc_ast::ast::CallExpression<'_>,
         root: TestDeclarationRoot,
     ) -> bool {
-        each_declaration_callee(call, root).is_some_and(|each_call| {
+        each_declaration_callee_with_admission(
+            call,
+            root,
+            Some(&self.admission),
+            Some(&self.bindings),
+        )
+        .is_some_and(|each_call| {
             !each_table_is_empty(each_call)
                 && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
         })
@@ -7513,7 +7815,13 @@ impl UnextractedTestFinder<'_> {
         call: &'b oxc_ast::ast::CallExpression<'a>,
         root: TestDeclarationRoot,
     ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
-        for_declaration_callee(call, root).or_else(|| {
+        for_declaration_callee_with_admission(
+            call,
+            root,
+            Some(&self.admission),
+            Some(&self.bindings),
+        )
+        .or_else(|| {
             if root == TestDeclarationRoot::Test {
                 bound_vitest_for(call, &self.admission, &self.bindings)
             } else {
@@ -7831,7 +8139,13 @@ impl UnextractedTestFinder<'_> {
         if [TestDeclarationRoot::Test, TestDeclarationRoot::Describe]
             .into_iter()
             .any(|root| {
-                each_declaration_callee(call, root).is_some_and(each_table_is_empty)
+                each_declaration_callee_with_admission(
+                    call,
+                    root,
+                    Some(&self.admission),
+                    Some(&self.bindings),
+                )
+                .is_some_and(each_table_is_empty)
                     || self.for_factory(call, root).is_some_and(for_table_is_empty)
             })
         {
@@ -8295,6 +8609,19 @@ pub(crate) fn detect_conditional_assertion_credit(
     gap
 }
 
+/// Work [`find_conditional_assertion_credit`] does on one file
+/// ([`CreditSites::walk_cost`]): linear unless a level re-walks its tail.
+#[cfg(test)]
+pub(crate) fn conditional_credit_walk_cost(file: &Path, source: &str) -> Result<usize, String> {
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let ret = Parser::new(allocator, source, source_type_for(file)).parse();
+        let text = SourceText::new(source);
+        let mut sample = CreditSites::default();
+        find_conditional_assertion_credit(&ret.program.body, &text, source, &mut sample);
+        sample.walk_cost
+    })
+}
+
 /// Whether the branch body actually collects an assertion. Probed with the
 /// real collector (`statements_collect_assertion_probe`) instead of a
 /// first/last-line range (#8714 review): a line-range check credits
@@ -8332,12 +8659,7 @@ fn branch_statements_hold_assertion(
     match statements {
         [single] => sample.holds_assertion_cached(single, source),
         [] => false,
-        _ => match sample.bindings {
-            Some(bindings) => {
-                super::oracle::statements_collect_assertion_probe_with(statements, source, bindings)
-            }
-            None => super::oracle::statements_collect_assertion_probe(statements, source),
-        },
+        _ => sample.collector_probe(statements, source),
     }
 }
 
@@ -8359,6 +8681,10 @@ struct CreditSites<'b> {
     /// deep chain of braceless `if`s or `else if`s is not re-walked at every
     /// level (#20756).
     holds_probe_cache: std::collections::HashMap<u32, bool>,
+    /// Work done so far: one per uncached probe step, plus the source bytes of
+    /// every whole-subtree walk ([`CreditSites::count_walk`]).
+    #[cfg(test)]
+    walk_cost: usize,
 }
 
 impl CreditSites<'_> {
@@ -8397,6 +8723,10 @@ impl CreditSites<'_> {
         if let Some(&held) = self.holds_probe_cache.get(&key) {
             return held;
         }
+        #[cfg(test)]
+        {
+            self.walk_cost += 1;
+        }
         let held = match stmt {
             Statement::IfStatement(if_stmt) => match constant_condition_value(&if_stmt.test) {
                 Some(false) => if_stmt
@@ -8417,28 +8747,36 @@ impl CreditSites<'_> {
             Statement::BlockStatement(block) => match block.body.as_slice() {
                 [] => false,
                 [single] => self.holds_assertion_cached(single, source),
-                many => match self.bindings {
-                    Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
-                        many, source, bindings,
-                    ),
-                    None => super::oracle::statements_collect_assertion_probe(many, source),
-                },
+                many => self.collector_probe(many, source),
             },
-            _ => match self.bindings {
-                Some(bindings) => super::oracle::statements_collect_assertion_probe_with(
-                    std::slice::from_ref(stmt),
-                    source,
-                    bindings,
-                ),
-                None => super::oracle::statements_collect_assertion_probe(
-                    std::slice::from_ref(stmt),
-                    source,
-                ),
-            },
+            _ => self.collector_probe(std::slice::from_ref(stmt), source),
         };
         self.holds_probe_cache.insert(key, held);
         held
     }
+
+    /// The real collector probe over `statements`, which walks all of them.
+    fn collector_probe(&mut self, statements: &[Statement<'_>], source: &SourceText<'_>) -> bool {
+        self.count_walk(statements);
+        match self.bindings {
+            Some(bindings) => {
+                super::oracle::statements_collect_assertion_probe_with(statements, source, bindings)
+            }
+            None => super::oracle::statements_collect_assertion_probe(statements, source),
+        }
+    }
+
+    /// Counts a walk over the whole subtree of each statement, so a test can
+    /// see one repeated at every level of a chain without timing it (#20756).
+    #[cfg(test)]
+    fn count_walk(&mut self, statements: &[Statement<'_>]) {
+        for stmt in statements {
+            self.walk_cost += stmt.span().size() as usize;
+        }
+    }
+
+    #[cfg(not(test))]
+    fn count_walk(&mut self, _statements: &[Statement<'_>]) {}
 }
 
 /// Chain links whose bodies cannot guard following statements; skip the
@@ -8474,6 +8812,7 @@ fn find_conditional_assertion_credit(
         // the whole nested tail at every level (#20756).
         statements.len()
     } else {
+        sample.count_walk(statements);
         statements
             .iter()
             .position(super::oracle::statement_completes_abruptly)
@@ -8506,6 +8845,9 @@ fn find_conditional_assertion_credit(
                     &if_stmt.alternate,
                 )
         );
+        if !skip_env_guards {
+            sample.count_walk(std::slice::from_ref(stmt));
+        }
         if !skip_env_guards
             && let Some(exit) = super::environment_gate::environment_exit(stmt, raw)
             && branch_statements_hold_assertion(tail, source, sample)

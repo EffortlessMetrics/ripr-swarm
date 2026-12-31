@@ -384,7 +384,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    matches such a message when it matches inside one literal run, and matches
    neither when no match can cover a literal character (its outcome then
    depends on the values alone, which the edit does not change); a pattern
-   that may straddle a value and the literal text fails open. If EVERY
+   that may straddle a value and the literal text fails open. When a `raise`
+   has several arguments and the edit changes the text of one of them and
+   nothing else of the statement, also over several lines, the other
+   arguments are unknown text around that message in the same way (#22772:
+   `raise ValueError("invalid statement", text)` shows
+   `('invalid statement', 'x')`, and a project class builds a text of its
+   own). A message that `repr` would escape is not read there, and neither
+   is a test that names the caught exception again after the `with` header.
+   If EVERY
    strong `exact_error_variant` assertion of the strong related tests is a
    `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with a
    literal pattern made of literal characters (`.` is read as the regex
@@ -1582,6 +1590,41 @@ This order is the existing behavior and is normative:
    - When the limit stays because of a store, it names the file and line of
      the store.
 
+   - `missing_import_graph` does not apply to an edit of one literal,
+     `status_code` or `detail`, of a `raise HTTPException(...)` in a route
+     handler when a request test pins its old or new value (#20407). The class
+     is the one FastAPI or Starlette exports. The test sends one request, to
+     that route, and an unconditional equality compares `status_code`,
+     `json()["detail"]` or the whole `json()` body `{"detail": ...}` of its
+     response with the value. Nothing else may answer the request with the
+     pinned value: not the framework (400, 401, 403, 422 and the like), and
+     no other production code that spells it, computes a status or a detail,
+     mounts another application, or passes the request to a dependency from
+     outside the workspace. The handler has no decorator but its routes and
+     is defined at the top level of its module. No code gives the class
+     another name or a subclass or edits the route table, and no test adds a
+     handler, a middleware or a route to the application. The application is
+     bound once, in the handler's module, to a plain `FastAPI(...)` or
+     `APIRouter(...)`, and is used only in listed forms: route decorators,
+     `include_router` of a workspace router, `add_middleware` and
+     `add_exception_handler`, a test client, `uvicorn.run` and attributes
+     that answer nothing. A middleware is one of the framework's that pass a
+     status through, or a workspace `BaseHTTPMiddleware` or function that
+     returns the response of `call_next` or one it constructs. It gives
+     `call_next` the request it received and otherwise only reads its
+     `client`, `cookies`, `headers`, `method`, `query_params`, `state` or
+     `url`, because a changed `scope` leads to another route or to none. An
+     exception handler's answers are held to the same reading. For a pinned
+     404, which the
+     framework also answers for a path without a route, the test file and the
+     `conftest.py` files construct the framework's `TestClient`, or
+     `httpx.AsyncClient`, over that application with no path in `base_url`,
+     and only send requests with it. A library function that the handler
+     calls and that answers the request by itself is not seen. Another
+     handler of the same router is exempt when nothing names it and its path
+     or method cannot match the request. The credited assertion is reported as
+     a `module_value_read` of `status_code` or `detail`.
+
 ### Sink alignment
 
 The credit branches are, in order: `direct` by owner identity token;
@@ -1682,7 +1725,34 @@ place and reads no more than other keys of it, or nothing after the call runs
 code or names it. A test naming a same-module caller of the owner, a same-file
 test helper that calls the owner, an object whose class intercepts the store or
 is not read, or any other reader of the module object keeps the credit. Its missing-check text names the slot to read after the
-call. A free-function owner's identity, delta-token and
+call. A parameter the owner first gives an empty default (`d = d or {}`,
+`if d is None: d = {}`) still counts as the parameter, and a local that only
+`print(...)` statements read reaches no result, provided each name in two
+different values holds a number, because printing any other object runs its
+`__str__`. A changed `print(...)` under a
+loop, a branch or a `with open(...)` block reaches none either when both
+versions evaluate the same values and differ only in literal text, the owner's
+module replaces no stream, and every call the owner makes, through the module's
+own functions too, is a builtin, a listed standard module or a listed method of
+strings, containers and files. For these two forms, every test that may run the
+owner, directly or through a same-module caller, must use only names that
+capture nothing: its own locals, builtins, `pytest`, `unittest`, those standard
+modules, quiet definitions of the owner's module and same-file helpers read the
+same way. A test file keeps the credit when it, or a test helper it imports,
+reads any output (`capsys`, `stdout`, `subprocess`, a doctest) and it, or a
+workspace file it imports, names the owner's module; imports are followed one
+step. A file that starts a program (`subprocess`, `runpy`) names the module by
+any package around it (`-m pkg`), or by a workspace script it spells. So does
+an imported helper, a class of the test file, or setup
+code around the test. A `print(...)` that runs on every call of an owner that
+makes no other call keeps no credit through such an unknown name alone:
+something has to show a capture. That is a capture spelled in the test or a
+same-file helper, an unknown name from a test helper, `conftest.py` or test
+file that spells one, or a `with` object the test checks whose maker ripr
+cannot find in the workspace; a maker it can find is judged by the output words
+of its file and of the test helpers that file imports. A `capsys` or `capfd` the
+test never reads (`capsys.readouterr()` as a statement of its own) shows none.
+A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch
@@ -2923,7 +2993,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     marker or base class from a project module, also star-imported, that has
     the keyword or that this read cannot follow, the test's, class's, file's
     or a folder's own name, or a conftest or project plugin whose
-    `add_marker` may add it. A filter applies only to tests under the same
+    `add_marker` may add it or that ends inside an open bracket. A filter
+    applies only to tests under the same
     pytest configuration folder, and only when `testpaths`, `norecursedirs`
     and `--ignore` let pytest load its conftest. A test folder with its own
     configuration file is therefore not covered by a filter above it, though
@@ -2943,8 +3014,44 @@ mutant calibrates the rule; ripr reports only the static shape.
     implementation of that hook and keeps every collector returned, so it can
     add items for another file type and cannot stop a test module from being
     collected. A decorated one (a hook wrapper may replace the combined
-    result), an assigned one or one held by a class still withholds credit. The detailed report directs the
-    reader to check collection with `python -m pytest --collect-only -q`.
+    result), an assigned one or one held by a class still withholds credit. An `addopts` `-m` or `-k`
+    expression is evaluated against the marks the test file states (on the
+    function, its classes, their same-file base classes and `pytestmark`)
+    and the names pytest matches keywords against (including attributes
+    assigned onto the test function); a test it rejects is controlled by
+    `pytest.collection(-m)` or `pytest.collection(-k)`. A decorator, a base
+    class from another project file, a computed `pytestmark` element or a
+    parametrize row that is not a plain literal is followed through the
+    project's own files, and only a sign of the name found there leaves the
+    answer unevaluated; a library's decorator or base class
+    (`unittest.skipIf`, `IsolatedAsyncioTestCase`) counts as carrying none.
+    An answer that depends on a mark a conftest adds, or on an expression
+    longer than 256 tokens, is unevaluated, and so is a test inherited from
+    another module (#17852), whose marks two files state. A later `pytestmark` assignment
+    replaces an earlier one. A chain
+    conftest's `pytest_collection_modifyitems` hook that can skip, xfail
+    or remove items, or adds a mark other than a literal ordinary
+    `pytest.mark.<name>` (a hoisted `OFF = pytest.mark.skip(..)`, a
+    `getattr(pytest.mark, ..)`), controls the tests it singles out, or
+    every test below it. It singles out tests only when every action on an
+    item stands in the body of an `if` that compares `item.name`, `nodeid`,
+    `originalname` or `keywords` with string literals by `==` or `in`, or
+    looks a mark up by a literal name (an `or` of those, or an `and` with
+    one), or after an `if` on the opposite whose body is `continue`. A
+    condition on the run (`config.getoption`, `os.environ.get`), around the
+    loop or inside it, can only leave actions out and changes nothing here.
+    The collected list may be replaced by a comprehension or a local list
+    that keeps every other item (the keep and drop split of the pytest
+    documentation). An action on the opposite items, an item method such as
+    `startswith`, any other write to the collected list, a second unguarded
+    action or a redefined hook
+    affects every test (#18887 review); a hook that only reorders or adds ordinary marks
+    changes nothing unless a `-m` expression reads the added mark, a hook
+    whose one statement removes the items of a file or keyword (#18521)
+    withholds only those, and a
+    conftest that names the hook only in a comment has no hook (#17966). The
+    detailed report directs the reader to check collection with
+    `python -m pytest --collect-only -q`.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
@@ -3028,6 +3135,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     control nothing.
     `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
     before the test body runs.
+    A hook counts only for the tests it runs before (#21955): `setup_function`
+    for tests outside a class, `setUp` and `setUpClass` in no class that
+    pytest runs by itself (`class TestA:` without a base), and `asyncSetUp` and
+    `setUpTestData` in no such class and no direct `unittest.TestCase`. A
+    class with any other base keeps all of these. `setup`,
+    `asyncSetUpClass` and `asyncSetUpModule` run before no test. A hook that
+    the file, or a conftest above it, also names outside its `def` counts for
+    its whole class or file, because another hook may call it.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a
@@ -3650,7 +3765,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     rebinding inside a loop around it, and any rebinding after a `while`
     comparison places no input. A plain `val = val in (...)` assigns after
     the comparison reads the call input, so it keeps the input. Every altered
-    member needs a hit, or the change reads `weakly_exposed` with the first
+    member needs a hit (one of the two, when the edit writes a single member
+    over another at the same place, #21441), or the change reads
+    `weakly_exposed` with the first
     unhit member named as the boundary discriminator (`val == "y"`),
     including when no strong row binds a literal, some strong call goes
     unread, or the rebinding is not modelled. A changed line that holds
@@ -3784,13 +3901,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     same test or another. The same holds for a comparison of a computed value
     (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
     changed default. The message names one call with its value, and asks for a
-    nearby input that returned two different values. When ripr finds no such
+    nearby input that returned two different values. The search varies one
+    argument, by the literals of the line and the other arguments, and once more
+    with a `bool` argument turned over. When ripr finds no such
     input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
     stays: the edit may change no result, and then no test could notice it.
 
     The function's assignments, `if` statements and expressions over numbers,
     ASCII text, lists, tuples and dicts are run, with calls of plain functions of
-    its module. The credit stays when any call, argument or statement is not read
+    its module, and of `floor`, `ceil`, `trunc`, `fabs` and `sqrt` of the
+    standard module `math`. A `raise` that names its class ends a run as a return
+    does (#20310): two runs end alike when they raise one class with equal
+    arguments, so `if value < 0: raise ValueError("negative")` made `value <= 0`
+    is not credited by `pytest.raises(ValueError, match="negative")` around
+    `f(-10)`. The credit stays when any call, argument or statement is not read
     (a loop of the function, a list or dict of its module, a method, an imported
     call), when the function may be reached another way (a
     helper, a fixture, a module-level call, another function of its module), when
@@ -3800,7 +3924,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     its copy only where the test does nothing but compare. A rewrite that keeps
     a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound
     rule of RIPR-SPEC-0028 instead. The tests are
-    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`
+    and `crates/ripr/tests/python_rebound_operand_20310.rs`.
 
 ### Verdict ladder
 

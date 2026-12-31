@@ -328,7 +328,9 @@ bucket:
   carries `"evaluation": "not_evaluated"` plus `not_evaluated_reason`
   (issue #9301). It is never `resolved`, and `baseline update
   --remove-resolved` keeps it through the shared
-  `absence_not_evaluated_reason` predicate. A `gap_ledger_artifact` scope lists
+  `absence_not_evaluated_reason` predicate. When the current decision's `status`
+  is `config_error`, the reason names the failed gate run, whatever builds the
+  two sides record (#21195). A `gap_ledger_artifact` scope lists
   only the surviving ledger records' anchor files, not the files analyzed, so it
   always yields `not_evaluated`. The ledger path can instead carry a producer
   coverage disclosure (#9599): a ledger built from a complete `ripr check
@@ -551,7 +553,7 @@ Baseline: .ripr/gate-baseline.json
 | New policy-eligible | 2 |
 | Acknowledged | 1 |
 | Suppressed | 0 |
-| Stale baseline entry | 1 |
+| Baseline entries not confirmed | 1 |
 | Invalid baseline entry | 0 |
 | Missing current input | 0 |
 

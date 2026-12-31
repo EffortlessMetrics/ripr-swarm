@@ -451,6 +451,14 @@ fn render_agent_seam_packets_json_with_root(
             Some((workflow_snapshot_verify_command_for(root), root))
         }
     };
+    // Only root-bound packets may read the workspace to spell a manifest path;
+    // portable packets stay independent of the renderer's working directory.
+    let command_root: Option<&Path> = match context {
+        PacketCommandContext::Standalone { root } | PacketCommandContext::Prepared { root, .. } => {
+            Some(Path::new(root))
+        }
+        PacketCommandContext::Portable => None,
+    };
     out.push_str("  \"packets\": [");
     for (idx, entry) in rendered.iter().enumerate() {
         if idx == 0 {
@@ -465,6 +473,7 @@ fn render_agent_seam_packets_json_with_root(
                 .as_ref()
                 .map(|(command, root)| (command.as_str(), Path::new(*root))),
             repair_start_gate,
+            command_root,
         );
         if idx + 1 != rendered.len() {
             out.push_str(",\n");
@@ -2690,6 +2699,7 @@ fn push_packet_json(
     causal_projection: Option<&CausalDeltaArtifact>,
     verify: Option<(&str, &Path)>,
     repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
+    command_root: Option<&Path>,
 ) {
     let seam = &entry.seam;
     let evidence = &entry.evidence;
@@ -2832,13 +2842,23 @@ fn push_packet_json(
     }
     out.push_str("],\n");
 
-    // The `cargo test` filter for the test this packet asks for. Only
-    // actionable packets name a test at all, and the named test does not
-    // exist yet, so the status string travels with the command.
+    // The `cargo test` command for the test this packet asks for, bound to its
+    // owning package manifest when this packet is bound to a selected root so
+    // a workspace root run selects that package. Only actionable packets name
+    // a test at all, and the named test does not exist yet, so the status string
+    // travels with the command.
     if task_for(entry) == TASK_WRITE_TARGETED_TEST {
+        let command = match command_root {
+            Some(root) => crate::app::test_stub::suggested_new_test_run_command(
+                root,
+                recommended.file.as_str(),
+                recommended.name.as_str(),
+            ),
+            None => format!("cargo test {}", shell_arg(recommended.name.as_str())),
+        };
         out.push_str(&format!(
-            "      \"suggested_test_command\": \"cargo test {}\",\n",
-            json_escape(&shell_arg(recommended.name.as_str()))
+            "      \"suggested_test_command\": \"{}\",\n",
+            json_escape(&command)
         ));
         out.push_str(&format!(
             "      \"suggested_test_command_status\": \"{}\",\n",

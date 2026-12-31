@@ -352,7 +352,7 @@ fn call_callee(expr: &str) -> Option<CallCallee<'_>> {
             if path.split("::").all(|segment| {
                 segment
                     .trim()
-                    .starts_with(|ch: char| ch.is_ascii_lowercase())
+                    .starts_with(crate::analysis::starts_value_name)
             }) =>
         {
             name
@@ -557,7 +557,10 @@ fn arithmetic_established(
                 }
                 expecting_cast = false;
                 at += 1;
-                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                while at < bytes.len()
+                    && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii())
+                        || bytes[at] == b'_')
+                {
                     at += 1;
                 }
                 // One fractional dot between digits is part of a float
@@ -569,7 +572,8 @@ fn arithmetic_established(
                     {
                         at += 1;
                         while at < bytes.len()
-                            && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_')
+                            && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii())
+                                || bytes[at] == b'_')
                         {
                             at += 1;
                         }
@@ -578,9 +582,12 @@ fn arithmetic_established(
                     }
                 }
             }
-            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
+            byte if (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' => {
                 let start = at;
-                while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+                while at < bytes.len()
+                    && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii())
+                        || bytes[at] == b'_')
+                {
                     at += 1;
                 }
                 let word = &expr[start..at];
@@ -632,8 +639,10 @@ fn arithmetic_established(
 /// `expression` in `body`, each with a plain identifier value. Shorthand
 /// `operand,` names a field of the same name.
 fn sibling_initializers<'a>(body: &'a str, expression: &str) -> Option<Vec<(&'a str, &'a str)>> {
-    let at = body.find(expression.trim())?;
-    if body[at + 1..].contains(expression.trim()) {
+    let expression = expression.trim();
+    let at = body.find(expression)?;
+    let first = expression.chars().next()?;
+    if body[at + first.len_utf8()..].contains(expression) {
         return None;
     }
     let open = enclosing_open_brace(body, at)?;
@@ -759,7 +768,7 @@ fn literal_value(text: &str) -> Option<String> {
 /// Occurrences of `word` in `text` not joined to an identifier character on
 /// either side.
 pub(super) fn whole_word_count(text: &str, word: &str) -> usize {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(word)
         .filter(|(at, _)| {
             !text[..*at].chars().next_back().is_some_and(is_ident)
@@ -806,7 +815,7 @@ fn only_bindings_and_field_reads(body: &str, receivers: &[&str], owner_name: &st
             // owner and see the operand. Only the standard assertion macros
             // are read; a custom `assert_quote_ok!(..)` may call the owner.
             let macro_name_len = statement
-                .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .unwrap_or(statement.len());
             matches!(
                 &statement[..macro_name_len],
@@ -828,7 +837,7 @@ fn only_bindings_and_field_reads(body: &str, receivers: &[&str], owner_name: &st
 /// Whether `text` uses `receiver` other than as a plain field read
 /// (`q.total_cents`): the whole value, a method call, or a reference.
 fn uses_more_than_field_reads(text: &str, receiver: &str) -> bool {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(receiver).any(|(at, _)| {
         if text[..at].chars().next_back().is_some_and(is_ident) {
             return false;
@@ -897,7 +906,7 @@ fn is_bare_owner_call(value: &str, owner_name: &str) -> bool {
                 && path.split("::").all(|segment| {
                     segment
                         .trim()
-                        .starts_with(|ch: char| ch.is_ascii_lowercase())
+                        .starts_with(crate::analysis::starts_value_name)
                 })
         })
 }
@@ -938,8 +947,8 @@ pub(super) fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 #[cfg(test)]
