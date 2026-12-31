@@ -906,7 +906,11 @@ fn pass_through_guard<'a>(
 /// own type annotation: a parameter, a destructured name or a default value
 /// spelled like the class shadows or aliases it, while a type
 /// (`input: number | Colord`) is erased.
-fn params_mention_class(params: &FormalParameters<'_>, text: &str, class_name: &str) -> bool {
+pub(super) fn params_mention_class(
+    params: &FormalParameters<'_>,
+    text: &str,
+    class_name: &str,
+) -> bool {
     let annotations = params
         .items
         .iter()
@@ -953,7 +957,7 @@ fn single_class(returned: &[Option<String>], wanted: &BTreeSet<&str>) -> Option<
 }
 
 /// `Some(Class)` for `new Class(...)` (type wrappers stripped).
-fn new_class_name(expression: &Expression<'_>) -> Option<String> {
+pub(super) fn new_class_name(expression: &Expression<'_>) -> Option<String> {
     let Expression::NewExpression(new) = unwrap_type_wrappers(expression) else {
         return None;
     };
@@ -973,7 +977,7 @@ fn ends_in_return_or_throw(statements: &[Statement<'_>]) -> bool {
 /// The class each `return` the function itself runs constructs: `None` for a
 /// bare return or any other value. Nested functions and classes are not
 /// entered.
-fn collect_returns(statements: &[Statement<'_>], out: &mut Vec<Option<String>>) {
+pub(super) fn collect_returns(statements: &[Statement<'_>], out: &mut Vec<Option<String>>) {
     for statement in statements {
         collect_statement_returns(statement, out);
     }
@@ -1016,12 +1020,12 @@ fn collect_statement_returns(statement: &Statement<'_>, out: &mut Vec<Option<Str
     }
 }
 
-fn span_text(text: &str, span: oxc_span::Span) -> &str {
+pub(super) fn span_text(text: &str, span: oxc_span::Span) -> &str {
     text.get(span.start as usize..span.end as usize)
         .unwrap_or_default()
 }
 
-fn word_offsets<'t>(text: &'t str, word: &'t str) -> impl Iterator<Item = usize> + 't {
+pub(super) fn word_offsets<'t>(text: &'t str, word: &'t str) -> impl Iterator<Item = usize> + 't {
     text.match_indices(word).filter_map(move |(idx, _)| {
         let before = text[..idx].chars().next_back();
         let after = text[idx + word.len()..].chars().next();
@@ -1039,7 +1043,7 @@ fn span_mentions_word(text: &str, span: oxc_span::Span, word: &str) -> bool {
 }
 
 /// `true` when every mention of `word` in `body` is the operand of a `new`.
-fn only_new_mentions(body: &str, word: &str) -> bool {
+pub(super) fn only_new_mentions(body: &str, word: &str) -> bool {
     word_offsets(body, word).all(|idx| {
         body[..idx]
             .trim_end()

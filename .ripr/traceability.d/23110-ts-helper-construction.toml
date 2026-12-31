@@ -1,0 +1,11 @@
+# Registers the proofs for objects a test builds in a helper (#23110) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_helper_construction.rs::a_test_that_builds_its_object_in_a_helper_earns_the_credit_of_the_direct_form",
+  "crates/ripr/tests/typescript_helper_construction.rs::a_helper_whose_object_may_not_run_the_method_earns_no_credit",
+  "crates/ripr/tests/typescript_helper_construction.rs::the_constructor_arguments_of_a_helper_are_not_read_as_the_test_s",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/helper_construction.rs::constructions_in_place",
+]
