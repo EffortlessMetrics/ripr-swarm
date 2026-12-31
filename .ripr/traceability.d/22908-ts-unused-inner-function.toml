@@ -7,4 +7,5 @@ tests = [
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/passed_closure_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/passed_closure_guard/unreached.rs",
 ]

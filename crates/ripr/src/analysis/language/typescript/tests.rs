@@ -23270,6 +23270,7 @@ mod object_member_hook_spy_tests;
 mod object_property_entry_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
+mod one_line_body_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod outside_guard_tests;
