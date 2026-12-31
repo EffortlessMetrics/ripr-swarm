@@ -1181,6 +1181,7 @@ fn given_writes_on_the_method_receiver_then_the_dispatch_edge_stays() -> Result<
         "    def configure(self, **options):\n        self.__dict__.update(options)\n",
         "    def configure(self, **options):\n        vars(self).update(options)\n",
         "    def forget(self, name):\n        delattr(self, name)\n",
+        "    def store(self, key, value):\n        self.__dict__[key] = value\n        del self.__dict__[key]\n",
         "    def describe(self, text):\n        return '{text}'.format(**locals())\n",
         "    async def configure(this, key, value):\n        if key:\n            setattr(this, key, value)\n        return this.__dict__\n",
     ] {
@@ -1234,6 +1235,8 @@ fn given_a_dynamic_write_off_the_method_receiver_then_no_dispatch_edge() -> Resu
         "    def configure(self, key, table):\n        if (self := table):\n            setattr(self, key, str)\n",
         "    def configure(self, key):\n        def swap(target):\n            nonlocal self\n            self = target\n        swap(key)\n        setattr(self, key, str)\n",
         "    def configure(self, key, table):\n        self.__dict__ = table\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        self.__dict__, key = table, None\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        self.__dict__ |= table\n        setattr(self, key, str)\n",
         // A writer name bound inside a function is not the builtin.
         "    def configure(self, key):\n        from pkg.compat import setattr\n        setattr(self, key, str)\n",
         "    def configure(self, key):\n        def delattr(target, name):\n            return None\n        delattr(self, key)\n",

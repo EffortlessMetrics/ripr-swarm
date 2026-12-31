@@ -18,7 +18,14 @@ use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 const RECEIVER_WRITERS: [&str; 4] = ["setattr", "delattr", "vars", "locals"];
 
 /// Names through which a module can hold the builtins or itself as a value.
-const MODULE_HANDLES: [&str; 4] = ["builtins", "__builtins__", "__import__", "import_module"];
+const MODULE_HANDLES: [&str; 6] = [
+    "builtins",
+    "__builtins__",
+    "__import__",
+    "import_module",
+    "modules",
+    "__self__",
+];
 
 pub(super) fn getattr_is_the_builtin(source: &str, statements: &[Stmt]) -> bool {
     if ModuleBindingFacts::of(source, statements).unbound("getattr") {
@@ -61,10 +68,45 @@ pub(super) fn getattr_is_the_builtin(source: &str, statements: &[Stmt]) -> bool 
     let facts = ModuleBindingFacts::of(&masked, statements);
     facts.unbound("getattr")
         && original.never_replaces(source, "getattr")
-        && !original.binds_or_rebinds("__dict__")
+        && !assigns_a_namespace(statements)
         && RECEIVER_WRITERS
             .iter()
             .all(|writer| !original.binds_or_rebinds(writer))
+}
+
+/// Whether a statement at any depth replaces an object's whole namespace
+/// (`x.__dict__ = other`). A write into one (`self.__dict__[key] = value`)
+/// stays on that object.
+fn assigns_a_namespace(statements: &[Stmt]) -> bool {
+    fn names_dict(target: &Expr) -> bool {
+        match target {
+            Expr::Attribute(attribute) => attribute.attr.as_str() == "__dict__",
+            Expr::Tuple(tuple) => tuple.elts.iter().any(names_dict),
+            Expr::List(list) => list.elts.iter().any(names_dict),
+            Expr::Starred(starred) => names_dict(&starred.value),
+            _ => false,
+        }
+    }
+    let mut assigned = false;
+    visit_statements(statements, &mut |stmt| {
+        assigned |= match stmt {
+            Stmt::Assign(assign) => assign.targets.iter().any(names_dict),
+            Stmt::AugAssign(assign) => names_dict(&assign.target),
+            Stmt::AnnAssign(assign) => names_dict(&assign.target),
+            Stmt::For(stmt) => names_dict(&stmt.target),
+            Stmt::AsyncFor(stmt) => names_dict(&stmt.target),
+            Stmt::With(stmt) => stmt
+                .items
+                .iter()
+                .any(|item| item.optional_vars.as_deref().is_some_and(names_dict)),
+            Stmt::AsyncWith(stmt) => stmt
+                .items
+                .iter()
+                .any(|item| item.optional_vars.as_deref().is_some_and(names_dict)),
+            _ => false,
+        };
+    });
+    assigned
 }
 
 /// Whether a def, class or import at any depth binds a writer name.

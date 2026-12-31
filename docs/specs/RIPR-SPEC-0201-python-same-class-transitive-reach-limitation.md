@@ -331,9 +331,13 @@ every method of its class that the name can spell. All of these hold:
   statements of an undecorated method of a class, where `self` is its first
   parameter and nothing in the method binds that name again (a `nonlocal`
   declaration included). The module must not bind `setattr`, `delattr`,
-  `vars` or `locals` at any depth, assign a `__dict__` attribute, spell
-  `getattr` as data, or name `builtins`, `__builtins__`, `__import__` or
-  `import_module` (a method can be handed a module in place of an instance).
+  `vars` or `locals` at any depth, replace a whole `__dict__`
+  (`x.__dict__ = ..`; a write into one, `self.__dict__[key] = value`, is
+  fine), spell `getattr` as data, or name `builtins`, `__builtins__`,
+  `__import__`, `import_module`, `modules` or `__self__`. Those names are
+  the plain ways to hold a module as a value, since a method can be handed
+  one in place of an instance; a module reached another way (through
+  another file's attribute, say) with a computed name is not seen.
   Any other dynamic
   write in the file (on another object, in a module function, a nested
   function or a decorated method, `globals()`, `sys.modules`) keeps every
