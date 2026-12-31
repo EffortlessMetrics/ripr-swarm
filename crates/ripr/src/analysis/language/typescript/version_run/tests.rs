@@ -1117,3 +1117,20 @@ fn a_default_no_test_replaces_can_hide_an_edit() {
     // No default value tells `a * b` from `b * a`.
     assert!(!reads("f(3)", "b * a"));
 }
+
+#[test]
+fn a_returned_function_differs_when_it_is_written_otherwise() {
+    let test = "import { f } from \"./m\";\nit(\"t\", () => { expect(f(1)[0]).toBe(1); });\n";
+    let read = |source: &str, old: &str, new: &str| {
+        let source = format!("export function f(n: number) {{\n  {source}\n}}\n");
+        unseen(&source, old, new, test, &["f(1)[0]"]).is_some()
+    };
+    assert!(read("return [n, () => @@];", "n * 2", "n * 3"));
+    assert!(read("return [n, /@@/];", "a", "b"));
+    // Written the same, nobody knows what the two give.
+    assert!(!read(
+        "const k = @@; return [n, () => k];",
+        "n * 2",
+        "n * 3"
+    ));
+}
