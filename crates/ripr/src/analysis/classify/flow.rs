@@ -1,7 +1,7 @@
 use super::super::rust_index::FunctionSummary;
 use super::propagation_witness::{
-    PropagationWitnessV1, complete_direct_witness, is_direct_collection_state_write,
-    normalize_semantic_text, valid_owner_bound_partial_witness,
+    PropagationWitnessV1, complete_direct_witness, flow_sink_identity,
+    is_direct_collection_state_write, valid_owner_bound_partial_witness,
 };
 use super::text::{
     changed_error_variant, exact_error_variant, question_mark_error_variant, spells_result_err,
@@ -61,8 +61,7 @@ pub(in crate::analysis) fn propagation_evidence_with_witness(
         flow_sinks.iter().find(|sink| {
             sink.owner.as_ref() == Some(&witness.behavior.owner)
                 && sink.kind.as_str() == witness.sink.kind
-                && normalize_semantic_text(&sink.text)
-                    == normalize_semantic_text(&witness.sink.identity)
+                && flow_sink_identity(&sink.text) == witness.sink.identity
         })
     } else {
         flow_sinks
@@ -89,8 +88,7 @@ pub(in crate::analysis) fn propagation_evidence_with_witness(
             && complete_direct_witness(probe, witness)
             && witness.is_some_and(|witness| {
                 witness.sink.kind == sink.kind.as_str()
-                    && normalize_semantic_text(&witness.sink.identity)
-                        == normalize_semantic_text(&sink.text)
+                    && witness.sink.identity == flow_sink_identity(&sink.text)
             })
         {
             return StageEvidence::new(
@@ -3325,8 +3323,17 @@ fn result_error_text(text: &str) -> String {
     return_sink_text(text)
 }
 
-fn return_sink_text(text: &str) -> String {
-    without_trailing_comment(text)
+/// Every line's trailing `//` or `/* */` comment removed; string contents are
+/// kept intact (#21935).
+pub(in crate::analysis) fn strip_trailing_line_comments(text: &str) -> String {
+    text.lines()
+        .map(without_trailing_comment)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(in crate::analysis) fn return_sink_text(text: &str) -> String {
+    strip_trailing_line_comments(text)
         .trim()
         .trim_start_matches("return ")
         .trim_end_matches(';')
