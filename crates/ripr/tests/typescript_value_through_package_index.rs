@@ -2,7 +2,9 @@
 //! of its package as through the file that declares it (#23616).
 #![cfg(feature = "lang-typescript")]
 
-use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace_with_config, render_check};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -50,7 +52,6 @@ fn classes(source: &str, index: &str, test_file: &str, test: &str) -> Result<Vec
         ("packages/b/package.json", PACKAGE_B),
         ("packages/b/src/z.ts", "export const z = 1;\n"),
         (test_file, test),
-        ("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n"),
         ("change.diff", diff.as_str()),
     ] {
         let path = scratch.0.join(name);
@@ -58,13 +59,18 @@ fn classes(source: &str, index: &str, test_file: &str, test: &str) -> Result<Vec
         std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         std::fs::write(path, text).map_err(|error| error.to_string())?;
     }
-    let report = check_workspace(CheckInput {
-        root: scratch.0.clone(),
-        diff_file: Some(scratch.0.join("change.diff")),
-        mode: Mode::Draft,
-        format: OutputFormat::Json,
-        ..CheckInput::default()
-    })?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::TypeScript];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(scratch.0.join("change.diff")),
+            mode: Mode::Draft,
+            format: OutputFormat::Json,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
     let text = render_check(&report, &OutputFormat::Json)?;
     let json: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     json["findings"]
