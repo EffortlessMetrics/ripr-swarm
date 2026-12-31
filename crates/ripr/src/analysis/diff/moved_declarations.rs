@@ -26,8 +26,8 @@ enum Key {
     Associated(String, String),
     /// A default `fn` or `const` of any trait.
     TraitDefault(String),
-    /// The traits `Type` implements.
-    Implements(String),
+    /// One trait `Type` implements (`PartialEq`, `From`, ..).
+    Implements(String, String),
     /// A private `use` name.
     PrivateImport(String),
 }
@@ -115,11 +115,70 @@ impl MovedDeclarations {
             || [
                 Key::Associated(ty.to_string(), name.to_string()),
                 Key::TraitDefault(name.to_string()),
-                Key::Implements(ty.to_string()),
             ]
             .iter()
             .any(|key| self.keys.contains(key))
+            || self.equality_impl_moved(ty)
     }
+
+    /// Whether the diff changes an `impl` that can alter `==` on `ty`
+    /// (`PartialEq`, `Eq`).
+    fn equality_impl_moved(&self, ty: &str) -> bool {
+        self.keys.iter().any(|key| {
+            matches!(key, Key::Implements(implemented, trait_path) if implemented == ty && equality_affecting_trait(trait_path))
+        })
+    }
+}
+
+/// Traits whose edited `impl` may change compared text for an exact error check.
+fn equality_affecting_trait(trait_path: &str) -> bool {
+    let compact: String = trait_path.chars().filter(|c| !c.is_whitespace()).collect();
+    let without_generics = strip_generic_angle_brackets(&compact);
+    let name = without_generics
+        .rsplit("::")
+        .next()
+        .unwrap_or(without_generics.as_str());
+    matches!(name, "PartialEq" | "Eq")
+}
+
+/// Stable `Implements` key for equality traits: `PartialEq`, not `std::cmp::PartialEq`.
+fn impl_trait_key(trait_path: &str) -> String {
+    canonical_equality_trait_key(trait_path)
+        .unwrap_or_else(|| trait_path.chars().filter(|c| !c.is_whitespace()).collect())
+}
+
+fn canonical_equality_trait_key(trait_path: &str) -> Option<String> {
+    if !equality_affecting_trait(trait_path) {
+        return None;
+    }
+    let compact: String = trait_path.chars().filter(|c| !c.is_whitespace()).collect();
+    let without_generics = strip_generic_angle_brackets(&compact);
+    let name = without_generics.rsplit("::").next()?;
+    let suffix = generic_angle_contents(&compact);
+    Some(match suffix {
+        Some(args) => format!("{name}<{args}>"),
+        None => name.to_string(),
+    })
+}
+
+fn generic_angle_contents(compact: &str) -> Option<&str> {
+    let open = compact.find('<')?;
+    let close = compact.rfind('>')?;
+    (open < close).then(|| &compact[open + 1..close])
+}
+
+fn strip_generic_angle_brackets(path: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for ch in path.chars() {
+        match ch {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn clean_root(source: &str) -> Option<ast::SourceFile> {
@@ -169,10 +228,12 @@ fn collect(items: impl Iterator<Item = ast::Item>, found: &mut Declarations) {
                     continue;
                 };
                 if let Some(implemented) = item.trait_() {
+                    let trait_path = tokens(implemented.syntax()).join(" ");
+                    let trait_key = impl_trait_key(&trait_path);
                     insert(
                         found,
-                        Key::Implements(ty.clone()),
-                        tokens(implemented.syntax()).join(" "),
+                        Key::Implements(ty.clone(), trait_key),
+                        tokens(item.syntax()).join(" "),
                     );
                 }
                 let key = |name| Key::Associated(ty.clone(), name);

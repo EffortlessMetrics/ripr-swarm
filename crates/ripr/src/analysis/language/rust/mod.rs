@@ -23,6 +23,7 @@ pub(crate) mod oracles;
 mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
+mod probe_tasks;
 pub(crate) mod probes;
 mod program_tests;
 mod proof_harness;
@@ -66,6 +67,7 @@ thread_local! {
 }
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 mod lexical_test_grip;
 pub(crate) use lexical_test_grip::LIMITATION_NAME as RUST_LEXICAL_TEST_INDEX_PARTIAL;
@@ -1061,7 +1063,7 @@ fn may_be_unreached(
     path: &Path,
     mentioned: &MentionedModules,
     manifests: &mut BTreeMap<PathBuf, bool>,
-    target_manifests: &mut BTreeMap<PathBuf, Option<Option<toml::Value>>>,
+    target_manifests: &mut BTreeMap<PathBuf, Option<Option<Rc<TargetManifest>>>>,
 ) -> bool {
     let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
@@ -1088,6 +1090,12 @@ fn may_be_unreached(
                         String::from_utf8(bytes)
                             .ok()
                             .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+                            .map(|value| {
+                                Rc::new(TargetManifest {
+                                    value,
+                                    inherited_edition: std::cell::OnceCell::new(),
+                                })
+                            })
                     })
             })
             .clone()
@@ -1114,7 +1122,7 @@ fn may_be_unreached(
         return manifest.is_some_and(|manifest| {
             // A `tests/<name>.rs` that an explicit `[[test]]` of that name
             // with another `path` shadows is never built either (#19189).
-            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, path)
+            workspace::autodiscovered_test_is_shadowed(&manifest.value, package_dir, path)
                 || [
                     ("autotests", "test"),
                     ("autobenches", "bench"),
@@ -1123,8 +1131,8 @@ fn may_be_unreached(
                 .iter()
                 .any(|(key, section)| {
                     !workspace::discovers_targets(
-                        &manifest,
-                        || committed_inherited_edition(root, &manifest, package_dir),
+                        &manifest.value,
+                        || manifest.inherited_edition(root, package_dir),
                         key,
                         section,
                     )
@@ -1158,8 +1166,8 @@ fn may_be_unreached(
         // drops a built binary (#15877).
         return manifest_at(package_dir).flatten().is_some_and(|manifest| {
             !workspace::discovers_targets(
-                &manifest,
-                || committed_inherited_edition(root, &manifest, package_dir),
+                &manifest.value,
+                || manifest.inherited_edition(root, package_dir),
                 "autobins",
                 "bin",
             )
@@ -1178,7 +1186,11 @@ fn may_be_unreached(
         }
         let package_dir = tests_dir.parent().unwrap_or(Path::new(""));
         manifest_at(package_dir).flatten().is_some_and(|manifest| {
-            workspace::autodiscovered_test_is_shadowed(&manifest, package_dir, &dir.join("main.rs"))
+            workspace::autodiscovered_test_is_shadowed(
+                &manifest.value,
+                package_dir,
+                &dir.join("main.rs"),
+            )
         })
     });
     if below_shadowed_main {
@@ -1191,6 +1203,28 @@ fn may_be_unreached(
     !mentioned.spared_by_reachable_mention(root, path, manifests, &mut BTreeSet::new())
 }
 
+/// A package manifest [`may_be_unreached`] asks about for every test file of
+/// the package, shared instead of copied (#8629).
+struct TargetManifest {
+    value: toml::Value,
+    /// Read at most once: the lookup parses the workspace manifest.
+    inherited_edition: std::cell::OnceCell<Option<u32>>,
+}
+
+impl TargetManifest {
+    fn inherited_edition(&self, root: &Path, package_dir: &Path) -> Option<u32> {
+        *self
+            .inherited_edition
+            .get_or_init(|| committed_inherited_edition(root, &self.value, package_dir))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread looked up an inherited edition.
+    static EDITION_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The `[workspace.package] edition` a target manifest inherits, read
 /// through the committed-source overlay the suspect check uses (#17260).
 fn committed_inherited_edition(
@@ -1198,6 +1232,8 @@ fn committed_inherited_edition(
     manifest: &toml::Value,
     package_dir: &Path,
 ) -> Option<u32> {
+    #[cfg(test)]
+    EDITION_LOOKUPS.with(|count| count.set(count.get() + 1));
     let package = manifest.get("package")?.as_table()?;
     workspace::inherited_workspace_edition(package_dir, package, |dir| {
         let bytes = committed_source::read_source_bytes(root, &dir.join("Cargo.toml")).ok()??;
@@ -2439,6 +2475,9 @@ fn apply_probe_and_oracle_limits(
     // RIPR-SPEC-0352: an inherent receiver blocked only by an unverifiable
     // assertion macro (target placement unavailable) is a named limit.
     classify::withhold_receiver_unestablished_gap(finding, index);
+    // RIPR-SPEC-0240 / #22603: a test that compares the object a `&mut self`
+    // method changed is not a missing assertion.
+    classify::withhold_receiver_state_gap(finding, index);
     // RIPR-SPEC-0240 / #5503: a changed arm fed by a bounded caller loop in an
     // iterator's `next`, checked by a test that collects the iterator, is a
     // selector domain ripr reads but does not run.
@@ -3655,6 +3694,7 @@ impl RustAdapter {
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
+            None,
         )
     }
 
@@ -3678,6 +3718,9 @@ impl RustAdapter {
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
+        on_workspace_index_ready: Option<
+            &mut dyn crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook,
+        >,
     ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         let _shared_parses = crate::analysis::syntax::share_parses();
@@ -4017,6 +4060,7 @@ impl RustAdapter {
         if index_files.len() > scope_limit {
             return Err(diff_scope_oversized_error(index_files.len(), scope_limit));
         }
+        crate::analysis::workspace_prep_progress::disclose_large_workspace_index(index_files.len());
         // Load files into memory and use the content-addressed per-file fact
         // cache. This avoids re-parsing unchanged files with ra_ap_syntax on
         // every ripr check / LSP save (#1912). The cache is keyed on a
@@ -4094,6 +4138,9 @@ impl RustAdapter {
             },
             main_index_started.elapsed(),
         );
+        if let Some(hook) = on_workspace_index_ready {
+            hook.emit_rust_workspace_index_ready_boundary();
+        }
         rust_consumed_sources.file_fact_cache = Some(cached.file_fact_cache.clone());
         let mut index = cached.index;
         // #14700: within one `ripr check`, this index owns each limitation
@@ -4136,7 +4183,8 @@ impl RustAdapter {
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
             &analyzable_changed_files,
             index.tests().iter(),
-        );
+        )
+        .with_helpers(&analyzable_changed_files, index.functions().iter());
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
         // #20854: what else the diff changes may be what a test expects.
         let moved_expectations = classify::MovedExpectations::new(
@@ -4733,7 +4781,7 @@ impl RustAdapter {
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes.par_iter().map(classify_one).collect()
+                        probe_tasks::classify_each(&seeded_probes, classify_one)
                     }
                 })
             });
