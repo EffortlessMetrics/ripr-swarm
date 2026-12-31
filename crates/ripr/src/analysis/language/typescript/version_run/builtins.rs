@@ -334,6 +334,25 @@ pub(super) fn array_method<'a>(
 ) -> Option<Value<'a>> {
     budget::spend(items.len())?;
     let one = args.len() == 1;
+    // `[].map(undefined)` throws, although nothing is called.
+    let calls = matches!(
+        name,
+        "some"
+            | "every"
+            | "find"
+            | "findIndex"
+            | "findLast"
+            | "findLastIndex"
+            | "filter"
+            | "map"
+            | "flatMap"
+            | "reduce"
+            | "reduceRight"
+            | "forEach"
+    );
+    if calls && !args.first()?.can_be_called() {
+        return None;
+    }
     // Most methods pass over a place nothing was written to.
     if !matches!(name, "slice" | "concat" | "fill")
         && items.iter().any(|item| matches!(item, Value::Hole))
@@ -522,7 +541,11 @@ pub(super) fn sorted<'a>(
     items: &[Value<'a>],
     args: &[Value<'a>],
 ) -> Option<Value<'a>> {
-    if items.len() >= 64 || items.iter().any(|item| matches!(item, Value::Undefined)) {
+    let by = args.first();
+    if by.is_some_and(|by| !matches!(by, Value::Undefined) && !by.can_be_called())
+        || items.len() >= 64
+        || items.iter().any(|item| matches!(item, Value::Undefined))
+    {
         return None;
     }
     let mut goes_before = |left: &Value<'a>, right: &Value<'a>| {
@@ -805,6 +828,7 @@ fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
     };
     let by = match args.get(1) {
         None | Some(Value::Undefined) => return Value::array(items),
+        Some(by) if !by.can_be_called() => return None,
         Some(by) => by.clone(),
     };
     let mut mapped = Vec::new();
@@ -1148,7 +1172,10 @@ pub(super) fn call_builtin<'a>(
             json(&first, &mut out)?;
             text(out)
         }
-        "Object.freeze" => Some(first),
+        "Object.freeze" => {
+            run.freeze(&first);
+            Some(first)
+        }
         "Object.create" if args.len() == 1 && matches!(first, Value::Null) => {
             let bare = (BARE.to_string(), Value::Null);
             Some(Value::Obj(Rc::new(vec![bare])))

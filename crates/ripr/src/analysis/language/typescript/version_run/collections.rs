@@ -196,7 +196,7 @@ pub(super) fn method<'a>(
             collection.writes.set(collection.writes.get() + 1);
             Some(Value::Undefined)
         }
-        "forEach" if args.len() == 1 => {
+        "forEach" if args.len() == 1 && first.can_be_called() => {
             let entries = collection.entries()?;
             let writes = collection.writes();
             for (key, value) in &entries {

@@ -76,6 +76,9 @@ pub(super) struct Run<'a> {
     /// recorded.
     owner: Option<&'a FunctionBody<'a>>,
     in_owner: bool,
+    /// Whether an `async` function around the last `throw` turned it into a
+    /// promise that rejects.
+    pub(super) rejects: bool,
     /// The call from outside that is running, and how many began.
     outer_call: Option<usize>,
     outer_calls: usize,
@@ -105,6 +108,9 @@ pub(super) struct Run<'a> {
     /// The same for the arrays and objects that an object of a class holds and
     /// its class keeps to itself: the file, the name and the member.
     pub(super) kept_inside: BTreeSet<(usize, &'a str, String)>,
+    /// What `Object.freeze` was given. A write needs an object that nothing
+    /// else holds, so one that is kept here takes none: it throws.
+    frozen: Vec<Value<'a>>,
     /// The initializers that were read to the end, each with its file.
     pub(super) initializers: BTreeSet<(usize, u32, u32)>,
     /// The conditions of the test file that were read and only decide whether
@@ -138,12 +144,14 @@ impl<'a> Run<'a> {
             owner_calls: Vec::new(),
             owner_receivers: Vec::new(),
             thrown: None,
+            rejects: false,
             changed: None,
             changed_ran: false,
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
             shared_holds_more: false,
             kept_inside: BTreeSet::new(),
+            frozen: Vec::new(),
             initializers: BTreeSet::new(),
             conditions: BTreeSet::new(),
             instances: BTreeSet::new(),
@@ -278,6 +286,7 @@ impl<'a> Run<'a> {
         args: Vec<Value<'a>>,
     ) -> Option<Value<'a>> {
         self.thrown = None;
+        self.rejects = false;
         self.call(callee, args).or_else(|| self.thrown.take())
     }
 
@@ -471,6 +480,7 @@ impl<'a> Run<'a> {
             frame.lasting = true;
         }
         self.in_owner = outer;
+        self.rejects |= function.is_async && result.is_none() && self.thrown.is_some();
         // `later(); if (size < 10)`: what follows an `await` in there runs
         // after the caller's next lines, not before them.
         if function.is_async && self.awaited && (outer || self.order.running) && !settled {
@@ -1060,6 +1070,13 @@ impl<'a> Run<'a> {
         if let Some(read) = self.read_getter(&object, &name)? {
             return Some(Some(read));
         }
+        // An object without the private field throws.
+        if matches!(member, MemberExpression::PrivateFieldExpression(_))
+            && let Some(Value::Undefined) = self.member(&object, &name)
+            && !matches!(&object, Value::Instance(holder) if holder.own(&name).is_some())
+        {
+            return None;
+        }
         self.member(&object, &name).map(Some)
     }
 
@@ -1365,6 +1382,7 @@ impl<'a> Run<'a> {
                 Value::Big(number) => Value::Big(number.checked_neg()?),
                 operand => Value::Num(-operand.to_number()?),
             },
+            UnaryOperator::UnaryPlus if matches!(operand, Value::Big(_)) => return None,
             UnaryOperator::UnaryPlus => Value::Num(operand.to_number()?),
             UnaryOperator::Typeof => text(operand.kind())?,
             UnaryOperator::Void => Value::Undefined,
@@ -1436,7 +1454,18 @@ impl<'a> Run<'a> {
                 }
             }
         }
+        for value in &self.frozen {
+            if value.reaches(items)? {
+                return Some(true);
+            }
+        }
         Some(false)
+    }
+
+    pub(super) fn freeze(&mut self, value: &Value<'a>) {
+        if value.has_identity() {
+            self.frozen.push(value.clone());
+        }
     }
 
     /// The value a local of a running call holds, for a write to it.
@@ -1637,6 +1666,15 @@ fn binary_value<'a>(
             _ => return None,
         });
     }
+    // Arithmetic on a BigInt and a number throws; comparing them does not.
+    let mixes = matches!((left, right), (Value::Big(_), _) | (_, Value::Big(_)));
+    let calculates = matches!(
+        operator,
+        Op::Subtraction | Op::Multiplication | Op::Division | Op::Remainder | Op::Exponential
+    );
+    if mixes && calculates {
+        return None;
+    }
     let numbers = || Some((left.to_number()?, right.to_number()?));
     let order = |by_text: fn(&str, &str) -> bool, by_number: fn(&f64, &f64) -> bool| {
         Some(Value::Bool(match (left, right) {
@@ -1656,6 +1694,7 @@ fn binary_value<'a>(
             | (_, Value::Str(_) | Value::Arr(_) | Value::Obj(_)) => {
                 return text(left.to_text()? + &right.to_text()?);
             }
+            _ if mixes => return None,
             _ => {
                 let (a, b) = numbers()?;
                 Value::Num(a + b)

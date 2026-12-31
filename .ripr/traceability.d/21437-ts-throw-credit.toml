@@ -1,0 +1,9 @@
+# Registers credit for throw checks that tell the two versions apart (#21437).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/throw_credit_tests.rs::a_throw_check_notices_the_edit",
+  "crates/ripr/src/analysis/language/typescript/tests/throw_credit_tests.rs::a_throw_check_that_passes_on_both_versions_earns_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/throw_credit_tests.rs::a_caller_that_throws_anyway_earns_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/throw_credit_tests.rs::an_error_class_of_the_project_is_not_read_by_its_message",
+]

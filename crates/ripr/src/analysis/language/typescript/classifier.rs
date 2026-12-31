@@ -14239,8 +14239,18 @@ fn classify_resolved_owner_once(
     // its inputs. For a finding they leave open, both versions run on what the
     // tests write, and an equality that holds on the changed code alone
     // notices the edit.
-    let noticed_by = (strong_oracle_present
-        && !observation_confirmed
+    // A bare `toThrow()` is a weak check, but it too fails on a version that
+    // does not throw (#21437).
+    let throw_checked = || {
+        related_candidates.iter().any(|candidate| {
+            let assertions = &candidate.test.assertions;
+            candidate.relation.uses_oracle() && assertions.iter().any(unseen_change::checks_a_throw)
+        })
+    };
+    // Matching text confirms no change in a helper that the test reaches only
+    // through its caller; the two versions can.
+    let noticed_by = ((strong_oracle_present || throw_checked())
+        && (!observation_confirmed || reach_only_through_module_entry)
         && context.single_line_replacement
         && !context.builtins_patched_elsewhere)
         .then(|| {
@@ -14609,6 +14619,17 @@ fn classify_resolved_owner_once(
                 owner.name,
                 crate::domain::indefinite_article(strongest_kind.as_str()),
                 strongest_kind.as_str()
+            )],
+        )
+    } else if let Some(candidate) = noticed_by.and_then(|at| related_candidates.get(at)) {
+        (
+            ExposureClass::Exposed,
+            StageState::Yes,
+            StageState::Yes,
+            StageState::Yes,
+            vec![format!(
+                "The throw check in the test `{}` passes on the changed code and fails on the old code of `{}`.",
+                candidate.test.name, owner.name
             )],
         )
     } else if argument_witnesses.unconfirmed_callback.is_some() && static_limit.is_none() {
