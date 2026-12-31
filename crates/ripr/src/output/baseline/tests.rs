@@ -24,6 +24,16 @@ fn check_artifact(
     base_tree: Option<&str>,
     findings: Vec<Value>,
 ) -> String {
+    check_artifact_with_limitations(kind, complete, base_tree, findings, json!([])).to_string()
+}
+
+fn check_artifact_with_limitations(
+    kind: &str,
+    complete: bool,
+    base_tree: Option<&str>,
+    findings: Vec<Value>,
+    limitations: Value,
+) -> String {
     json!({
         "schema_version": "0.2",
         "tool": "ripr",
@@ -33,11 +43,38 @@ fn check_artifact(
             "outcome": {
                 "kind": kind,
                 "identity": {"git_candidate_subject": {"base_tree": base_tree}},
+                "limitations": limitations,
             },
         },
         "findings": findings,
     })
     .to_string()
+}
+
+fn requested_scope_note(detail: &str) -> Value {
+    json!([{
+        "kind": "requested_scope_excluded",
+        "producer_stage": "diff_load",
+        "bounded_detail": detail,
+        "recovery": {"kind": "retry", "detail": "widen scope"},
+    }])
+}
+
+fn requested_scope_note_without_detail() -> Value {
+    json!([{
+        "kind": "requested_scope_excluded",
+        "producer_stage": "diff_load",
+        "recovery": {"kind": "retry", "detail": "widen scope"},
+    }])
+}
+
+fn configured_scope_exclusion_note(detail: &str) -> Value {
+    json!([{
+        "kind": "requested_scope_excluded",
+        "producer_stage": "language_adapter",
+        "bounded_detail": detail,
+        "recovery": {"kind": "retry", "detail": "narrow pattern"},
+    }])
 }
 
 fn from_check(text: &str) -> Result<super::BaselineCreateReport, String> {
@@ -310,6 +347,92 @@ fn whole_repo_check_names_what_limited_a_partial_run() -> Result<(), String> {
     document["analysis_outcome"]["outcome"]["limitations"] = json!([]);
     let error = from_check(&document.to_string()).err().unwrap_or_default();
     assert!(!error.contains("what limited this one"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn whole_repo_check_refuses_a_scoped_run_that_omits_source_files() -> Result<(), String> {
+    let gap = vec![finding("weakly_exposed", Some("gap:a"), "src/ship.rs", 1)];
+    let scoped = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        gap,
+        requested_scope_note(
+            "3 changed file(s) were outside the requested scope (--path src/ship.rs): .gitignore, Cargo.toml, src/lib.rs",
+        ),
+    );
+    let error = from_check(&scoped).err().unwrap_or_default();
+    for needle in [
+        "requested_scope_excluded",
+        "src/lib.rs",
+        "cover only part of the repository",
+        "`ripr check --candidate-tree HEAD --format json > check.json`",
+    ] {
+        assert!(error.contains(needle), "{error}");
+    }
+
+    let non_source_only = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding("weakly_exposed", Some("gap:a"), "src/ship.rs", 1)],
+        requested_scope_note(
+            "2 changed file(s) were outside the requested scope (--path src/ship.rs): .gitignore, Cargo.toml",
+        ),
+    );
+    assert!(
+        from_check(&non_source_only).is_ok_and(|report| super::baseline_entry_count(&report) == 1)
+    );
+
+    let missing_detail = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding("weakly_exposed", Some("gap:a"), "src/ship.rs", 1)],
+        requested_scope_note_without_detail(),
+    );
+    let error = from_check(&missing_detail).err().unwrap_or_default();
+    assert!(
+        error.contains("without a bounded_detail path list"),
+        "{error}"
+    );
+
+    let truncated_hides_source = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding("weakly_exposed", Some("gap:b"), "src/only.rs", 1)],
+        requested_scope_note(
+            "4 changed file(s) were outside the requested scope (--path src/only.rs): .gitignore, Cargo.toml, README.md and 1 more",
+        ),
+    );
+    let error = from_check(&truncated_hides_source)
+        .err()
+        .unwrap_or_default();
+    assert!(
+        error.contains("bounded sample") && error.contains("and N more"),
+        "{error}"
+    );
+
+    let policy_excludes_generated = check_artifact_with_limitations(
+        "complete_with_findings",
+        true,
+        Some(EMPTY_TREE),
+        vec![finding(
+            "weakly_exposed",
+            Some("gap:c"),
+            "src/handwritten.rs",
+            1,
+        )],
+        configured_scope_exclusion_note(
+            "1 changed file(s) were outside the configured `generated_file_patterns` scope: src/generated_values.rs",
+        ),
+    );
+    assert!(
+        from_check(&policy_excludes_generated)
+            .is_ok_and(|report| super::baseline_entry_count(&report) == 1)
+    );
     Ok(())
 }
 
