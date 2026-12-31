@@ -6,9 +6,10 @@ use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const GAUGE: &str = "pub struct Cap;\n\nimpl Cap {\n    pub fn scale(&self, n: u32) -> u32 {\n        n * 3\n    }\n}\n\npub fn twice(n: u32) -> u32 {\n    n * 3\n}\n";
-const METHOD_LINE: usize = 5;
-const FUNCTION_LINE: usize = 10;
+const GAUGE: &str = "pub struct Cap;\n\nimpl Cap {\n    pub fn new() -> Self {\n        Cap\n    }\n\n    pub fn scale(&self, n: u32) -> u32 {\n        n * 3\n    }\n}\n\npub fn twice(n: u32) -> u32 {\n    n * 3\n}\n";
+const RIVAL: &str = "pub mod other {\n    pub fn twice(n: u32) -> u32 {\n        n + n\n    }\n}\n";
+const METHOD_LINE: usize = 9;
+const FUNCTION_LINE: usize = 14;
 
 struct Scratch(PathBuf);
 
@@ -26,9 +27,8 @@ fn package(name: &str, dependencies: &str) -> String {
 
 /// The classes of the edit `n * 2` to `n * 3` at `line` of `gauge`, with the
 /// test file `test` in the crate `front`, which depends on `gauge` and on
-/// `supplier`. `supplier` has an item of each changed name as well, and
-/// `stranger` is a crate nobody uses.
-fn classes(line: usize, test: &str, mode: Mode) -> Result<Vec<String>, String> {
+/// `supplier`, whose library is `supplier`. `stranger` is a crate nobody uses.
+fn classes(line: usize, test: &str, supplier: &str, mode: &Mode) -> Result<Vec<String>, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-dependent-test-{}-{}",
@@ -43,10 +43,7 @@ fn classes(line: usize, test: &str, mode: Mode) -> Result<Vec<String>, String> {
         ("crates/gauge/Cargo.toml", package("gauge", "")),
         ("crates/gauge/src/lib.rs", GAUGE.to_string()),
         ("crates/supplier/Cargo.toml", package("supplier", "")),
-        (
-            "crates/supplier/src/lib.rs",
-            "pub struct Lid;\n\nimpl Lid {\n    pub fn close(&self) -> bool {\n        true\n    }\n}\n\npub mod other {\n    pub fn twice(n: u32) -> u32 {\n        n + n\n    }\n}\n".to_string(),
-        ),
+        ("crates/supplier/src/lib.rs", supplier.to_string()),
         (
             "crates/front/Cargo.toml",
             package(
@@ -65,7 +62,11 @@ fn classes(line: usize, test: &str, mode: Mode) -> Result<Vec<String>, String> {
             "change.diff",
             format!(
                 "--- a/crates/gauge/src/lib.rs\n+++ b/crates/gauge/src/lib.rs\n@@ -{line} +{line} @@\n-{indent}n * 2\n+{indent}n * 3\n",
-                indent = if line == METHOD_LINE { "        " } else { "    " }
+                indent = if line == METHOD_LINE {
+                    "        "
+                } else {
+                    "    "
+                }
             ),
         ),
     ];
@@ -79,7 +80,7 @@ fn classes(line: usize, test: &str, mode: Mode) -> Result<Vec<String>, String> {
     let report = check_workspace(CheckInput {
         root: scratch.0.clone(),
         diff_file: Some(scratch.0.join("change.diff")),
-        mode,
+        mode: mode.clone(),
         format: OutputFormat::Json,
         ..CheckInput::default()
     })?;
@@ -121,12 +122,16 @@ fn a_dependent_test_counts_beside_an_unrelated_member() -> Result<(), String> {
             "a method",
             METHOD_LINE,
             "use gauge::Cap;\n",
-            "assert_eq!(Cap.scale(2), 4);",
+            "assert_eq!(Cap::new().scale(2), 4);",
         ),
     ] {
         let test = test_with(import, assertion);
         for mode in [Mode::Draft, Mode::Ready] {
-            assert_eq!(classes(line, &test, mode)?, ["exposed"], "{name}, {mode:?}");
+            assert_eq!(
+                classes(line, &test, "pub fn halve() {}\n", &mode)?,
+                ["exposed"],
+                "{name}, {mode:?}"
+            );
         }
     }
     Ok(())
@@ -140,7 +145,7 @@ fn a_function_of_the_name_in_another_dependency_gives_no_credit() -> Result<(), 
     ] {
         let test = test_with(import, assertion);
         for mode in [Mode::Draft, Mode::Ready] {
-            let found = classes(FUNCTION_LINE, &test, mode)?;
+            let found = classes(FUNCTION_LINE, &test, RIVAL, &mode)?;
             assert!(
                 found.iter().all(|class| class != "exposed"),
                 "{import}{assertion}, {mode:?}: {found:?}"
