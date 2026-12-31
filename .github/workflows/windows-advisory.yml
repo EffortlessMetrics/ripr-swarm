@@ -156,6 +156,12 @@ jobs:
           shared-key: ripr-windows-advisory-1.100-${{ runner.os }}
           save-if: false
 
+      # Git prints "LF will be replaced by CRLF" for each file a test adds. That
+      # line can land inside a test's result line, and the verdict then refuses
+      # the whole sample as unreadable (night 52907601902, 2026-12-31).
+      - name: Keep line-ending warnings out of the test logs
+        run: git config --global core.safecrlf false
+
       - name: Prepare locked owner-return fixture dependencies
         run: cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
 
@@ -274,9 +280,9 @@ jobs:
     needs: windows-advisory-integration
     if: ${{ !cancelled() && !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # The hosted maximum. The cargo step deadlines below sum to 480 minutes
-    # (15+15+45+20+15+45+115+95+20+20+25+50: checks, runner build,
-    # no-default-features unit tests and doctests, the test-binary build, both unit runs, both
+    # The hosted maximum. The cargo step deadlines below sum to 525 minutes
+    # (15+15+45+20+15+45+45+115+95+20+20+25+50: checks, runner build,
+    # no-default-features unit tests and doctests, the two test-binary builds, both unit runs, both
     # doctest runs, real-ACL and file-policy), more than any job may run, so
     # they cannot all be exhausted in one night. A night that does is cancelled
     # by this limit and fails the job; it cannot report green. Before the
@@ -306,6 +312,12 @@ jobs:
         with:
           shared-key: ripr-windows-advisory-1.100-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Git prints "LF will be replaced by CRLF" for each file a test adds. That
+      # line can land inside a test's result line, and the verdict then refuses
+      # the whole sample as unreadable (night 52907601902, 2026-12-31).
+      - name: Keep line-ending warnings out of the test logs
+        run: git config --global core.safecrlf false
 
       - name: Prepare locked owner-return fixture dependencies
         run: cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
@@ -409,6 +421,20 @@ jobs:
       # the verdict's proof that the executable list is complete: a nonzero
       # status (124 is the deadline) leaves both samples incomplete evidence
       # rather than judged against a short list (#14083).
+      # The unit test programs of `ripr` and `xtask` need most of the runner's
+      # 16 GB while they compile. Night 52907601902 (2026-12-31) compiled the
+      # integration programs beside them, ran out of memory ("The paging file is
+      # too small") and hung until the deadline, so no verdict was given. This
+      # step compiles them alone. It selects what the two unit runs below run,
+      # and the full build that follows finds them fresh and lists every program,
+      # so this step's status decides nothing.
+      - name: Build the unit test binaries first (advisory, saves memory)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 45
+        shell: bash
+        run: |
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log target/windows-unit-build.log --status target/windows-unit-build.status -- cargo test --workspace --no-run --lib --bins --example contabo_product_proof --example resident_session --example cargo_edit_report || echo "windows-advisory-run failed ($?); the next step builds what is missing"; exit 0
+
       - name: Build workspace test binaries (advisory, before run 1)
         if: ${{ !cancelled() }}
         timeout-minutes: 45
@@ -697,6 +723,8 @@ jobs:
           path: |
             target/windows-verdict.md
             target/windows-env.log
+            target/windows-unit-build.log
+            target/windows-unit-build.status
             target/windows-build.log
             target/windows-build.status
             target/windows-run1.log
@@ -1758,8 +1786,9 @@ jobs:
               require(alias.is_junction() and alias.resolve() == target, "cache target mapping drift")
               ownership["target"] = True
               receipt["owned_producer_target"] = {"path": str(target), "state": "RETAINED_FOR_CACHE", "owner_sha256": digest(owner_path)}
+              # The compiler hit an 8 GiB limit on 2026-12-31 (run 52973538390); the runner has 16.
               status, stdout, _ = run("build", [cargo, "build", "-p", "ripr", "--bin", "ripr", "--locked", "-j", "2", "--config", "profile.dev.package.ripr.debug=0", "--config", "profile.dev.package.ripr.codegen-units=1024", "--target-dir", str(target), "--message-format=json"],
-                                      root, seconds=600, memory=8 * 1024**3, output_cap=16 * 1024**2, active=0)
+                                      root, seconds=600, memory=12 * 1024**3, output_cap=16 * 1024**2, active=0)
               require(status == 0, "exact-head CLI build failed")
               require(git_value("rev-parse", "HEAD") == actual_head and git_value("rev-parse", "HEAD^{tree}") == source_tree, "producer source moved")
               require(not git_value("status", "--porcelain", "--untracked-files=no"), "producer changed tracked source")
