@@ -70,6 +70,8 @@ pub(crate) struct BoundedAgentBrief<'a> {
     first_stage: Option<FirstStageSelection>,
     // Seams the second stage still had to evaluate when its budget ran out.
     second_stage_stopped: Option<usize>,
+    // #20561: the diff this selection's changed-line seams are read against.
+    changed_line_reading: Option<std::sync::Arc<crate::analysis::ChangedLineReading>>,
 }
 
 /// The selection-bearing state after the first stage (#12940). Candidates
@@ -123,7 +125,18 @@ impl<'a> BoundedAgentBrief<'a> {
             named_ids_shared: BTreeSet::new(),
             first_stage: None,
             second_stage_stopped: None,
+            changed_line_reading: None,
         })
+    }
+
+    /// Read changed-line seams against the reviewed diff (#20561), so a moved
+    /// threshold is read at the value `ripr check` names for the same diff.
+    pub(crate) fn reading_changed_lines(
+        mut self,
+        reading: crate::analysis::ChangedLineReading,
+    ) -> Self {
+        self.changed_line_reading = Some(std::sync::Arc::new(reading));
+        self
     }
 
     /// Whether any observed seam matched the working set. Until one does the
@@ -545,6 +558,10 @@ impl crate::analysis::ScopedEvidenceConsumer for BoundedAgentBrief<'_> {
 
     fn second_stage_reserve(&self) -> Option<std::time::Duration> {
         Some(SECOND_STAGE_RESERVE)
+    }
+
+    fn changed_line_reading(&self) -> Option<std::sync::Arc<crate::analysis::ChangedLineReading>> {
+        self.changed_line_reading.clone()
     }
 
     fn begin_second_stage(&mut self) {
