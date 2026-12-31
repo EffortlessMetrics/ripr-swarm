@@ -404,3 +404,5 @@ fn has_perl_project_markers(root: &Path) -> bool {
 mod javascript_project_tests;
 #[cfg(test)]
 mod nested_python_tests;
+#[cfg(test)]
+mod walk_tests;

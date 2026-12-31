@@ -60,4 +60,4 @@ Hidden:
     weak = linked to a test, with only weak evidence of a check
   More: rerun with --format human-full (full evidence) or --format json (machine data)
 
-Note: 7 TypeScript/JavaScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 7 TypeScript/JavaScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

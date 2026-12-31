@@ -1288,7 +1288,7 @@ pub(crate) fn configured_base_ref(root: &Path) -> Result<Option<String>, String>
 
 fn config_base_unusable(reason: &str) -> String {
     format!(
-        "could not resolve the default base because ripr.toml cannot be used (the analysis did not run): {reason}\nRun `ripr config validate` to see and fix the problem, or pass `--base <ref>` to bypass ripr.toml for one run."
+        "could not resolve the default base because ripr.toml cannot be used (the analysis did not run): {reason}\nRun `ripr config validate` to see and fix the problem. `--base <ref>` sets only the comparison base."
     )
 }
 

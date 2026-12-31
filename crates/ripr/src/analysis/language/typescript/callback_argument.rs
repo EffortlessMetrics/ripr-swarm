@@ -42,6 +42,7 @@ use super::classifier::ts_mask_literals_and_comments;
 use super::mock_payload_guard::{
     identifier_offsets, is_identifier_part, runs_changed_line_once, trailing_identifier,
 };
+use super::wait_for::{WaitForBindings, with_callbacks_inlined};
 use super::{TypeScriptOwner, TypeScriptTest, literal_eval, parse_on_worker, source_type_for};
 
 /// Why no assertion of a test tells the two versions apart.
@@ -250,10 +251,25 @@ impl CallbackChange {
             return None;
         }
         let change = self.clone();
+        let wait_for = WaitForBindings::of_test(test);
         parse_on_worker(&test.file, &test.body_text, move |file, source, arena| {
-            let registration = Parser::new(arena, source, source_type_for(file))
-                .parse_expression()
-                .ok()?;
+            // `waitFor` is an import that calls a callback of the test, so it
+            // would be a name nothing accounts for (#21732). One pass opens
+            // the outermost calls.
+            let mut source = source;
+            let parse = |source| {
+                Parser::new(arena, source, source_type_for(file))
+                    .parse_expression()
+                    .ok()
+            };
+            let mut registration = parse(source)?;
+            for _ in 0..4 {
+                let Some(text) = with_callbacks_inlined(&registration, source, &wait_for) else {
+                    break;
+                };
+                source = arena.alloc_str(&text);
+                registration = parse(source)?;
+            }
             let (params, body) = test_callback(&registration)?;
             TestBody::read(&change, file, source, params, body)?.blind()
         })
@@ -642,12 +658,13 @@ fn writes_a_pattern(code: &str) -> bool {
         .iter()
         .flat_map(|keyword| [format!("{keyword}{{"), format!("{keyword}[")])
         .any(|text| compact.contains(&text))
-        || code.char_indices().any(|(at, ch)| {
-            let after = code[at + ch.len_utf8()..].trim_start();
-            matches!(ch, ']' | '}')
-                && (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
-                    || after.starts_with("of ")
-                    || after.starts_with("in "))
+        // Only a closing bracket looks ahead: a long run of spaces is not
+        // skipped again from each of its characters.
+        || code.match_indices([']', '}']).any(|(at, _)| {
+            let after = code[at + 1..].trim_start();
+            after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
+                || after.starts_with("of ")
+                || after.starts_with("in ")
         })
 }
 
@@ -1551,3 +1568,6 @@ impl<'a> Visit<'a> for LiteralCalls<'_, '_, '_, 'a> {
         walk::walk_call_expression(self, call);
     }
 }
+
+#[cfg(test)]
+mod tests;

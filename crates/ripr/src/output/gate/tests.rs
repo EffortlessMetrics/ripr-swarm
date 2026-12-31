@@ -4845,7 +4845,7 @@ fn given_calibrated_gate_with_mutation_keeps_advisory_then_gate_reason_cites_mut
 }
 
 #[test]
-fn given_calibrated_gate_without_any_calibration_then_gate_reason_falls_through_to_default_advisory()
+fn given_calibrated_gate_without_any_calibration_then_gate_reason_names_the_missing_input()
 -> Result<(), String> {
     let dir = temp_dir("gate-calibrated-no-calibration-default")?;
     let baseline = write_temp_json(&dir, "baseline.json", r#"{"decisions":[]}"#)?;
@@ -4855,9 +4855,13 @@ fn given_calibrated_gate_without_any_calibration_then_gate_reason_falls_through_
     let report = build_gate_decision_report(&input)?;
     assert_eq!(report.status, "advisory");
     assert_eq!(report.decisions[0].decision, "advisory");
-    assert_eq!(
-        report.decisions[0].gate_reason, "candidate remains advisory under current policy inputs",
-        "with neither calibration available the default advisory reason applies",
+    let reason = &report.decisions[0].gate_reason;
+    assert!(
+        reason.contains("no calibration result was supplied")
+            && reason.contains("`--recommendation-calibration PATH`")
+            && reason.contains("`--mutation-calibration PATH`")
+            && reason.contains("`--mode baseline-check`"),
+        "with neither calibration available the reason names both inputs, got {reason:?}",
     );
     ignore_remove_dir_all(dir);
     Ok(())
@@ -5723,7 +5727,9 @@ fn gate_matrix_evaluations_root_outside_the_live_repo() -> Result<(), String> {
     Ok(())
 }
 
-fn fixture_input(mode: GateMode) -> Result<(Arc<HermeticGateFixture>, GateEvaluateInput), String> {
+pub(super) fn fixture_input(
+    mode: GateMode,
+) -> Result<(Arc<HermeticGateFixture>, GateEvaluateInput), String> {
     // #3742 class (b): matrix evaluations root at a hermetic corpus copy,
     // never the live repo, so ambient generated state cannot leak into
     // decisions or receipt fields. Relative input strings are unchanged
@@ -8837,3 +8843,6 @@ fn e2e_repo_exposure_writes_the_portable_identity_captured_with_the_corpus_key()
     ignore_remove_dir_all(root);
     Ok(())
 }
+
+#[path = "producer_build_identity_tests.rs"]
+mod producer_build_identity_tests;

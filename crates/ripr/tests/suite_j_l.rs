@@ -8,6 +8,10 @@
 
 #![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
 
+#[path = "join_macro_20595.rs"]
+mod join_macro_20595;
+#[path = "joined_handle_20595.rs"]
+mod joined_handle_20595;
 #[path = "json_artifact_encoding.rs"]
 mod json_artifact_encoding;
 #[path = "json_artifact_encoding_commands.rs"]

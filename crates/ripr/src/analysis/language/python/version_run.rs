@@ -6,9 +6,11 @@
 //! code, `if` statements and expressions over plain values, and [`witness`]
 //! gives it a test's calls.
 //!
-//! Everything outside the model is `None`: a loop, a comprehension, `try`,
-//! `with`, `raise`, an attribute, an import, a write to anything but a local
-//! name, and any operation whose result here could differ from Python's.
+//! A `raise` that names its exception ends a run with an [`Answer`] of its own,
+//! as a return does. Everything outside the model is `None`: a loop, a
+//! comprehension, `try`, `with`, an attribute, an import other than of `math`,
+//! a write to anything but a local name, and any operation whose result here
+//! could differ from Python's.
 //! Values cannot be changed in place, so two names for one list are no
 //! concern. Text is ASCII, where Python's case and whitespace rules agree
 //! with Rust's.
@@ -19,10 +21,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
 mod equal_answers;
+mod raised;
 mod telling_input;
 mod witness;
 
 pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
+use raised::{Answer, Raised};
 pub(super) use witness::WitnessSite;
 
 /// Expressions and statements one version may run for one test.
@@ -150,10 +154,14 @@ impl Value {
             Self::Int(value) => value.to_string(),
             Self::Float(value) => float_text(*value)?,
             Self::Str(text) => {
-                if text.contains(['\'', '\\', '\n', '\t', '\r']) {
+                if text.contains(|letter: char| letter == '\\' || letter.is_ascii_control()) {
                     return None;
                 }
-                format!("'{text}'")
+                match (text.contains('\''), text.contains('"')) {
+                    (false, _) => format!("'{text}'"),
+                    (true, false) => format!("\"{text}\""),
+                    (true, true) => return None,
+                }
             }
             Self::List(items) => format!("[{}]", list(items)?),
             Self::Tuple(items) if items.len() == 1 => format!("({},)", list(items)?),
@@ -222,7 +230,16 @@ struct Module<'a> {
     functions: BTreeMap<&'a str, &'a ast::StmtFunctionDef>,
     /// Names the module binds once, to an expression.
     constants: BTreeMap<&'a str, &'a Expr>,
+    /// Names the module binds once, to `math` or to a function of it.
+    math: BTreeMap<&'a str, Math<'a>>,
     names: ModuleBindingFacts,
+}
+
+/// What an import of the standard module `math` gives a name.
+#[derive(Clone, Copy)]
+enum Math<'a> {
+    Module,
+    Function(&'a str),
 }
 
 impl<'a> Module<'a> {
@@ -230,6 +247,7 @@ impl<'a> Module<'a> {
         let names = ModuleBindingFacts::of(source, body);
         let mut functions = BTreeMap::new();
         let mut constants = BTreeMap::new();
+        let mut math = BTreeMap::new();
         for statement in body {
             match statement {
                 Stmt::FunctionDef(function)
@@ -252,12 +270,35 @@ impl<'a> Module<'a> {
                         constants.insert(name.id.as_str(), value.as_ref());
                     }
                 }
+                Stmt::Import(import) => {
+                    for import in &import.names {
+                        let alias = import.asname.as_ref().unwrap_or(&import.name).as_str();
+                        if import.name.as_str() == "math" && names.bound_once(alias) {
+                            math.insert(alias, Math::Module);
+                        }
+                    }
+                }
+                Stmt::ImportFrom(import)
+                    if import
+                        .module
+                        .as_ref()
+                        .is_some_and(|name| name.as_str() == "math")
+                        && import.level.is_none_or(|level| level.to_u32() == 0) =>
+                {
+                    for import in &import.names {
+                        let alias = import.asname.as_ref().unwrap_or(&import.name).as_str();
+                        if names.bound_once(alias) {
+                            math.insert(alias, Math::Function(import.name.as_str()));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
         Self {
             functions,
             constants,
+            math,
             names,
         }
     }
@@ -278,6 +319,9 @@ struct Run<'m, 'a> {
     calls: usize,
     nesting: usize,
     copied: usize,
+    /// What the run raised. Set where the run ends: nothing in the model
+    /// catches an exception.
+    raised: Option<Raised>,
     /// The constants, functions and built-ins read so far; the caller asks
     /// whether a test changes one.
     read: BTreeSet<String>,
@@ -291,6 +335,7 @@ impl<'m, 'a> Run<'m, 'a> {
             calls: 0,
             nesting: 0,
             copied: 0,
+            raised: None,
             read: BTreeSet::new(),
         }
     }
@@ -298,6 +343,19 @@ impl<'m, 'a> Run<'m, 'a> {
     fn step(&mut self) -> Option<()> {
         self.steps += 1;
         (self.steps <= STEP_LIMIT).then_some(())
+    }
+
+    /// How a call of the module's function `name` ends.
+    fn answer(
+        &mut self,
+        name: &str,
+        positional: Vec<Value>,
+        keywords: Vec<(String, Value)>,
+    ) -> Option<Answer> {
+        match self.call(name, positional, keywords) {
+            Some(value) => Some(Answer::Returned(value)),
+            None => self.raised.take().map(Answer::Raised),
+        }
     }
 
     /// The result of the module's function `name`.
@@ -406,6 +464,10 @@ impl<'m, 'a> Run<'m, 'a> {
                     };
                 }
                 Stmt::Pass(_) => {}
+                Stmt::Raise(raise) => {
+                    self.raised = Some(self.exception(raise, names, locals)?);
+                    return None;
+                }
                 _ => return None,
             }
         }
@@ -547,9 +609,19 @@ impl<'m, 'a> Run<'m, 'a> {
                     match part {
                         Expr::FormattedValue(part)
                             if part.format_spec.is_none()
-                                && part.conversion == ast::ConversionFlag::None =>
+                                && matches!(
+                                    part.conversion,
+                                    ast::ConversionFlag::None
+                                        | ast::ConversionFlag::Str
+                                        | ast::ConversionFlag::Repr
+                                ) =>
                         {
-                            text.push_str(&self.value(&part.value, names)?.display()?);
+                            let value = self.value(&part.value, names)?;
+                            text.push_str(&if part.conversion == ast::ConversionFlag::Repr {
+                                value.repr()?
+                            } else {
+                                value.display()?
+                            });
                         }
                         Expr::Constant(_) => text.push_str(&self.value(part, names)?.display()?),
                         _ => return None,
@@ -619,13 +691,33 @@ impl<'m, 'a> Run<'m, 'a> {
                     self.read.insert(name.to_string());
                     return self.call(name, arguments, keywords);
                 }
+                if let Some(Math::Function(function)) = self.module.math.get(name)
+                    && call.keywords.is_empty()
+                {
+                    self.read.insert(name.to_string());
+                    self.read.insert((*function).to_string());
+                    return builtins::math(function, &arguments);
+                }
                 if !self.module.names.unbound(name) || !call.keywords.is_empty() {
                     return None;
                 }
                 self.read.insert(name.to_string());
-                builtins::function(name, &arguments)
+                let value = builtins::function(name, &arguments);
+                if value.is_none() {
+                    self.raised = raised::by_function(name, &arguments);
+                }
+                value
             }
             Expr::Attribute(method) if call.keywords.is_empty() => {
+                if let Expr::Name(module) = method.value.as_ref()
+                    && !names.contains_key(module.id.as_str())
+                    && let Some(Math::Module) = self.module.math.get(module.id.as_str())
+                {
+                    let arguments = self.values(&call.args, names)?;
+                    self.read.insert(module.id.to_string());
+                    self.read.insert(method.attr.to_string());
+                    return builtins::math(method.attr.as_str(), &arguments);
+                }
                 let receiver = self.value(&method.value, names)?;
                 let arguments = self.values(&call.args, names)?;
                 builtins::method(&receiver, method.attr.as_str(), &arguments)
