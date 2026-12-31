@@ -409,6 +409,7 @@ mod class_constant;
 mod may_reach;
 mod membership_activation;
 mod membership_constant;
+mod message_call;
 mod message_pin;
 mod module_entry;
 mod module_value;
@@ -599,6 +600,7 @@ mod static_limits;
 mod str_affix_guard;
 mod stream_write;
 mod string_transform;
+mod swallowed_code;
 mod template_registration;
 mod term_activation;
 mod test_activation;
@@ -1137,6 +1139,11 @@ struct PythonTest {
     /// Parameters Hypothesis `@given(...)` supplies (#6601); never fixtures.
     generated_inputs: Vec<String>,
     framework: PythonFramework,
+    /// Code of the test's file outside its tests (a `setUp`, a fixture, a
+    /// helper, a `pytestmark`) may see a warning or a log record. Filled by
+    /// the workspace pass (`message_call.rs`); `false` until then.
+    #[serde(skip)]
+    file_watches_messages: bool,
     /// A pytest doctest points at a real prompt, but its generated assertion
     /// name is not a selectable pytest function node.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2348,6 +2355,7 @@ impl PythonAdapter {
             &workspace_read.sources,
             &options.root,
         );
+        message_call::mark_watching_files(&mut all_tests, &workspace_read.sources);
         // Project-relative names (#13675) are indexed before the re-export
         // pass so a nested project's initializer may name its modules by them
         // (`from pkg.core import limit`, #13737).
@@ -2983,6 +2991,23 @@ impl PythonAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // Quotes around code that ran before are an edit of that code.
+            let sources = workspace_read
+                .sources
+                .get(&changed.path)
+                .zip(old_source.as_deref());
+            let new_docstring_ranges = match sources {
+                Some((source, old_source)) => {
+                    let (new, old) = swallowed_code::strings_over_strings(
+                        (new_docstring_ranges, source),
+                        (&old_docstring_ranges, old_source),
+                        changed,
+                    );
+                    old_docstring_ranges = old;
+                    new
+                }
+                _ => new_docstring_ranges.to_vec(),
+            };
             // An `__all__` edit that only lists more names is as quiet as a
             // docstring on both sides (#20256).
             let (mut new_export_ranges, mut old_export_ranges) = export_list::quiet_export_lines(
@@ -3035,7 +3060,7 @@ impl PythonAdapter {
                 old_export_ranges.push(removed..=removed);
             }
             let (new_export_ranges, old_export_ranges) = (new_export_ranges, old_export_ranges);
-            let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
+            let new_docstring_ranges = [&new_docstring_ranges[..], &new_export_ranges].concat();
             let new_docstring_ranges = new_docstring_ranges.as_slice();
             old_docstring_ranges.extend(old_export_ranges.iter().cloned());
             let old_docstring_ranges = old_docstring_ranges;

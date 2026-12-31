@@ -38,6 +38,7 @@ use super::guard_activation;
 use super::handler_entry;
 use super::imported_call_operator::imported_call_credits;
 use super::loop_entry;
+use super::message_call::{only_emits_a_message, watches_messages};
 use super::message_pin;
 use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
 use super::no_behavior::{
@@ -981,6 +982,12 @@ fn classify_change_for_owner_inner<'a>(
             None => helper_caller_chain_cut(owner, owners),
         };
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
+    // A warning or log message is no part of a result, and none of these tests
+    // looks at one. A number such as `stacklevel=2` has its own rule (#9226).
+    let only_a_message = !old_line_text.is_some_and(|old| integer_literal_swap(old, line_text))
+        && owner_source.is_some_and(|source| only_emits_a_message(source, line, old_line_text))
+        && !related_candidates.iter().any(watches_messages);
+    let focus = focus.for_message_call(only_a_message);
     // #16975: an edit inside a module-level data table is reached through the
     // same-file functions that read the table, as reach only.
     if let Some(source) = owner_source.filter(|_| owner.is_module_owner()) {
