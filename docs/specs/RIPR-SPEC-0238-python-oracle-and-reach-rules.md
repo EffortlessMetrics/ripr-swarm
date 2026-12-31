@@ -1731,7 +1731,26 @@ string; no bracket is open across lines at the changed line or the rebinding
 first later line that mentions the name (a `#` inside a string is not a
 comment) rebinds it at the same depth, on one line, without reading it. Its
 missing-check text says the changed value is replaced before it is read,
-instead of asking for another assertion on the same output. A changed store
+instead of asking for another assertion on the same output.
+
+The body of a class written inside a function runs each time the function
+does, so its lines belong to that function and a test of the function reaches
+them (#23276): with `class Row: size = n + 1` in `describe` and
+`return Row.size`, `assert describe(1) == 2` is related and its exact
+assertion counts. A method of such a class keeps an owner of its own, and so
+does a class written inside that class. The reach does not become credit for
+a class the function drops: no branch that reads the call's result credits a
+changed line of the class body unless the function may see what the line
+stores. It may when the class has a base, a keyword or a decorator, when the
+function mentions `locals`, `vars`, `globals`, `eval` or `exec` or declares
+the class's name `global` or `nonlocal`, or when the function reads the
+class's name outside the class body. A read of `Row.other`, a plain attribute
+other than the one name the changed line binds, is not such a read; where the
+changed line is not one plain `name = ...` or `name: T = ...` of the class
+body, every read is. The missing-check text then says the function never uses
+what the changed line puts in its class.
+
+A changed store
 into an item or attribute of a parameter (`d["a"] = n` to `d["a"] = n + 1`), a
 module-level object built by a literal, a name declared `global`, or a local
 nothing later mentions reaches no result either when the owner does not read

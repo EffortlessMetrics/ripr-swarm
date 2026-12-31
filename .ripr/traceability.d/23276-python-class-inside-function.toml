@@ -1,0 +1,12 @@
+# The body of a class written inside a function belongs to that function (#23276), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/local_class_unread/tests.rs::given_a_class_written_inside_a_function_then_its_body_belongs_to_the_function",
+  "crates/ripr/src/analysis/language/python/local_class_unread/tests.rs::given_a_function_that_never_uses_its_class_then_the_class_is_named",
+  "crates/ripr/src/analysis/language/python/local_class_unread/tests.rs::given_a_function_that_may_use_its_class_then_nothing_is_named",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/local_class_unread.rs",
+  "crates/ripr/src/analysis/language/python/owners_tests.rs",
+]

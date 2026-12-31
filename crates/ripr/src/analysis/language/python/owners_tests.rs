@@ -282,19 +282,25 @@ pub(super) fn collect_owners_from_statements(
                         owner.class_facts.constructs_own_class_on_every_path = false;
                     }
                 }
-                out.push(owner_from_class(
-                    PythonOwnerContext {
-                        file,
-                        source,
-                        class_context,
-                        nested_in_function: function_context.is_some(),
-                        imports: file_imports,
-                        module_constants,
-                    },
-                    class.name.as_str(),
-                    class.range,
-                    &class.decorator_list,
-                ));
+                // The body of a class written inside a function runs each
+                // time the function does, like any other statement there, so
+                // its lines stay with that function (#23276). A class owner of
+                // its own would read as a top-level class no test names.
+                if function_context.is_none() {
+                    out.push(owner_from_class(
+                        PythonOwnerContext {
+                            file,
+                            source,
+                            class_context,
+                            nested_in_function: false,
+                            imports: file_imports,
+                            module_constants,
+                        },
+                        class.name.as_str(),
+                        class.range,
+                        &class.decorator_list,
+                    ));
+                }
             }
             _ => {}
         }

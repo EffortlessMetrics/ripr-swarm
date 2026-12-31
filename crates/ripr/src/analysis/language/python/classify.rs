@@ -1467,15 +1467,19 @@ fn classify_change_for_owner_inner<'a>(
     });
     let fields_apart =
         owner_source.and_then(|source| FieldsApart::of(source, owner, line, old_line_text));
-    let changed_local_unread = owner_source.is_some_and(|source| {
-        super::dead_local_store::changed_local_rebound_unread(
-            source,
-            owner,
-            line,
-            line_text,
-            old_line_text,
-        )
-    });
+    // A class written inside the owner that the owner never uses (#23276).
+    let unused_local_class = owner_source
+        .and_then(|source| super::local_class_unread::unused_local_class(source, owner, line));
+    let changed_local_unread = unused_local_class.is_some()
+        || owner_source.is_some_and(|source| {
+            super::dead_local_store::changed_local_rebound_unread(
+                source,
+                owner,
+                line,
+                line_text,
+                old_line_text,
+            )
+        });
     let unread_store = owner_source.and_then(|source| {
         super::result_unread_store::UnreadStore::of(source, owner, line, line_text, old_line_text)
             .filter(|store| store.unseen_by(&related_candidates, all_tests, owner, source))
@@ -4080,6 +4084,11 @@ fn classify_change_for_owner_inner<'a>(
                 format!(
                     "A strong Python list oracle reaches `{}`, but static evidence cannot establish that list equality discriminates this change. Review the old and new return values under Python equality; mixed scalar kinds and nonliteral returns remain outside this bounded evidence.",
                     owner.name
+                )
+            } else if let Some(class) = &unused_local_class {
+                format!(
+                    "A strong Python oracle reaches `{}`, but `{}` never uses what the changed line puts in its class `{class}`, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
+                    owner.name, owner.name
                 )
             } else if changed_local_unread {
                 // The changed store is replaced before anything reads it

@@ -400,6 +400,7 @@ mod known_equality_helpers;
 mod later_raise;
 mod library_decorators;
 mod line_index;
+mod local_class_unread;
 mod local_receivers;
 mod loop_entry;
 mod loop_walk;
