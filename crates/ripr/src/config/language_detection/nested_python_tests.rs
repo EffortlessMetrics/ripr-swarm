@@ -264,3 +264,42 @@ fn doctor_inventory_honors_cancellation_after_root_detection()
     }
     Ok(())
 }
+
+#[test]
+fn a_nested_requirements_file_counts_beside_python_tests_or_manage_py() -> Result<(), String> {
+    for (name, files, expected) in [
+        (
+            "requirements-tests",
+            &["backend/requirements.txt", "backend/tests/test_a.py"][..],
+            true,
+        ),
+        (
+            "requirements-manage",
+            &["services/shop/requirements.txt", "services/shop/manage.py"],
+            true,
+        ),
+        // Tooling and docs directories hold one without a test tree.
+        (
+            "requirements-tools",
+            &["tools/requirements.txt", "tools/release.py"],
+            false,
+        ),
+        (
+            "requirements-docs",
+            &["docs/requirements.txt", "docs/tests/test_a.py"],
+            false,
+        ),
+        // The tests of the web code beside it are not Python.
+        (
+            "requirements-web",
+            &["web/requirements.txt", "web/tests/a.txt"],
+            false,
+        ),
+    ] {
+        let root = scratch(name, &[&["Cargo.toml"], files].concat())?;
+        let found = nested_python_turns_adapter_on(&root);
+        std::fs::remove_dir_all(&root).map_err(|err| format!("remove: {err}"))?;
+        assert_eq!(found, expected, "{name}");
+    }
+    Ok(())
+}

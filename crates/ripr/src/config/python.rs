@@ -247,7 +247,8 @@ fn detect_python_project_bounded(root: &Path, step: &mut impl FnMut() -> bool) -
 
 /// Project-marker files that make a nested directory a Python package root.
 /// Narrower than [`PYTHON_PROJECT_MARKERS`]: `requirements.txt`, `tox.ini` and
-/// `noxfile.py` appear in docs and tooling directories that are not packages.
+/// `noxfile.py` appear in docs and tooling directories that are not packages
+/// (but see [`is_python_service_dir`]).
 pub(crate) const NESTED_PYTHON_PACKAGE_MARKERS: &[&str] =
     &["pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"];
 const NESTED_PYTHON_PACKAGE_MAX_DEPTH: usize = 3;
@@ -324,6 +325,17 @@ pub(super) fn has_nested_python_product_package(
     !found.is_empty()
 }
 
+/// Whether `dir` holds a service that is run from its own `requirements.txt`
+/// (#23620): Python source below a `src`, `tests` or `test` directory beside
+/// it, or Django's `manage.py`. A docs or tooling directory has none of them.
+fn is_python_service_dir(dir: &Path, step: &mut impl FnMut() -> bool) -> bool {
+    dir.join("requirements.txt").is_file()
+        && (dir.join("manage.py").is_file()
+            || PYTHON_SOURCE_DIR_MARKERS
+                .iter()
+                .any(|marker| dir_contains_python_source_bounded(&dir.join(marker), true, step)))
+}
+
 fn collect_nested_python_roots(
     base: &Path,
     relative: &Path,
@@ -358,6 +370,7 @@ fn collect_nested_python_roots(
         if NESTED_PYTHON_PACKAGE_MARKERS
             .iter()
             .any(|marker| base.join(&child).join(marker).is_file())
+            || is_python_service_dir(&base.join(&child), step)
         {
             found.push(child);
         } else if depth < NESTED_PYTHON_PACKAGE_MAX_DEPTH {

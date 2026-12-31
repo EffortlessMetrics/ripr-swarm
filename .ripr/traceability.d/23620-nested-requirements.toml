@@ -1,0 +1,10 @@
+# A nested requirements.txt beside Python tests turns Python on (#23620), RIPR-SPEC-0082.
+[[extend]]
+id = "RIPR-SPEC-0082"
+tests = [
+  "crates/ripr/src/config/language_detection/nested_python_tests.rs",
+]
+code = [
+  "crates/ripr/src/config/python.rs",
+  "crates/ripr/src/output/not_enabled_reason.rs",
+]

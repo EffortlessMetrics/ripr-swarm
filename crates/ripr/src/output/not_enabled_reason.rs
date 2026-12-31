@@ -26,10 +26,11 @@ pub(super) fn not_enabled_reason(
     }
     match language {
         "python" => Some(format!(
-            "ripr turns Python on by itself when the root has {}, Python source at the root or under {}, or a Python package ({}) up to three folders down, outside test, example and docs folders. It found none of these.",
+            "ripr turns Python on by itself when the root has {}, Python source at the root or under {}, or a Python package ({}, or `requirements.txt` beside `manage.py` or a {} with Python source) up to three folders down, outside test, example and docs folders. It found none of these.",
             one_of(PYTHON_PROJECT_MARKERS, ""),
             one_of(PYTHON_SOURCE_DIR_MARKERS, "/"),
             one_of(NESTED_PYTHON_PACKAGE_MARKERS, ""),
+            one_of(PYTHON_SOURCE_DIR_MARKERS, "/"),
         )),
         "typescript" | "javascript" => {
             // Beside a Rust crate, detection reads package source only at the
