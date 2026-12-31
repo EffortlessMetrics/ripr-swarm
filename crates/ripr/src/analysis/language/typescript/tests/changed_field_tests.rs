@@ -95,8 +95,9 @@ fn a_destructured_return_field_can_pin_one_changed_literal() -> Result<(), Strin
         ),
         (
             "default",
+            // The change gives "member", which the default does not hide.
             "const { role = 'user' } = mk('bo'); expect(role).toBe('user');",
-            false,
+            true,
         ),
     ] {
         let test = format!(

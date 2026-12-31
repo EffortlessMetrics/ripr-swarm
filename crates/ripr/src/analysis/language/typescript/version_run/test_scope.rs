@@ -1,6 +1,7 @@
 //! The names an assertion's observed expression can see in its test file.
 
 use super::*;
+use crate::analysis::language::typescript::result_reach::may_skip_itself;
 
 pub(super) struct TestFile<'a> {
     program: &'a Program<'a>,
@@ -375,6 +376,9 @@ impl<'a> TestFile<'a> {
             names.extend(unread(&rest.rest.argument));
         }
         scopes.push(Scope::Names(names, &[]));
+        if test.is_some() && may_skip_itself(params, body, self.program.source_text) {
+            scopes.push(Scope::Unsure);
+        }
         scopes.extend(test);
         self.enter_statements(&body.statements, at, scopes)
     }

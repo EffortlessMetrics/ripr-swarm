@@ -15,7 +15,8 @@ A test file whose setup may change what the test does grants nothing, on
 either version: a hook that is handed something, a matcher registered under the
 name of an equality or under a name ripr can't read, `expect` given to another
 name, a use of `process` that may end the run, or a project file loaded for
-what it does (`import "./setup"`).
+what it does (`import "./setup"`). Nor does a test that may skip itself: one
+that calls `skip()` or hands its context to other code.
 
 ## Implementation Mapping
 

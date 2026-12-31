@@ -182,17 +182,27 @@ fn a_test_at_the_discriminating_input_is_exposed() -> Result<(), String> {
 fn an_input_off_both_constants_is_not_exposed_and_names_a_discriminator() -> Result<(), String> {
     // `x > 10` to `x > 4` changes the answer on 5..=10; the reader names the
     // old end and does not pin a single module boundary input, so the
-    // packet is not ready.
+    // packet is not ready. A test that may end the run itself earns nothing
+    // from the reading that runs both versions.
     let wide = run(
         "const-gt-wide-between",
         "  if (x > 10) {",
         "  if (x > 4) {",
         "number",
-        "  expect(pick(7)).toBe(\"b\");",
+        "  process.exitCode ??= 0;\n  expect(pick(7)).toBe(\"b\");",
     )?;
     assert_eq!(wide.class, ExposureClass::WeaklyExposed);
     assert_eq!(named(&wide), ["x == 10"]);
     assert!(!packet_ready(&wide), "{:?}", wide.evidence);
+    // On its own the test fails with the change, which gives "a" for 7.
+    let breaks = run(
+        "const-gt-wide-breaks",
+        "  if (x > 10) {",
+        "  if (x > 4) {",
+        "number",
+        "  expect(pick(7)).toBe(\"b\");",
+    )?;
+    assert_eq!(breaks.class, ExposureClass::Exposed);
     let other = run(
         "const-string-other",
         "  if (x === \"replace\") {",
@@ -211,7 +221,8 @@ fn a_negative_ordering_constant_is_credited_where_only_the_new_code_passes() -> 
     // "a" to "b" (#22299). No literal reader names that input.
     for (arguments, expected, class) in [
         ("-1", "b", ExposureClass::Exposed),
-        ("-1", "a", ExposureClass::WeaklyExposed),
+        // The change breaks this test (#23586).
+        ("-1", "a", ExposureClass::Exposed),
         ("-2", "b", ExposureClass::WeaklyExposed),
         ("0", "a", ExposureClass::WeaklyExposed),
     ] {

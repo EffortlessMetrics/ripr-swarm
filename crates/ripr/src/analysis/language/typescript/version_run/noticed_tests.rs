@@ -1,6 +1,6 @@
 //! Which equality of a test passes on one version of the owner alone (#22921,
-//! #23586), and the tests in which none is sure to. Then the ones that pass on both versions
-//! although the two values differ (#22932).
+//! #23586), and the tests in which none is sure to. Then the ones that pass on
+//! both versions although the two values differ (#22932).
 
 use super::*;
 
@@ -250,6 +250,24 @@ fn setup_that_may_end_the_run_or_replace_a_matcher_grants_nothing() {
     ] {
         let read = notices(SIZE, &format!("{setup}\n{test}"), "f");
         assert_eq!(read, Some(expected), "{setup}");
+    }
+}
+
+#[test]
+fn a_test_that_may_skip_itself_grants_nothing() {
+    for (params, before, expected) in [
+        ("", "", true),
+        ("context", "context.task;", true),
+        ("context", "leave(context);", false),
+        ("context", "const held = { context };", false),
+        ("context", "const { skip } = context;", false),
+        ("{ skip }", "", false),
+        ("...all", "", false),
+    ] {
+        let test =
+            format!("it(\"t\", ({params}) => {{\n {before}\n expect(f(11)).toBe(\"small\");\n}});");
+        let read = notices(SIZE, &test, "f");
+        assert_eq!(read, Some(expected), "({params}) {before}");
     }
 }
 
