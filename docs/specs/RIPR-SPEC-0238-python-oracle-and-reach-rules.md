@@ -1807,12 +1807,20 @@ of the same file from another argument or a constant. The function may only
 build the object, set its fields and return it, and the test may only bind the
 result and read its fields. The class has no base, hook, property of that name
 or computed use of the changed argument, and the argument is a name or a
-literal in both versions, or two expressions that call nothing and raise on the
-same inputs (#23283). Where `+`, `-` or `*` on one side only makes that depend on
-a number, every call of the test must pass one for that parameter. A
-`NamedTuple`, a `namedtuple` whose fields are written out and a
-`SimpleNamespace` keep each argument in the field of its name. Anything else
-keeps the credit.
+literal in both versions. Anything else keeps the credit.
+
+The two owner-name branches and the `alias` branch read the name only in
+code (#19178). The contents of a plain string literal are data: a key or
+value that merely spells the name (`labels["render"] == "string"`,
+`name == "render"`) is not a reference to the owner. An f-string keeps its
+contents, because its replacement fields are code. A keyword argument name
+(`dict(render=...)`) names a parameter of the called function and is not a
+reference. For the bound-receiver branch the method name must also stand as
+an attribute (`.render`) or a call (`render(`); a same-named local
+(`render == "string"`) is neither. An attribute read of that name is
+judged like a call (#8247, #19180): `other.render == "string"` on a receiver
+not bound to the owner class is another object's attribute, not the owner. An exception assertion's body-scoped
+read (#14267) is unchanged.
 
 A test whose stand-in ignores the changed argument earns no credit either
 (`result_unread_store/deaf_stand_in.rs`, #23305): after `c.get.return_value =
@@ -1836,19 +1844,6 @@ Of a mock the test may read `called`, `call_count`, `assert_called()`,
 arguments it may read (`assert_called_with`, `call_args`, `mock_calls`, a helper
 that takes it) keeps the credit, as does any other
 object, a fixture, and a class of the test file.
-
-The two owner-name branches and the `alias` branch read the name only in
-code (#19178). The contents of a plain string literal are data: a key or
-value that merely spells the name (`labels["render"] == "string"`,
-`name == "render"`) is not a reference to the owner. An f-string keeps its
-contents, because its replacement fields are code. A keyword argument name
-(`dict(render=...)`) names a parameter of the called function and is not a
-reference. For the bound-receiver branch the method name must also stand as
-an attribute (`.render`) or a call (`render(`); a same-named local
-(`render == "string"`) is neither. An attribute read of that name is
-judged like a call (#8247, #19180): `other.render == "string"` on a receiver
-not bound to the owner class is another object's attribute, not the owner. An exception assertion's body-scoped
-read (#14267) is unchanged.
 
 A name, alias or changed-sink credit also requires that the asserted value can
 depend on the owner's result (#6585). When every call of the owner in the
