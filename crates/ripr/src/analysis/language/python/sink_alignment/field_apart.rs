@@ -23,23 +23,24 @@
 //! object, set its fields and return it: a call that takes the object may
 //! carry the argument on to any field. Anything else keeps the credit.
 
+use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::admission::nested_blocks;
-use crate::analysis::language::python::bool_oracle::count_bindings;
 use crate::analysis::language::python::expr_full_name;
-use crate::analysis::language::python::module_constants::body_bound_names;
-use crate::analysis::language::python::result_unread_store::{
-    expressions_raise_alike, passes_numbers,
-};
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{
     SourceText, line_for_range_end, line_for_range_start, text_for_range,
 };
-use crate::analysis::language::python::{PythonOwner, PythonTest};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 use rustpython_parser::{Mode, StringKind, Tok, lexer::lex};
 use std::collections::BTreeSet;
 use std::path::Path;
+
+// What a computed argument needs (#23283).
+use super::super::bool_oracle::count_bindings;
+use super::super::module_constants::body_bound_names;
+use super::super::result_unread_store::{expressions_raise_alike, passes_numbers};
+use crate::analysis::language::python::PythonTest;
 
 /// The fields of the owner's result that the changed argument leaves alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
