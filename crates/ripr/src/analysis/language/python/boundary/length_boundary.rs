@@ -1472,7 +1472,12 @@ pub(super) fn evidence(
     let rows: Vec<(&CallRow, Option<usize>)> = detail
         .rows
         .iter()
-        .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
+        .zip(discarded_call::unread_results(
+            &detail.rows,
+            related_candidates,
+            discarded_call::ReturnShape::default(),
+        ))
+        .filter_map(|(row, discarded)| (!discarded).then_some(row))
         .map(|row| {
             let length = row_length(row, &guard.parameter, guard.length_of_none).filter(|_| {
                 !(guard.may_raise_first && expects_an_exception(row, related_candidates))

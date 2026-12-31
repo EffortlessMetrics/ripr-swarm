@@ -216,6 +216,62 @@ reach a function that holds the owner as a value. Classification stays
 callable that runs the owner is not traced, and nothing shows the test's
 assertion observes the owner's result.
 
+### Code that leads from a test to the owner (#21456)
+
+In a diff run, an owner that no test and no followed caller relates to, and for
+which the same-class and enclosing-function triggers name no witness, is looked
+up the other way round. ripr walks back from the owner over every top-level
+definition that names it, or names a definition found before: a function, a
+class, a table, a statement that fills one (`TABLE.update(..)`). The walk goes
+through imports, star imports, module objects (read by attribute, or handed on
+as a value) and pytest fixtures, which are asked for by parameter name. A
+method starts from its class, and is followed where the class and the method
+are both named or where the class calls it on `self`; a dunder method follows
+its class; a nested function starts from the function around it.
+
+A test file counts when a test in it that may run uses the place, or something
+that runs beside its tests does: a module-level statement, a fixture, or a
+function the runner calls by name such as `setUp`. A helper without decorators
+is followed to the test that calls it. A test class also has the methods of a
+base class in another file, so their `setUp`, or a helper a test calls on
+`self`, counts as its own. A fixture counts for the tests it serves that take
+it, that name it in `usefixtures`, or for all of them when it is `autouse` in
+their file or a `conftest.py`.
+
+When the walk arrives at a test file with an assertion, the finding is
+`static_unknown` with the limit `python_transitive_reach_unresolved`. It names
+that test file and what the file uses:
+
+> No test calls `dot` directly, but `tests/test_flat.py` uses `flatten`, whose
+> code leads to it. ripr cannot tell whether that test would notice this change.
+
+What it names stands in the test file, or is what the runner runs for its tests:
+a file that only hands the module on uses `app.show`, not the function inside
+it, a fixture goes by the name a test asks for, and an inherited method by the
+test class.
+
+This relates no test, gives no credit and offers no repair: nothing shows that
+the call runs. The value-reference trigger above keeps `no_static_path` where
+this walk finds no test. The walk does not arrive
+
+- through a name that a parameter or a local binding hides;
+- through a subclass that replaces the method, or a method of that class on the
+  way to it, without calling it on `super()`;
+- at a test file that patches a name on the way;
+- through an attribute of something else: `demo.dot` and `d.get("dot")` are not
+  the same `dot`, and `subprocess.run` is not `Tool.run`;
+- through an import inside another function;
+- at a test that never runs, or a helper that no test calls;
+- through a fixture that the test's file, its class or a nearer `conftest.py`
+  replaces, or that `parametrize` supplies the parameter for;
+- to a method called on an object from a call, a fixture or a factory, where the
+  class is not named beside the call;
+- for module-level code, which has no name to follow.
+
+It still arrives at a test file through a few uses that may not run: a helper
+with a decorator, a helper method of a test class, a fixture no test takes, and
+the `setUp` of a skipped class that has a base class of the project.
+
 ### When not found
 
 Leave the finding exactly as the direct-call classifier produced it.
@@ -427,8 +483,8 @@ read as written below.
 2. `from other.models import Table; Table()`: silent `no_static_path`.
 3. `from src.table import Table` with no construct/call: silent `no_static_path`.
 4. `table._get_padding_width(` in the test: related test; this limitation does not attach.
-5. `requests.post(...)` without constructing `PreparedRequest`: silent `no_static_path` (#4568).
-6. nine-hop `self.` chain beyond the slice 2 caller bound: silent `no_static_path`.
+5. `requests.post(...)` without constructing `PreparedRequest`: `static_unknown` in a diff run, naming the test file (#4568, #21456).
+6. nine-hop `self.` chain beyond the slice 2 caller bound: `static_unknown` in a diff run, naming the test file (#21456).
 6a. `self.parser = Parser()` in a unittest `setUp` (or `from pkg import
     parser`, then `parser.Parser()`) and `self.parser.parse(...)` in the test,
     with `parse` → `_do_parse` → `_parse` via `self.`: `no_static_path` +

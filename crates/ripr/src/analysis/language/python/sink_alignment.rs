@@ -1178,6 +1178,10 @@ pub(super) struct AlignmentSite<'a> {
     /// The changed line stores a value that the owner's result cannot carry
     /// and no test reads another way (#17962, [`super::result_unread_store`]).
     pub(super) unread_store: bool,
+    /// Members of the object the owner builds and returns that cannot read
+    /// the changed constructor argument (#20390); empty when not known. An
+    /// assertion that reads the result only through them observes nothing.
+    pub(super) unread_members: &'a [String],
 }
 
 /// Changed-line text and the membership checks that pin its message.
@@ -1227,11 +1231,14 @@ impl<'a> AlignmentPrep<'a> {
     ) -> Self {
         #[cfg(test)]
         ALIGNMENT_PREPS.with(|preps| preps.set(preps.get() + 1));
-        let mut alias_tokens: Vec<String> = all_tests
+        // The same module import appears on each test. Each spelling only
+        // needs one check per assertion. Keep the first occurrence in order.
+        let mut seen = std::collections::HashSet::new();
+        let alias_tokens = all_tests
             .iter()
             .flat_map(|test| owner_import_aliases(owner, test))
+            .filter(|token| seen.insert(token.clone()))
             .collect();
-        alias_tokens.retain(|token| token.len() >= 2);
         Self {
             lookup,
             alias_tokens,
@@ -1375,16 +1382,6 @@ fn finding_sink_alignment_from_units<'a>(
     }
 }
 
-fn row_units<'a, 'u>(
-    related: &'a RelatedTest,
-    units: &'u [AlignmentUnit<'a>],
-) -> Vec<&'u AlignmentUnit<'a>> {
-    units
-        .iter()
-        .filter(|unit| std::ptr::eq(unit.related, related))
-        .collect()
-}
-
 fn row_sink_alignment_unresolved<'a>(row_units: &[&AlignmentUnit<'a>]) -> bool {
     use super::PythonHelperOrigin;
     row_units
@@ -1468,7 +1465,7 @@ fn exact_tie_winner<'a>(
 fn evaluate_row_sink_alignment<'a>(
     owner: &PythonOwner,
     related: &'a RelatedTest,
-    units: &'a [AlignmentUnit<'a>],
+    units_for_row: &[&AlignmentUnit<'a>],
     branches: &[CreditBranch<'_, 'a>],
     test_lookup: &TestLookup<'a>,
     field_construction_credit_ok: &impl Fn(&AlignmentUnit<'_>) -> bool,
@@ -1479,7 +1476,6 @@ fn evaluate_row_sink_alignment<'a>(
     {
         return not_applicable_row_sink_alignment();
     }
-    let units_for_row = row_units(related, units);
     if let Some((category, reason, unit)) =
         branches.iter().find_map(|(alignment, reason, credits)| {
             units_for_row
@@ -1490,7 +1486,7 @@ fn evaluate_row_sink_alignment<'a>(
     {
         return PythonRowSinkAlignment {
             state: PythonRowSinkAlignmentState::ConfirmedChangedSink,
-            exact_tie_winner: exact_tie_winner(related, unit, &units_for_row, branches),
+            exact_tie_winner: exact_tie_winner(related, unit, units_for_row, branches),
             observed_sink: Some(unit.reported.clone()),
             category: Some(category),
             reason,
@@ -1503,7 +1499,7 @@ fn evaluate_row_sink_alignment<'a>(
         };
     }
     let observed_sink = related.oracle.clone();
-    if row_sink_alignment_unresolved(&units_for_row) {
+    if row_sink_alignment_unresolved(units_for_row) {
         return PythonRowSinkAlignment {
             state: PythonRowSinkAlignmentState::Unresolved,
             exact_tie_winner: None,
@@ -1526,7 +1522,7 @@ fn evaluate_row_sink_alignment<'a>(
     if row_sink_alignment_affirms_other(
         owner,
         related,
-        &units_for_row,
+        units_for_row,
         test_lookup,
         field_construction_credit_ok,
         fstring_credit_ok,
@@ -1564,13 +1560,24 @@ fn row_sink_alignments_for_evaluated_related<'a>(
     field_construction_credit_ok: &impl Fn(&AlignmentUnit<'_>) -> bool,
     fstring_credit_ok: &impl Fn(&AlignmentUnit<'_>) -> bool,
 ) -> Vec<PythonRowSinkAlignment> {
+    // Keep each assertion with the exact source row it came from, even
+    // when two rows have equal names or locations. Units stay in order.
+    let mut by_row = HashMap::new();
+    for unit in units {
+        by_row
+            .entry(std::ptr::from_ref(unit.related))
+            .or_insert_with(Vec::new)
+            .push(unit);
+    }
     related
         .iter()
         .map(|candidate| {
             evaluate_row_sink_alignment(
                 owner,
                 candidate,
-                units,
+                by_row
+                    .get(&std::ptr::from_ref(candidate))
+                    .map_or(&[], Vec::as_slice),
                 branches,
                 test_lookup,
                 field_construction_credit_ok,
@@ -1637,6 +1644,7 @@ pub(super) fn sink_alignment_and_rows(
         self_returned_fields,
         fields_apart,
         unread_store,
+        unread_members,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -1796,11 +1804,10 @@ pub(super) fn sink_alignment_and_rows(
             nested_in_method.as_ref().map(|(_, method)| method.clone())
         };
     let owner_aliases_in = |test: &PythonTest| owner_import_aliases(owner, test);
-    let mut alias_tokens: Vec<String> = prep.alias_tokens.clone();
+    let alias_tokens = &prep.alias_tokens;
     let mut change_only = change_tokens.clone();
     identity_tokens.retain(|token| token.len() >= 2);
     let method_name_token = method_name_token.filter(|token| token.len() >= 2);
-    alias_tokens.retain(|token| token.len() >= 2);
     change_only.retain(|token| token.len() >= 2);
     // A Python builtin name (`str`, `int`, `len`, `isinstance`, ...) on the
     // changed line is an annotation or a call of the language, not the
@@ -2365,6 +2372,15 @@ pub(super) fn sink_alignment_and_rows(
                 edit_shape,
             )
             && !assertion_calls_stand_in(unit, owner)
+            && !(!unread_members.is_empty()
+                && unit.test.is_some_and(|test| {
+                    super::built_object_member::reads_only_members(
+                        &unit.text,
+                        test,
+                        &coarse_owner_names(unit),
+                        unread_members,
+                    )
+                }))
             && !(equality_blind
                 && equality_blind::compares_whole_objects(
                     &unit.text,
@@ -2599,7 +2615,7 @@ pub(super) fn sink_alignment_and_rows(
             let own_aliases = unit.test.map(owner_aliases_in);
             observes_imported_owner_body_scoped(
                 unit,
-                own_aliases.as_deref().unwrap_or(&alias_tokens),
+                own_aliases.as_deref().unwrap_or(alias_tokens),
             ) && result_gates_ok(unit)
         }),
         (
@@ -2793,9 +2809,9 @@ fn alignment_units<'a>(
     let admits_mock = effect.is_some_and(ChangedEffect::admits_mock_assertion);
     let mut units = Vec::new();
     for related in strong_tests {
-        let test = all_tests.matching(related).find(|test| {
-            test.line == related.line && super::test_activation::activation_control(test).is_none()
-        });
+        let test = all_tests
+            .matching_at(related)
+            .find(|test| super::test_activation::activation_control(test).is_none());
         let before = units.len();
         if let Some(test) = test {
             units.extend(test.assertions.iter().filter_map(|assertion| {

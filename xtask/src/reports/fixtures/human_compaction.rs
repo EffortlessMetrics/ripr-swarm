@@ -23,6 +23,8 @@
 //!   available`; the line is wrapped again without those words.
 //! - A `Related test` line whose assertion ripr could not tie to the change is
 //!   followed by the step that settles it (#21212).
+//! - The action line of a preview finding that no command repairs gives its
+//!   instruction first, then the reason and the commands that refuse.
 //!
 //! Every rewritten number is checked against the numbers on the same line, so
 //! a line with an unexpected shape is left as written and still reads as
@@ -94,6 +96,7 @@ pub(super) fn compact(expected: &str) -> String {
         index += 1;
         out.push(
             compact_summary(line)
+                .or_else(|| instruction_first(line))
                 .or_else(|| compact_counts(line))
                 .or_else(|| compact_refusal(line, action))
                 .or_else(|| compact_hidden_row(line))
@@ -284,6 +287,41 @@ fn action_gives_reason(action: &str, reason: &str) -> bool {
                 .strip_prefix('`')
                 .is_some_and(|tail| rest.starts_with(tail))
         })
+}
+
+/// `{opening}{reason}{closing}{routes}; {instruction}` as the renderer prints
+/// it now. A line with another opening or ending is left as written.
+fn instruction_first(line: &str) -> Option<String> {
+    const ROUTES: &str = "`ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it";
+    const RERUN: &str = ", then rerun `ripr check`";
+    let action = line.strip_prefix("  Safe next action: ")?;
+    let (why, step) = action.split_once(&format!("{ROUTES}; "))?;
+    let step = step.strip_suffix(RERUN)?;
+    let packet = ["TypeScript", "JavaScript"].iter().find_map(|language| {
+        why.strip_prefix(&format!(
+            "this {language} preview finding's repair packet is not ready ("
+        ))
+    });
+    let reason = if let Some(reason) = packet {
+        format!(" ({}):", reason.strip_suffix("); ")?)
+    } else if let Some(reason) =
+        why.strip_prefix("this Python preview finding has no repair card (")
+    {
+        format!(" ({}):", reason.strip_suffix("), so ")?)
+    } else if let Some(limit) = why.strip_prefix("an analysis limit (") {
+        let limit =
+            limit.strip_suffix(") keeps this Python preview finding from a repair card, so ")?;
+        format!(", because of an analysis limit ({limit}):")
+    } else {
+        let limitation = why.strip_prefix("preview-language evidence is advisory; no repair packet is emitted because of the named static limitation: ")?;
+        format!(
+            ", because of the named static limitation: {}",
+            limitation.strip_suffix(' ')?
+        )
+    };
+    Some(format!(
+        "  Safe next action: {step}{RERUN}. No repair is started for this finding{reason} {ROUTES}"
+    ))
 }
 
 fn compact_hidden_row(line: &str) -> Option<String> {

@@ -365,6 +365,40 @@ fn ok_compared_with_none_exposes_a_sole_source_question_mark() -> Result<(), Str
 }
 
 #[test]
+fn a_skipped_none_row_needs_an_independent_error_check() -> Result<(), String> {
+    let skipped = test_file(
+        r#"for (text, want) in [("12", Some(3)), ("x", None)] {
+        assert_eq!(total(text).ok(), want);
+        break;
+    }"#,
+    );
+    assert_eq!(
+        error_path_class_in(SOLE_SOURCE, SOLE_LINE, OLD_LINE, &skipped)?,
+        ExposureClass::WeaklyExposed
+    );
+    for (gate, expected) in [
+        ("#[cfg(any())]", ExposureClass::WeaklyExposed),
+        ("", ExposureClass::Exposed),
+    ] {
+        let tests = format!(
+            r#"{skipped}
+#[test]
+fn rejects_punctuation() {{
+    {gate}
+    assert_eq!(total("),").ok(), None);
+}}
+"#
+        );
+        assert_eq!(
+            error_path_class_in(SOLE_SOURCE, SOLE_LINE, OLD_LINE, &tests)?,
+            expected,
+            "{tests}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn ok_compared_with_some_keeps_the_gap() -> Result<(), String> {
     for body in [
         "assert_eq!(total(\"12\").ok(), Some(3));",

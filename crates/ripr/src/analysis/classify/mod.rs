@@ -104,6 +104,7 @@ mod owner_prelude;
 mod owner_shape;
 mod owner_value;
 mod owner_value_sink;
+mod panic_guard;
 mod panic_text_change;
 mod pinned_shape;
 mod poll_helper;
@@ -326,6 +327,7 @@ pub(in crate::analysis) use owner_value_sink::{
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
     owner_value_masked_by_wrapping_helper, same_file_super_glob, use_may_rebind_owner,
 };
+pub(in crate::analysis) use panic_guard::{paired_panic_guard, panic_guard_summary};
 pub(in crate::analysis) use panic_text_change::{
     PANIC_TEXT_NEXT_STEP, PanicTextChange, panic_text_change,
 };

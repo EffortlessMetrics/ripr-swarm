@@ -7232,6 +7232,38 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
     Ok(())
 }
 
+/// #22086: one function holds the same comparison twice, so two seams share a
+/// canonical gap. A record decides only for its own seam, unless an edit may
+/// have moved the seam since the ledger was written.
+#[test]
+fn a_ledger_record_for_the_other_seam_of_a_gap_does_not_name_a_finding() {
+    let item = |seam: &str| json!({"seam_id": seam, "canonical_gap_id": "gap:rust:twice"});
+    let record = |seam: &str, suppressed: bool| {
+        let mut record = candidate_from_guidance_item("comments", &item(seam), suppressed);
+        record.source = "gap_decision_ledger".to_string();
+        record
+    };
+    let outcome = |findings: &[&str], records: &[GateCandidate]| {
+        let findings: Vec<Value> = findings.iter().map(|seam| item(seam)).collect();
+        let outside = guidance_candidates_outside_ledger(&json!({ "comments": findings }), records);
+        (
+            outside.unrecorded.len(),
+            outside.declined.len(),
+            outside.declined_records,
+        )
+    };
+    // The ledger judges neither record. Only the first is the finding's own;
+    // the second keeps its place in the decisions.
+    let both = [record("first", false), record("second", false)];
+    assert_eq!(outcome(&["first"], &both), (0, 1, vec![0]));
+    assert_eq!(outcome(&["first", "second"], &both), (0, 2, vec![0, 1]));
+    // A suppressed record hides its own finding, not the open one beside it.
+    let suppressed = [record("first", true)];
+    assert_eq!(outcome(&["first", "second"], &suppressed), (1, 0, vec![]));
+    // One finding and one record whose seams differ: the seam has moved.
+    assert_eq!(outcome(&["moved"], &suppressed), (0, 0, vec![]));
+}
+
 /// #21204: the gate judges only the seams the review listed, so a cap that
 /// may have dropped a changed-line seam is never a silent result. Absent or
 /// zero stays silent, and so does a producer statement that no dropped seam
