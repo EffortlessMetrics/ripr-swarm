@@ -914,7 +914,31 @@ fn a_getter_beside_its_setter_is_named() -> Result<(), String> {
         ("test/persist.test.ts", test.as_str()),
     ];
     reached("getter-checked", "src/size.ts", &files, says)?;
+    // luxon's `year`: other objects of the class's file have the key too, and
+    // a test hands it to the function that makes the object.
+    let made = size.replace(
+        "  set wide(k: number)",
+        "  static make(from: { wide: number }) {\n    return new Size(from);\n  }\n  all() {\n    return { wide: format(this, \"wide\") };\n  }\n  set wide(k: number)",
+    );
+    let test = file("  expect(Size.make({ wide: 1 }).wide).toBe(2);");
+    let files = [
+        ("src/size.ts", made.as_str()),
+        ("test/persist.test.ts", test.as_str()),
+    ];
+    reached("getter-keys", "src/size.ts", &files, says)?;
+    let defined =
+        format!("{made}Object.defineProperties(Size.prototype, {{ wide: {{ get: () => 3 }} }});\n");
+    let files = [
+        ("src/size.ts", defined.as_str()),
+        ("test/persist.test.ts", test.as_str()),
+    ];
+    let found = finding("getter-defined", "src/size.ts", &files)?;
+    assert_eq!(found.class, GAP);
     for (label, body) in [
+        (
+            "getter-mocked",
+            "  const s = vi.fn().mockReturnValue({ wide: 4 });\n  expect(s().wide).toBe(4);\n  expect(new Size({ wide: 1 }).k).toBe(1);",
+        ),
         (
             "getter-fake",
             "  const fake = { wide: 4 };\n  expect(fake.wide).toBe(4);\n  expect(new Size({ wide: 1 }).k).toBe(1);",

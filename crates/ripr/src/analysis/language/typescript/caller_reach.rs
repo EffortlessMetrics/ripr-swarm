@@ -89,9 +89,18 @@ struct Supplied {
     of_classes: HashMap<String, usize>,
     /// Those of both that leave a getter or setter of that name in place
     /// (#22994): `x.member = ..` runs the setter, a `set` belongs to the `get`
-    /// beside it, and `new Known({ member: .. })` is an option.
+    /// beside it, and `new Known({ member: .. })` or `make({ member: .. })` is
+    /// an option.
     beside_accessor: HashMap<String, usize>,
     classes_beside_accessor: HashMap<String, usize>,
+    /// Keys and words that are not among those and put nothing on the class
+    /// either: `{ member: this.member }`, `format(x, "member")`. In a test file
+    /// such an object may be a fake; in the file of the getter it is not.
+    values: HashMap<String, usize>,
+    /// The object literals that are read as options.
+    options: BTreeSet<u32>,
+    /// Reading what `Object.defineProperties(..)` or the like is given.
+    defining: bool,
     /// Class bodies around the code being read.
     depth: usize,
     /// `Known = ..`.
@@ -792,6 +801,10 @@ impl<'a> CallerReachIndex<'a> {
                 let count = |list: &HashMap<String, usize>, member: &str| {
                     list.get(member).copied().unwrap_or(0)
                 };
+                let values = |file: &Path, member: &str| match file == owner.file {
+                    true if file != test_file => count(&supplied.values, member),
+                    _ => 0,
+                };
                 supplied.any
                     || names.iter().any(|name| supplied.names.contains(*name))
                     || members.iter().any(|(member, _)| {
@@ -800,7 +813,7 @@ impl<'a> CallerReachIndex<'a> {
                             && count(given, member)
                                 > usize::from(own)
                                     + match accessors.contains(member) {
-                                        true => count(kept, member),
+                                        true => count(kept, member) + values(file, member),
                                         false => 0,
                                     }
                     })
@@ -2019,6 +2032,15 @@ impl Supplied {
         }
     }
 
+    /// Notes the keys of the object literals among `arguments` as options.
+    fn read_options(&mut self, arguments: &[Argument<'_>]) {
+        for argument in arguments {
+            if let Argument::ObjectExpression(options) = argument {
+                self.options.insert(options.span.start);
+            }
+        }
+    }
+
     /// Notes that the last `supply` of `member` replaces no accessor.
     fn beside_accessor(&mut self, member: &str) {
         let lists = [
@@ -2055,17 +2077,7 @@ impl<'a> Visit<'a> for Supplied {
     }
 
     fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
-        for argument in &new.arguments {
-            if let Argument::ObjectExpression(options) = argument {
-                for property in &options.properties {
-                    if let ObjectPropertyKind::ObjectProperty(property) = property
-                        && let Some(key) = property.key.static_name()
-                    {
-                        self.beside_accessor(&key);
-                    }
-                }
-            }
-        }
+        self.read_options(&new.arguments);
         walk::walk_new_expression(self, new);
     }
 
@@ -2112,11 +2124,21 @@ impl<'a> Visit<'a> for Supplied {
         walk::walk_unary_expression(self, unary);
     }
 
-    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        if let Some(key) = property.key.static_name() {
-            self.supply(&key);
+    fn visit_object_expression(&mut self, object: &ObjectExpression<'a>) {
+        let option = self.options.contains(&object.span.start);
+        for property in &object.properties {
+            if let ObjectPropertyKind::ObjectProperty(property) = property
+                && let Some(key) = property.key.static_name()
+            {
+                self.supply(&key);
+                if option {
+                    self.beside_accessor(&key);
+                } else if !self.defining {
+                    *self.values.entry(key.to_string()).or_default() += 1;
+                }
+            }
         }
-        walk::walk_object_property(self, property);
+        walk::walk_object_expression(self, object);
     }
 
     fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
@@ -2150,15 +2172,44 @@ impl<'a> Visit<'a> for Supplied {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let callee = callee_chain(&call.callee).map(|(names, _)| names);
+        let called = |words: &[&str]| {
+            callee.as_ref().is_none_or(|names| {
+                names.iter().any(|name| {
+                    let name = name.to_ascii_lowercase();
+                    words.iter().any(|word| name.contains(word))
+                })
+            })
+        };
+        // `Object.defineProperties(Known.prototype, { member: { get } })`.
+        let defines = called(&DEFINING);
         // `spyOn(x, "member")`, not `describe("member", ..)`.
         for argument in call.arguments.iter().skip(1) {
             if let Argument::StringLiteral(name) = argument {
                 self.supply(&name.value);
+                if !defines {
+                    *self.values.entry(name.value.to_string()).or_default() += 1;
+                }
             }
         }
+        // A fake is made or handed over by such a call too.
+        if !defines && !called(&FAKING) {
+            self.read_options(&call.arguments);
+        }
+        let around = self.defining;
+        self.defining |= defines;
         walk::walk_call_expression(self, call);
+        self.defining = around;
     }
 }
+
+/// Words in the names of functions that may put a member on an object.
+const DEFINING: [&str; 9] = [
+    "assign", "create", "define", "extend", "merge", "mixin", "patch", "replace", "set",
+];
+
+/// Words in the names of functions that may stand a fake in for an object.
+const FAKING: [&str; 7] = ["expect", "fake", "mock", "return", "spy", "stub", "resolve"];
 
 /// `Known.prototype.member`.
 fn of_prototype(member: &MemberExpression<'_>) -> bool {
