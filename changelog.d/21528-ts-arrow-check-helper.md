@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a small check helper written as an arrow function or function expression (`const check = (n, want) => { expect(fee(n)).toBe(want); }`) is read like a `function` declaration, so a test that calls it with literals no longer reads `no_static_path`. The call may stand in a `describe`, and may pass a list or an object of literals (#21528). A test that calls a check helper only with inputs that give the same result before and after the change no longer earns `exposed` (#21474).

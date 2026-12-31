@@ -16,6 +16,7 @@ use super::{
 };
 
 mod callers;
+mod whole_module;
 pub(in super::super) use callers::CallerText;
 
 /// Calls that take the owner as a title and run nothing with it.
@@ -67,7 +68,7 @@ fn code_with_ascii_spaces(source: &str) -> String {
 /// `source` with the arguments of `it.skip(..)`, `describe.skip(..)`, `xit(..)`
 /// and the like turned to spaces: what stands there never runs. The text stays
 /// as it is where the file gives such a word a meaning of its own.
-fn without_skipped_tests(source: &str) -> Cow<'_, str> {
+pub(super) fn without_skipped_tests(source: &str) -> Cow<'_, str> {
     const SKIPPED: &str = "it.skip test.skip test.fixme specify.skip describe.skip suite.skip \
         context.skip test.describe.skip test.describe.fixme xit xtest xdescribe xcontext";
     let calls = || SKIPPED.split_whitespace();
@@ -216,23 +217,36 @@ pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: 
         })
 }
 
+/// A test file whose reads of the owner are judged.
+pub(super) struct JudgedFile<'a> {
+    pub(super) path: &'a Path,
+    /// The text the places of `reads` point into, where it is not the file's
+    /// own: a check helper stands as its assertions there.
+    pub(super) source: Option<&'a str>,
+    pub(super) reads: Vec<Read<'a>>,
+}
+
 /// `true` when a test may run the owner in a way ripr does not judge. A test
 /// file outside `judged` does when it loads the owner's module, or a file
 /// that hands the owner on or calls it, and names what that file gives it; or
 /// when it loads a file that discovery leaves out, such as a build of the
 /// module. A judged file does when it uses such a name outside its `reads`.
+///
+/// `tells_apart` answers whether a call of the owner with these arguments
+/// returns another value after the edit, `None` when that is not known.
 pub(super) fn another_test_may_run_owner(
     owner: &TypeScriptOwner,
-    judged: &[(&Path, Vec<Read<'_>>)],
+    judged: &[JudgedFile<'_>],
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
+    tells_apart: &dyn Fn(&[String]) -> Option<bool>,
 ) -> bool {
     let Some(handed) = callers::HandedOn::read(owner, sources, alias_map) else {
         return true;
     };
-    let judged: Vec<(String, &[Read<'_>])> = judged
+    let judged: Vec<(String, &JudgedFile<'_>)> = judged
         .iter()
-        .map(|(path, reads)| (normalized_path(path), reads.as_slice()))
+        .map(|file| (normalized_path(file.path), file))
         .collect();
     sources.iter().any(|(path, text)| {
         let is_types_only = [".spec-d.", ".test-d."]
@@ -241,7 +255,12 @@ pub(super) fn another_test_may_run_owner(
         if is_types_only || !super::super::discovery::is_test_file(path) || *path == owner.file {
             return false;
         }
-        let text = without_skipped_tests(text);
+        let judged_path = normalized_path(path);
+        let file = judged
+            .iter()
+            .find(|(judged, _)| *judged == judged_path)
+            .map(|(_, file)| *file);
+        let text = without_skipped_tests(file.and_then(|file| file.source).unwrap_or(text));
         let has_skipped = matches!(text, Cow::Owned(_));
         let text = &*text;
         let loads_unread =
@@ -253,23 +272,31 @@ pub(super) fn another_test_may_run_owner(
         {
             return true;
         }
-        let given = handed.given_to(path, text);
-        let path = normalized_path(path);
-        let reads = judged.iter().find(|(judged, _)| *judged == path);
-        match given {
-            callers::Given::Unread => true,
-            callers::Given::Names(names) => match reads {
-                None => {
-                    !names.is_empty()
-                        && !(has_skipped && only_imports(text, &names))
-                        && !(handed.callers_only_compute() && only_runs(text, &names))
-                        && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
-                }
-                Some((_, reads)) => {
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    owner_call_left_unread(text, &owner.name, &names, reads)
-                }
-            },
+        let given = handed.given_to(path, text, sources);
+        let path = judged_path;
+        let callers::Given::Uses { names, calls } = given else {
+            return true;
+        };
+        let may_replace =
+            || replaces_module(owner, &path, text, sources, handed.a_caller_requires());
+        let calls_unnamed = calls.iter().any(|call| {
+            call.name.as_deref() != Some(&owner.name) || tells_apart(&call.arguments) != Some(false)
+        });
+        if calls_unnamed && !may_replace() {
+            return true;
+        }
+        // A file may use the owner by its name as well.
+        match file {
+            None => {
+                !names.is_empty()
+                    && !(has_skipped && only_imports(text, &names))
+                    && !(handed.callers_only_compute() && only_runs(text, &names))
+                    && !may_replace()
+            }
+            Some(file) => {
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                owner_call_left_unread(text, &owner.name, &names, &file.reads)
+            }
         }
     })
 }

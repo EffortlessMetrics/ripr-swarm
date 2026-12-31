@@ -11,6 +11,13 @@ fn expand(source: &str) -> Option<String> {
     expand_assertion_helpers(&ret.program.body, source)
 }
 
+fn without_helpers(source: &str) -> Option<String> {
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, SourceType::ts()).parse();
+    assert!(ret.errors.is_empty(), "fixture must parse");
+    expanded_source_without_helpers(&ret.program.body, source)
+}
+
 const HELPER: &str = "function check(stats, want) {\n  assert.equal(stats.writes, want);\n}\n";
 
 #[test]
@@ -124,4 +131,39 @@ fn a_destructured_or_imported_free_name_bound_again_is_refused() {
         let single = format!("{helper}test('t', () => {{\n  check(s);\n}});\n");
         assert!(expand(&single).is_some(), "{binding}");
     }
+}
+
+/// #21528: `const check = (stats, want) => ..` is the same helper.
+#[test]
+fn a_helper_held_in_a_const_is_replaced() {
+    for helper in [
+        "const check = (stats, want) => {\n  assert.equal(stats.writes, want);\n};\n",
+        "const check = (stats, want) => assert.equal(stats.writes, want);\n",
+    ] {
+        let expanded = expand(&format!(
+            "{helper}test('t', () => {{\n  check(s, 2);\n}});\n"
+        ));
+        assert!(
+            expanded
+                .as_deref()
+                .is_some_and(|expanded| expanded.contains("  assert.equal(s.writes, 2);\n")),
+            "{helper} {expanded:?}"
+        );
+    }
+}
+
+/// The declaration of a replaced helper is dead text; every line stays.
+#[test]
+fn the_declaration_of_a_replaced_helper_can_be_blanked() -> Result<(), String> {
+    let source = "const check = (stats, want) => {\n  assert.equal(stats.writes, want);\n};\ntest('t', () => {\n  check(s, 2);\n});\n";
+    let blanked = without_helpers(source).ok_or("the helper was not replaced")?;
+    assert!(!blanked.contains("stats"), "{blanked}");
+    assert!(
+        blanked.contains("  assert.equal(s.writes, 2);\n"),
+        "{blanked}"
+    );
+    assert_eq!(blanked.lines().count(), source.lines().count());
+    // A call this module does not replace needs the declaration.
+    assert_eq!(without_helpers(&format!("{source}check(...rows);\n")), None);
+    Ok(())
 }

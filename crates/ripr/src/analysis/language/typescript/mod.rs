@@ -168,6 +168,7 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod handed_object_writes;
+mod named_helper;
 mod named_object_calls;
 mod one_value_check;
 mod parameter_stored_field_witness;

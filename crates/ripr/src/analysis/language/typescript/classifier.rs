@@ -14709,6 +14709,8 @@ fn classify_resolved_owner_once(
             .flatten()
             .is_some_and(|sources| {
             unseen_change::ts_another_use_may_notice(
+                &replaced_line,
+                workspace_root,
                 owner,
                 related_candidates,
                 sources,
@@ -17888,11 +17890,13 @@ fn ts_apply_post_ladder_rules(
     // helper of its file (`const run = (i) => f(i, 1)`) may run the callback.
     if let Some(shown) = ts_callback_unrun(context)
         && !context.sources_for_other_uses.is_some_and(|sources| {
-            unseen_change::ts_another_use_may_notice(
+            ts_use_beside_may_notice(
                 context.owner,
                 context.candidates,
+                &[],
                 sources,
                 context.alias_map,
+                &|_| None,
             )
         })
     {

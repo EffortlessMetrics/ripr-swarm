@@ -1,0 +1,21 @@
+{
+  "id": "ts_module_loop_cast_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_module_loop_cast_control",
+  "vector": "another_test_loops_over_the_module_through_a_cast",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
