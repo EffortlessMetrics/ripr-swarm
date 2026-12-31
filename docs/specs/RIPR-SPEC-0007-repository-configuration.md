@@ -677,7 +677,9 @@ A directory that holds Rust sources inside a Cargo package and declares no
 manifest of its own analyzes nothing as a root (#20825). `check`, `init` and
 `doctor` do not offer it: the closer-config warnings of `check` and `init` drop
 the `--root` route, and `doctor` and `init` recommend the root plain
-`ripr check` resolves from there (by the same resolver). `init` still writes
+`ripr check` resolves from there (by the same resolver). `doctor` reports its
+checks for the selected directory, so it names the `ripr doctor --root` that
+checks the recommended root. `init` still writes
 `ripr.toml` where it was asked to and says that directory is not the analysis
 root; `doctor` says when the recommended command does not load that file.
 Without a verified Git top-level nothing is adopted. `status` given such a
