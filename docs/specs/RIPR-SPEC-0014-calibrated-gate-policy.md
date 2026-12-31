@@ -403,7 +403,8 @@ Top-level decision values are:
 - `blocked` - at least one policy-eligible candidate blocks under the explicit
   mode, a blocking exception-policy violation is present, or `calibrated-gate` finds in
   `analysis_scope` a changed file that was not read or parsed, or a malformed
-  `parser_declined_files` or `absent_changed_files` list.
+  `parser_declined_files` or `absent_changed_files` list, or finds that the
+  guidance was not shown to be read from the head commit (#21184).
 - `config_error` - required input or policy configuration is invalid.
 
 Per-candidate decision values are:
