@@ -70,3 +70,48 @@ fn nested_ifs_without_an_else_are_not_walked_again_per_level() {
     assert_eq!(read("return;"), (false, 3 * depth));
     assert_eq!(read("if (process.env.CI) return;"), (true, 0));
 }
+
+/// Whether the first statement of `body` can end the test on a condition from
+/// outside it.
+fn exits(body: &str) -> bool {
+    let imports =
+        "import { load, READY, store } from '../src/m';\nconst { probe } = require('./probe');\n";
+    let source = format!("{imports}function ready() {{ return true; }}\n{body}");
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &source, oxc_span::SourceType::ts()).parse();
+    let last = parsed.program.body.last();
+    last.is_some_and(|stmt| super::environment_exit(stmt, &source).is_some())
+}
+
+#[test]
+fn a_return_decided_outside_the_test_ends_it() {
+    for guard in [
+        "if (load(0) > 0) return;",
+        "if (load(0) > 0) { return; }",
+        "if (Date.now() > 0) return;",
+        "if ([1].length) return;",
+        "if (!READY) return;",
+        "if (probe(1)) return;",
+        "if (typeof window === 'undefined') return;",
+        "{ if (load(0)) return; }",
+        "switch (load(0) > 0) { case true: return; }",
+        "switch (process.platform) { case 'win32': return; }",
+    ] {
+        assert!(exits(guard), "{guard}");
+    }
+    for guard in [
+        // The test's own data, or what it did to a module's object.
+        "if (!result.ok) return;",
+        "if (load(input) > 0) return;",
+        "if (store.ready) return;",
+        "if (!ready()) return;",
+        "if (load(() => done)) return;",
+        // A taken guard fails the test, or ends something else.
+        "if (load(0) < 0) throw new Error();",
+        "if (load(0) > 0) { rows.forEach(() => { return; }); }",
+        "if (false) return;",
+        "switch (load(0)) { case 1: break; }",
+    ] {
+        assert!(!exits(guard), "{guard}");
+    }
+}

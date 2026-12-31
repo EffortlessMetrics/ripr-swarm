@@ -167,8 +167,22 @@ When `ripr check` and `ripr pilot` would refuse the default output location,
 because `target` is a regular file or a link that dangles, loops or leaves the
 workspace, doctor fails an `output_location` check with the guard's reason,
 recommends no analysis command, including whole-repository pilot, and drops its
-`✓ Cache` line. `RIPR_CACHE_DIR` waives the check exactly as it waives the guard,
-and a usable output location adds no check. While any `!` check blocks, the
+`✓ Cache` line. `RIPR_CACHE_DIR` waives the check exactly as it waives the cache
+guard, and a usable output location adds no check.
+
+That variable moves only the cache. `ripr pilot` whose report directory is under
+the workspace's `target/ripr` (the default, or an `--out` there, as ripr's printed
+pilot command does), however the path to the workspace is spelled, still refuses
+a linked report location that leaves the workspace: `target`, `target/ripr`, any
+direct child of it, `target/ci`, or any existing component of the report
+directory. That includes a linked `target/ripr/cache` it would not write once the
+cache has moved. It also refuses such a path with a `..` below the workspace
+root. A refusal of a link or `..` names both settings that move its output,
+`RIPR_CACHE_DIR` and an `--out` outside `target/`, in an example bound to the
+workspace with `--root`. When only pilot would refuse its default directory,
+doctor adds a `pilot_output_location` advisory and does not recommend pilot
+(#9365); outside Git that leaves no command, so the safe next action is the
+repair. While any `!` check blocks, the
 verbose start-here block gives that recovery instead of packet refresh advice,
 as the compact screen already does.
 
@@ -293,7 +307,10 @@ suppressed expression.
 function instead of `finding_id`: `path` is the exact root-relative file
 (no glob) and `function` is the owner name exactly as the finding's owner
 symbol carries it after the file, for example `retry_allowed`,
-`impl Retry::allowed` or `inner::helper`. It is a separate field from `owner`,
+`impl Retry::allowed` or `inner::helper`. For Python, TypeScript, JavaScript
+and Perl, whose owner symbols start with the language
+(`python:pricing.py::shipping`), it is what follows the file there too
+(#21855). It is a separate field from `owner`,
 which stays the human or team that owns the exception. An exposure-gap entry
 needs `finding_id`, a `path` glob, or `path` + `function`; `function` without
 `path`, with `finding_id`, with a glob `path`, or on a `test_efficiency` entry
@@ -308,7 +325,7 @@ missing owner, or an owner the producer disambiguated with a `#<n>` suffix
 `finding_id` entry that is not a known ripr 0.10 id keeps its "did not match
 any current finding" warning and adds that finding ids hash the parsed
 expression and that `path` + `function` selects the owning function across
-edits. The warning points to the current Rust finding in `findings[]` from
+edits. The warning points to the current finding in `findings[]` from
 `ripr check --format json` on the same diff. When available for an unambiguous
 function, `canonical_gap.file` supplies `path` (use the literal repository-relative
 filename if escaped) and `canonical_gap.owner` supplies `function`.
@@ -485,6 +502,25 @@ when the pulled ripr section returns checkMode = "ready",
 then the LSP session uses ready mode,
 and initialization options supply only the keys the pull did not return.
 ```
+
+### PR evidence uses the selected workspace's language settings (#21942)
+
+When writing ordinary PR evidence, validate the selected workspace's
+configuration even for an explicit range or changes entirely outside the
+workspace. An invalid configuration stops the command with exit code 2.
+Apply the same resolved `[languages]` selection and file patterns as
+`ripr check` to the selected workspace's part of the diff. The base and head
+select the Git range. The selected checkout supplies configuration and
+source files. Keep the PR command's draft mode and unchanged tests. This
+command does not start a configured exporter.
+
+A check can cover its requested scope completely while a file pattern or
+Git attribute leaves part of the PR out. The packet retains the full changed-path
+inventory, reports incomplete coverage of that wider diff, and counts only
+observed candidate-side gaps. Missing language coverage also limits the
+packet. A severe gap in another language still counts for targeted review.
+Only Rust source receives a Cargo mutation command. Verification of an
+existing packet and canonical snapshot comparison remain separate operations.
 
 ### Malformed config is actionable
 

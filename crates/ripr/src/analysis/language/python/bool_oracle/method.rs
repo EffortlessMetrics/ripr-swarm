@@ -66,6 +66,7 @@ use super::{
     may_rebind_dynamically, may_walrus_bind, parse_module_result, related_test_relation,
 };
 use crate::domain::OwnerKind;
+use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
 use std::{collections::BTreeMap, collections::BTreeSet, path::Path, path::PathBuf};
@@ -540,6 +541,9 @@ fn import_closure<'a>(
     let mut seen: BTreeSet<PathBuf> = order.iter().cloned().collect();
     let mut next = 0;
     while let Some(file) = order.get(next).cloned() {
+        if !parsed.contains_key(&file) {
+            parse_ahead(&order[next..], parsed, read_source);
+        }
         next += 1;
         let mut found: Vec<PathBuf> = file
             .ancestors()
@@ -557,6 +561,32 @@ fn import_closure<'a>(
         }
     }
     order
+}
+
+/// Parses the files a walk has queued and not parsed yet, on the workers.
+/// The walk reads each of them later, in its own order.
+fn parse_ahead<'a>(
+    queued: &[PathBuf],
+    parsed: &mut ParsedModules<'a>,
+    read_source: &impl Fn(&Path) -> Option<&'a str>,
+) {
+    let missing: Vec<(&PathBuf, Option<&'a str>)> = queued
+        .iter()
+        .filter(|file| !parsed.contains_key(*file))
+        .map(|file| (file, read_source(file)))
+        .collect();
+    let token = crate::analysis::cancellation::current_token();
+    let modules: Vec<(PathBuf, Option<(Mod, &'a str)>)> = missing
+        .par_iter()
+        .map(|(file, source)| {
+            crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                let module = source
+                    .and_then(|source| Some((parse_module_result(file, source).ok()?, source)));
+                ((*file).clone(), module)
+            })
+        })
+        .collect();
+    parsed.extend(modules);
 }
 
 type ParsedModules<'a> = BTreeMap<PathBuf, Option<(Mod, &'a str)>>;

@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::reveal"))]
-use super::{calls_owner, names_owner_outside_its_calls};
+use super::{calls_name, calls_owner, names_only_as_call_head, names_owner_outside_its_calls};
 
 #[test]
 fn the_head_of_an_owner_call_is_not_a_mention() {
@@ -47,6 +47,47 @@ fn a_changed_expression_that_recurses_calls_its_owner() {
     assert!(!calls_owner("a.iter().copied().max().unwrap_or(1)", "max"));
     assert!(!calls_owner("cutoff(n)", "cut"));
     assert!(!calls_owner("// cut(1)\nn", "cut"));
+}
+
+#[test]
+fn a_changed_call_names_its_callee_only_as_a_call_head() {
+    for text in [
+        "store(&mut self.rows, key, value + 1)",
+        "self.rows.store(key, value)",
+        "store::<u32>(rows, 1)",
+        "store!(rows, 1)",
+        "store(a) + store (b)",
+    ] {
+        assert!(names_only_as_call_head(text, "store"), "{text}");
+    }
+    for text in [
+        "store.insert(key, value)",
+        "store(a) + store",
+        "Store::store",
+        "storage(a)",
+        "\"store(\"",
+        "",
+    ] {
+        assert!(!names_only_as_call_head(text, "store"), "{text}");
+    }
+}
+
+#[test]
+fn a_local_named_like_the_callee_does_not_call_it() {
+    assert!(!calls_name("assert_eq!(store.len(), 1);", "store"));
+    assert!(!calls_name(
+        "assert_eq!(store.get(\"a\"), Some(1));",
+        "store"
+    ));
+    assert!(!calls_name(
+        "assert_eq!(restore(1), 1); // store(1)",
+        "store"
+    ));
+    assert!(calls_name(
+        "assert_eq!({ store(&mut rows, \"a\", 1); rows.len() }, 1);",
+        "store"
+    ));
+    assert!(calls_name("assert_eq!(cache.store(1), ());", "store"));
 }
 
 fn text_owner(text: &str) -> &'static str {

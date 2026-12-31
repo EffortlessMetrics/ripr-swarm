@@ -1,0 +1,10 @@
+diff --git a/src/statements.py b/src/statements.py
+--- a/src/statements.py
++++ b/src/statements.py
+@@ -6,5 +6,5 @@ class StatementError(ValueError):
+ 
+ def read_statement(text):
+     if "=" not in text:
+-        raise StatementError("invalid statement", text)
++        raise StatementError("wrong statement", text)
+     return text.partition("=")[2]

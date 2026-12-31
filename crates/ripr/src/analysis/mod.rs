@@ -89,6 +89,9 @@ pub(crate) mod inventory_progress;
 pub(crate) mod latency_phase_status;
 mod probe_read_trace;
 mod probes;
+mod process_text_memo;
+pub(crate) use process_text_memo::enable_process_text_memos;
+pub(crate) use syntax::run_memo::keep_pure_products_between_runs as keep_pure_run_products_between_runs;
 pub(crate) mod repair_route;
 /// Process CPU time and peak resident memory observability (#5213). One
 /// owner for the whole `RIPR_REPO_EXPOSURE_LATENCY_TRACE` family: the
@@ -105,6 +108,8 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
+/// Diff-scoped Rust workspace discovery/index progress and boundaries (#21570).
+pub(crate) mod workspace_prep_progress;
 pub(crate) use ripr_contract::analysis::source_text;
 pub(crate) mod stale_raised_type_pin;
 mod submodule_worktree_note;
@@ -117,7 +122,7 @@ pub(crate) mod verus;
 /// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
 /// per-change test can budget parse work without judging wall time.
 pub(crate) use ripr_contract::analysis::work_counts;
-pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
+pub(crate) use test_changes::{DiffTestChanges, WeakenedTest, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
 mod value_resolution;
@@ -195,11 +200,14 @@ pub(crate) use language::{
     python_module_fstring_reader_finding, python_module_reader_assertion_parses,
     python_module_string_reader_finding, python_module_value_without_import_identity,
 };
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
+pub(crate) use probes::escape_id_path;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use probes::normalize_expression;
 pub(crate) use probes::{before_is_whole_line_over_condition, old_condition_of_whole_line};
 pub(crate) use probes::{
-    fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_rust_expression, sanitize_path,
+    escape_id_controls, fingerprint_probe_id, legacy_whole_line_diff_probe_id,
+    normalize_rust_expression, sanitize_path,
 };
 pub(crate) use rust_index::{DeclinedRustFile, IndexDisclosureRun, RustIndex};
 #[cfg(test)]
@@ -214,6 +222,7 @@ pub(crate) fn retention_fixture_finding(
 ) -> crate::domain::Finding {
     classifier::tests::retention_finding(docs, demoted_call, demoted_asserts)
 }
+pub(crate) use probes::function_tail::realigned_in_tree as realign_function_ends_in_tree;
 pub(crate) use rust_index::SecondaryPassGuard;
 pub use seam_cache::cache_layer_names;
 pub(crate) use seam_classification::ClassifiedSeam;
@@ -267,7 +276,7 @@ pub(crate) use syntax::fn_signature::{
     syntax_node_texts_near_line,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
-pub(crate) use syntax::{parse_clean_source_file, share_parses};
+pub(crate) use syntax::{line_is_help_text, parse_clean_source_file, share_parses};
 #[cfg(test)]
 pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 
@@ -304,6 +313,22 @@ pub(crate) fn workspace_preview_language_files(
     root: &Path,
 ) -> Vec<(language::LanguageId, PathBuf)> {
     workspace::discover_preview_language_files(root)
+}
+
+/// Whether `path` is Python, TypeScript or JavaScript code, not a test, in an
+/// enabled language.
+pub(crate) fn is_enabled_preview_code(
+    path: &Path,
+    languages: &crate::config::LanguagesConfig,
+) -> bool {
+    languages.enabled.iter().any(|&language| {
+        !matches!(
+            language,
+            language::LanguageId::Rust | language::LanguageId::Perl
+        ) && language.is_available()
+            && pipeline::language_admits_changed_path(path, language, languages)
+            && !language::is_test_support_path(path, language)
+    })
 }
 
 /// Budgeted [`workspace_preview_language_files`] that also skips hidden,
@@ -558,9 +583,9 @@ pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, WorkspaceVitest, file_has_direct_vitest,
-        file_has_node_test_registration, file_names_node_test, is_test_file,
-        resolve_package_discovery, verify_command_for_test_file,
+        PnpmRootVitest, TestRunnerImport, TsPackageConfidence, WorkspaceVitest,
+        file_has_direct_vitest, file_has_node_test_registration, file_names_node_test,
+        is_test_file, resolve_package_discovery, verify_command_for_test_file,
     };
 
     let files = workspace_preview_language_files(root)
@@ -588,6 +613,7 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
     let mut package_manager_missing = 0usize;
     let mut discovery_cache = HashMap::new();
     let workspace_vitest = WorkspaceVitest::discover(root);
+    let pnpm_root_vitest = PnpmRootVitest::discover(root);
 
     for file in &files {
         let file_is_test = is_test_file(file);
@@ -613,6 +639,14 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
                         file_has_direct_vitest(root, &root.join(file))
                     })
                 });
+        let workspace_route = workspace_route.or_else(|| {
+            pnpm_root_vitest
+                .as_ref()
+                .filter(|_| file_is_test)?
+                .route(discovery, file, root, || {
+                    TestRunnerImport::of_file(root, &root.join(file))
+                })
+        });
         let discovery = workspace_route.unwrap_or(discovery);
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
         if file_is_test {
@@ -620,7 +654,11 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
             // alone names no runner for a file without `node:test` (#20823).
             let names_node_test = !discovery.node_test_from_typings_only
                 || file_names_node_test(root, &root.join(file));
-            let discovery = discovery.clone().for_test_file(names_node_test);
+            let mut discovery = discovery.clone().for_test_file(names_node_test);
+            if discovery.framework_from_named_script && file_names_node_test(root, &root.join(file))
+            {
+                discovery = discovery.for_node_test_file();
+            }
             if verify_command_for_test_file(&discovery, file, || {
                 file_has_node_test_registration(root, &root.join(file))
             })
@@ -1195,7 +1233,8 @@ impl PreviewLanguageAdvisory {
 
     /// The detail of the `language_adapter_unavailable` limitation for this
     /// advisory. The review comment reads the language back out of it, so its
-    /// tests take the text from here.
+    /// tests take the text from here, and the badge tells this limitation
+    /// apart from other `language_adapter_unavailable` causes by it.
     pub(crate) fn unavailable_adapter_detail(&self) -> String {
         if self.language == "typescript" && self.javascript_file_count > 0 {
             let (adapter, files) = self.prose_names();
