@@ -80,7 +80,9 @@ pub(crate) struct TypeScriptOwner {
     /// identifier and that adds no named property (#16366): a named import
     /// or member reads a property of that export, never the sibling. Also
     /// set on a top-level declaration whose export name the module binds to
-    /// another value (#17992, `module.exports = { price: flat }`).
+    /// another value (#17992, `module.exports = { price: flat }`). Not set
+    /// when the function is also a property of itself under its own name
+    /// (`module.exports.f = f`): both readings then name the owner.
     pub(crate) commonjs_whole_function: bool,
     /// Public export names the module binds to another value. A test that
     /// imports one of these names does not reach the same-named declaration
