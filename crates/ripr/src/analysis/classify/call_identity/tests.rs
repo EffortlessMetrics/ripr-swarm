@@ -1078,6 +1078,13 @@ fn only_the_path_attribute_moves_a_module() {
         "#[cfg_attr(unix, path = \"x.rs\")] mod x;",
         "#[cfg_attr(unix, allow(unused), path = \"x.rs\")] mod x;",
         "#[cfg_attr(unix, cfg_attr(test, path = \"x.rs\"))] mod x;",
+        "#[path/* c */= \"x.rs\"] mod x;",
+        "#[path // c\n = \"x.rs\"] mod x;",
+        "#[cfg_attr(feature = \"a]\", path = \"x.rs\")] mod x;",
+        "#[r#cfg_attr(unix, path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, r#cfg_attr(test, path = \"x.rs\"))] mod x;",
+        "#[unsafe(path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, unsafe(path = \"x.rs\"))] mod x;",
         "#[/* moved */ path = \"x.rs\"] mod x;",
         "#[$name(path = \"x.rs\")] mod x;",
     ] {
