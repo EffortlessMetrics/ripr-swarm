@@ -10,7 +10,7 @@ use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspa
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const LIB: &str = "#![no_std] pub mod a;\npub mod b;\npub mod gen;\n";
+const LIB: &str = "pub mod a;\npub mod b;\npub mod gen;\n";
 const GLOB: &str = "use rayon::prelude::*;\npub fn twice(x: i32) -> i32 { x * 2 }\n";
 const OWNER: &str = "pub fn score(x: i32) -> i32 { x + 2 }\n";
 const PLAIN: &str = "pub const K: i32 = 1;\n";
@@ -71,7 +71,7 @@ impl TempRepo {
             "Cargo.toml",
             "[package]\nname = \"demo\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         )?;
-        write("src/lib.rs", LIB)?;
+        write("src/lib.rs", &format!("#![no_std] {LIB}"))?;
         write("src/a.rs", GLOB)?;
         write("src/gen.rs", PLAIN)?;
         write("diff.patch", DIFF)?;
