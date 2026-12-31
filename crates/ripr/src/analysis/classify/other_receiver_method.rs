@@ -151,48 +151,6 @@ pub(in crate::analysis) fn owner_result_may_reach_assertion(
     )
 }
 
-/// What a call of another type's method is spelled as: one no code writes, so
-/// it is never the owner's own name (#21739).
-const OTHER_CALL: &str = "__ripr_call_of_another_type";
-
-/// The receiver of the `.` at `dot` in `masked`, `f` for `(&f)` and `(f)` too:
-/// a borrow in brackets calls the same inherent method (#21739).
-fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
-    if let Some(receiver) = helper_transfer::receiver_expression(masked, dot) {
-        return Some(receiver);
-    }
-    let before = masked[..dot].trim_end().strip_suffix(')')?;
-    let mut depth = 1usize;
-    let open = before.char_indices().rev().find_map(|(at, ch)| {
-        match ch {
-            ')' => depth += 1,
-            '(' => depth -= 1,
-            _ => {}
-        }
-        (depth == 0).then_some(at)
-    })?;
-    // Brackets that follow a name or a value hold arguments, not a receiver.
-    if before[..open]
-        .trim_end()
-        .ends_with(|ch: char| ch.is_alphanumeric() || "_)]>!?".contains(ch))
-    {
-        return None;
-    }
-    let inside = before[open + 1..].trim();
-    let borrowed = inside.trim_start_matches('&').trim_start();
-    let borrowed = borrowed
-        .strip_prefix("mut ")
-        .filter(|_| borrowed.len() < inside.len())
-        .unwrap_or(borrowed)
-        .trim();
-    if borrowed.starts_with('(') {
-        return receiver_expression(borrowed, borrowed.len());
-    }
-    // The whole of the brackets has to be that one receiver.
-    helper_transfer::receiver_expression(borrowed, borrowed.len())
-        .filter(|receiver| receiver.trim() == borrowed)
-}
-
 /// `text` with the calls of `name` that run another type's method renamed, and
 /// each mention of `name` that is not a call written as one.
 fn spell_owner_calls(text: &str, name: &str, runs_another_method: &dyn Fn(&str) -> bool) -> String {
@@ -703,6 +661,48 @@ fn reads_only_numbers(lets: &SoleLets, text: &str, name: &str, result_locals: bo
         start = end;
     }
     true
+}
+
+/// What a call of another type's method is spelled as: one no code writes, so
+/// it is never the owner's own name (#21739).
+const OTHER_CALL: &str = "__ripr_call_of_another_type";
+
+/// The receiver of the `.` at `dot` in `masked`, `f` for `(&f)` and `(f)` too:
+/// a borrow in brackets calls the same inherent method (#21739).
+fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
+    if let Some(receiver) = helper_transfer::receiver_expression(masked, dot) {
+        return Some(receiver);
+    }
+    let before = masked[..dot].trim_end().strip_suffix(')')?;
+    let mut depth = 1usize;
+    let open = before.char_indices().rev().find_map(|(at, ch)| {
+        match ch {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    })?;
+    // Brackets that follow a name or a value hold arguments, not a receiver.
+    if before[..open]
+        .trim_end()
+        .ends_with(|ch: char| ch.is_alphanumeric() || "_)]>!?".contains(ch))
+    {
+        return None;
+    }
+    let inside = before[open + 1..].trim();
+    let borrowed = inside.trim_start_matches('&').trim_start();
+    let borrowed = borrowed
+        .strip_prefix("mut ")
+        .filter(|_| borrowed.len() < inside.len())
+        .unwrap_or(borrowed)
+        .trim();
+    if borrowed.starts_with('(') {
+        return receiver_expression(borrowed, borrowed.len());
+    }
+    // The whole of the brackets has to be that one receiver.
+    helper_transfer::receiver_expression(borrowed, borrowed.len())
+        .filter(|receiver| receiver.trim() == borrowed)
 }
 
 /// Whether `candidate` is the only function named like it in an `impl` of
