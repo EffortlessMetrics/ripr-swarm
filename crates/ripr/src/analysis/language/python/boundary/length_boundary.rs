@@ -24,7 +24,9 @@
 //!   builtins the shape names are not rebound.
 //!
 //! On a changed line a call is a witness when the old and the new comparison
-//! give its length different results. An added condition has no old result:
+//! give its length different results. When the setup changes too, place
+//! the same call in each version before comparing the results (#22360).
+//! An added condition has no old result:
 //! the tests must then pass both the length at the bound and one for which
 //! the condition holds, because the bound alone may leave the new arm unrun.
 //! Unless the diff inserts the whole arm or function, the body may be old code,
@@ -60,6 +62,7 @@ use crate::analysis::language::python::{OwnerKind, PythonOwner, PythonTest};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, ExprContext, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, parse};
 use std::collections::BTreeMap;
 
 /// The item count of a list or tuple display (`["a", b, f()]`). None for a
@@ -74,6 +77,158 @@ pub(super) fn display_length(text: &str) -> Option<usize> {
         _ => return None,
     };
     (!items.iter().any(|item| matches!(item, Expr::Starred(_)))).then_some(items.len())
+}
+
+/// A collection length static evidence can read without running the test:
+/// a list/tuple/set display, a dict-literal `.keys()` / `.values()` / `.items()`,
+/// or an unfiltered generator over one of those iterables (`#22302`).
+pub(super) fn static_length(text: &str) -> Option<usize> {
+    display_length(text)
+        .or_else(|| set_display_length(text))
+        .or_else(|| range_literal_length(text))
+        .or_else(|| dict_view_length(text))
+        .or_else(|| generator_length(text))
+}
+
+fn strip_outer_parens(text: &str) -> &str {
+    let mut trimmed = text.trim();
+    loop {
+        let inner = trimmed
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .map(str::trim);
+        let Some(inner) = inner else {
+            break;
+        };
+        if parse_expression(inner).is_none() {
+            break;
+        }
+        trimmed = inner;
+    }
+    trimmed
+}
+
+fn set_display_length(text: &str) -> Option<usize> {
+    let text = strip_outer_parens(text);
+    if !text.starts_with('{') {
+        return None;
+    }
+    let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
+        return None;
+    };
+    let Expr::Set(set) = expression.body.as_ref() else {
+        return None;
+    };
+    distinct_literal_elements(text, &set.elts)
+}
+
+fn dict_view_length(text: &str) -> Option<usize> {
+    let text = strip_outer_parens(text);
+    for suffix in [".keys()", ".values()", ".items()"] {
+        let Some(dict) = text.strip_suffix(suffix) else {
+            continue;
+        };
+        let keys = super::super::call_variant::literal_dict_keys(dict.trim())?;
+        return distinct_literal_count(&keys);
+    }
+    None
+}
+
+fn generator_length(text: &str) -> Option<usize> {
+    let text = text.trim();
+    let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
+        return None;
+    };
+    let Expr::GeneratorExp(generator) = expression.body.as_ref() else {
+        return None;
+    };
+    if generator.generators.len() != 1 {
+        return None;
+    }
+    let comprehension = &generator.generators[0];
+    if comprehension.is_async || !comprehension.ifs.is_empty() {
+        return None;
+    }
+    if matches!(
+        &*generator.elt,
+        Expr::GeneratorExp(_) | Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_)
+    ) {
+        return None;
+    }
+    if matches!(
+        &comprehension.iter,
+        Expr::GeneratorExp(_) | Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_)
+    ) {
+        return None;
+    }
+    static_length(expr_source(text, &comprehension.iter)?)
+}
+
+/// Distinct scalar literals under Python equality; None when any element is unread.
+fn distinct_literal_elements(source: &str, elements: &[Expr]) -> Option<usize> {
+    let mut values: Vec<String> = Vec::new();
+    for element in elements {
+        if matches!(element, Expr::Starred(_)) {
+            return None;
+        }
+        values.push(super::literal_value(expr_source(source, element)?)?);
+    }
+    distinct_literal_count(&values)
+}
+
+/// Count distinct literal values; `None` when equality is unknown between two strings.
+fn distinct_literal_count(values: &[String]) -> Option<usize> {
+    use super::super::discriminators::python_string_literal_value;
+    for value in values {
+        if python_string_literal_value(value).is_some_and(|body| body.contains('\\')) {
+            return None;
+        }
+    }
+    let mut distinct: Vec<String> = Vec::new();
+    'next_value: for value in values {
+        for existing in &distinct {
+            match super::literals_equal(existing, value) {
+                Some(true) => continue 'next_value,
+                None if literals_collide_unknown_strings(existing, value) => return None,
+                Some(false) | None => {}
+            }
+        }
+        distinct.push(value.clone());
+    }
+    Some(distinct.len())
+}
+
+fn literals_collide_unknown_strings(left: &str, right: &str) -> bool {
+    use super::super::discriminators::python_string_literal_value;
+    python_string_literal_value(left).is_some()
+        && python_string_literal_value(right).is_some()
+        && super::literals_equal(left, right).is_none()
+}
+
+fn expr_source<'a>(source: &'a str, expr: &Expr) -> Option<&'a str> {
+    source.get(usize::from(expr.start())..usize::from(expr.end()))
+}
+
+fn range_literal_length(text: &str) -> Option<usize> {
+    let text = strip_outer_parens(text);
+    let Expr::Call(call) = parse_expression(text)? else {
+        return None;
+    };
+    let Expr::Name(func) = call.func.as_ref() else {
+        return None;
+    };
+    if func.id.as_str() != "range" || !call.keywords.is_empty() {
+        return None;
+    }
+    match call.args.as_slice() {
+        [end] => integer(end),
+        [start, end] => {
+            let start = integer(start)?;
+            let end = integer(end)?;
+            end.checked_sub(start)
+        }
+        _ => None,
+    }
 }
 
 /// Whether the test body, below its header, names `name` exactly once. The
@@ -172,9 +327,13 @@ fn integer(expr: &Expr) -> Option<usize> {
     }
 }
 
+mod added_flag;
+mod changed_input;
+pub(super) use added_flag::AddedFlag;
+
 /// An earlier condition over the same length that decides whether the changed
 /// one is reached.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Earlier {
     Compared(LengthTest),
     NonEmpty,
@@ -198,11 +357,11 @@ impl Earlier {
         }
     }
 
-    fn takes(&self, length: usize) -> bool {
+    fn takes(&self, length: usize) -> Option<bool> {
         match self {
-            Self::Compared(test) => test.holds(length) == Some(true),
-            Self::NonEmpty => length > 0,
-            Self::Empty => length == 0,
+            Self::Compared(test) => test.holds(length),
+            Self::NonEmpty => Some(length > 0),
+            Self::Empty => Some(length == 0),
         }
     }
 }
@@ -213,6 +372,12 @@ struct LengthGuard {
     new: LengthTest,
     old: Option<LengthTest>,
     parameter: String,
+    /// For a paired comparison only, a leading `ys = xs[n:]` drops up to n items.
+    suffix_start: Option<usize>,
+    /// A leading sorted copy also requires comparable items on this call.
+    sorts: bool,
+    /// The return selected by a false or true comparison in this version.
+    returns: Option<[super::super::doctest_eval::Value; 2]>,
     /// Each condition on the way to the changed one, and the result it must
     /// have for a call to get there.
     earlier: Vec<(Earlier, bool)>,
@@ -278,10 +443,11 @@ impl LengthGuard {
         old_line_text: Option<&str>,
         owner: &PythonOwner,
         source: &str,
+        paired: bool,
     ) -> Option<Self> {
         let new =
             LengthTest::read(&header_condition(line_text)?).filter(LengthTest::is_relational)?;
-        let old = match old_line_text {
+        let old = match old_line_text.filter(|old| !old.trim().is_empty()) {
             Some(old) if holds_no_condition(old) => None,
             Some(old) => Some(
                 LengthTest::read(&header_condition(old)?)
@@ -327,7 +493,13 @@ impl LengthGuard {
             .chain(&function.args.kwonlyargs)
             .map(|parameter| parameter.def.arg.as_str())
             .collect();
-        let parameter = if parameters.contains(&new.name.as_str()) {
+        let suffix = paired
+            .then(|| changed_input::suffix(function, condition, &new.name))
+            .flatten();
+        let mut sorts = false;
+        let parameter = if let Some((input, _)) = suffix {
+            parameters.contains(&input).then_some(input)?
+        } else if parameters.contains(&new.name.as_str()) {
             new.name.as_str()
         } else {
             let build = built_from(&function.body, &new.name)?;
@@ -335,6 +507,20 @@ impl LengthGuard {
                 || build.end > usize::from(condition.range().start())
             {
                 return None;
+            }
+            // A read such as `n = len(ys)` before `ys = list(xs)` fails
+            // even if both statements look like ordinary measurements.
+            if paired {
+                let start = usize::from(below_docstring(&function.body).first()?.range().start());
+                if mentions(source.get(start..build.end)?, &[&new.name]) != 1 {
+                    return None;
+                }
+                sorts = build.sorts
+                    && matches!(
+                        below_docstring(&function.body),
+                        [Stmt::Assign(_), Stmt::If(guard), ..]
+                            if guard.test.range() == condition.range()
+                    );
             }
             build.parameter
         };
@@ -360,13 +546,16 @@ impl LengthGuard {
         }
         let start = usize::from(condition.range().start());
         let fill = Fill::read(&function.body, parameter, start);
-        if !only_measured_before(
-            function,
-            source,
-            &names,
-            fill.as_ref(),
-            usize::from(condition.range().end()),
-        ) {
+        // A recognized suffix is itself the entire preceding body.
+        if suffix.is_none()
+            && !only_measured_before(
+                function,
+                source,
+                &names,
+                fill.as_ref(),
+                usize::from(condition.range().end()),
+            )
+        {
             return None;
         }
         let earlier = path
@@ -391,9 +580,16 @@ impl LengthGuard {
                     .iter()
                     .any(|method| module_bindings.may_assign_attribute(method))
         };
-        let reports = |value: &Expr| only_reports(value, &names, &reporter);
+        let reports = |value: &Expr| {
+            // For a changed producer the report itself must be reached and
+            // complete. A logger may require arguments or be replaced.
+            let known = |name: &str| reporter(name) && (!paired || name == "print");
+            let ready =
+                |name: &str| !paired || changed_input::assigned_before(function, value, name);
+            only_reports(value, &names, &known, &ready)
+        };
         // Below the condition the name may hold another value.
-        let reports_below = |value: &Expr| only_reports(value, &[], &reporter);
+        let reports_below = |value: &Expr| only_reports(value, &[], &reporter, &|_| true);
         let above_the_fill = below_docstring(&function.body).first().zip(fill.as_ref());
         let length_of_none = above_the_fill.and_then(|(first, fill)| {
             let above = source.get(usize::from(first.range().start())..fill.start)?;
@@ -417,9 +613,9 @@ impl LengthGuard {
                     )
             })
         });
-        let may_raise_first =
-            !only_plain_steps_before(&function.body, &names, fill.as_ref(), &reports, start)
-                || !builtin_ok("str");
+        let may_raise_first = suffix.is_none()
+            && (!only_plain_steps_before(&function.body, &names, fill.as_ref(), &reports, start)
+                || !builtin_ok("str"));
         let condition_start = condition.range().start();
         let mut arm = None;
         visit_statements(&function.body, &mut |stmt| {
@@ -442,6 +638,11 @@ impl LengthGuard {
         });
         Some(Self {
             parameter: parameter.to_string(),
+            suffix_start: suffix.map(|(_, start)| start),
+            sorts,
+            returns: paired
+                .then(|| changed_input::returns(function, condition))
+                .flatten(),
             new,
             old,
             earlier,
@@ -466,7 +667,8 @@ impl LengthGuard {
     fn reached(&self, length: usize) -> bool {
         self.earlier
             .iter()
-            .all(|(earlier, needed)| earlier.takes(length) == *needed)
+            // An unsupported comparison cannot establish either path.
+            .all(|(earlier, needed)| earlier.takes(length) == Some(*needed))
     }
 
     fn stays_out(&self, length: usize) -> bool {
@@ -701,15 +903,21 @@ fn gets_logger(body: &[Stmt], name: &str) -> bool {
 /// not raise in practice (`logging` catches a bad format itself). An argument
 /// whose own string conversion raises is not told apart. `reporter` tells
 /// whether a name is `print` or such a logger.
-fn only_reports(value: &Expr, names: &[&str], reporter: &impl Fn(&str) -> bool) -> bool {
-    fn plain(expr: &Expr, names: &[&str]) -> bool {
+fn only_reports(
+    value: &Expr,
+    names: &[&str],
+    reporter: &impl Fn(&str) -> bool,
+    ready: &impl Fn(&str) -> bool,
+) -> bool {
+    fn plain(expr: &Expr, names: &[&str], ready: &impl Fn(&str) -> bool) -> bool {
         match expr {
-            Expr::Constant(_) | Expr::Name(_) => true,
+            Expr::Constant(_) => true,
+            Expr::Name(name) => ready(name.id.as_str()),
             Expr::JoinedStr(text) => text.values.iter().all(|part| match part {
                 Expr::FormattedValue(field) => {
-                    field.format_spec.is_none() && plain(&field.value, names)
+                    field.format_spec.is_none() && plain(&field.value, names, ready)
                 }
-                part => plain(part, names),
+                part => plain(part, names, ready),
             }),
             _ => measured_name(expr).is_some_and(|name| names.contains(&name)),
         }
@@ -726,7 +934,12 @@ fn only_reports(value: &Expr, names: &[&str], reporter: &impl Fn(&str) -> bool) 
         }
         _ => false,
     };
-    reports && call.keywords.is_empty() && call.args.iter().all(|argument| plain(argument, names))
+    reports
+        && call.keywords.is_empty()
+        && call
+            .args
+            .iter()
+            .all(|argument| plain(argument, names, ready))
 }
 
 /// A constant or an empty display.
@@ -791,7 +1004,12 @@ fn is_plain_copy(value: &Expr, names: &[&str]) -> bool {
                 && generator.ifs.is_empty()
                 && !generator.is_async
                 && match copy.elt.as_ref() {
-                    Expr::Call(call) => only_argument(call, &["str"]) && is_item(&call.args[0]),
+                    // In `[str(str) for str in xs]` the item replaces the builtin.
+                    Expr::Call(call) => {
+                        item.id.as_str() != "str"
+                            && only_argument(call, &["str"])
+                            && is_item(&call.args[0])
+                    }
                     elt => is_item(elt),
                 }
         }
@@ -932,6 +1150,7 @@ pub(super) fn can_leave(body: &[Stmt]) -> bool {
 struct Build<'a> {
     parameter: &'a str,
     end: usize,
+    sorts: bool,
 }
 
 fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
@@ -956,6 +1175,7 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
                     Some(Build {
                         parameter: iterable.id.as_str(),
                         end,
+                        sorts: false,
                     })
                 }
                 _ => None,
@@ -969,6 +1189,7 @@ fn built_from<'a>(body: &'a [Stmt], local: &str) -> Option<Build<'a>> {
                 Some(Build {
                     parameter: argument.id.as_str(),
                     end,
+                    sorts: function.id.as_str() == "sorted",
                 })
             }
             _ => None,
@@ -1194,14 +1415,14 @@ fn passes_none(row: &CallRow, parameter: &str) -> bool {
 /// The length each call gives the parameter: a list or tuple display's item
 /// count, a plain string literal's character count, or for `None`, passed or
 /// the default, the length the owner fills in.
-fn row_length(row: &CallRow, guard: &LengthGuard) -> Option<usize> {
-    if let Some(length) = row.lengths.get(&guard.parameter) {
+fn row_length(row: &CallRow, parameter: &str, length_of_none: Option<usize>) -> Option<usize> {
+    if let Some(length) = row.lengths.get(parameter) {
         return Some(*length);
     }
-    if passes_none(row, &guard.parameter) {
-        return guard.length_of_none;
+    if passes_none(row, parameter) {
+        return length_of_none;
     }
-    let text = python_string_literal_value(&row.bindings.get(&guard.parameter)?.value)?;
+    let text = python_string_literal_value(&row.bindings.get(parameter)?.value)?;
     (!text.contains(['\\', '\r'])).then(|| text.chars().count())
 }
 
@@ -1214,12 +1435,30 @@ pub(super) fn evidence(
     source: &str,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-    added: AddedCode,
+    added: AddedCode<'_>,
 ) -> Option<PythonBoundaryEvidence> {
     if !line_text.contains("len") {
         return None;
     }
-    let mut guard = LengthGuard::read(line_text, old_line_text, owner, source)?;
+    let previous = added
+        .previous_length
+        .filter(|_| !added.all_new && added.wrapped.is_none());
+    let guard = LengthGuard::read(line_text, old_line_text, owner, source, previous.is_some());
+    if let Some(previous) = previous
+        && let Some(read) = changed_input::evidence(
+            (old_line_text, line_text),
+            previous,
+            (owner, source),
+            guard.as_ref(),
+            related_candidates,
+            focus,
+        )
+    {
+        return Some(read);
+    }
+    // A suffix may only be consumed by the comparison above. An
+    // unrelated edit elsewhere cannot enable it on an unchanged setup.
+    let mut guard = guard.filter(|g| g.suffix_start.is_none())?;
     let module = super::super::module_parse::parse_module_shared(&owner.file, source).ok();
     let entering = added
         .arm
@@ -1228,13 +1467,14 @@ pub(super) fn evidence(
     guard.entering_is_enough = entering.is_some();
     guard.arm_is_new = added.all_new;
     let constants = unrebound_constants(owner, related_candidates);
-    let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    let detail =
+        strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false, None);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
         .rows
         .iter()
         .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
         .map(|row| {
-            let length = row_length(row, &guard).filter(|_| {
+            let length = row_length(row, &guard.parameter, guard.length_of_none).filter(|_| {
                 !(guard.may_raise_first && expects_an_exception(row, related_candidates))
             });
             (row, length)
@@ -1259,10 +1499,10 @@ pub(super) fn evidence(
             // A gap beside an unread call is a call that gave no row. An unread
             // argument of a call with a row may be another parameter's.
             let (rows, gaps, unread) =
-                candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
+                candidate_call_rows(owner, &constants, candidate, method_call, skip, false, None);
             guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
-                match row_length(row, &guard) {
+                match row_length(row, &guard.parameter, guard.length_of_none) {
                     Some(length) if empty.contains(&row.line) => guard.settled.push(length),
                     // The value filled in may raise above the condition.
                     Some(length)

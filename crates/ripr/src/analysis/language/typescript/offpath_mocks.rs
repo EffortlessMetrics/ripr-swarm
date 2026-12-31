@@ -49,11 +49,8 @@ mod module_loads;
 mod other_test_reach;
 pub(crate) use module_loads::{
     imported_modules, loads_modules_dynamically, module_loaded_by_other_tests,
-    module_loaded_by_other_tests_naming_members,
 };
-pub(crate) use other_test_reach::{
-    lazy_module_loaded_by_other_tests, lazy_other_test_names_members_on_path, oracle_test_files,
-};
+pub(crate) use other_test_reach::{lazy_module_loaded_by_other_tests, oracle_test_files};
 
 /// Most modules one import-closure walk reads before it stops and keeps the
 /// mock.
@@ -480,9 +477,15 @@ pub(super) fn import_specifiers(source: &str) -> Vec<String> {
             continue;
         }
         let literal = &rest[..len];
+        let path_like = (literal.starts_with('.') || literal.starts_with('/'))
+            && literal.contains('/')
+            && literal
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.contains('.'));
         if literal.is_empty()
             || literal.len() > MAX_SPECIFIER_LEN
-            || literal.contains(char::is_whitespace)
+            || (!path_like && literal.contains(char::is_whitespace))
             || literal.contains('\\')
             || literal.contains("${")
         {

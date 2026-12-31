@@ -55,6 +55,7 @@ pub(in crate::analysis) struct MovedExpectations {
     moved: MovedDeclarations,
     calls: Arc<Mutex<BTreeMap<CallKey, bool>>>,
     renames: Arc<Mutex<BTreeMap<PathBuf, Renames>>>,
+    file_constants: file_constants::FileConstants,
     /// Where the index holds the functions of each name.
     named: Arc<OnceLock<BTreeMap<String, Vec<usize>>>>,
 }
@@ -228,7 +229,7 @@ impl Reader<'_> {
             return None;
         }
         let facts = self.index.files().get(&self.test.file)?;
-        let source: &str = facts.data().source.as_ref();
+        let source = &facts.data().source;
         // Only a file of its own hides an item from the whole test file; an
         // inline test shares its file with the production item.
         let own_file = crate::analysis::rust_index::is_test_file(&self.test.file);
@@ -250,7 +251,11 @@ impl Reader<'_> {
         } else if let Some(value) =
             declared_constant(&self.test.body, &mention.name).or_else(|| {
                 own_file
-                    .then(|| declared_constant(source, &mention.name))
+                    .then(|| {
+                        self.shared
+                            .file_constants
+                            .get(&self.test.file, source, &mention.name)
+                    })
                     .flatten()
             })
         {
@@ -264,25 +269,38 @@ impl Reader<'_> {
     }
 }
 
+mod file_constants;
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn follows_constant_keyword(before: &str) -> bool {
+    before.ends_with(char::is_whitespace)
+        && matches!(
+            before.trim_end().rsplit(|c| !is_word(c)).next(),
+            Some("const" | "static")
+        )
+}
+
+fn initializer(rest: &str) -> Option<String> {
+    let (_, value) = rest.split_once('=')?;
+    Some(value.split(';').next()?.trim().to_string())
+}
+
 /// The initializer of the `const` or `static` `name` that `text` declares.
 fn declared_constant(text: &str, name: &str) -> Option<String> {
     if !text.contains(name) {
         return None;
     }
     let masked = mask_comments_and_strings(text);
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
     masked.match_indices(name).find_map(|(at, _)| {
         let before = masked.get(..at)?;
         let rest = masked.get(at + name.len()..)?.trim_start();
-        let keyword = before.trim_end().rsplit(|c: char| !is_word(c)).next()?;
-        if !before.ends_with(char::is_whitespace)
-            || !matches!(keyword, "const" | "static")
-            || !rest.starts_with(':')
-        {
+        if !rest.starts_with(':') || !follows_constant_keyword(before) {
             return None;
         }
-        let (_, value) = rest.split_once('=')?;
-        Some(value.split(';').next()?.trim().to_string())
+        initializer(rest)
     })
 }
 
@@ -331,7 +349,6 @@ fn self_type(function: &FunctionSummary) -> Option<&str> {
 /// and a path's own qualifiers are left out.
 fn mentions(text: &str) -> BTreeSet<Mention> {
     let masked = mask_comments_and_strings(text);
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let mut found = BTreeSet::new();
     let mut rest = 0;
     while let Some(start) = masked[rest..].find(is_word).map(|at| rest + at) {

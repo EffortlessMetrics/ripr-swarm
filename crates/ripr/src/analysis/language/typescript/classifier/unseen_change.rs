@@ -17,7 +17,8 @@ use super::{
 };
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, change_is_unseen, results_differ,
+    Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
+    versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -145,6 +146,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         named.names.extend(other_names.iter().map(String::as_str));
         if owner_call_left_unread(
             &file.source,
+            &owner.name,
             &named.names,
             &reads(&file.observed, &named.lines),
         ) || expected_moves_with_owner(&file.source, &named.names, &named.expected)
@@ -191,20 +193,44 @@ pub(super) fn ts_call_tells_versions_apart(
     arguments: &[String],
     workspace_root: Option<&Path>,
 ) -> Option<bool> {
+    results_differ(called_versions(line, owner, workspace_root)?, arguments)
+}
+
+/// Which version returns the value `expected` writes for a call with these
+/// written arguments (#22299). `None` when that is not read.
+pub(super) fn ts_versions_that_return(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    arguments: &[String],
+    expected: &str,
+    workspace_root: Option<&Path>,
+) -> Option<ReturnsExpected> {
+    versions_that_return(
+        called_versions(line, owner, workspace_root)?,
+        arguments,
+        expected,
+    )
+}
+
+/// Both versions of a function a test can call.
+fn called_versions(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+) -> Option<OwnerVersions> {
     if !matches!(
         owner.owner_kind,
         OwnerKind::Function | OwnerKind::ArrowFunction
     ) {
         return None;
     }
-    let versions = owner_versions(
+    owner_versions(
         line.number,
         line.text,
         line.old_text?,
         owner,
         workspace_root?,
-    )?;
-    results_differ(versions, arguments)
+    )
 }
 
 /// Where `text` first stands in `source` on 1-based `line` or below.
@@ -289,10 +315,10 @@ pub(super) fn ts_another_use_may_notice(
         if let Some(source) = sources.get(&test.file)
             && (checks_nothing(test, &owner.name) || skips_itself(test, source))
             && let Some((_, all)) = judged.iter_mut().find(|(path, _)| *path == test.file)
-            && let Some(start) = offset_from_line(source, &test.body_text, test.line)
+            && let Some(start) = offset_from_line(source, test.file_body(), test.line)
         {
             all.push(Read {
-                text: &test.body_text,
+                text: test.file_body(),
                 start: Some(start),
                 line: test.line,
             });

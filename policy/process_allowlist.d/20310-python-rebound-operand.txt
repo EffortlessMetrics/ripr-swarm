@@ -1,0 +1,2 @@
+crates/ripr/tests/python_rebound_operand_20310.rs|Command::new|1|python-preview|#20310: integration test runs the built ripr binary (`check`) once on an isolated temp Python project; no shell, network, or user-repository mutation.
+crates/ripr/tests/python_rebound_operand_20310.rs|use std::process::Command|1|python-preview|#20310: imports Command to run the built ripr binary in an isolated temp project.

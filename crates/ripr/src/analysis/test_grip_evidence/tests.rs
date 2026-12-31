@@ -5,6 +5,7 @@ mod boundary_input_limit;
 mod early_return;
 mod enclosing_arm;
 mod enclosing_if;
+mod error_variant_other_function;
 mod framework_snapshot;
 mod module_extraction;
 pub(super) mod panic_marker;
@@ -1131,6 +1132,46 @@ fn direct_helper_import_aliases_fail_closed_on_same_scope_alias_conflicts() {
         2,
         "distinct aliases stay credited: {distinct:?}"
     );
+}
+
+#[test]
+fn call_arguments_keep_punctuation_in_one_argument() {
+    for first in [
+        "','",
+        "b')'",
+        r#"'"'"#,
+        r#"'\''"#,
+        r##"r#"a,b"#"##,
+        r###"r##"λ"#, ) ["##"###,
+        r#"br"a,b""#,
+        r#""x\",)""#,
+        "/* , */",
+        "/* outer /* , */ ) */ 7",
+        "7 // ),\n + 1",
+        "value as &'static str",
+        "nested((1, 2), [3, 4])",
+    ] {
+        let text = format!("over({first}, 10,)");
+        assert_eq!(
+            call_arguments(&text, "over"),
+            Some(vec![first.to_string(), "10".to_string()]),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn call_arguments_require_a_live_and_complete_call() {
+    let text = r##"/* over(1) */ r#"over(2)"#; over::<u8>(3)"##;
+    assert_eq!(call_arguments(text, "over"), Some(vec!["3".to_string()]));
+    for text in [
+        "/* over(1) */",
+        "over([1, 2)",
+        "over(1 /* ) */",
+        "over(r#\"a)\")",
+    ] {
+        assert_eq!(call_arguments(text, "over"), None, "{text}");
+    }
 }
 
 #[test]
@@ -2589,6 +2630,22 @@ fn negative_balance_reports_some_frozen_account() {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn a_parenthesis_in_a_char_cannot_hide_a_variant_payload() {
+    let seam = r#"Err(Fault::Bad(')', "before"))"#;
+    assert!(error_variant_payload_matches(
+        seam,
+        r#"assert_eq!(err, Fault::Bad(')', "before"))"#
+    ));
+    for oracle in [
+        r#"assert_eq!(err, Fault::Bad(')', "after"))"#,
+        "assert!(matches!(err, Fault::Bad(_, _)))",
+        r##"assert!(bad, r#"not code " Fault::Bad(')', "before") "#)"##,
+    ] {
+        assert!(!error_variant_payload_matches(seam, oracle), "{oracle}");
+    }
 }
 
 #[test]
@@ -13861,6 +13918,23 @@ fn observed_values_for(prod_src: &str, tests: &[(&str, &str)]) -> Result<Vec<Str
 }
 
 #[test]
+fn a_comma_in_a_note_cannot_supply_the_boundary_argument() -> Result<(), String> {
+    let owner = "pub fn over(_note: &str, qty: u32) -> bool { qty >= 10 }\n";
+    for (note, input) in [
+        (r##"r#"a,b"#"##, "10"),
+        (r#""a,10,b""#, "11"),
+        (r##"r#"a,10,b"#"##, "11"),
+        (r#"/* outer /* , */ ,10, */ """#, "11"),
+        (r#""plain""#, "11"),
+    ] {
+        let test = format!("#[test]\nfn table() {{\n    assert!(over({note}, {input}));\n}}\n");
+        let values = observed_values_for(owner, &[("tests/pricing.rs", &test)])?;
+        assert_eq!(values, [input], "{test}");
+    }
+    Ok(())
+}
+
+#[test]
 fn given_boundary_owner_call_when_argument_is_path_constructor_then_observed_values_are_resolved()
 -> Result<(), String> {
     let source = PathBuf::from("src/agent/loop_commands.rs");
@@ -23440,7 +23514,7 @@ fn whole_body_match_reads_only_a_bare_identifier_scrutinee() -> Result<(), Strin
             .iter()
             .find(|function| function.name == "rate")
             .ok_or("fixture must hold `rate`")?;
-        let arms = whole_body_match_arms(owner);
+        let arms = crate::analysis::classify::read_layout(owner).map(|layout| layout.grip_arms());
         assert_eq!(arms.is_some(), read, "{scrutinee}: {arms:?}");
     }
     Ok(())
@@ -23661,7 +23735,9 @@ fn whole_body_match_reads_arms_past_quotes_in_comments() -> Result<(), String> {
         .iter()
         .find(|function| function.name == "rate")
         .ok_or("fixture must hold `rate`")?;
-    let (_, arms) = whole_body_match_arms(owner).ok_or("the match must be read")?;
+    let (_, arms) = crate::analysis::classify::read_layout(owner)
+        .map(|layout| layout.grip_arms())
+        .ok_or("the match must be read")?;
     let patterns: Vec<&str> = arms.iter().map(|(pattern, _)| pattern.trim()).collect();
     assert_eq!(
         patterns,
@@ -26563,7 +26639,16 @@ fn given_free_helper_when_only_the_same_named_associated_fn_is_called_then_reach
     // Controls: one spelling that can name the free helper keeps reach undecided.
     let bare_call = "#[test] fn kb_bare() { assert_eq!(kb(4), 4000); }\n";
     assert_ne!(reach_of(&prod(""), bare_call)?, StageState::No);
+    // So does a caller that code outside the crate can run.
     assert_ne!(
+        reach_of(
+            &prod("pub extern \"C\" fn caller() -> u64 { crate::kb(4) }\n"),
+            test
+        )?,
+        StageState::No
+    );
+    // #21356: a caller that nothing runs opens no path.
+    assert_eq!(
         reach_of(&prod("fn caller() -> u64 { crate::kb(4) }\n"), test)?,
         StageState::No
     );

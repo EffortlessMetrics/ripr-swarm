@@ -65,7 +65,7 @@ impl Carriers {
         if path_names(root, file, keyword) || package_marks(root, file) {
             return Self::all();
         }
-        let Ok(source) = std::fs::read_to_string(root.join(file)) else {
+        let Ok(source) = crate::analysis::committed_source::read_text_at(&root.join(file)) else {
             return Self::all();
         };
         let Ok(ast::Mod::Module(module)) = super::source_facts::parse_module_result(file, &source)
@@ -107,14 +107,14 @@ fn path_names(root: &Path, file: &Path, keyword: &str) -> bool {
 /// `pytestmark` reaches its tests.
 fn package_marks(root: &Path, file: &Path) -> bool {
     file.ancestors().skip(1).any(|dir| {
-        std::fs::read_to_string(root.join(dir).join("__init__.py"))
+        crate::analysis::committed_source::read_text_at(&root.join(dir).join("__init__.py"))
             .is_ok_and(|text| text.contains("pytestmark"))
     })
 }
 
 /// Whether `source`, a conftest or a plugin module of the project, can add
 /// `keyword` to a collected item. An `add_marker` call that names another mark
-/// cannot.
+/// cannot, unless the tokenizer cannot read the module (#22134).
 pub(super) fn may_add_keyword(source: &str, keyword: &str) -> bool {
     if ["keywords[", "keywords.update", "extra_keyword_matches"]
         .iter()
@@ -125,10 +125,14 @@ pub(super) fn may_add_keyword(source: &str, keyword: &str) -> bool {
     if !source.contains("add_marker") {
         return false;
     }
-    let tokens: Vec<Tok> = lex(source, Mode::Module)
-        .flatten()
-        .map(|(token, _)| token)
-        .collect();
+    // Stop at the first error: at the end of a text with an open bracket the
+    // tokenizer returns the same error for ever.
+    let Ok(tokens) = lex(source, Mode::Module)
+        .map(|token| token.map(|(token, _)| token))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return true;
+    };
     (0..tokens.len())
         .filter(|index| name_of(&tokens, *index) == Some("add_marker"))
         .any(|index| {
@@ -552,7 +556,7 @@ impl<'a> Reader<'a> {
             return true;
         }
         let names: BTreeSet<&str> = text
-            .split(|char: char| !(char.is_alphanumeric() || char == '_'))
+            .split(|char: char| !(crate::analysis::is_name_letter(char) || char == '_'))
             .collect();
         if !self.stars.is_empty()
             && names
@@ -675,7 +679,8 @@ impl<'a> Reader<'a> {
         depth: usize,
     ) -> Option<bool> {
         let (path, name) = (project_module(self.root, self.file, module)?, name?);
-        let Ok(source) = std::fs::read_to_string(self.root.join(&path)) else {
+        let Ok(source) = crate::analysis::committed_source::read_text_at(&self.root.join(&path))
+        else {
             return Some(true);
         };
         if !source.contains(name) && !source.contains("import *") {
@@ -726,7 +731,7 @@ pub(super) fn project_module(root: &Path, file: &Path, module: &str) -> Option<P
         candidates
             .into_iter()
             .skip(usize::from(name.is_empty()))
-            .find(|candidate| root.join(candidate).is_file())
+            .find(|candidate| crate::analysis::committed_source::is_file_at(&root.join(candidate)))
     };
     if dots > 0 {
         return file.ancestors().nth(dots).and_then(above);

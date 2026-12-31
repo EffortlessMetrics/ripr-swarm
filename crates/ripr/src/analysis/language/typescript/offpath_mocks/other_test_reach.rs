@@ -1,16 +1,14 @@
 //! Whether test files outside the related set still load the owner (#21299,
 //! #22201).
 //!
-//! Rule 13b (`ts_unread_ref_write`) and rule 13 (`ts_unread_returned_member`)
-//! ask this only when they would otherwise lower credit. Rule 13 requires an
-//! intermediary file on the path to name the unread returned member.
+//! Rule 13b (`ts_unread_ref_write`) asks this only when it would otherwise lower
+//! credit, so the import walk runs at most once per owner line context. Rule 13
+//! uses the same walk only to add disclosure text, not to raise credit (#22201).
 
 use super::super::types::{TypeScriptRelatedCandidate, TypeScriptTest};
-use super::{
-    ModuleGraphInputs, module_loaded_by_other_tests, module_loaded_by_other_tests_naming_members,
-};
+use super::{ModuleGraphInputs, module_loaded_by_other_tests};
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -44,31 +42,5 @@ pub(crate) fn lazy_module_loaded_by_other_tests<'a>(
                 module_graph,
             )
         })
-    })
-}
-
-/// Defers [`module_loaded_by_other_tests_naming_members`] until the closure runs.
-pub(crate) fn lazy_other_test_names_members_on_path<'a>(
-    owner_module: String,
-    owner_name: String,
-    is_method: bool,
-    all_tests: &'a [TypeScriptTest],
-    read_files: HashSet<PathBuf>,
-    module_graph: &'a ModuleGraphInputs<'a>,
-) -> Rc<dyn Fn(&BTreeSet<String>) -> bool + 'a> {
-    Rc::new(move |member_keys| {
-        if member_keys.is_empty() {
-            return false;
-        }
-        let read: HashSet<&Path> = read_files.iter().map(PathBuf::as_path).collect();
-        let keys: HashSet<&str> = member_keys.iter().map(String::as_str).collect();
-        module_loaded_by_other_tests_naming_members(
-            (&owner_module, &owner_name),
-            is_method,
-            all_tests,
-            &read,
-            module_graph,
-            &keys,
-        )
     })
 }

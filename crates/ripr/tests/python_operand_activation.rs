@@ -110,9 +110,8 @@ fn check_findings(root: &Path) -> Result<Vec<serde_json::Value>, String> {
         .ok_or_else(|| format!("no findings array:\n{stdout}"))
 }
 
-/// Runs one changed module with its test and requires a single
-/// `weakly_exposed` finding that carries no repair card.
-fn expect_weak_without_card(
+/// Read the only finding for the changed line in a one-module project.
+fn one_finding(
     source: &str,
     test: &str,
     (old, new): (&str, &str),
@@ -139,12 +138,145 @@ fn expect_weak_without_card(
     let [finding] = findings.as_slice() else {
         return Err(format!("expected one finding, got {findings:?}"));
     };
+    Ok(finding.clone())
+}
+
+/// Runs one changed module with its test and requires a single
+/// `weakly_exposed` finding that carries no repair card.
+fn expect_weak_without_card(
+    source: &str,
+    test: &str,
+    (old, new): (&str, &str),
+) -> Result<serde_json::Value, String> {
+    let finding = one_finding(source, test, (old, new))?;
     if finding["classification"] != "weakly_exposed" || !finding["python_repair_card"].is_null() {
         return Err(format!(
             "expected weakly_exposed without a repair card, got {finding}"
         ));
     }
-    Ok(finding.clone())
+    Ok(finding)
+}
+
+/// Compare calls that leave at an earlier guard with calls reaching the same
+/// changed operand (#22311). A guard can explain a weak finding without
+/// strengthening observation or replacing the input that separates the chains.
+fn guarded_operand(
+    wrapped: bool,
+    guard: &str,
+    assertions: &str,
+) -> Result<serde_json::Value, String> {
+    let (old, new) = if wrapped {
+        ("    return bool(a or b)", "    return bool(a or b == 2)")
+    } else {
+        ("    return a or b", "    return a or b == 2")
+    };
+    one_finding(
+        &format!("def check(a, b):\n    if {guard}:\n        return False\n{new}\n"),
+        &format!("from subject import check\n\n\ndef test_check():\n    assert {assertions}\n"),
+        (old, new),
+    )
+}
+
+#[test]
+fn a_call_leaving_before_the_chain_names_the_earlier_exit() -> Result<(), String> {
+    for wrapped in [false, true] {
+        let finding = guarded_operand(wrapped, "a > 5", "check(9, 0) is False")?;
+        assert_eq!(finding["probe"]["line"], 4);
+        assert_eq!(finding["classification"], "weakly_exposed");
+        assert_eq!(finding["ripr"]["observe"]["state"], "weak");
+        assert_eq!(finding["ripr"]["infect"]["state"], "weak");
+        let facts = &finding["missing_discriminators"];
+        assert_eq!(finding["activation"]["missing_discriminators"], *facts);
+        let difference = if wrapped {
+            "exactly one of `b` and `b == 2` is true"
+        } else {
+            "`b` and `b == 2` differ"
+        };
+        let input =
+            format!("call `check` with inputs where {difference} and every other operand is false");
+        assert_eq!(facts[0]["value"], input);
+        assert_eq!(
+            finding["python_repair_card"]["missing_discriminator"],
+            input
+        );
+        for reason in [&finding["missing"][0], &facts[0]["reason"]] {
+            let reason = reason.as_str().ok_or("missing reason")?;
+            assert!(
+                reason.contains("`a > 5`") && reason.contains("before the changed line"),
+                "{reason}"
+            );
+        }
+        assert!(!finding.to_string().contains("an operand before"));
+        assert!(!finding.to_string().contains("reach the changed condition"));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_operand_reason_depends_on_which_calls_reach_the_chain() -> Result<(), String> {
+    for wrapped in [false, true] {
+        let short = guarded_operand(wrapped, "a > 5", "check(1, 0) == 1")?;
+        assert_eq!(short["classification"], "weakly_exposed");
+        assert!(
+            short["missing"][0]
+                .as_str()
+                .ok_or("short circuit")?
+                .contains("every strong related call lets an operand before `b == 2` decide")
+        );
+        for (guard, assertions) in [
+            ("a > 5", "check(9, 0) is False\n    assert check(1, 0) == 1"),
+            ("abs(a) > 5", "check(9, 0) is False"),
+        ] {
+            let finding = guarded_operand(wrapped, guard, assertions)?;
+            assert_eq!(finding["classification"], "weakly_exposed");
+            let reason = &finding["missing_discriminators"][0]["reason"];
+            assert!(
+                reason
+                    .as_str()
+                    .ok_or("conditional reach")?
+                    .contains("if it reaches the chain"),
+                "{reason}"
+            );
+            assert!(
+                !finding
+                    .to_string()
+                    .contains("every strong related call lets")
+            );
+            assert!(!finding.to_string().contains("exits the owner"));
+        }
+        let caught = guarded_operand(
+            wrapped,
+            "a > 5",
+            "check(9, 0) is False\n    assert check(0, 1) == 1",
+        )?;
+        assert_eq!(caught["classification"], "exposed");
+        assert_eq!(caught["missing_discriminators"], serde_json::json!([]));
+        assert!(caught["python_repair_card"].is_null());
+    }
+    Ok(())
+}
+
+/// An earlier unconditional return still rules out *every* input (#20142),
+/// even beside a guard that already sends the observed call away (#22311).
+#[test]
+fn an_operand_after_an_unconditional_exit_has_no_test_input() -> Result<(), String> {
+    for guard in ["", "    if a > 5:\n        return False\n"] {
+        let old = "    return a or b";
+        let new = "    return a or b == 2";
+        let finding = expect_weak_without_card(
+            &format!("def check(a, b):\n{guard}    return False\n{new}\n"),
+            "from subject import check\n\ndef test_early():\n    assert check(9, 0) is False\n",
+            (old, new),
+        )?;
+        assert_eq!(finding["ripr"]["observe"]["state"], "weak");
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+        let reason = finding["missing"][0].as_str().ok_or("missing reason")?;
+        assert!(
+            reason.contains("no test input can run the changed line"),
+            "{reason}"
+        );
+    }
+    Ok(())
 }
 
 /// The skipped operand compares receiver state, which no test input binds
@@ -378,6 +510,10 @@ fn a_bool_annotation_leaves_the_wrapped_operand_readable() -> Result<(), String>
         ("bool: type = str\n", "exposed"),
         (
             "def other(size):\n    \"\"\"Say so.\n\n    Returns:\n        bool: True if set.\n    \"\"\"\n    return size\n",
+            "weakly_exposed",
+        ),
+        (
+            "def flags(values):\n    return [v for v in values if isinstance(v, bool)]\n",
             "weakly_exposed",
         ),
     ] {

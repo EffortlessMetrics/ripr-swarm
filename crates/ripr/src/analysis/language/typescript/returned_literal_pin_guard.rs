@@ -53,6 +53,10 @@ pub(crate) struct ReturnedLiteralPin {
     /// The new return is another condition, not a literal: `new_text` is
     /// then the result the edit cannot change where it held.
     pub(crate) clause_edit: bool,
+    /// Where the owner catches a throw of the old expression: the parameters,
+    /// by position, that every judged call must pass a string literal for,
+    /// since the expression then cannot throw.
+    pub(crate) strings_only: Vec<usize>,
 }
 
 /// `Some` when the changed line `line` is a one-line `return <scalar
@@ -88,12 +92,13 @@ pub(crate) fn returned_literal_pin(
     // 0;`) gave every call another value, so an assertion expecting the new
     // literal failed before the edit and does tell the versions apart.
     let old_reads = effect_free_parameter_read(owner, old_text)?;
-    only_return_on(owner, line, line_text, Some(&new_value))?;
+    let strings_only = only_return_on(owner, line, line_text, old_text, Some(&new_value))?;
     Some(ReturnedLiteralPin {
         new_value,
         new_text: new_text.to_string(),
         old_reads,
         clause_edit: false,
+        strings_only,
     })
 }
 
@@ -118,34 +123,45 @@ pub(crate) fn returned_clause_pin(
     let old_text = returned_literal_text(old_line_text?)?;
     let (kept, old_reads) =
         super::returned_clause_guard::settled_result(owner, old_text, new_text)?;
-    only_return_on(owner, line, line_text, None)?;
+    let strings_only = only_return_on(owner, line, line_text, old_text, None)?;
     Some(ReturnedLiteralPin {
         new_value: ArmConstant::Boolean(kept),
         new_text: kept.to_string(),
         old_reads,
         clause_edit: true,
+        strings_only,
     })
 }
 
 /// `Some` when `line` holds one return of the owner itself, with the scalar
 /// value `value` (`None` for any other expression). A nested callback's
 /// `return true` is that callback's result, and a generator or concise arrow
-/// is refused.
+/// is refused. Gives [`ReturnedLiteralPin::strings_only`].
 fn only_return_on(
     owner: &TypeScriptOwner,
     line: usize,
     line_text: &str,
+    old_text: &str,
     value: Option<&ArmConstant>,
-) -> Option<()> {
+) -> Option<Vec<usize>> {
     let source = owner.source_text.as_deref()?;
     let changed = line.checked_sub(owner.source_start_line())?;
     if source.lines().nth(changed).map(str::trim) != Some(line_text.trim()) {
         return None;
     }
-    let (returns, _) = owner_returns(&owner.file, source)?;
-    let mut on_line = returns.iter().filter(|(at, _)| *at == changed);
-    let (_, found) = on_line.next()?;
-    (on_line.next().is_none() && found.as_ref() == value).then_some(())
+    let found = owner_returns(&owner.file, source)?;
+    // The old condition may have thrown for a tested input, and the owner's
+    // `catch` returned the expected boolean (#21989). That does not matter for
+    // an input the old expression cannot throw for. A new literal is the
+    // expected value either way.
+    let strings_only = if value.is_none() && found.guarded.contains(&changed) {
+        super::caught_throws::string_parameters(owner, &found, old_text)?
+    } else {
+        Vec::new()
+    };
+    let mut on_line = found.returns.iter().filter(|(at, _)| *at == changed);
+    let (_, now) = on_line.next()?;
+    (on_line.next().is_none() && now.as_ref() == value).then_some(strings_only)
 }
 
 /// `true` when every assertion the related tests make on the owner expects
@@ -257,15 +273,20 @@ pub(crate) fn ts_returned_literal_already_expected(
             {
                 return false;
             }
-            if ts_observed_owner_call_arguments(
+            let Some(arguments) = ts_observed_owner_call_arguments(
                 candidate.test,
                 assertion,
                 &names,
                 owner,
                 &receivers,
-            )
-            .is_none()
-            {
+            ) else {
+                return false;
+            };
+            if !change.strings_only.iter().all(|&at| {
+                arguments.get(at).is_some_and(|argument| {
+                    matches!(scalar_constant(argument), Some(ArmConstant::Text(_)))
+                })
+            }) {
                 return false;
             }
             let Some(expected) = assertion.expected_value_or_variant.as_deref() else {
@@ -282,23 +303,29 @@ pub(crate) fn ts_returned_literal_already_expected(
         && accounted
             .iter()
             .all(|file| owner_named_only_in_checks(file, owner, root, &[]))
-        && no_other_source_names_owner(owner, &accounted, sources)
-        && accounted.iter().all(|file| {
-            super::imported_recorders::imports_no_recorder(
-                &file.test.file,
-                sources,
-                alias_map,
-                root,
-                |path| {
-                    let path = normalized_path(path);
-                    path != normalized_path(&owner.file)
-                        && changed_paths
-                            .iter()
-                            .any(|changed| normalized_path(changed) == path)
-                },
-                may_record_a_read,
-            )
-        })
+        && no_other_source_names_owner(
+            owner,
+            accounted.iter().map(|file| file.test.file.as_path()),
+            sources,
+        )
+        && {
+            let mut imported =
+                super::imported_recorders::ImportedModules::of(sources, alias_map, root);
+            accounted.iter().all(|file| {
+                super::imported_recorders::imports_no_recorder(
+                    &file.test.file,
+                    &mut imported,
+                    |path| {
+                        let path = normalized_path(path);
+                        path != normalized_path(&owner.file)
+                            && changed_paths
+                                .iter()
+                                .any(|changed| normalized_path(changed) == path)
+                    },
+                    may_record_a_read,
+                )
+            })
+        }
         && !super::discovery::workspace_may_hold_component_sources(root)
 }
 
@@ -325,7 +352,7 @@ fn names_the_owner(
 }
 
 /// The analysed snapshot of `file`, decoded and with LF line ends.
-fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
+pub(crate) fn snapshot_text(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
         .ok()
         .flatten()
@@ -435,16 +462,13 @@ fn regex_literal_flags(text: &str) -> Option<&str> {
 /// wrapper in a file discovery leaves out (a build directory, a generated
 /// file) is not in `sources`, so a source that loads one refuses as
 /// well.
-fn no_other_source_names_owner(
+pub(crate) fn no_other_source_names_owner<'a>(
     owner: &TypeScriptOwner,
-    accounted: &[AccountedFile<'_>],
+    judged: impl Iterator<Item = &'a Path>,
     sources: &std::collections::HashMap<PathBuf, String>,
 ) -> bool {
     let own = normalized_path(&owner.file);
-    let judged: Vec<String> = accounted
-        .iter()
-        .map(|file| normalized_path(&file.test.file))
-        .collect();
+    let judged: Vec<String> = judged.map(normalized_path).collect();
     sources.iter().all(|(path, text)| {
         let path = normalized_path(path);
         !loads_an_undiscovered_path(text)
@@ -574,7 +598,11 @@ pub(super) fn owner_result_reaches_only<'a>(
         && accounted
             .iter()
             .all(|file| owner_named_only_in_checks(file, owner, root, allowed))
-        && no_other_source_names_owner(owner, &accounted, sources)
+        && no_other_source_names_owner(
+            owner,
+            accounted.iter().map(|file| file.test.file.as_path()),
+            sources,
+        )
         && !super::discovery::workspace_may_hold_component_sources(root)
 }
 
@@ -927,7 +955,7 @@ pub(super) fn text_after_mentions<'a>(
 /// Which lines of `source` belong to a plain import statement or a static
 /// `require` binding. `None` when an import cannot be read whole, or when it
 /// renames the owner to a local the judged tests do not call it by.
-fn import_lines(
+pub(crate) fn import_lines(
     source: &str,
     masked: &str,
     test: &TypeScriptTest,
@@ -1011,7 +1039,7 @@ fn same_literal(expected: &str, change: &ReturnedLiteralPin) -> bool {
 }
 
 /// `true` when `source` spells `name` as a whole string (`self["f"](0)`).
-fn quotes_the_name(source: &str, name: &str) -> bool {
+pub(crate) fn quotes_the_name(source: &str, name: &str) -> bool {
     ['"', '\'', '`']
         .iter()
         .any(|quote| source.contains(&format!("{quote}{name}{quote}")))
@@ -1020,7 +1048,7 @@ fn quotes_the_name(source: &str, name: &str) -> bool {
 /// `true` when the word-bounded owner name occurs exactly once in the code
 /// of the owner's module (comments and literals masked), not counting a
 /// file-level export of the owner under its own name.
-fn owner_named_once_in_code(owner: &TypeScriptOwner, source: &str) -> bool {
+pub(crate) fn owner_named_once_in_code(owner: &TypeScriptOwner, source: &str) -> bool {
     let exported = super::owner_export_line::owner_export_line_mentions(source, &owner.name);
     super::classifier::word_occurrences(&ts_mask_literals_and_comments(source), &owner.name)
         == 1 + exported

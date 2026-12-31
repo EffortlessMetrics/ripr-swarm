@@ -84,6 +84,30 @@ fn wrongval_assertion_of_the_mutants_value_is_contradicted() -> Result<(), Strin
     Ok(())
 }
 
+#[test]
+fn a_quoted_parenthesis_does_not_end_the_call_operand() {
+    assert_eq!(
+        owner_call_arguments("over(')', 10)", "over"),
+        Some(vec!["')'".to_string(), "10".to_string()])
+    );
+    assert_eq!(
+        owner_call_arguments(r##"over(r#"a,b"#, 10)"##, "over"),
+        Some(vec!["r#\"a,b\"#".to_string(), "10".to_string()])
+    );
+}
+
+#[test]
+fn a_quoted_parenthesis_cannot_hide_a_trailing_expression() {
+    for operand in [
+        "over('(', 10) + other(')')",
+        r#"over("(", 10) + other(")")"#,
+        "over(10).abs()",
+        "other::over(10)",
+    ] {
+        assert_eq!(owner_call_arguments(operand, "over"), None, "{operand}");
+    }
+}
+
 /// #15277 review: a turbofish call is the same owner call, so a wrong
 /// literal through it is contradicted, not left not evaluable (which
 /// kept a statically wrong pin at full strength).
@@ -1472,6 +1496,32 @@ fn a_byte_literal_input_or_operand_is_read_as_its_integer() -> Result<(), String
     Ok(())
 }
 
+/// #21280: `'a'` is read as `97u32`. Where the owner spells that number too, the
+/// changed place is not known in the read text, and nothing is compared.
+#[test]
+fn a_changed_char_beside_its_own_number_is_not_compared() -> Result<(), String> {
+    for (number, compared) in [("96u32", true), ("97u32", false)] {
+        let source = format!(
+            "pub fn owner(c: char, n: u32) -> u32 {{\n    if n > {number} {{ 1 }} else if c > 'a' {{ 2 }} else {{ 3 }}\n}}\n"
+        );
+        let facts = RaRustSyntaxAdapter
+            .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+            .map_err(|error| format!("source summarizes: {error}"))?;
+        let function = facts
+            .functions
+            .iter()
+            .find(|function| function.name == "owner")
+            .ok_or("owner function is indexed")?;
+        let change = PointerReturnChange::new(function, Some("'b'"), "'a'", true);
+        assert_eq!(change.is_some(), compared, "{number}");
+        if let Some(change) = change {
+            assert!(change.refuses_call("owner('c', 0)"));
+            assert!(!change.refuses_call("owner('b', 0)"));
+        }
+    }
+    Ok(())
+}
+
 /// #19705: the owner pin's both-versions comparison reads the same literals,
 /// so a separating byte input is told from one at which the versions agree.
 #[test]
@@ -2011,7 +2061,7 @@ fn invisible_with_constants_changing(
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_with_module_constants(
         function,
-        (before, after),
+        (before, after, None),
         &tests,
         || Some(source.as_str()),
         changed_new_lines,
@@ -2106,6 +2156,7 @@ fn clamp_comparisons(
             &index,
             || Some(source.as_str()),
             changed_new_lines,
+            None,
         ),
     ))
 }
@@ -2379,4 +2430,39 @@ fn a_const_generic_parameter_of_the_const_name_stays_unread() -> Result<(), Stri
         None
     );
     Ok(())
+}
+
+#[test]
+fn immutable_let_before_the_tail_folds_at_literal_inputs() -> Result<(), String> {
+    let after = "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 6400;\n    (100 + offset + n).min(5100)\n}\n";
+    let before =
+        "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 5000;\n    100 + offset + n\n}\n";
+    assert_eq!(fold_owner_body_at(after, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(after, 50), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 50), Some(5150));
+    Ok(())
+}
+
+#[test]
+fn a_let_the_fold_cannot_type_stays_unread() {
+    for body in [
+        // A narrower annotation, a cast and a suffixed literal each give the
+        // binding a type the return range does not hold.
+        "pub fn f(n: u64) -> u64 { let k: u8 = 5; k as u64 + n }",
+        "pub fn f(n: u64) -> u64 { let k = n as u8; k as u64 + 1 }",
+        "pub fn f(n: u64) -> u64 { let k = 5u8; k as u64 + n }",
+        "pub fn f(n: u64) -> bool { let k = 5; n > k }",
+        // The bound value may change before the tail reads it.
+        "pub fn f(n: u64) -> u64 { let mut k = 5; k += 1; k + n }",
+        "pub fn f(n: u64) -> u64 { let n = n + 1; n * 2 }",
+        "pub fn f(n: u64) -> u64 { let k = 5; if n > 3 { return 0; } k + n }",
+        "pub fn f(n: u64) -> u64 { #[cfg(test)] let k = 5; k + n }",
+        "pub fn f(n: u64) -> u64 { let Some(k) = Some(5) else { return 0 }; k + n }",
+        "pub fn f(n: u64) -> u64 { let k = read(n); k + n }",
+    ] {
+        assert_eq!(fold_owner_body_at(body, 1), None, "{body}");
+    }
+    let typed = "pub fn f(n: u64) -> u64 { let k: u64 = n * 2; let j = k + 1; j * 3 }";
+    assert_eq!(fold_owner_body_at(typed, 2), Some(15));
 }

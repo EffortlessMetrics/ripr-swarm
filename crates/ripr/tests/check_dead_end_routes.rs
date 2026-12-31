@@ -5,6 +5,10 @@
 //! - a gap that has neither a repair start nor a stub prints one plain step:
 //!   write the test by hand, and no repair route exists for it yet.
 
+#[path = "common/fixture_temp.rs"]
+mod fixture_temp;
+
+use fixture_temp::fixture_temp_dir;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +22,7 @@ struct Repo(PathBuf);
 impl Repo {
     fn create(old_src: &str, new_src: &str, test: &str) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-dead-end-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
@@ -112,7 +116,7 @@ impl Repo {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let fixture =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../fixtures/{name}"));
-        let root = std::env::temp_dir().join(format!(
+        let root = fixture_temp_dir().join(format!(
             "ripr-dead-end-fixture-{}-{}",
             std::process::id(),
             SEQUENCE.fetch_add(1, Ordering::Relaxed)

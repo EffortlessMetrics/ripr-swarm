@@ -1,6 +1,5 @@
-//! #22201 / RIPR-SPEC-0246 rule 13: a test file outside the related set that
-//! reaches the owner through a helper or component keeps credit for an unread
-//! returned member only when an intermediary on that path names the member.
+//! #22201 / RIPR-SPEC-0246 rule 13: when another test reaches the owner through
+//! a helper or component, the weakly_exposed missing text notes that fact.
 
 use super::*;
 
@@ -89,14 +88,6 @@ test('counts', () => {
 
 const HELPER_TOTAL: &str = r#"import { useCounter } from '../src/m'
 export function total() {
-  const { state, audit, bump } = useCounter()
-  bump()
-  return state.count + audit.length
-}
-"#;
-
-const HELPER_TOTAL_NO_AUDIT: &str = r#"import { useCounter } from '../src/m'
-export function total() {
   const { state, bump } = useCounter()
   bump()
   return state.count
@@ -135,26 +126,29 @@ test('locked', () => {
 })
 "#;
 
-#[test]
-fn a_helper_that_loads_the_owner_without_naming_the_member_still_lowers() -> Result<(), String> {
-    let finding = finding_for_edit(
-        "value-helper-no-audit",
-        COMPOSABLE,
-        6,
-        "audit.push('bump')",
-        "    audit.push('bumped')",
-        MAIN_BUMP_ONLY,
-        &[
-            ("test/help.ts", HELPER_TOTAL_NO_AUDIT),
-            ("test/other.test.ts", OTHER_TEST_TOTAL),
-        ],
-    )?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+const OTHER_TEST_DISCLOSURE: &str =
+    "Another test file also loads this owner through a helper or component";
+
+fn assert_weak_with_other_test_note(finding: &Finding, label: &str) -> Result<(), String> {
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "{label}: {finding:?}"
+    );
+    let text = finding.missing.join("\n");
+    assert!(
+        text.contains(OTHER_TEST_DISCLOSURE),
+        "{label}: missing other-test note: {text}"
+    );
+    assert!(
+        text.contains("`audit`"),
+        "{label}: missing should name the member: {text}"
+    );
     Ok(())
 }
 
 #[test]
-fn a_returned_value_reached_through_a_helper_keeps_exposed() -> Result<(), String> {
+fn a_helper_path_adds_an_other_test_disclosure_but_stays_weakly_exposed() -> Result<(), String> {
     let finding = finding_for_edit(
         "value-helper",
         COMPOSABLE,
@@ -167,12 +161,11 @@ fn a_returned_value_reached_through_a_helper_keeps_exposed() -> Result<(), Strin
             ("test/other.test.ts", OTHER_TEST_TOTAL),
         ],
     )?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
-    Ok(())
+    assert_weak_with_other_test_note(&finding, "value-helper")
 }
 
 #[test]
-fn a_returned_closure_reached_through_a_helper_keeps_exposed() -> Result<(), String> {
+fn a_closure_helper_path_adds_an_other_test_disclosure() -> Result<(), String> {
     let finding = finding_for_edit(
         "closure-helper",
         CLOSURE_COMPOSABLE,
@@ -185,17 +178,26 @@ fn a_returned_closure_reached_through_a_helper_keeps_exposed() -> Result<(), Str
             ("test/other.test.ts", OTHER_TEST_BUMP),
         ],
     )?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "{finding:?}"
+    );
+    let text = finding.missing.join("\n");
+    assert!(
+        text.contains(OTHER_TEST_DISCLOSURE),
+        "missing other-test note: {text}"
+    );
     Ok(())
 }
 
 #[test]
-fn a_returned_value_reached_through_a_mounted_component_keeps_exposed() -> Result<(), String> {
+fn a_mounted_component_path_adds_an_other_test_disclosure() -> Result<(), String> {
     const PANEL: &str = r#"<script setup lang="ts">
 import { useCounter } from '../src/m'
-const { state, audit, bump } = useCounter()
+const { state, bump } = useCounter()
 bump()
-defineExpose({ value: state.count, auditLen: audit.length })
+defineExpose({ value: state.count })
 </script>
 "#;
     const MAIN: &str = r#"import { mount } from '@vue/test-utils'
@@ -225,12 +227,11 @@ test('counts', () => {
         OWNER_ONLY,
         &[("src/Panel.vue", PANEL), ("test/panel.test.ts", MAIN)],
     )?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
-    Ok(())
+    assert_weak_with_other_test_note(&finding, "value-component")
 }
 
 #[test]
-fn an_unrelated_second_test_file_still_lowers_to_weakly_exposed() -> Result<(), String> {
+fn an_unrelated_second_test_file_still_lowers_without_other_test_note() -> Result<(), String> {
     let finding = finding_for_edit(
         "unrelated-test",
         COMPOSABLE,
@@ -250,8 +251,8 @@ test('unrelated', () => {
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     let text = finding.missing.join("\n");
     assert!(
-        text.contains("`audit`"),
-        "missing should name the member: {text}"
+        !text.contains(OTHER_TEST_DISCLOSURE),
+        "unrelated test must not trigger load disclosure: {text}"
     );
     Ok(())
 }
@@ -283,6 +284,11 @@ test('total', () => {
         ],
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let text = finding.missing.join("\n");
+    assert!(
+        !text.contains(OTHER_TEST_DISCLOSURE),
+        "non-owner helper must not trigger load disclosure: {text}"
+    );
     Ok(())
 }
 
@@ -298,5 +304,10 @@ fn a_single_related_test_file_without_other_tests_still_lowers() -> Result<(), S
         &[],
     )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let text = finding.missing.join("\n");
+    assert!(
+        !text.contains(OTHER_TEST_DISCLOSURE),
+        "single related file must not add other-test note: {text}"
+    );
     Ok(())
 }

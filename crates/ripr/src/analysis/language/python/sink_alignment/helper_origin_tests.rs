@@ -5,14 +5,14 @@ use std::path::PathBuf;
 
 #[test]
 fn asserted_receivers_after_multibyte_text_do_not_panic() {
-    // A multibyte char before the receiver is a delimiter; the receiver
-    // start must advance past the whole char, not into its UTF-8 bytes.
+    // The receiver start must sit on a whole character: a letter belongs to
+    // the name, anything else ends it.
     assert_eq!(
         asserted_attribute_receivers("assert '\u{e9}conn.status' == 'active'", "status"),
-        vec!["conn".to_string()]
+        vec!["\u{e9}conn".to_string()]
     );
     assert_eq!(
-        asserted_attribute_receivers("assert '\u{e9}Session().status' == 'active'", "status"),
+        asserted_attribute_receivers("assert '→Session().status' == 'active'", "status"),
         vec!["Session()".to_string()]
     );
 }

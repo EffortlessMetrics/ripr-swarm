@@ -143,6 +143,9 @@ mod input_file_errors;
 mod javascript_awaited_roots;
 #[path = "cli_smoke/json_refusal_next_steps.rs"]
 mod json_refusal_next_steps;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/large_test_file_work.rs"]
+mod large_test_file_work;
 #[path = "cli_smoke/leftover_check_honesty.rs"]
 mod leftover_check_honesty;
 #[path = "cli_smoke/leftover_hints.rs"]
@@ -17064,13 +17067,12 @@ fn doctor_lists_nested_python_without_enabling_or_probing_it()
     }
     std::fs::remove_file(root.join("ripr.toml"))?;
     let defaults = doctor_json_for(root)?;
-    if json_array(&defaults, "languages")?
+    // #22769: without a ripr.toml the nested package turns Python on.
+    if !json_array(&defaults, "languages")?
         .iter()
         .any(|lang| lang == "python")
     {
-        return Err(
-            format!("nested package auto-enabled Python at the web root: {defaults}").into(),
-        );
+        return Err(format!("nested package left Python off by default: {defaults}").into());
     }
     Ok(())
 }
