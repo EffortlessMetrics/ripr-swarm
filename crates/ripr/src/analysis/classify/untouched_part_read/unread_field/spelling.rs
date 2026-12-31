@@ -26,7 +26,7 @@ pub(super) fn spelling(code: &SyntaxNode) -> String {
         Some(ast::Expr::MethodCallExpr(call)) => {
             let hands_on = call
                 .name_ref()
-                .is_some_and(|name| SAME_VALUE_METHODS.contains(&&*name.text()))
+                .is_some_and(|name| SAME_VALUE_METHODS.contains(&name.text()))
                 && call.arg_list().is_none_or(|list| list.args().count() == 0);
             if let Some(receiver) = call.receiver().filter(|_| hands_on) {
                 return spelling(receiver.syntax());
