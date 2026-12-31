@@ -193,7 +193,7 @@ const POSITIVE: &[Row<'_>] = &[
 /// reading stays fail-closed toward credit.
 const UNKNOWN_CALL: &[Row<'_>] = &[row(
     "unknown_len",
-    "pub fn own(x: i64, s: &str) -> bool {\n    x [[>|>=]] 100 && s.len() == 0\n}",
+    "pub fn own(x: i64, s: &str) -> bool {\n    x [[>|>=]] 100 && s.as_ptr().is_null()\n}",
     "assert_eq!(own(100, \"a\"), false);",
 )];
 
