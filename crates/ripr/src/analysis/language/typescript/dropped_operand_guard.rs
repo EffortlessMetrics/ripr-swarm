@@ -165,7 +165,7 @@ impl ConditionPart {
             "it is true and every part joined to it with `||` is false"
         };
         format!(
-            "The change to `{owner}` {edit}, so the two versions differ only for an input where `{operand}` decides the condition: {deciding}. ripr cannot tell whether a related test passes such an input to `{owner}`. Check the existing tests for one, and add it if none does."
+            "The change to `{owner}` {edit}, so the two versions differ only for an input where `{operand}` decides the condition: {deciding}. ripr cannot tell whether a related test passes one. Check the existing tests first, and add such a case if none does."
         )
     }
 }
