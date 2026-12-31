@@ -696,3 +696,103 @@ fn typed_array_declaration_preserves_factory_getter_and_index_write_refuses() ->
     );
     assert_no_static_path("factory-computed-replacement", CACHE, &replaced)
 }
+
+/// #21710: assigning another function's `.prototype` from this class's
+/// prototype is a read of the class prototype, not a replacement.
+#[test]
+fn class_prototype_rhs_read_still_records_factory_entry() {
+    let aliased = format!("{CACHE}cached.prototype = Cached.prototype;\n");
+    assert_eq!(factory_entry_names(&aliased), ["cached"]);
+}
+
+const NUM_FACTORY: &str = "export default class Num {\n  limit = 0;\n  min(n: number) { return n >= this.limit; }\n}\nexport function create() { return new Num(); }\n";
+
+const NUM_CHANGED: &str = "return n >= this.limit;";
+
+const NUM_TEST: &str = "import { create } from '../src/number';\n\ntest('m', () => {\n  const s = create();\n  expect(s.min(0)).toBe(true);\n});\n";
+
+fn min_finding(label: &str, owner_source: &str, test_source: &str) -> Result<Finding, String> {
+    let changed = NUM_CHANGED.replace(">=", ">");
+    let line = owner_source
+        .lines()
+        .position(|line| line.contains(NUM_CHANGED))
+        .map(|index| index + 1)
+        .ok_or_else(|| format!("{label}: the changed line is missing from the owner"))?;
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/number.ts"), owner_source)?;
+    ts_write_file(&root.join("test/n.test.ts"), test_source)?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/number.ts", &[(line, &changed)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::min"))
+        })
+        .ok_or_else(|| format!("{label}: expected a finding for `min`"))
+}
+
+#[test]
+fn yup_style_create_prototype_alias_still_relates_with_statements_after_wire() -> Result<(), String>
+{
+    let owner =
+        format!("{NUM_FACTORY}create.prototype = Num.prototype;\nexport const schemaMeta = 1;\n");
+    let finding = min_finding("yup-prototype-read-trailing", &owner, NUM_TEST)?;
+    assert!(
+        !finding.related_tests.is_empty(),
+        "factory receiver relates when only later exports follow the wire"
+    );
+    assert_eq!(finding.ripr.reach.state, StageState::Yes);
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn yup_style_create_prototype_alias_still_relates() -> Result<(), String> {
+    let owner = format!("{NUM_FACTORY}create.prototype = Num.prototype;\n");
+    let finding = min_finding("yup-prototype-read", &owner, NUM_TEST)?;
+    assert!(
+        !finding.related_tests.is_empty(),
+        "factory receiver relates"
+    );
+    assert_eq!(finding.ripr.reach.state, StageState::Yes);
+    assert_ne!(finding.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn stored_class_prototype_read_still_withholds_factory_reach() -> Result<(), String> {
+    let patched = "(): any => 9";
+    let owner =
+        format!("{NUM_FACTORY}const p = Num.prototype satisfies any;\np.min = {patched};\n");
+    let finding = min_finding("stored-prototype-read", &owner, NUM_TEST)?;
+    assert_eq!(finding.class, ExposureClass::NoStaticPath);
+    assert!(finding.related_tests.is_empty());
+    Ok(())
+}
+
+#[test]
+fn genuine_class_prototype_member_write_still_withholds_factory() {
+    let owner = format!("{NUM_FACTORY}Num.prototype.extra = () => true;\n");
+    let names = extract_owners(Path::new("src/number.ts"), &owner)
+        .into_iter()
+        .find(|candidate| candidate.name == "min")
+        .map(|candidate| {
+            candidate
+                .module_entries
+                .into_iter()
+                .filter(|entry| entry.instance_factory)
+                .map(|entry| entry.name)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    assert!(names.is_empty(), "prototype member write withholds factory");
+}

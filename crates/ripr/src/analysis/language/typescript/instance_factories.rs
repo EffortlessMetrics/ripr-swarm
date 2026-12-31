@@ -49,8 +49,8 @@
 //!
 //! The owner's class must be declared once in the file and never reassigned,
 //! declare the getter once, carry no instance field, `this.<getter> =`
-//! assignment, `defineProperty` or `Class.prototype` edit that could replace
-//! the getter on the instance, have no constructor that returns a value, and
+//! assignment, `defineProperty` or a write that could replace methods on the
+//! class prototype object, have no constructor that returns a value, and
 //! the file must not mention `__proto__`. A class that extends another is
 //! admitted only when every ancestor is a plain same-file class that passes the
 //! same checks (an imported, called or member base refuses, because its
@@ -457,7 +457,8 @@ fn class_member_sources(owners: &[TypeScriptOwner]) -> MemberSources<'_> {
 /// `false` when something can put a different `name` on an instance of
 /// `class_name`: an instance field of that name (or a computed one), a
 /// `this.name = ...` / `defineProperty(this` in a class method, a
-/// `defineProperty` call naming it, or any `Class.prototype` mention.
+/// `defineProperty` call naming it, or a write that may replace methods on
+/// the class prototype object.
 fn class_cannot_replace_getter(
     class_name: &str,
     name: &str,
@@ -483,9 +484,9 @@ fn class_cannot_replace_getter(
     }) {
         return false;
     }
-    // Closed rule: any mention of a property-replacement API in the owner
-    // file refuses, whatever its arguments or spacing.
-    !(file_text.contains(&format!("{class_name}.prototype"))
+    // Closed rule: property-replacement APIs in the owner file refuse,
+    // whatever their arguments or spacing.
+    !(super::prototype_write_guard::same_file_class_prototype_may_be_mutated(file_text, class_name)
         || [
             "defineProperty",
             "defineProperties",
