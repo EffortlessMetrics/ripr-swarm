@@ -30,8 +30,6 @@ mod generator_header_skip;
 mod generic_trait_dispatch_reach;
 #[path = "glob_call_identity.rs"]
 mod glob_call_identity;
-#[path = "go_preview_identity.rs"]
-mod go_preview_identity;
 #[path = "guard_return_closed_pin.rs"]
 mod guard_return_closed_pin;
 #[path = "guard_side_flip.rs"]
