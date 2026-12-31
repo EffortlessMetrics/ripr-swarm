@@ -136,6 +136,8 @@ mod computed_return_tail_crate_qualified;
 mod concat_literal_return;
 #[path = "condition_granularity.rs"]
 mod condition_granularity;
+#[path = "conditional_module_path.rs"]
+mod conditional_module_path;
 #[path = "config_inert_language_sections.rs"]
 mod config_inert_language_sections;
 #[path = "config_link_escape_refusal.rs"]
