@@ -84,6 +84,13 @@ it; and a change with no Rust file.
 When the guidance says it left changed preview-language files out, the decision
 carries that warning and is not `pass` (RIPR-SPEC-0014).
 
+A run that does not fail also states its decision on stderr, after the report
+paths: the status, the mode, and how many listed gaps are blocking,
+acknowledged, advisory, suppressed or not applicable. When the guidance left
+changed preview-language files out, one more line names them and says how to
+see their findings, whatever the decision. A failing run states its decision
+in the exit message only. `gate evaluate` prints the same lines.
+
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct
 files (a guidance path ending in `.md` is refused). `--pr-guidance`,

@@ -130,6 +130,10 @@ fn evaluate_and_write(
     write_text_file(&options.out_md, &rendered_md)?;
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
+    // An exit 0 would otherwise not tell a waived or unjudged change from a pass.
+    for line in output::gate::gate_decision_console_lines(&report) {
+        eprintln!("ripr gate {line}");
+    }
     // #21204: seams the review cap left out got no decision. Say so here as
     // well as in the report, so an exit-0 run is not silent about them.
     let cap_notice = output::gate::gate_decision_cap_omission_notice(&report);

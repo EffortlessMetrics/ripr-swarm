@@ -1,5 +1,6 @@
 mod baseline_match;
 mod causal;
+mod console;
 mod exception_policy;
 mod guidance_currentness;
 mod input;
@@ -13,6 +14,7 @@ use super::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
 use crate::domain::DeltaAttribution;
 use baseline_match::{BaselineIndex, BaselineMatch, match_baseline};
 use causal::CausalDeltaAuthority;
+pub(crate) use console::gate_decision_console_lines;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
 pub(crate) use presentation::{
