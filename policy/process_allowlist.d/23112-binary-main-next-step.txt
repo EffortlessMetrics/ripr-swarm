@@ -1,0 +1,2 @@
+crates/ripr/tests/binary_main_next_step.rs|Command::new|2|23112-binary-main-next-step|Fixture setup runs local git (init/commit) in a temp repository and the built ripr binary (check) against it; no shell or network.
+crates/ripr/tests/binary_main_next_step.rs|use std::process::Command|1|23112-binary-main-next-step|Imports the process command used to run local git and the built ripr binary in the temp repository.

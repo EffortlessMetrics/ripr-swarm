@@ -1,6 +1,7 @@
 use crate::domain::{
     ExposureClass, Finding, FlowSinkKind, LanguageId, OracleStrength, ProbeFamily, RelatedTest,
 };
+use crate::output::path::LineBreakNames;
 use ripr_contract::domain::language_capability::{
     CapabilityFamily, family_established_for_any_framework,
 };
@@ -456,6 +457,10 @@ pub(crate) struct PythonRepairCard {
     pub(crate) receipt_guidance: String,
     pub(crate) stop_conditions: Vec<String>,
     pub(crate) limits: Vec<String>,
+    /// File names the fields above quote that hold a line break. Human
+    /// renderers spell them with [`LineBreakNames::spell_in`]; JSON keeps the
+    /// fields as they are.
+    pub(crate) line_break_names: LineBreakNames,
 }
 
 /// Input the Python analyzer found missing from the related calls. A weak
@@ -613,6 +618,14 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         );
     }
 
+    let mut line_break_names = LineBreakNames::default();
+    for file in std::iter::once(finding.probe.location.file.as_path())
+        .chain(related_test.map(|test| test.file.as_path()))
+        .chain([Path::new(&suggested_test_file)])
+    {
+        line_break_names.add_path(Path::new(""), file);
+    }
+
     Some(PythonRepairCard {
         card_version: "python_repair_card.v1".to_string(),
         source: "check_python_preview".to_string(),
@@ -647,6 +660,7 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         receipt_guidance: receipt_guidance(),
         stop_conditions,
         limits: limits(),
+        line_break_names,
     })
 }
 
@@ -669,6 +683,17 @@ fn raises_first_repair(kind: &str) -> Option<(&'static str, &'static str)> {
         ),
         _ => return None,
     })
+}
+
+/// What a human report prints where it has no verify command it can show.
+pub(crate) const NO_VERIFIED_COMMAND: &str =
+    "no verified command; select and run a project test from the selected root";
+
+/// `command` when a human report can print it as it is: `None` when it holds a
+/// line break or another control character, which would end its row or be
+/// respelled into a different argument (#17514).
+pub(crate) fn one_line_command(command: String) -> Option<String> {
+    (!command.chars().any(char::is_control)).then_some(command)
 }
 
 /// The verify command as a person or agent runs it from the selected root: a
@@ -808,6 +833,12 @@ impl PythonRepairCard {
     /// [`rooted_verify_display`] for this card.
     pub(crate) fn verify_display(&self) -> String {
         rooted_verify_display(self.verify_cwd.as_deref(), &self.verify_command)
+    }
+
+    /// [`Self::verify_display`] as a human report prints it; see
+    /// [`one_line_command`].
+    pub(crate) fn one_line_verify_display(&self) -> Option<String> {
+        one_line_command(self.verify_display())
     }
 }
 

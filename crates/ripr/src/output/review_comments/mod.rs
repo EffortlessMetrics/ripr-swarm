@@ -42,7 +42,7 @@ pub(crate) use placement::{
     displaced_seam_location, displaced_seam_prefix, is_test_like_path, normalize_path_text,
     placement_for, placement_json,
 };
-pub(crate) use render::display_paths;
+pub(crate) use render::{diff_read_verify_command, display_paths};
 
 use markdown::render_review_comments_markdown_value;
 pub(crate) use publish_plan::{CheckOutputOpenFinding, check_output_open_findings};

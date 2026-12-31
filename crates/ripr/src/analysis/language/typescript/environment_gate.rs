@@ -24,13 +24,20 @@
 //! can run none, and an environment-conditioned `return` nested in a block,
 //! an `if` arm, a loop, a `switch` arm or a `try` withholds what follows its
 //! enclosing statement (#18640, `flow`).
+//!
+//! A conditional `return` withholds in the same way when its condition reads
+//! nothing the test file made (#23010, `outside`): `if (Date.now() > 0) return;`.
 
 use super::oracle::{AssertionContext, collect_expect_assertions_in_statement};
 use super::*;
 use oxc_ast::ast::{IfStatement, SwitchStatement};
 
 mod flow;
+mod outside;
 pub(crate) use flow::environment_exit;
+
+/// How a loop over `[]` is named in place of a condition.
+pub(crate) const EMPTY_LOOP: &str = "loop over an empty array literal";
 
 /// Environment reads a condition can be made of. `process.version` also
 /// covers `process.versions`.

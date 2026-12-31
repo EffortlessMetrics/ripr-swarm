@@ -642,6 +642,28 @@ fn unraw(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
+/// Whether `source` still defines the qualified owner segment of a `gap:rust:`
+/// id (`fee` or `m::fee`). `None` when `source` does not parse; callers treat
+/// that as fail-closed for relocation (#20369).
+pub(crate) fn rust_gap_qualified_owner_still_in_file_source(
+    source: &str,
+    owner_file: &Path,
+    qualified_owner: &str,
+) -> Option<bool> {
+    let qualified_owner = unraw(qualified_owner);
+    let name = qualified_owner
+        .rsplit("::")
+        .next()
+        .unwrap_or(qualified_owner);
+    let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
+    let root = parse.tree().syntax().clone();
+    Some(named_functions(&root, name).any(|function| {
+        crate::analysis::language::rust_gap_qualified_owner_for_function(owner_file, &function)
+            .as_deref()
+            == Some(qualified_owner)
+    }))
+}
+
 /// Every component of `file`'s path, extension removed: a superset of the
 /// module names on its default declaration chain.
 /// `owner_file`'s [`module_chain_names`] plus each inline module enclosing

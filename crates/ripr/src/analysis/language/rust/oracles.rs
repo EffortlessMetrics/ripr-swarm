@@ -11,6 +11,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, RustIndex};
 use crate::domain::{ExposureClass, Finding, Probe, StaticLimitKind, StopReason};
 
+mod binding_only_library;
 mod provider_metadata;
 
 /// Returns `true` when the owner function carries an FFI or language-binding
@@ -124,8 +125,8 @@ fn split_top_level_args(args: &str) -> Vec<&str> {
 /// Resolve the probe's owner function from the index and check for FFI attrs.
 /// Returns `Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved)` when
 /// the probe owner is FFI/binding-exposed and the finding class is an
-/// unrevealed gap; `None` otherwise. Pure-Rust owners (no FFI attrs) return
-/// `None` unconditionally.
+/// unrevealed gap; `None` otherwise. An owner without a marker counts when its
+/// library can only be called from another language (`binding_only_library`).
 pub(super) fn cross_language_limit_kind(
     probe: &crate::domain::Probe,
     index: &RustIndex,
@@ -149,7 +150,9 @@ pub(super) fn cross_language_limit_kind(
         .functions()
         .iter()
         .find(|function| &function.id == owner_id)?;
-    if owner_has_ffi_attr(owner_fn) {
+    let exposed =
+        owner_has_ffi_attr(owner_fn) || binding_only_library::holds(&owner_fn.file, index);
+    if exposed {
         Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved)
     } else {
         None
@@ -314,11 +317,18 @@ impl<'a> PropertyMacroMentionIndex<'a> {
         // Probe paths are constructed from the selected analysis root, unlike
         // the root-relative witness keys. Strip that exact prefix first so a
         // decoy indexed path beginning with the same root text cannot win.
-        let relative = probe_file
+        self.known_package(self.indexed_path(probe_file)?)
+    }
+
+    /// The path of a probe's file as the index spells it.
+    pub(super) fn indexed_path<'p>(
+        &self,
+        probe_file: &'p std::path::Path,
+    ) -> Option<&'p std::path::Path> {
+        probe_file
             .strip_prefix(self.selected_root)
             .ok()
-            .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())?;
-        self.known_package(relative)
+            .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())
     }
 
     /// Whether the owner's file and an indexed file have one known manifest in

@@ -11,6 +11,8 @@ mod caller_loop_selector;
 mod changed_span;
 mod const_flow;
 mod constant_tail_change;
+#[cfg(test)]
+mod import_redirect_reach_tests;
 pub(in crate::analysis) use constant_tail_change::{
     ConstantTailChange, DeletedGuardAgreement, base_side_may_rebind_trusted_macros,
     constant_tail_change, deleted_guard_agreement, distinct_local_unit_variants,
@@ -104,6 +106,7 @@ mod owner_prelude;
 mod owner_shape;
 mod owner_value;
 mod owner_value_sink;
+mod panic_guard;
 mod panic_text_change;
 mod pinned_shape;
 mod poll_helper;
@@ -119,9 +122,12 @@ mod self_copy_comparison;
 mod shared_owner_value;
 mod tolerance_macro;
 pub(in crate::analysis) use activation::MovedConstant;
+pub(in crate::analysis) use activation::further_method_call_rows;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 pub(in crate::analysis) use shared_owner_value::both_sides_read_one_owner_value;
+pub(in crate::analysis) use skipped_error_return::SkippedErrorReturn;
 mod scanner_transfer;
+mod skipped_error_return;
 mod slice_boundary;
 mod slice_counter_boundary;
 #[cfg(test)]
@@ -135,6 +141,8 @@ mod uncalled_chain;
 mod unpolled_future;
 mod untouched_comparison;
 pub(in crate::analysis) use untouched_comparison::ChangedWrite;
+#[cfg(test)]
+mod early_exit_format_literal_brace_tests;
 mod value_transfer;
 mod variant_field_pattern;
 mod written_field_read;
@@ -198,7 +206,8 @@ pub(in crate::analysis) use call_identity::{
     bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
     gap_caller_reaches_owner, integration_test_root, owner_or_solo_call_identity,
     prime_call_identity_shapes, qualified_owner_calls_resolve, root_library_item_module_path,
-    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
+    shared_owner_call_identity, test_body_glob_overrides_file_root_fn_rival,
+    test_call_settles_on_owner, test_calls_only_a_local_binding,
     test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
     test_calls_only_through_local_rival_module, text_calls_owner,
 };
@@ -326,6 +335,7 @@ pub(in crate::analysis) use owner_value_sink::{
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
     owner_value_masked_by_wrapping_helper, same_file_super_glob, use_may_rebind_owner,
 };
+pub(in crate::analysis) use panic_guard::{paired_panic_guard, panic_guard_summary};
 pub(in crate::analysis) use panic_text_change::{
     PANIC_TEXT_NEXT_STEP, PanicTextChange, panic_text_change,
 };
@@ -430,7 +440,9 @@ pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_
 pub(in crate::analysis) use text::{
     changed_error_variant, enclosing_err_construction, enum_variant_values,
     error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
-    exact_error_variant, is_wildcard_discard_binding, one_line_call_text, rust_string_literals,
+    error_result_payload_numeric_literals, exact_error_variant, is_wildcard_discard_binding,
+    numeric_err_literal_parseable, numeric_err_literals_differ, numeric_err_literals_equal,
+    one_line_call_text, rust_string_literals,
 };
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the

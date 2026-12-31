@@ -1,0 +1,9 @@
+# One lockfile is parsed once for a whole check (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/workspace/assertion_dependency/registry/lock_proof_tests.rs::one_lockfile_is_parsed_once_for_every_directory_and_crate",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/assertion_dependency/registry.rs",
+]

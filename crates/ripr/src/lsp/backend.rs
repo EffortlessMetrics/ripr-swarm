@@ -2524,7 +2524,10 @@ impl Backend {
     }
 
     pub(super) fn set_configuration_failure(&self, message: impl Into<String>) {
-        self.record_blocking_failure(AnalysisFailureKind::ConfigInvalid, message);
+        self.record_blocking_failure(
+            AnalysisFailureKind::ConfigInvalid,
+            configuration_failure_detail(&message.into()),
+        );
     }
 
     /// Record a failure that pauses analysis until the session state is
@@ -2581,8 +2584,8 @@ impl Backend {
     /// The latch holds while a retry is queued or running, so the retained
     /// findings do not reappear between two failures.
     fn retained_evidence_withdrawal(&self) -> Option<AnalysisPendingRecovery> {
-        if self.configuration_failure().is_some() {
-            return Some(AnalysisPendingRecovery::FixConfiguration);
+        if let Some(failure) = self.configuration_failure() {
+            return Some(fix_configuration(&failure));
         }
         self.base_withdrawal
             .lock()
@@ -5513,6 +5516,27 @@ pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
 
 fn refresh_deadline_ms(deadline: Duration) -> u64 {
     u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The configuration error as the paused notice and the status name it
+/// (#21100): without the parser's source excerpt (RIPR-SPEC-0007), and without
+/// the leading absolute path, which redaction would turn into `<path>`.
+fn configuration_failure_detail(error: &str) -> String {
+    const FILE: &str = "invalid ripr.toml:";
+    let summary = crate::config::config_error_summary(error);
+    match summary.find(FILE) {
+        Some(at) => summary[at..].to_string(),
+        None => summary,
+    }
+}
+
+/// The recovery for a latched blocking failure. Only a configuration error is
+/// one the user can find in the file, so only that one is named.
+fn fix_configuration(failure: &AnalysisFailure) -> AnalysisPendingRecovery {
+    AnalysisPendingRecovery::FixConfiguration {
+        detail: (failure.kind == AnalysisFailureKind::ConfigInvalid)
+            .then(|| failure.message.clone()),
+    }
 }
 
 /// The on-screen config failure notice (#4532): the source-free summary, not
@@ -8604,8 +8628,8 @@ fn analysis_pending_recovery_for(
     configuration_failure: Option<&AnalysisFailure>,
     authority: &WorkspaceRootAuthority,
 ) -> AnalysisPendingRecovery {
-    if configuration_failure.is_some() {
-        return AnalysisPendingRecovery::FixConfiguration;
+    if let Some(failure) = configuration_failure {
+        return fix_configuration(failure);
     }
     if authority.effective_root.is_none() || !authority.allows_analysis() {
         return AnalysisPendingRecovery::RootBlocked(root_recovery_route(&authority.state));

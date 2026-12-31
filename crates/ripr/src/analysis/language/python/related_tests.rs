@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+mod class_tie;
+pub(super) use class_tie::class_no_related_test_names;
 pub(super) mod rival_definition_modules;
 pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitionsForName};
 
@@ -26,6 +28,8 @@ pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitio
 mod assignment_counts_tests;
 #[cfg(test)]
 mod bound_receiver_tests;
+#[cfg(test)]
+mod class_tie_tests;
 #[cfg(test)]
 mod fstring_call_tests;
 #[cfg(test)]
@@ -41,6 +45,7 @@ mod rival_definition_modules_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
+mod built_objects;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
@@ -94,6 +99,9 @@ pub(super) enum PythonRelationKind {
     ConstructCall,
     ConstructorCall,
     LocalBinding,
+    /// The test invokes a nested function the enclosing factory returned, by
+    /// calling through the factory result inline (`optional(int)("")`, #21866).
+    InlineFactoryReturn,
     /// The test reads a plain builtin `@property` owner as an attribute of a
     /// construction of its class, or of a local bound once to one
     /// (`property_read.rs`, #15490). Oracle-eligible, but only the strong
@@ -151,6 +159,7 @@ impl PythonRelationKind {
             Self::ConstructCall => 4,
             Self::ConstructorCall => 4,
             Self::LocalBinding => 4,
+            Self::InlineFactoryReturn => 4,
             Self::PropertyRead => 4,
             Self::DunderProtocol => 3,
             Self::ProtocolEntryCall => 4,
@@ -177,6 +186,7 @@ impl PythonRelationKind {
                 | Self::ConstructCall
                 | Self::ConstructorCall
                 | Self::LocalBinding
+                | Self::InlineFactoryReturn
                 | Self::PropertyRead
                 | Self::ProtocolEntryCall
                 | Self::ModuleValueCall
@@ -198,6 +208,7 @@ impl PythonRelationKind {
             Self::ConstructCall => "construct_call",
             Self::ConstructorCall => "constructor_call",
             Self::LocalBinding => "local_binding",
+            Self::InlineFactoryReturn => "inline_factory_return",
             Self::PropertyRead => "property_read",
             Self::DunderProtocol => "dunder_protocol",
             Self::ProtocolEntryCall => "protocol_entry_call",
@@ -264,6 +275,10 @@ pub(super) struct RelatedCandidateMemo<'a> {
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
     mention_texts: Option<Vec<String>>,
+    /// The reading of code that leads from a test to an owner no test relates
+    /// to (#21456), and its answer per owner. `None` outside a diff run.
+    caller_reach_index: Option<super::caller_reach::CallerReachIndex<'a>>,
+    caller_reach: HashMap<OwnerKey, Option<super::caller_reach::CallerReach>>,
 }
 
 type OwnerKey = (PathBuf, usize, usize, String);
@@ -335,6 +350,22 @@ impl<'a> RelatedCandidateMemo<'a> {
             .cross_module_over_cap
             .entry(owner_key(owner))
             .or_insert_with(|| cross_module_callers_exceed_cap(owner, owners))
+    }
+
+    pub(super) fn read_caller_reach(&mut self, index: super::caller_reach::CallerReachIndex<'a>) {
+        self.caller_reach_index = Some(index);
+    }
+
+    /// A test file whose code leads to the owner, once per run (#21456).
+    pub(super) fn caller_reach(
+        &mut self,
+        owner: &PythonOwner,
+    ) -> Option<super::caller_reach::CallerReach> {
+        let index = self.caller_reach_index.as_ref()?;
+        self.caller_reach
+            .entry(owner_key(owner))
+            .or_insert_with(|| index.reach(owner))
+            .clone()
     }
 
     /// [`helper_caller_chain_cut`] for the owner, once per run (#18927).
@@ -444,6 +475,7 @@ fn related_test_candidates_with<'a>(
         all_tests.iter().enumerate().filter_map(relate).collect()
     };
     sort_related_candidates(&mut candidates);
+    class_tie::list_tied_tests_first(&mut candidates, owner);
     candidates
 }
 
@@ -747,8 +779,15 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     // A method a function of its module calls through an attribute of a
     // typed receiver (`out.flags.is_(...)`, #19633): the tests that reach
     // that function, for a test no other caller already related.
-    let chain = receiver_attribute_caller_chain(owner, owners);
-    if !chain.callers.is_empty() {
+    // Then a function a method calls, reached through the functions that run
+    // that method on an object they build (#21667).
+    for chain in [
+        receiver_attribute_caller_chain(owner, owners),
+        method_entry_caller_chain(owner, owners),
+    ] {
+        if chain.callers.is_empty() {
+            continue;
+        }
         let mut scan = CallerScan::default();
         scan.seen.extend(found.iter().map(|helper| {
             (
@@ -914,7 +953,121 @@ fn receiver_attribute_caller_chain<'o>(
     chain
 }
 
+/// The functions that run a method calling the top-level function `owner` on
+/// an object of a known class (#21667): `parse` returns `Parser().run(x)`, and
+/// `run` calls `convert(x)`. This joins two walks that already exist and adds
+/// no hop of its own: the methods the helper walk finds above `owner`, each
+/// through a call its own scope makes, then the caller chain of that method
+/// ([`receiver_attribute_caller_chain`]) under its conditions. The methods are
+/// never callers again, so nothing is followed through a second object.
+/// `via` always names the method, which keeps these rows ungraded reach.
+fn method_entry_caller_chain<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> CallerChain<'o> {
+    let mut chain = CallerChain {
+        callers: Vec::new(),
+        cut: false,
+        rebound_unfollowed: false,
+        method_caller: None,
+    };
+    // Most modules call no method this way; do not walk for them.
+    if !top_level_function(owner)
+        || owners
+            .iter()
+            .all(|other| other.class_facts.receiver_method_callees.is_empty())
+        || !helper_owner_is_unique_top_level_function(owner, owners)
+    {
+        return chain;
+    }
+    for (method, _, via) in module_function_caller_chain(owner, owners, CallScope::Own).callers {
+        if method.owner_kind != Some(OwnerKind::Method) || method.file != owner.file {
+            continue;
+        }
+        let entries = receiver_attribute_caller_chain(method, owners);
+        chain.cut |= entries.cut;
+        chain.rebound_unfollowed |= entries.rebound_unfollowed;
+        for (caller, crossed, above) in entries.callers {
+            if std::ptr::eq(caller, owner)
+                || chain
+                    .callers
+                    .iter()
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, caller))
+            {
+                continue;
+            }
+            let through = above
+                .into_iter()
+                .chain(std::iter::once(method.qualified_name.clone()))
+                .chain(via.iter().cloned())
+                .collect();
+            chain.callers.push((caller, crossed, through));
+        }
+    }
+    // Same-module callers first, so the cap drops a cross-module one first.
+    chain.callers.sort_by_key(|(_, crossed, _)| *crossed);
+    if chain.callers.len() > MAX_HELPER_CALLERS {
+        chain.callers.truncate(MAX_HELPER_CALLERS);
+        chain.cut = true;
+    }
+    chain
+}
+
 fn class_or_module_helper_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+    by_class: Option<&DunderOwnerIndex>,
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let found = own_class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    if !found.is_empty() {
+        return found;
+    }
+    let found = subclass_candidates(owner, owners, all_tests);
+    if !found.is_empty() {
+        return found;
+    }
+    built_objects::built_object_candidates(owner, owners, all_tests)
+}
+
+/// The tests that reach the method `owner` on an instance of a subclass that
+/// inherits it (`String(...)` runs `Field.__init__`, which calls the owner).
+/// Reach only, by the rules of the same-class relation, asked for the subclass.
+fn subclass_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let mut found: Vec<HelperOwnerCallCandidate<'a>> = Vec::new();
+    for (inherited, callers) in same_class_callers::inherited_by_descendants(owner, owners) {
+        let entries = callers
+            .iter()
+            .map(|caller| (caller, false, Vec::new()))
+            .collect();
+        for candidate in
+            helper_candidates_from_callers(&inherited, entries, all_tests, false, owners)
+        {
+            let test = candidate.candidate.test;
+            if !found
+                .iter()
+                .any(|seen| std::ptr::eq(seen.candidate.test, test))
+                && same_class_callers::test_keeps_same_class_reach(
+                    test,
+                    &candidate.caller,
+                    &inherited,
+                    owners,
+                    &callers,
+                )
+            {
+                found.push(candidate);
+            }
+        }
+    }
+    sort_candidates(&mut found);
+    found
+}
+
+fn own_class_or_module_helper_candidates<'a>(
     owner: &PythonOwner,
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
@@ -1136,6 +1289,7 @@ pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner
             let chain = receiver_attribute_caller_chain(owner, owners);
             chain.cut || chain.method_caller.is_some()
         }
+        || method_entry_caller_chain(owner, owners).cut
 }
 
 /// The method on a path to the method `owner` through an attribute of a
@@ -1160,7 +1314,8 @@ pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[Pytho
         return chain.cut || chain.rebound_unfollowed;
     }
     let chain = module_function_caller_chain(owner, owners, CallScope::Textual);
-    chain.cut || chain.rebound_unfollowed
+    let entries = method_entry_caller_chain(owner, owners);
+    chain.cut || chain.rebound_unfollowed || entries.cut || entries.rebound_unfollowed
 }
 
 fn module_function_caller_chain<'o>(
@@ -2463,6 +2618,7 @@ fn related_test_relation_with(
     if let Some(name) = name_anchor(owner)
         && !mentions(name)
         && !nested_reach_root(owner).is_some_and(|root| mentions(root.name))
+        && !enclosing_factory_return_root(owner).is_some_and(|root| mentions(root.name))
         && !owner
             .cli_subcommand
             .as_ref()
@@ -2610,6 +2766,9 @@ fn related_test_relation_scan(
     if let Some(class) = dunder_method_class(owner) {
         return dunder_method_relation(test, owner, class);
     }
+    if super::module_namesake::test_uses_namesake(test, owner) {
+        return None;
+    }
     let scanned = related_test_relation_by_name(test, owner);
     // A model validator runs when the test builds its model (#18099). The
     // owner's `decorator_indirection` limit stays, so this is reach evidence
@@ -2675,8 +2834,21 @@ fn related_test_relation_by_name(
         }
         // A value helper resolves its own module's imports (#15350), so the
         // test's binding of the name to another module does not decide it.
-        return value_helper_calls_owner(test, owner)
-            .then_some(PythonRelationKind::HelperOwnerCall);
+        if value_helper_calls_owner(test, owner) {
+            return Some(PythonRelationKind::HelperOwnerCall);
+        }
+        // The bare name is foreign, but an import alias or qualified spelling
+        // can still call the owner (#22256).
+        if import_alias_calls_owner(test, owner, true) {
+            return Some(PythonRelationKind::ImportAliasCall);
+        }
+        if construct_call_invokes_owner(test, owner) {
+            return Some(PythonRelationKind::ConstructCall);
+        }
+        if local_binding_calls_owner(test, owner) {
+            return Some(PythonRelationKind::LocalBinding);
+        }
+        return None;
     }
     // A bare `sum(...)` in a test that never binds `sum` is Python's builtin,
     // not a workspace function of that name (#17858).
@@ -2698,7 +2870,7 @@ fn related_test_relation_by_name(
     {
         return Some(PythonRelationKind::SyntacticCall);
     }
-    if import_alias_calls_owner(test, owner) {
+    if import_alias_calls_owner(test, owner, false) {
         return Some(PythonRelationKind::ImportAliasCall);
     }
     let route = api_client_route_calls_owner(test, owner);
@@ -2710,6 +2882,9 @@ fn related_test_relation_by_name(
     }
     if local_binding_calls_owner(test, owner) {
         return Some(PythonRelationKind::LocalBinding);
+    }
+    if inline_factory_return_calls_owner(test, owner) {
+        return Some(PythonRelationKind::InlineFactoryReturn);
     }
     if super::property_read::property_read_relation(test, owner) {
         return Some(PythonRelationKind::PropertyRead);
@@ -2759,9 +2934,7 @@ fn related_test_relation_by_name(
 /// Whether a request of the test's Django client leads to the owner
 /// (`django_routes.rs`, #22527).
 fn requests_django_view(test: &PythonTest, owner: &PythonOwner) -> bool {
-    test.django_views
-        .iter()
-        .any(|(file, view)| *file == owner.file && *view == owner.qualified_name)
+    test.django_requests.lead_to(owner)
 }
 
 /// Whether a same-file value helper the test calls (`value_helpers.rs`,
@@ -2797,7 +2970,8 @@ fn value_helper_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
         view.fixture_defs.clear();
         view.value_helpers.clear();
         !bare_name_bound_to_other_module(&view, owner)
-            && (body_calls_owner(&view.body_text, owner) || import_alias_calls_owner(&view, owner))
+            && (body_calls_owner(&view.body_text, owner)
+                || import_alias_calls_owner(&view, owner, false))
     })
 }
 
@@ -2828,6 +3002,36 @@ fn imports_owner_name(imported: &str, owner_name: &str) -> bool {
         || imported
             .strip_suffix(owner_name)
             .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Whether a bare call spelled with `owner.name` in this test file resolves to
+/// the owner (#22256). False when the owner is imported only under an alias and
+/// the bare name is bound from another module or rebound in the test body.
+pub(super) fn test_binds_bare_owner_name(test: &PythonTest, owner: &PythonOwner) -> bool {
+    if owner.owner_kind != Some(OwnerKind::Function) || owner.qualified_name != owner.name {
+        return test.file == owner.file;
+    }
+    if test.file == owner.file {
+        return true;
+    }
+    if test_rebinds_import_alias(test, &owner.name) {
+        return false;
+    }
+    let mut stars = test
+        .imports
+        .iter()
+        .filter(|import| import.imported == "*")
+        .peekable();
+    if stars.peek().is_some()
+        && stars.all(|import| import_source_module_matches_owner(import, owner, &test.file))
+    {
+        return true;
+    }
+    test.imports.iter().any(|import| {
+        import.imported == owner.name
+            && import.alias == owner.name
+            && import_source_module_matches_owner(import, owner, &test.file)
+    })
 }
 
 /// Whether the test imports the free-function owner's name (under any alias)
@@ -2886,12 +3090,11 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
             && contains_attribute_call(&test.body_text, receiver, &owner.name)
     };
     imports_name_from_rival
+        && !test_binds_bare_owner_name(test, owner)
         && !test.imports.iter().any(|import| {
-            (import_source_module_matches_owner(import, owner, &test.file)
-                && (import.imported == owner.name || import.imported == "*"))
-                || ((imported_module_matches_owner(import, owner, &test.file)
-                    || imports_owner_module(import, owner))
-                    && (calls_through(&import.alias) || calls_through(&import.imported)))
+            ((imported_module_matches_owner(import, owner, &test.file)
+                || imports_owner_module(import, owner))
+                && (calls_through(&import.alias) || calls_through(&import.imported)))
                 || submodule_receivers(import, owner, &test.file)
                     .iter()
                     .any(|receiver| calls_through(receiver))
@@ -3896,6 +4099,11 @@ fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonO
     if !body_calls_owner(&test.body_text, owner) {
         return false;
     }
+    // Every `.get(` is a Django client request that another relation reads
+    // (#22567).
+    if test.django_requests.spell_only_requests(owner) {
+        return calls_by_bare_name(test, owner);
+    }
     let is_method = matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
@@ -3906,6 +4114,11 @@ fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonO
     {
         return true;
     }
+    calls_by_bare_name(test, owner)
+}
+
+/// Whether the test calls the owner's name with no receiver before it.
+fn calls_by_bare_name(test: &PythonTest, owner: &PythonOwner) -> bool {
     contains_call_name(&test.body_text, &owner.name)
         || (owner.qualified_name != owner.name
             && contains_call_name(&test.body_text, &owner.qualified_name))
@@ -3925,6 +4138,21 @@ pub(super) struct NestedReachRoot<'a> {
 /// `Box.render._name`. `None` when the owner is no nested function, the chain
 /// has an uncalled def, or a class path the qualified name does not follow
 /// (a def nested under a class nested in a function) leaves the root unknown.
+/// The enclosing factory a test calls to reach a nested owner the factory
+/// returns (`optional` for `optional.conv`, #21866).
+pub(super) fn enclosing_factory_return_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
+    if !owner.nested_returned_by_parent
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+        || owner.qualified_name == owner.name
+    {
+        return None;
+    }
+    let (parent_path, _) = owner.qualified_name.rsplit_once('.')?;
+    let name = nested_parent_bare_name(owner, parent_path)?;
+    Some(NestedReachRoot { name, class: None })
+}
+
 pub(super) fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'_>> {
     if owner.owner_kind != Some(OwnerKind::Function)
         || owner.qualified_name == owner.name
@@ -4130,6 +4358,90 @@ pub(super) fn local_binding_calls_owner(test: &PythonTest, owner: &PythonOwner) 
     };
     // Guard E: the bound local is called, and assigned exactly once.
     contains_call_name(body, &local_var) && assignment_count(body, &local_var) == 1
+}
+
+/// Detects `factory(...)(...)` (or `module.factory(...)(...)`) that invokes a
+/// nested function the factory returns by bare name, matching the reach of
+/// `conv = factory(...); conv(...)` when the local shares the nested name
+/// (#21866). Strictly gated so a bare factory call without a chained call on
+/// the result, or a sibling nested function the factory does not return, never
+/// links.
+pub(super) fn inline_factory_return_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
+    if !owner.nested_returned_by_parent
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.class_path.is_empty()
+    {
+        return false;
+    }
+    let Some((parent_path, _)) = owner.qualified_name.rsplit_once('.') else {
+        return false;
+    };
+    let Some(factory) = nested_parent_bare_name(owner, parent_path) else {
+        return false;
+    };
+    let mut callees = module_callees_named(test, owner, factory, true);
+    if callees.is_empty() && bare_name_is_the_owner_modules(test, owner, factory) {
+        callees.push(factory.to_string());
+    }
+    callees.into_iter().any(|callee| {
+        if let Some((receiver, factory_name)) = callee.rsplit_once('.') {
+            factory_name == factory
+                && body_has_inline_chained_factory_call(
+                    &test.body_text,
+                    Some(receiver),
+                    factory_name,
+                )
+        } else {
+            body_has_inline_chained_factory_call(&test.body_text, None, &callee)
+        }
+    })
+}
+
+/// Whether the bare `name` in the test is the one the owner's module defines:
+/// the test sits in that module, or a star import or an import of the name
+/// brings it from that module or a package above it. A `make` from another
+/// module, one the test file defines, or one nothing imports is another
+/// function (#21866).
+fn bare_name_is_the_owner_modules(test: &PythonTest, owner: &PythonOwner, name: &str) -> bool {
+    // Not `PythonTestRebinding::rebinds`: a star import alone makes that one
+    // answer yes for every name.
+    let rebinding = &test.constant_rebinding;
+    if test_binds_local(test, name)
+        || rebinding.names.iter().any(|bound| bound == name)
+        || rebinding.module_rebinds(name)
+    {
+        return false;
+    }
+    if test.file == owner.file {
+        return true;
+    }
+    test.imports.iter().any(|import| {
+        module_contains_owner(&import.source_module, owner)
+            && if import.imported == "*" {
+                !test.imports.iter().any(|other| {
+                    other.alias == name
+                        || (other.imported == "*" && other.source_module != import.source_module)
+                }) && !rebinding.module_bound.iter().any(|bound| bound == name)
+            } else {
+                import.imported == name
+                    && import.alias == name
+                    && !another_import_binds(test, import)
+            }
+    })
+}
+
+fn body_has_inline_chained_factory_call(body: &str, receiver: Option<&str>, factory: &str) -> bool {
+    let needle = match receiver {
+        None => format!("{factory}("),
+        Some(recv) => format!("{recv}.{factory}("),
+    };
+    body.match_indices(&needle).any(|(idx, _)| {
+        let open_paren = idx + needle.len() - 1;
+        (receiver.is_none() && is_bare_call_site(body, idx)
+            || receiver.is_some() && python_callee_start_has_boundary(body, idx))
+            && !line_prefix_looks_like_comment_or_string(body, idx)
+            && construct_result_is_called(body, open_paren)
+    })
 }
 
 /// Given the byte index of a `Class(` construction, returns the single local
@@ -4354,7 +4666,11 @@ fn plain_assignment_counts(body_text: &str) -> std::collections::HashMap<&str, u
     counts
 }
 
-fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
+fn import_alias_calls_owner(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    require_owner_module_for_name_import: bool,
+) -> bool {
     // A method/classmethod cannot be imported directly by its bare name, so the
     // `import.imported == owner.name` branch would only ever match a same-named
     // free function in an unrelated module — a false relation that then feeds a
@@ -4378,7 +4694,12 @@ fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
         (!is_method_owner
             && import.imported == owner.name
             && import.alias != owner.name
-            && import_module_may_be_owners(import, owner, &test.file)
+            && (if require_owner_module_for_name_import {
+                import_source_module_matches_owner(import, owner, &test.file)
+            } else {
+                import_module_may_be_owners(import, owner, &test.file)
+            })
+            && !test_rebinds_import_alias(test, &import.alias)
             && calls(&|text| contains_call_name(text, &import.alias)))
             || (imported_module_matches_owner(import, owner, &test.file)
                 // A parameter, fixture or assignment named like the module
@@ -5406,15 +5727,35 @@ pub(super) fn import_source_module_matches_owner(
 /// `matching` yields the same tests in the same order as a linear filter.
 pub(super) struct TestLookup<'a> {
     by_name: HashMap<&'a str, Vec<&'a PythonTest>>,
+    by_start: HashMap<(&'a Path, usize), Vec<&'a PythonTest>>,
 }
 
 impl<'a> TestLookup<'a> {
     pub(super) fn new(all_tests: &'a [PythonTest]) -> Self {
         let mut by_name: HashMap<&'a str, Vec<&'a PythonTest>> = HashMap::new();
+        let mut by_start: HashMap<(&Path, usize), Vec<&PythonTest>> = HashMap::new();
         for test in all_tests {
             by_name.entry(test.name.as_str()).or_default().push(test);
+            by_start
+                .entry((&test.file, test.line))
+                .or_default()
+                .push(test);
         }
-        Self { by_name }
+        Self { by_name, by_start }
+    }
+
+    /// The same matches in source order, restricted to the exact start.
+    /// Many different classes can each define a method with the same name.
+    pub(super) fn matching_at<'b>(
+        &'b self,
+        related: &'b RelatedTest,
+    ) -> impl Iterator<Item = &'a PythonTest> + 'b {
+        self.by_start
+            .get(&(related.file.as_path(), related.line))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |test| test.name == related.name)
     }
 
     /// Every test whose file and name equal the related test's.
@@ -6143,6 +6484,43 @@ pub(super) fn owner_class_locals(
             if !test_rebinds_import_alias(test, &import.alias) && !locals.contains(&qualified) {
                 locals.push(qualified);
             }
+        }
+    }
+    locals
+}
+
+/// Local names of `class`, another top-level class of the owner's file, in
+/// `test` (#23094): those of [`owner_class_locals`], and the class through a
+/// package that re-exports the owner's class (`from click import FileError`,
+/// `click.FileError`), which is where it hands on the rest of that file.
+pub(super) fn sibling_class_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+) -> Vec<String> {
+    let mut locals = owner_class_locals(test, owner, class);
+    let rebinding = &test.constant_rebinding;
+    if rebinding.may_replace_class(class) {
+        return locals;
+    }
+    for import in &test.imports {
+        if another_import_binds(test, import)
+            || rebinding.may_replace_class(&import.alias)
+            || test_rebinds_import_alias(test, &import.alias)
+        {
+            continue;
+        }
+        if import.imported == class
+            && !import.alias.is_empty()
+            && owner.class_reexport_modules.contains(&import.source_module)
+            && module_name_identifies_owner_for(owner, &import.source_module, &test.file)
+        {
+            locals.push(import.alias.clone());
+        }
+        if let Some(receiver) =
+            class_reexport_receiver(import, owner, &owner.class_path, &test.file)
+        {
+            locals.push(format!("{receiver}.{class}"));
         }
     }
     locals

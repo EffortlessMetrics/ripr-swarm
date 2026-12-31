@@ -4436,6 +4436,14 @@ function analysisStatusDetail(status: RiprAnalysisStatusPayload): string {
 const REFRESH_DIAGNOSTICS_COMMAND_TITLE = 'ripr: Refresh Full Analysis';
 
 /**
+ * A server recovery route as a person can follow it (#21100). The wire text
+ * names the command id; the Command Palette only finds the title.
+ */
+function readableRecovery(recovery: string): string {
+  return recovery.replaceAll('ripr.refreshDiagnostics', REFRESH_DIAGNOSTICS_COMMAND_TITLE);
+}
+
+/**
  * Per-status disclosure for the limited run-status family (#4326). The server
  * derives these statuses in `crates/ripr/src/lsp/diagnostics.rs`
  * (`derive_run_status_with_outcome`); each one means the refresh completed but
@@ -4766,7 +4774,7 @@ function presentRunStatus(
     const recoveries = uniqueStrings(
       degraded.map((component) => component.recovery)
     );
-    const recoveryStep = recoveries.map(capitalizeFirst).join('; ');
+    const recoveryStep = recoveries.map(readableRecovery).map(capitalizeFirst).join('; ');
     const detail = [
       input.detail,
       limited.detail,

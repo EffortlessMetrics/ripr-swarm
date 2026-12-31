@@ -7262,6 +7262,27 @@ fn a_one_line_method_is_read_by_its_statement() {
         ),
         ("get #big() { return this.n > 1; }", "return this.n > 1;"),
         ("functional(a) { return a > 1; }", "return a > 1;"),
+        ("ok(n: number) { return n <= -1; }", "return n <= -1;"),
+        (
+            "ok(a: number, b: number) { return (a <= b); }",
+            "return (a <= b);",
+        ),
+        (
+            "ok(a: number, b: number) { return a <= b; };",
+            "return a <= b;",
+        ),
+        (
+            "ok(a: number): { ok: boolean } { return a <= b; }",
+            "return a <= b;",
+        ),
+        (
+            "ok<T = (x: number) => void>(a: number) { return a > 1; }",
+            "return a > 1;",
+        ),
+        (
+            "@audited ok(a: number) { return a <= b; }",
+            "return a <= b;",
+        ),
     ] {
         assert_eq!(first(line), statement, "{line}");
     }
@@ -21191,7 +21212,7 @@ fn owner_extraction_gap_discloses_arrow_function_class_field() -> Result<(), Str
     assert_owner_extraction_gap_disclosed(
         "owner-gap-arrow",
         "src/checkout.ts",
-        "export class Checkout {\n  applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
+        "export class Checkout {\n  static applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
         (3, "    if (amount >= 100) {"),
         "arrow-function class field",
     )
@@ -23003,8 +23024,10 @@ mod changed_field_tests;
 mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
+mod class_helper_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
+mod closest_import_tests;
 mod closure_entry_tests;
 mod collapsed_ternary_tests;
 mod collection_member_hint_tests;
@@ -23025,6 +23048,7 @@ mod commonjs_rebound_export_tests;
 mod commonjs_unexported_sibling_tests;
 mod comparison_edit_tests;
 mod computed_module_load_tests;
+mod credited_constant_tests;
 mod cross_module_entry_tests;
 mod custom_matcher_tests;
 mod decorated_reach_tests;
@@ -23053,6 +23077,7 @@ mod gap_reach_config_tests;
 mod generator_yield_forward_issue20485_tests;
 mod getter_matcher_key_tests;
 mod guard_entry_tests;
+mod handed_object_writes_tests;
 mod hook_import_tests;
 mod hook_require_tests;
 mod implementation_table_tests;
@@ -23090,6 +23115,7 @@ mod mock_object_argument_tests;
 mod mock_spread_source_tests;
 mod mocked_callee_tests;
 mod module_const_tests;
+mod module_constant_witness_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_export_reader_tests;
@@ -23106,6 +23132,7 @@ mod object_row_callback_comment_tests;
 mod object_row_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
+mod outside_guard_tests;
 mod overloaded_method_factory_tests;
 mod overwritten_field_tests;
 mod overwritten_method_tests;
@@ -23150,6 +23177,7 @@ mod table_case_tests;
 mod table_each_conditional_tests;
 mod table_loop_tests;
 mod tape_assertion_options_tests;
+mod test_file_helper_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
 mod type_check_files_tests;
@@ -23164,6 +23192,7 @@ mod uvu_callback_shadow_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
 mod vitest_for_tests;
+mod wrapped_generic_call_tests;
 
 /// #4769: an unresolved import of a workspace package by name is a package
 /// manifest question. The limitation names that manifest instead of telling

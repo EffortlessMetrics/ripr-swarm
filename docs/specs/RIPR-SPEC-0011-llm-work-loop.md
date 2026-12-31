@@ -1086,6 +1086,29 @@ separate: the receipt's `verification.status` remains `verification_not_run`
 found, so a reported failure can sit beside `improved`. The receipt-owned
 `next:` line is unchanged. MCP receipt status projects it since #16251.
 
+## Amendment (#23045): a finished repair says when `ripr check` disagrees
+
+The receipt compares one spot in the new source before and after the test edit.
+It has no old version of the code, so an exact test at an input where the old
+and the new code agree still reads `improved`. When an advisory receipt reads
+`improved` and `strongly_gripped`, the after phase asks the default `ripr check`
+about that seam and prints its answer directly under the movement line:
+
+- `Not closed yet:` when check reads the changed code as a gap, with check's
+  class and the advice to use an input where the two versions differ.
+- `Not settled yet:` when check cannot tell.
+- `Not confirmed:` when check could not run.
+
+Nothing is printed when check has nothing against the result, when the change is
+not one a bare `ripr check` reads (for example a commit on the default branch
+itself), or for a gap-bound attempt, whose closure is check's own reading. The
+line is display only. The receipt, its movement, the `--json` document and the
+exit code are unchanged; with `--json` the line is on stderr with the other
+summary lines.
+
+The repair brief of a repair that can start, and has no assertion to suggest,
+asks for an input whose result would be different if the changed code were wrong.
+
 ## Amendment (#16311): a reported run says whether it covered the edited test
 
 The focused-run gate credits any executed test defined in the selected file,

@@ -116,6 +116,8 @@ mod perl_two_binary_harness;
 mod pilot_configured_off_start;
 #[path = "pilot_missing_changed_files.rs"]
 mod pilot_missing_changed_files;
+#[path = "pilot_report_link_containment.rs"]
+mod pilot_report_link_containment;
 #[path = "pilot_subdirectory_scope.rs"]
 mod pilot_subdirectory_scope;
 #[path = "pinned_shape_limit.rs"]
@@ -146,6 +148,8 @@ mod predicate_owner_value_masked;
 mod predicate_record_field_masked;
 #[path = "preview_language_diff_reads_no_rust.rs"]
 mod preview_language_diff_reads_no_rust;
+#[path = "printed_error_message.rs"]
+mod printed_error_message;
 #[path = "private_inherent_receiver.rs"]
 mod private_inherent_receiver;
 #[path = "probe_read_trace.rs"]
