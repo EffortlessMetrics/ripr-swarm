@@ -33,6 +33,27 @@ use crate::analysis::classify::{AssertionRefusal, OwnerPinSyntax};
 use crate::analysis::rust_index::{OracleFact, RustIndex, TestSummary};
 use crate::domain::OracleStrength;
 
+fn credited(oracle: &OracleFact) -> bool {
+    !matches!(
+        oracle.strength,
+        OracleStrength::Smoke | OracleStrength::None
+    )
+}
+
+/// Reads the files of the `views` that [`demoted_view`] will read, on the pool
+/// where the caller may use it, so that it then answers from the memo.
+pub(super) fn prime(
+    views: &[std::borrow::Cow<'_, TestSummary>],
+    index: &RustIndex,
+    pin_syntax: &OwnerPinSyntax,
+) {
+    let asking = views
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|view: &&TestSummary| view.assertions.iter().any(credited));
+    pin_syntax.prime_file_admissions(asking, index);
+}
+
 /// `view`'s assertions without the credited ones the shared gate refuses
 /// for a reason that settles the test's outcome; `None` when nothing
 /// changes.
@@ -41,12 +62,6 @@ fn settled_view(
     index: &RustIndex,
     pin_syntax: &OwnerPinSyntax,
 ) -> Option<Vec<OracleFact>> {
-    let credited = |oracle: &OracleFact| {
-        !matches!(
-            oracle.strength,
-            OracleStrength::Smoke | OracleStrength::None
-        )
-    };
     let first = view.assertions.iter().find(|oracle| credited(oracle))?;
     // The shared gate reads the workspace macro-site tables (#9211); a test
     // whose own file gives it no withholding reason asks nothing more.
