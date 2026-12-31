@@ -239,7 +239,10 @@ through imports, star imports, module objects (read by attribute, or handed on
 as a value) and pytest fixtures, which are asked for by parameter name. A
 method starts from its class, and is followed where the class and the method
 are both named or where the class calls it on `self`; a dunder method follows
-its class; a nested function starts from the function around it.
+its class; a nested function starts from the function around it. A module's own
+`__getattr__` starts from the names that other files import from the module, or
+read off it, and that it neither defines nor imports nor has as a submodule
+(#23403); a star import in it leaves none.
 
 A test file counts when a test in it that may run uses the place, or something
 that runs beside its tests does: a module-level statement, a fixture, or a
