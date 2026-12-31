@@ -6,11 +6,9 @@ tests = [
   "crates/ripr/src/analysis/language/python/related_tests/own_definitions/tests.rs::a_function_that_reads_only_its_own_file_stands_alone",
   "crates/ripr/src/analysis/language/python/related_tests/own_definitions/tests.rs::a_function_that_may_hand_the_call_on_does_not_stand_alone",
   "crates/ripr/src/analysis/language/python/related_tests/own_definitions/tests.rs::a_name_the_file_replaces_by_a_workspace_value_does_not_stand_alone",
+  "crates/ripr/src/analysis/language/python/repo_module_identity_tests.rs::given_import_from_module_named_like_a_test_when_a_diff_changes_the_other_then_no_static_path",
   "crates/ripr/src/analysis/language/python/repo_module_identity_tests.rs::given_a_replacement_around_the_test_when_repo_mode_then_a_file_named_like_a_test_rules_nothing_out",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/related_tests/own_definitions.rs",
-]
-fixtures = [
-  "fixtures/python_import_from_module_named_like_test",
 ]

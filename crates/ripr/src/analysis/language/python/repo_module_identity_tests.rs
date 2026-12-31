@@ -116,6 +116,39 @@ fn given_import_from_module_named_like_a_test_when_repo_mode_then_no_relation_el
     Ok(())
 }
 
+/// #20405 for a diff: `pkg/names_end_in_test.py` defines the `main` that both
+/// tests call, so the changed `pkg/alpha.py::main` has no related test. The
+/// same tests reach it once they import it from `pkg.alpha`.
+#[test]
+fn given_import_from_module_named_like_a_test_when_a_diff_changes_the_other_then_no_static_path()
+-> Result<(), String> {
+    let changed = "def main(argv):\n    if argv:\n        return 1\n    return 3\n";
+    let named_like_test = "def main(argv):\n    return int(any(name.startswith(\"x\") for name in argv))\n\n\nif __name__ == \"__main__\":\n    raise SystemExit(main([\"x\"]))\n";
+    let finding = |tag: &str, module: &str| {
+        let test = format!(
+            "from pkg.{module} import main\n\n\ndef test_flags_x():\n    assert main([\"xa\"]) == 1\n\n\ndef test_accepts_nothing():\n    assert main([]) == 0\n"
+        );
+        let files = [
+            ("pkg/__init__.py", ""),
+            ("pkg/alpha.py", changed),
+            ("pkg/names_end_in_test.py", named_like_test),
+            ("tests/names_end_in_test_test.py", test.as_str()),
+        ];
+        super::reexport_tests::analyze_one_line(tag, &files, "pkg/alpha.py", 4)
+    };
+    let elsewhere = finding("diff-named-like-test", "names_end_in_test")?;
+    assert_eq!(
+        elsewhere.class,
+        ExposureClass::NoStaticPath,
+        "{elsewhere:?}"
+    );
+    assert!(elsewhere.related_tests.is_empty(), "{elsewhere:?}");
+    let own = finding("diff-named-like-test-control", "alpha")?;
+    assert_eq!(own.related_tests.len(), 2, "{own:?}");
+    assert_ne!(own.class, ExposureClass::NoStaticPath, "{own:?}");
+    Ok(())
+}
+
 /// #20405: a fixture or a `conftest.py` that puts the owner in the place of
 /// the test-named file's `quote` makes the test one of the owner's. It keeps
 /// its relation, and the `mocked_module` limit with it.
