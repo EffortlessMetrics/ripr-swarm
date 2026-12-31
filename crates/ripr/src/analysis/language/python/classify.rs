@@ -1905,6 +1905,9 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
             )
         })
+        .or_else(|| {
+            super::handed_object::handed_object_limit(owner, all_tests, &related_candidates)
+        })
         .or_else(|| super::static_limits::generated_state_machine_limit(owner, &related_candidates))
         .or_else(|| heuristic_only_relation_limit(owner, &related_candidates))
         .or_else(|| {
@@ -4524,6 +4527,19 @@ fn classify_change_for_owner_inner<'a>(
             "{} heuristic Python test link(s) found for owner `{}`; relation is uncertain",
             related_count, owner.name
         )
+    };
+    let handed_object_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::handed_object::is_handed_object_limit);
+    let (reach_state, reach_summary) = if handed_object_reach {
+        let summary = format!(
+            "A test hands an object of the class of `{}` to other code; the preview adapter does not follow it to the method, so test reach is not established.",
+            owner.name
+        );
+        (StageState::Unknown, summary)
+    } else {
+        (reach_state, reach_summary)
     };
     let reach = StageEvidence::new(reach_state, Confidence::Low, &reach_summary);
     let infect = StageEvidence::new(
