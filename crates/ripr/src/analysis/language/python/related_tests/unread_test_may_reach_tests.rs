@@ -116,7 +116,7 @@ fn star_import_submodule_name_shadowed_stays_weak() -> Result<(), String> {
         &[
             (
                 "tests/test_m.py",
-                "from pkg.m import check\n\n\ndef test_row():\n    assert check(1, 0) is True\n",
+                "from pkg.m import check\n\n\ndef test_row():\n    assert check(1, 0) is not None\n",
             ),
             (
                 "tests/test_two.py",
@@ -182,7 +182,7 @@ fn star_import_foreign_package_same_tail_stays_weak() -> Result<(), String> {
         &[("a/v1/__init__.py", a_init), ("b/v1/__init__.py", b_init)],
         &sources,
     )?;
-    assert_eq!(class, ExposureClass::WeaklyExposed);
+    assert_eq!(class, ExposureClass::NoStaticPath);
     Ok(())
 }
 

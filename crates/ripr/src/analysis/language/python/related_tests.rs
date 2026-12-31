@@ -2006,6 +2006,36 @@ fn star_import_submodule_receiver(
         .map(str::to_string)
 }
 
+/// Whether a later import or assignment shadows a star-exported submodule name
+/// for this owner, so star reach must not credit the owner (#22149).
+fn star_exported_owner_submodule_shadowed(
+    test: &PythonTest,
+    star_import: &PythonImport,
+    owner: &PythonOwner,
+) -> bool {
+    let Some(stem) = owner.file.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    if stem == "__init__" {
+        return false;
+    }
+    star_import_names_owner_package(star_import, owner, &test.file)
+        && star_exported_submodule_shadowed(test, star_import, stem)
+}
+
+/// Unread reach via package `__all__` star export of the owner's submodule (#22149).
+fn star_package_submodule_unread_reach(
+    import: &PythonImport,
+    owner: &PythonOwner,
+    test: &PythonTest,
+) -> bool {
+    if import.imported != "*" || test.constant_rebinding.assigns_attribute(&owner.name) {
+        return false;
+    }
+    star_import_binds_package_submodule(import, owner, &test.file)
+        && !star_exported_owner_submodule_shadowed(test, import, owner)
+}
+
 /// Whether a test in a file `is_read_file` does not name may reach the owner
 /// unseen (#21846): it binds the owner, a name of its module that `may_reach`
 /// it, or the whole module (`getattr(m, "check")`), or imports a module that
@@ -2047,15 +2077,14 @@ pub(super) fn unread_test_may_reach_owner(
     // `from m import *` binds the owner and all else the module defines (#21863).
     if unread.iter().any(|test| {
         let modules = owner_import_modules_for(owner, &test.file);
-        let rebinding = &test.constant_rebinding;
         test.imports.iter().any(|import| {
             let source = &import.source_module;
             binds_module(import, &modules)
                 || (may_reach(&import.imported) && modules.contains(source))
                 || (import.imported == "*"
-                    && (modules.contains(source) || owner.reexport_modules.contains(source)))
-                || (star_import_binds_package_submodule(import, owner, &test.file)
-                    && !rebinding.assigns_attribute(&owner.name))
+                    && (modules.contains(source) || owner.reexport_modules.contains(source))
+                    && !star_exported_owner_submodule_shadowed(test, import, owner))
+                || star_package_submodule_unread_reach(import, owner, test)
         })
     }) {
         return true;
