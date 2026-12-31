@@ -3579,6 +3579,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
+    A statement on the line of its `if`, `else` or `while`
+    (`if n: return [1, n]`) is read a second time without that unchanged header,
+    here and in every other rule, and is `exposed` only when both readings
+    credit it (#23490).
     `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
     still counts repeats. A permutation counts only when every element runs
     no code of its own (no call, subscript, `await`, `yield`, `:=` or

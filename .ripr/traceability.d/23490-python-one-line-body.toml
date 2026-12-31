@@ -1,0 +1,17 @@
+# A statement on the line of its `if` (#23490), RIPR-SPEC-0238 rule 30.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/one_line_body_tests.rs::an_edit_the_check_cannot_see_earns_no_credit_on_any_line",
+  "crates/ripr/src/analysis/language/python/one_line_body_tests.rs::an_edit_the_check_sees_keeps_its_credit_on_any_line",
+]
+fixtures = [
+  "fixtures/python_reordered_list_on_the_if_line",
+  "fixtures/python_reordered_list_on_the_if_line_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_reordered_list_on_the_if_line",
+]

@@ -556,14 +556,15 @@ fn classify_change_full<'a>(
     {
         return None;
     }
-    classify_change_for_owner_with_value_origins(
-        ChangeSite {
-            file,
-            line,
-            owner,
-            old_guard: None,
-            deleted_membership: None,
-        },
+    let site = ChangeSite {
+        file,
+        line,
+        owner,
+        old_guard: None,
+        deleted_membership: None,
+    };
+    let finding = classify_change_for_owner_with_value_origins(
+        site.clone(),
         line_text,
         old_line_text,
         owners,
@@ -572,7 +573,17 @@ fn classify_change_full<'a>(
         owner_source,
         value_origins,
         related,
-    )
+    )?;
+    let alone = super::one_line_body::uncredited_alone(
+        &finding,
+        site,
+        (old_line_text, line_text),
+        owners,
+        all_tests,
+        no_behavior,
+        owner_source,
+    );
+    Some(alone.unwrap_or(finding))
 }
 
 /// Where a change is classified: its file, the line its evidence names, and
