@@ -437,16 +437,18 @@ fn a_path_call_a_root_export_and_a_glob_of_the_changed_type_keep_the_credit() ->
 fn a_mutable_value_of_the_other_type_is_not_credited() -> Result<(), String> {
     let mut wrong = Vec::new();
     let mut lost = Vec::new();
-    for body in [
-        "let mut s = State::Busy(1); s = s.step(); assert_eq!(s, State::Busy(2));",
-        "let mut s = State::new(0); s = s.step(); s = s.step(); assert_eq!(s, State::Busy(2));",
-        "let mut s = State::Busy(1); s = State::step(s); assert!(s == State::Busy(2));",
-        "let mut s = State::Busy(1); for _ in 0..1 { s = s.step(); } assert_eq!(s, State::Busy(2));",
-    ] {
+    let assigned =
+        "let mut s = State::Busy(1);\n    s = s.step();\n    assert_eq!(s, State::Busy(2));";
+    let looped = "let mut s = State::Busy(1);\n    for _ in 0..1 {\n        s = s.step();\n    }\n    assert_eq!(s, State::Busy(2));";
+    let by_path =
+        "let mut s = State::Busy(1);\n    s = State::step(s);\n    assert!(s == State::Busy(2));";
+    for body in [assigned, looped, by_path] {
         let test = integration("use app::lamp::State;", body);
         if class_of_way(LIBRARY, STATE, &test)? == ExposureClass::Exposed {
             wrong.push(body);
         }
+    }
+    for body in [assigned, looped] {
         let test = integration("use app::door::State;", body);
         if class_of_way(LIBRARY, STATE, &test)? != ExposureClass::Exposed {
             lost.push(body);

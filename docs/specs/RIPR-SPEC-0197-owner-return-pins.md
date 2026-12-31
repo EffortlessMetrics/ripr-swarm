@@ -4855,7 +4855,10 @@ although both names match. It is set aside like an assertion on another type
 - every mention of the method name in the assertion is a call by path
   (`State::step(..)`, #23219), or a method call on a variant, a
   record, a constructor that returns the type, or a chain of its methods that
-  return it. A local counts as its one immutable `let`;
+  return it. A local counts as its one immutable `let`. A `let mut` keeps the
+  type of its first value, so it is read only with the whole test (#23219):
+  plain `let`s, standard assertions and statements without a macro, in which
+  every call of the name is on the other type;
 - none of those methods may run the owner, and no trait of the workspace has a
   method of the name.
 
@@ -4867,7 +4870,7 @@ name are all on values of the changed method's own type, or all on values of
 another type. A test of the second kind is left out of the question; the inputs
 of the first kind must each select another arm.
 
-Left as before: a `mut` local, a value from a helper or a field, and two types
+Left as before: a value from a helper or a field, and two types
 of one name in two modules of one file.
 
 ### Owner-body standard macros the owner's crate rebinds (#6900)
