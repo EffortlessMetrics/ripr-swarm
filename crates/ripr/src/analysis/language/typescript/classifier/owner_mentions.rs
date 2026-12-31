@@ -16,6 +16,7 @@ use super::{
 };
 
 mod callers;
+mod whole_module;
 pub(in super::super) use callers::CallerText;
 
 /// Calls that take the owner as a title and run nothing with it.
@@ -230,11 +231,15 @@ pub(super) struct JudgedFile<'a> {
 /// that hands the owner on or calls it, and names what that file gives it; or
 /// when it loads a file that discovery leaves out, such as a build of the
 /// module. A judged file does when it uses such a name outside its `reads`.
+///
+/// `tells_apart` answers whether a call of the owner with these arguments
+/// returns another value after the edit, `None` when that is not known.
 pub(super) fn another_test_may_run_owner(
     owner: &TypeScriptOwner,
     judged: &[JudgedFile<'_>],
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
+    tells_apart: &dyn Fn(&[String]) -> Option<bool>,
 ) -> bool {
     let Some(handed) = callers::HandedOn::read(owner, sources, alias_map) else {
         return true;
@@ -267,22 +272,31 @@ pub(super) fn another_test_may_run_owner(
         {
             return true;
         }
-        let given = handed.given_to(path, text);
+        let given = handed.given_to(path, text, sources);
         let path = judged_path;
-        match given {
-            callers::Given::Unread => true,
-            callers::Given::Names(names) => match file {
-                None => {
-                    !names.is_empty()
-                        && !(has_skipped && only_imports(text, &names))
-                        && !(handed.callers_only_compute() && only_runs(text, &names))
-                        && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
-                }
-                Some(file) => {
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    owner_call_left_unread(text, &owner.name, &names, &file.reads)
-                }
-            },
+        let callers::Given::Uses { names, calls } = given else {
+            return true;
+        };
+        let may_replace =
+            || replaces_module(owner, &path, text, sources, handed.a_caller_requires());
+        let calls_unnamed = calls.iter().any(|call| {
+            call.name.as_deref() != Some(&owner.name) || tells_apart(&call.arguments) != Some(false)
+        });
+        if calls_unnamed && !may_replace() {
+            return true;
+        }
+        // A file may use the owner by its name as well.
+        match file {
+            None => {
+                !names.is_empty()
+                    && !(has_skipped && only_imports(text, &names))
+                    && !(handed.callers_only_compute() && only_runs(text, &names))
+                    && !may_replace()
+            }
+            Some(file) => {
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                owner_call_left_unread(text, &owner.name, &names, &file.reads)
+            }
         }
     })
 }

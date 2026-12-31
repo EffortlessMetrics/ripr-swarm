@@ -192,8 +192,11 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             }
         })
         .collect();
-    if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources, alias_map))
-    {
+    let tells_apart =
+        |arguments: &[String]| ts_call_tells_versions_apart(line, owner, arguments, workspace_root);
+    if sources.is_some_and(|sources| {
+        another_test_may_run_owner(owner, &judged, sources, alias_map, &tells_apart)
+    }) {
         return None;
     }
     if unseen.globals.iter().any(|global| {
@@ -379,22 +382,28 @@ fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
 /// Whether a test may run the owner outside the assertions of `candidates`.
 /// A reading that judged those assertions alone then has no answer.
 pub(super) fn ts_another_use_may_notice(
+    line: &ReplacedLine<'_>,
+    workspace_root: Option<&Path>,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
 ) -> bool {
-    ts_use_beside_may_notice(owner, candidates, &[], sources, alias_map)
+    ts_use_beside_may_notice(owner, candidates, &[], sources, alias_map, &|arguments| {
+        ts_call_tells_versions_apart(line, owner, arguments, workspace_root)
+    })
 }
 
 /// [`ts_another_use_may_notice`], beside the uses that a reading accounted
-/// for: each file with their text and place.
+/// for: each file with their text and place. `tells_apart` says whether the
+/// two versions differ on a call's arguments, where that can be read.
 pub(in super::super) fn ts_use_beside_may_notice(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     accounted: &[(PathBuf, Vec<(String, usize)>)],
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
+    tells_apart: &dyn Fn(&[String]) -> Option<bool>,
 ) -> bool {
     // The places in `accounted` point into the text as it is written.
     let inlined: HashMap<&Path, String> = match accounted {
@@ -452,7 +461,7 @@ pub(in super::super) fn ts_use_beside_may_notice(
             }));
         }
     }
-    another_test_may_run_owner(owner, &judged, sources, alias_map)
+    another_test_may_run_owner(owner, &judged, sources, alias_map, tells_apart)
 }
 
 fn reads<'a>(observed: &'a [Observed], lines: &[usize]) -> Vec<Read<'a>> {
