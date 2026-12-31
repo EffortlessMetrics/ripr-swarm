@@ -943,7 +943,10 @@ fn receiver_constructor_boundary_facts(
             if call.name != owner.name {
                 continue;
             }
-            if super::helper_transfer::test_call_is_shadowed(index, test, &owner.name, call.line) {
+            // The type of the receiver is read below, so another type's method
+            // of the same name is no rival (#23400).
+            if super::helper_transfer::typed_method_call_is_shadowed(index, test, owner, call.line)
+            {
                 continue;
             }
             let owner_calls_on_line =

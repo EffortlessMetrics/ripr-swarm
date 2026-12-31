@@ -55,7 +55,16 @@ pub(crate) struct PackageScope {
     left_out: Vec<PathBuf>,
     /// Package roots with at least one file left out.
     partial_packages: BTreeSet<Option<String>>,
-    declared: OnceLock<Option<BTreeSet<String>>>,
+    declared: OnceLock<Option<Declared>>,
+}
+
+/// The names the left-out files declare.
+#[derive(Default)]
+struct Declared {
+    names: BTreeSet<String>,
+    /// Those of a file that also holds the word `trait`: only such a name may
+    /// be a trait's method.
+    beside_a_trait: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for PackageScope {
@@ -89,19 +98,32 @@ impl PackageScope {
 
     /// Whether a left-out file declares `name`, or may.
     pub(crate) fn may_declare(&self, name: &str) -> bool {
+        self.declared()
+            .is_none_or(|declared| declared.names.contains(name.trim_start_matches("r#")))
+    }
+
+    /// Whether a left-out file may declare a trait with a method `name`.
+    pub(crate) fn may_declare_in_trait(&self, name: &str) -> bool {
+        self.declared().is_none_or(|declared| {
+            declared
+                .beside_a_trait
+                .contains(name.trim_start_matches("r#"))
+        })
+    }
+
+    fn declared(&self) -> Option<&Declared> {
         self.declared
             .get_or_init(|| with_overlay(self.overlay.clone(), || self.read_declared()))
             .as_ref()
-            .is_none_or(|declared| declared.contains(name.trim_start_matches("r#")))
     }
 
     /// `None` when a file cannot be read, when there is too much to read, or
     /// when a macro in one may declare any name or hides a standard macro.
-    fn read_declared(&self) -> Option<BTreeSet<String>> {
+    fn read_declared(&self) -> Option<Declared> {
         if self.left_out.len() > MAX_FILES {
             return None;
         }
-        let mut declared = BTreeSet::new();
+        let mut declared = Declared::default();
         let mut bytes_read = 0;
         for file in &self.left_out {
             let bytes =
@@ -113,7 +135,10 @@ impl PackageScope {
             // A comment between `fn` and the name would stand for the name.
             let source =
                 crate::analysis::language::mask_rust_comments(std::str::from_utf8(&bytes).ok()?);
-            if !collect_declared(&source, &mut declared) {
+            if !collect_declared(&source, &mut declared.names)
+                || source.contains("trait")
+                    && !collect_declared(&source, &mut declared.beside_a_trait)
+            {
                 return None;
             }
         }
