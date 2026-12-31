@@ -7022,7 +7022,7 @@ fn primed_rebound_scans_hold_the_in_line_answers_and_are_not_rerun() {
                 want,
                 "resolve={resolve} names={names:?}"
             );
-            assert_eq!(want, format!("ReboundSites {{ {expected} }}"));
+            assert_eq!(want, format!("ReboundSites {{ {expected}, calls: {{}} }}"));
         }
         // Asking never rescans a primed key; the second-pass key is the only
         // one left to scan on demand, and only where priming skipped it.
@@ -7073,11 +7073,11 @@ fn primed_rebound_scans_keep_each_module_edge_reading() {
     };
     assert_eq!(
         read(&in_line, false),
-        "ReboundSites { anywhere: true, expansion: {} }"
+        "ReboundSites { anywhere: true, expansion: {}, calls: {} }"
     );
     assert_eq!(
         read(&in_line, true),
-        "ReboundSites { anywhere: false, expansion: {} }"
+        "ReboundSites { anywhere: false, expansion: {}, calls: {} }"
     );
     assert_eq!(read(&primed, false), read(&in_line, false));
     assert_eq!(read(&primed, true), read(&in_line, true));
@@ -7092,7 +7092,7 @@ fn primed_rebound_scans_keep_each_module_edge_reading() {
     assert_eq!(primed.call_identity_memos.rebound_scan_count(), 5);
     assert_eq!(
         input(&primed, true),
-        "ReboundSites { anywhere: false, expansion: {} }"
+        "ReboundSites { anywhere: false, expansion: {}, calls: {} }"
     );
     assert_eq!(input(&primed, true), input(&in_line, true));
     assert_eq!(input(&primed, false), input(&in_line, false));
