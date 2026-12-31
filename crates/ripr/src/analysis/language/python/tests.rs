@@ -3775,8 +3775,9 @@ fn bare_var_annotation_change_in_class_body_still_classifies() -> Result<(), Str
 
 /// #23256: Python never evaluates or stores the annotation of a name in a
 /// function body, so an edit to it alone is no behavior. A value edit on the
-/// same line, an attribute target, and a class written inside the function
-/// keep their findings.
+/// same line, an attribute target, a second statement on the line, an
+/// annotation that binds a name or yields, and a class written inside the
+/// function keep their findings.
 #[test]
 fn local_annotation_only_change_in_a_function_emits_no_probe() -> Result<(), String> {
     let tests = extract_tests(
@@ -3823,6 +3824,35 @@ fn local_annotation_only_change_in_a_function_emits_no_probe() -> Result<(), Str
     let nested = "def f(n):\n    class Row:\n        env: str = n\n\n    return Row.env\n";
     if run(nested, 3, "        env: str = n", "        env: int = n").is_none() {
         return Err("a class body inside a function must still classify".to_string());
+    }
+    let attribute = "def f(n):\n    f.env: str = n\n    return f.env\n";
+    if run(attribute, 2, "    f.env: str = n", "    f.env: int = n").is_none() {
+        return Err("an attribute target must still classify".to_string());
+    }
+    // The statement after the `;` changed too.
+    let second = "def f(n):\n    env: str = n; other = 0\n    return other\n";
+    if run(
+        second,
+        2,
+        "    env: str = n; other = 0",
+        "    env: int = n; other = n",
+    )
+    .is_none()
+    {
+        return Err("a changed second statement on the line must still classify".to_string());
+    }
+    // A walrus makes `kind` a local of `f`; a `yield` makes `f` a generator.
+    let binds = "def f(n):\n    seen = kind\n    env: (kind := str) = n\n    return env\n";
+    if run(binds, 3, "    env: (kind := str) = n", "    env: kind = n").is_none() {
+        return Err("an annotation that binds a name must still classify".to_string());
+    }
+    let yields = "def f(n):\n    env: (yield) = n\n    return n\n";
+    if run(yields, 2, "    env: (yield) = n", "    env: int = n").is_none() {
+        return Err("an annotation that yields must still classify".to_string());
+    }
+    let plain = "def f(n):\n    env: int = n\n    return n\n";
+    if run(plain, 2, "    env: int = n", "    env: (yield) = n").is_none() {
+        return Err("an annotation that stops yielding must still classify".to_string());
     }
     // A header written over several lines is still the function's header.
     let long_header = "def f(\n    n,\n):\n    env: str = n\n    return env\n";

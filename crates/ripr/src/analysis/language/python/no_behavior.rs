@@ -1602,10 +1602,17 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
     else {
         return None;
     };
-    let stmt = module.body.first()?;
-    let Stmt::AnnAssign(assign) = stmt else {
+    // The line is one statement: after a `;` a second one could change with
+    // nothing here to compare it (#23256).
+    let [Stmt::AnnAssign(assign)] = module.body.as_slice() else {
         return None;
     };
+    // A walrus, `yield`, `await` or call in the annotation is more than a
+    // type: it can bind a name or change what the function is, even where
+    // Python does not evaluate it.
+    if !is_inert_type_expression(&assign.annotation) {
+        return None;
+    }
     // Simple-name target only; an attribute target (`obj.attr: int`) is not a
     // bare module-scope variable and is left to classify normally.
     let Expr::Name(target) = &*assign.target else {
@@ -1626,9 +1633,11 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
 /// leaving the runtime binding (target name and value) unchanged. Python does
 /// not enforce annotations at runtime at module scope, so such a change has no
 /// behavior delta (#1289). Fails closed: returns false when either line is not
-/// a parseable bare-variable annotation, when the lines are identical, or when
+/// a parseable bare-variable annotation, when the lines are identical, when
 /// anything beyond the annotation differs (a value change, a target rename, an
-/// added/removed value, or an attribute target).
+/// added/removed value, or an attribute target), when the line holds a second
+/// statement after a `;`, or when either annotation is more than names,
+/// constants, subscripts and `|`.
 pub(super) fn is_annotation_only_var_change(old_line: &str, new_line: &str) -> bool {
     if old_line.trim() == new_line.trim() {
         return false;
