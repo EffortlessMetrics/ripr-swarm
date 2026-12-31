@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use super::{RustIndex, mask_comments_and_strings, unseen_member, whole_word_offsets};
+use crate::analysis::committed_source::is_file_at;
 use crate::analysis::extract::string_literal_spans;
-use crate::analysis::workspace::package_root;
 
 /// What the sources read so far say about build output.
 #[derive(Default)]
@@ -120,14 +120,16 @@ pub(super) fn may_write_mounts(source: &str) -> bool {
 /// output may define any macro for its own crate, so the whole package loses
 /// placement and no other does.
 pub(super) fn build_output_roots(index: &RustIndex, parent: &Path) -> Option<BTreeSet<PathBuf>> {
-    let package = package_root(parent)?;
-    let in_package = |path: &Path| package_root(path).as_ref() == Some(&package);
+    let workspace = &index.workspace_authority.as_ref()?.root;
+    let package = package_dir(workspace, parent)?;
+    let in_package = |path: &Path| {
+        plain(path).starts_with(package) && package_dir(workspace, path) == Some(package)
+    };
     let compiled_by = index.execution_context(parent)?.roots;
     if compiled_by.is_empty() || !compiled_by.iter().all(|root| in_package(root)) {
         return None;
     }
-    let workspace = &index.workspace_authority.as_ref()?.root;
-    if unseen_member::package_may_write_mounts(&workspace.join(&package)) {
+    if unseen_member::package_may_write_mounts(&workspace.join(package)) {
         return None;
     }
     Some(
@@ -139,6 +141,20 @@ pub(super) fn build_output_roots(index: &RustIndex, parent: &Path) -> Option<BTr
             .flat_map(|context| context.roots)
             .collect(),
     )
+}
+
+/// The directory of the package that holds `file`, below `workspace`: the
+/// nearest one with a `Cargo.toml`. Its place says nothing: `examples/nrf/src`
+/// and a test at `webidl-tests/main.rs` are in packages of their own (#23306).
+fn package_dir<'path>(workspace: &Path, file: &'path Path) -> Option<&'path Path> {
+    plain(file)
+        .ancestors()
+        .skip(1)
+        .find(|directory| is_file_at(&workspace.join(directory).join("Cargo.toml")))
+}
+
+fn plain(file: &Path) -> &Path {
+    file.strip_prefix("./").unwrap_or(file)
 }
 
 #[cfg(test)]

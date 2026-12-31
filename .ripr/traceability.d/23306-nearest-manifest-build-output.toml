@@ -1,0 +1,9 @@
+# The package of build output is the nearest manifest's (#23306), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/generated_include_placement.rs::the_nearest_manifest_names_the_package_of_build_output",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/build_output.rs",
+]

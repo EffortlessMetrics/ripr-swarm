@@ -46,16 +46,24 @@ impl Drop for Scratch {
 /// The classes of the edits in `a` and `b` with `files` added to the two
 /// packages and to a third one, `c`, that no edit touches.
 fn classes(files: &[(&str, String)]) -> Result<(String, String), String> {
+    classes_with("a", files)
+}
+
+/// [`classes`], with the first package in the directory `first`.
+fn classes_with(first: &str, files: &[(&str, String)]) -> Result<(String, String), String> {
     let scratch = Scratch::create()?;
     scratch.write(
         "Cargo.toml",
-        "[workspace]\nresolver = \"2\"\nmembers = [\"a\", \"b\", \"c\"]\n",
+        &format!("[workspace]\nresolver = \"2\"\nmembers = [\"{first}\", \"b\", \"c\"]\n"),
     )?;
     let mut diff = String::new();
-    for name in ["a", "b", "c"] {
+    for name in [first, "b", "c"] {
         scratch.write(
             &format!("{name}/Cargo.toml"),
-            &format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n"),
+            &format!(
+                "[package]\nname = \"{}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+                name.replace('/', "-")
+            ),
         )?;
         let path = format!("{name}/src/lib.rs");
         let text = files
@@ -101,7 +109,7 @@ fn classes(files: &[(&str, String)]) -> Result<(String, String), String> {
             .map(str::to_string)
             .ok_or_else(|| format!("no finding for {package} in {text}"))
     };
-    Ok((class("a")?, class("b")?))
+    Ok((class(first)?, class("b")?))
 }
 
 fn check_both(files: &[(&str, String)], b: &str) -> Result<(), String> {
@@ -219,4 +227,43 @@ fn a_package_with_build_output_takes_no_doubt_from_another_crate() -> Result<(),
     files[2].1 = format!("{FOREIGN_MACROS}mod h;\n");
     assert_eq!(classes(&files)?.1, "static_unknown", "{files:?}");
     Ok(())
+}
+
+/// Embassy's `examples/mimxrt6` and wasm-bindgen's `webidl-tests/main.rs`
+/// (#23306).
+#[test]
+fn the_nearest_manifest_names_the_package_of_build_output() -> Result<(), String> {
+    let foreign = FOREIGN_MACROS.to_string();
+    // A text of no workspace member that may load a file.
+    let elsewhere = ("tests/tool/build.rs", MOUNTING_BUILD.to_string());
+    let below_examples = |script: &str| {
+        [
+            ("examples/nrf/src/lib.rs", format!("{foreign}{OUTPUT}")),
+            ("examples/nrf/build.rs", script.to_string()),
+            elsewhere.clone(),
+        ]
+    };
+    let credit = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(
+        classes_with("examples/nrf", &below_examples(PLAIN_BUILD))?,
+        credit("static_unknown", "exposed")
+    );
+    // Its own build script still counts.
+    assert_eq!(
+        classes_with("examples/nrf", &below_examples(MOUNTING_BUILD))?,
+        credit("static_unknown", "static_unknown")
+    );
+    let test_at_the_root = |script: &str| {
+        [
+            ("a/src/lib.rs", foreign.clone()),
+            ("a/main.rs", OUTPUT.to_string()),
+            ("a/build.rs", script.to_string()),
+            (
+                "a/Cargo.toml",
+                "[package]\nname = \"a\"\nversion = \"0.0.0\"\nedition = \"2021\"\n[[test]]\nname = \"all\"\npath = \"main.rs\"\n".to_string(),
+            ),
+        ]
+    };
+    check_both(&test_at_the_root(PLAIN_BUILD), "exposed")?;
+    check_both(&test_at_the_root(MOUNTING_BUILD), "static_unknown")
 }

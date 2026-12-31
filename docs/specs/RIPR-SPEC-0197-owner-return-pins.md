@@ -5197,7 +5197,10 @@ file has the same limit. This is a recorded limit. The rows are in
   credit it has under the expansion rule (#16197): generated code cannot
   rebind a core prelude macro silently. A crate-local site of another crate
   does not reach such a test either, when the build output is the only reason
-  its crate has no placement (#23211). Any other dynamic
+  its crate has no placement (#23211). The package is that of the nearest
+  directory with a `Cargo.toml`, wherever its files lie: `examples/nrf/src`, or a
+  test beside the manifest (#23306,
+  `the_nearest_manifest_names_the_package_of_build_output`). Any other dynamic
   expression, a missing, unreadable or oversized target, a path that
   resolves outside the repository through a symlink, a fragment that
   mounts a file, and a fragment that is itself a module of some crate keep
