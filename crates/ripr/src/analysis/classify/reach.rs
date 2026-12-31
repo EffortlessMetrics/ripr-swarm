@@ -889,7 +889,7 @@ fn implements_trait_in(
 /// key: a `trait` in a compile-fail fixture must not rule reach out, and the
 /// walk must not read bytes the key does not cover (#14068).
 fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
-    fn walk(directory: &Path, names: &mut HashSet<String>) {
+    fn walk(root: &Path, directory: &Path, names: &mut HashSet<String>) {
         let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
             return;
         };
@@ -904,10 +904,10 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| {
                         name.starts_with('.')
-                            || crate::analysis::workspace::walk_skips_rust_dir(&path)
+                            || crate::analysis::workspace::walk_skips_rust_dir(root, &path)
                     });
                 if !skipped {
-                    walk(&path, names);
+                    walk(root, &path, names);
                 }
             } else if kind.is_file()
                 && path.extension().and_then(|extension| extension.to_str()) == Some("rs")
@@ -929,7 +929,7 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
     }
     let mut names = HashSet::new();
     for directory in directories {
-        walk(directory, &mut names);
+        walk(directory, directory, &mut names);
     }
     names
 }

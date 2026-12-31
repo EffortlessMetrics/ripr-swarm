@@ -8,6 +8,8 @@ tests = [
   "crates/ripr/tests/module_named_target.rs::tests_in_a_module_directory_named_target_are_evidence",
   "crates/ripr/tests/module_named_target.rs::a_workspace_member_named_target_is_analyzed",
   "crates/ripr/tests/module_named_target.rs::a_real_build_directory_stays_unread",
+  "crates/ripr/tests/module_named_target.rs::a_gitignored_tree_below_a_directory_named_target_is_not_listed",
+  "crates/ripr/tests/module_named_target.rs::a_target_directory_beside_a_source_tree_needs_no_manifest",
   "crates/ripr/tests/module_named_target.rs::a_root_member_named_target_reads_its_tests_and_flat_root",
   "crates/ripr/tests/module_named_target.rs::a_target_directory_outside_the_usual_source_trees_is_analyzed",
   "crates/ripr/tests/module_named_target.rs::a_committed_packaged_copy_seeds_nothing",

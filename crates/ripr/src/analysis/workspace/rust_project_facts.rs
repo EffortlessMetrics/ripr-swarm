@@ -199,7 +199,7 @@ fn walk_rust_files(
         let path = entry.path();
         if path.is_dir() {
             let name = entry.file_name();
-            if name == ".git" || super::walk_skips_build_dir(&path) {
+            if name == ".git" || super::walk_skips_build_dir(workspace_root, &path) {
                 continue;
             }
             let relative = path

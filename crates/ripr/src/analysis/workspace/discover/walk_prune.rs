@@ -5,7 +5,6 @@
 //! trip `diff_scope_oversized`. One batched `git status` supplies ignored
 //! directory prefixes; manifest-declared target paths stay reachable (#20226).
 
-use super::DEFAULT_IGNORED_DIRS;
 use crate::analysis::workspace::{cargo_targets, module_graph};
 use crate::config::workspace_member_package_dirs;
 use std::cell::RefCell;
@@ -79,9 +78,14 @@ impl WalkPrune {
             crate::analysis::committed_source::git_ignored_directory_prefixes(workspace_root)
                 .unwrap_or_default()
                 .into_iter()
-                // The walk never enters `target` and its like, so an ignored
-                // one needs no look at what the packages declare.
-                .filter(|directory| !super::path_enters_ignored_dir(&format!("{directory}/")))
+                // An ignored directory the Rust walk never enters (build
+                // output and the like) needs no rule here. One it does enter,
+                // such as a module directory named `target` or one below it,
+                // is pruned like any other (#23446). The other languages'
+                // walks skip `target` by name and never reach it.
+                .filter(|directory| {
+                    super::walk_enters(workspace_root, &Path::new(directory).join("_"))
+                })
                 .collect::<Vec<_>>();
         let mut admit_paths = BTreeSet::new();
         if !ignored_directories.is_empty() {
@@ -354,7 +358,8 @@ fn discover_manifest_dirs(
                 continue;
             };
             if kind.is_dir() {
-                if DEFAULT_IGNORED_DIRS.contains(&name) || is_vendored_dir(&path, name) {
+                if super::walk_skips_rust_dir(workspace_root, &path) || is_vendored_dir(&path, name)
+                {
                     continue;
                 }
                 let relative = path

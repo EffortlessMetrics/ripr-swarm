@@ -114,8 +114,10 @@ still refused (#14307).
    a package named `target` with its own `src` (#23446).
 
    The workspace walk skips a `target` directory by position, not by name
-   (#23446): beside a `Cargo.toml`, or carrying Cargo's `CACHEDIR.TAG`,
-   `.rustc_info.json` or a profile's `.cargo-lock`. Any other `target` is
+   (#23446): beside a `Cargo.toml`, at the analysis root or beside a `src/`
+   (outside every source tree), or carrying Cargo's `CACHEDIR.TAG`,
+   `.rustc_info.json` or a `debug` or `release` `.cargo-lock`. A gitignored
+   tree below a source `target` is pruned like any other. Any other `target` is
    source (`src/target/mod.rs`, `tests/target/mod.rs`, `lib/target/`,
    `crates/target/foo/`): its changes seed probes and its tests are evidence.
    A `target` holding its own `Cargo.toml` is a package of that name; when

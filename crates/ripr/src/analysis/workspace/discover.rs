@@ -1,5 +1,5 @@
 use crate::analysis::cancellation;
-use crate::analysis::committed_source::is_file_at;
+use crate::analysis::committed_source::{is_dir_at, is_file_at};
 use crate::analysis::language::{
     LanguageAdapter, LanguageId, RustAdapter, route, unanalyzed_source_language,
 };
@@ -45,12 +45,12 @@ pub(crate) fn is_source_target_dir(before: &[&str], next: Option<&str>) -> bool 
             .any(|component| SOURCE_TREE_DIRS.contains(component))
 }
 
-/// Whether the Rust source walk never enters `dir`: an ignored name other
-/// than `target`, or a Cargo build directory ([`walk_skips_build_dir`]).
-/// The single owner of that rule for every walk that must see the same Rust
-/// files as discovery.
-pub(crate) fn walk_skips_rust_dir(dir: &Path) -> bool {
-    walk_skips_build_dir(dir)
+/// Whether the Rust source walk never enters `dir`, below the analysis root
+/// `root`: an ignored name other than `target`, or a Cargo build directory
+/// ([`walk_skips_build_dir`]). The single owner of that rule for every walk
+/// that must see the same Rust files as discovery.
+pub(crate) fn walk_skips_rust_dir(root: &Path, dir: &Path) -> bool {
+    walk_skips_build_dir(root, dir)
         || dir
             .file_name()
             .and_then(|name| name.to_str())
@@ -59,10 +59,12 @@ pub(crate) fn walk_skips_rust_dir(dir: &Path) -> bool {
 
 /// Whether `dir` holds what Cargo built, judged by position and never by the
 /// name `target` alone (#23446). A `target` is build output beside a
-/// `Cargo.toml` or when it carries Cargo's marker files. A `target` with its
-/// own `Cargo.toml` is a package of that name and is entered; when Cargo also
-/// builds into it, its output directories are not.
-pub(crate) fn walk_skips_build_dir(dir: &Path) -> bool {
+/// `Cargo.toml`, beside a source tree ([`holds_build_output`]) or when it
+/// carries Cargo's marker files. A `target` with its own `Cargo.toml` is a
+/// package of that name and is entered; when Cargo also builds into it, its
+/// output directories are not. A fixed number of names is looked up, never a
+/// directory listing: the walk asks once per file.
+pub(crate) fn walk_skips_build_dir(root: &Path, dir: &Path) -> bool {
     let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
@@ -80,7 +82,20 @@ pub(crate) fn walk_skips_build_dir(dir: &Path) -> bool {
     }
     name == "target"
         && !is_file_at(&dir.join("Cargo.toml"))
-        && (is_file_at(&parent.join("Cargo.toml")) || has_build_markers(dir))
+        && (is_file_at(&parent.join("Cargo.toml"))
+            || holds_build_output(root, parent)
+            || has_build_markers(dir))
+}
+
+/// Whether a `target` in `parent` is build output without a manifest: `parent`
+/// is the analysis root or holds a `src`, and is not itself a source tree.
+/// Fixtures and layouts Cargo did not write have no `Cargo.toml` to say so.
+fn holds_build_output(root: &Path, parent: &Path) -> bool {
+    !parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| SOURCE_TREE_DIRS.contains(&name))
+        && (parent == root || is_dir_at(&parent.join("src")))
 }
 
 /// The markers Cargo writes into a build directory. They are never committed,
@@ -88,11 +103,8 @@ pub(crate) fn walk_skips_build_dir(dir: &Path) -> bool {
 fn has_build_markers(dir: &Path) -> bool {
     dir.join("CACHEDIR.TAG").is_file()
         || dir.join(".rustc_info.json").is_file()
-        || std::fs::read_dir(dir).is_ok_and(|entries| {
-            entries
-                .flatten()
-                .any(|entry| has_profile_lock(&entry.path()))
-        })
+        || has_profile_lock(&dir.join("debug"))
+        || has_profile_lock(&dir.join("release"))
 }
 
 fn has_profile_lock(dir: &Path) -> bool {
@@ -108,7 +120,7 @@ pub(crate) fn walk_enters(root: &Path, relative: &Path) -> bool {
     let mut dir = root.to_path_buf();
     parent.components().all(|component| {
         dir.push(component);
-        !walk_skips_rust_dir(&dir)
+        !walk_skips_rust_dir(root, &dir)
     })
 }
 
@@ -978,7 +990,7 @@ fn visit(
         let file_type = entry.file_type().ok();
         if file_type.is_some_and(|kind| kind.is_dir()) {
             let relative = path.strip_prefix(root).unwrap_or(&path);
-            if walk_skips_rust_dir(&path) || prune.skip_directory(relative, &path) {
+            if walk_skips_rust_dir(root, &path) || prune.skip_directory(relative, &path) {
                 continue;
             }
             visit(root, &path, adapter, out, unreadable, prune)?;

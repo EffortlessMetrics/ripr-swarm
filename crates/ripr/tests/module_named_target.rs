@@ -9,6 +9,8 @@ use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspa
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+include!("common/fixture_git.rs");
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -348,5 +350,104 @@ fn the_build_output_of_a_member_named_target_stays_unread() -> Result<(), String
         verdicts(&findings(&files, &diff)?),
         exposed_in("target/src/lib.rs")
     );
+    Ok(())
+}
+
+/// The repo-wide seam listing of a committed checkout of `files`, with
+/// `untracked` written afterwards.
+fn repo_seams(files: &[(&str, &str)], untracked: &[(&str, &str)]) -> Result<String, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ripr-ignored-below-target-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
+    let write = |entries: &[(&str, &str)]| -> Result<(), String> {
+        for (relative, text) in entries {
+            let path = scratch.0.join(relative);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(&path, text).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    };
+    write(files)?;
+    fixture_git_ok(&scratch.0, &["init", "-q", "-b", "main"])?;
+    fixture_git_ok(&scratch.0, &["add", "-A"])?;
+    fixture_git_ok(
+        &scratch.0,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    )?;
+    write(untracked)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--format", "repo-exposure-json", "--root"])
+        .arg(&scratch.0)
+        .current_dir(&scratch.0)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).replace('\\', "/"))
+}
+
+/// A gitignored tree below a source directory named `target` is pruned as it
+/// is below any other name (#20757, #23446).
+#[test]
+fn a_gitignored_tree_below_a_directory_named_target_is_not_listed() -> Result<(), String> {
+    let custom_lib = format!("{MANIFEST}[lib]\npath = \"lib/lib.rs\"\n");
+    let generated = "pub fn gen_only(n: u32) -> u32 { if n > 3 { 1 } else { 0 } }\n";
+    for (files, ignored, module) in [
+        (
+            vec![
+                ("Cargo.toml", MANIFEST),
+                (".gitignore", "src/target/scratch/\n"),
+                ("src/lib.rs", "pub mod target;\n"),
+                ("src/target/mod.rs", RATE),
+            ],
+            vec![("src/target/scratch/x.rs", generated)],
+            "src/target/mod.rs",
+        ),
+        (
+            vec![
+                ("Cargo.toml", custom_lib.as_str()),
+                (".gitignore", "lib/target/\n"),
+                ("lib/lib.rs", RATE),
+            ],
+            vec![
+                ("lib/target/debug/deps/x.d", "x\n"),
+                ("lib/target/debug/build/f-1/out/g.rs", generated),
+            ],
+            "lib/lib.rs",
+        ),
+    ] {
+        let listed = repo_seams(&files, &ignored)?;
+        assert!(listed.contains(module), "{listed}");
+        assert!(!listed.contains("gen_only"), "{listed}");
+    }
+    Ok(())
+}
+
+/// Without a manifest beside it, a `target` at the analysis root or beside
+/// `src/` is still build output.
+#[test]
+fn a_target_directory_beside_a_source_tree_needs_no_manifest() -> Result<(), String> {
+    let files = [("src/lib.rs", RATE), ("crates/a/src/lib.rs", RATE)];
+    let output = [
+        ("target/debug/build/g.rs", RATE),
+        ("crates/a/target/debug/build/g.rs", RATE),
+    ];
+    let listed = repo_seams(&files, &output)?;
+    assert!(listed.contains("src/lib.rs"), "{listed}");
+    assert!(!listed.contains("target/debug"), "{listed}");
     Ok(())
 }
