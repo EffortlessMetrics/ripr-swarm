@@ -15,7 +15,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
-      BEFORE_SHA: 46345e125
+      BEFORE_SHA: "46345e125fe544d4a13fb5ebe7ac81a7f8647604"
     steps:
       - uses: actions/checkout@v4
         with:
