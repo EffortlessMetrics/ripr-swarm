@@ -24,6 +24,8 @@ mod macro_imported_tests;
 mod macro_use_workspace_crate;
 #[path = "main_rs_harness_less_credit.rs"]
 mod main_rs_harness_less_credit;
+#[path = "masked_return_unpaired_22257.rs"]
+mod masked_return_unpaired_22257;
 #[path = "masked_wrapper_operand.rs"]
 mod masked_wrapper_operand;
 #[path = "match_arm_after_guard_22773.rs"]
