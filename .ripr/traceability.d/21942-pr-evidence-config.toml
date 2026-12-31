@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = [
+  "crates/ripr/tests/configured_base_ref.rs::pr_evidence_validates_the_config_for_an_explicit_range",
+  "crates/ripr/tests/configured_base_ref.rs::pr_evidence_checks_the_member_even_for_an_outside_only_range",
+  "crates/ripr/tests/configured_base_ref.rs::pr_evidence_counts_only_files_in_the_configured_language_scope",
+  "crates/ripr/tests/configured_base_ref.rs::pr_evidence_reports_configured_exclusions_before_language_dispatch",
+  "crates/ripr/tests/configured_base_ref.rs::pr_evidence_selects_the_enabled_language_and_discloses_missing_coverage",
+  "crates/ripr/tests/configured_base_ref.rs::pr_evidence_keeps_an_inherited_adapter_limitation",
+  "crates/ripr/tests/configured_base_ref.rs::pr_evidence_reports_a_missing_adapter_without_blaming_a_missing_config",
+  "crates/ripr/tests/configured_base_ref.rs::pr_evidence_discloses_an_unavailable_detected_language",
+  "crates/ripr/tests/configured_base_ref.rs::pr_evidence_retains_rust_findings_when_a_language_row_is_incomplete",
+  "crates/ripr/src/app/pr_evidence/tests.rs::pr_config_preserves_the_loaded_identity_without_starting_an_exporter",
+  "crates/ripr/src/app/pr_evidence/tests.rs::missing_language_coverage_cannot_claim_complete_evidence",
+]

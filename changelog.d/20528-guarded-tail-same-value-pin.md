@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust test that pins an owner at an input where the old and new code return the same value is no longer credited when the owner has an early `return` above the changed line. With `if n > 100 { return None; }` above `Some(n * 2)` changed to `Some(n * 3)`, `assert_eq!(bump(0), Some(0))` and `assert_eq!(bump(0).unwrap(), 0)` read `exposed`; they now read `weakly_exposed`, as they already did without the early return. A pin at an input where the values differ (`bump(2)`) keeps `exposed` (#20528).

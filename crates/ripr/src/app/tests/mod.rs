@@ -30,6 +30,8 @@ mod python_project_venv_verify_route;
 #[cfg(feature = "lang-python")]
 mod python_repo_mode_repair_failclosed;
 #[cfg(feature = "lang-python")]
+mod python_start_here_def_line;
+#[cfg(feature = "lang-python")]
 mod python_test_style_matrix;
 mod rendering_contracts;
 #[cfg(feature = "lang-typescript")]
@@ -112,6 +114,7 @@ pub(super) fn sample_finding(file: &str, line: usize) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

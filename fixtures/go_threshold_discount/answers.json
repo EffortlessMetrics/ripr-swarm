@@ -1,0 +1,48 @@
+{
+  "base_sha256": "08cc292ca0c244943ba83fa1854bcb7748ed9545918e53e959ec4b4109137c32",
+  "source_sha256": "99b7f46bc9c9a91daa7f284c67483eafb6e3bd7fa8d8581607772a938c2b3eb1",
+  "tests_sha256": "6c07d45e39598bb83b0643a1122309358a2911b7a985f1d2646fa1c74229f8b1",
+  "module_sha256": "46db7efe46b56ef7a9e8f60a1652f3b224fd014f5b164cdbff19b5c377301f98",
+  "patch_sha256": "01936ba6a2077e7d18434844e456895cccb4fe3fd1ef7ead47abf83854f921a4",
+  "base_probe": [
+    51,
+    62
+  ],
+  "head_probe": [
+    51,
+    63
+  ],
+  "owner": "Discount",
+  "rows": [
+    {
+      "test": "TestBelow",
+      "assertion": [
+        64,
+        96
+      ],
+      "input": 99,
+      "want": 0,
+      "distinguishes": false
+    },
+    {
+      "test": "TestEqual",
+      "assertion": [
+        147,
+        181
+      ],
+      "input": 100,
+      "want": 10,
+      "distinguishes": true
+    },
+    {
+      "test": "TestAbove",
+      "assertion": [
+        232,
+        266
+      ],
+      "input": 101,
+      "want": 10,
+      "distinguishes": false
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 //! A test behind `#[cfg(not(target_family = "wasm"))]` (or a `wasm32` /
 //! `wasm64` arch negation) is compiled by every plain `cargo test` that
 //! builds for the host, so its exact assertion is read like an ungated
-//! test's (#17399). A Cargo configuration that may select another build
+//! test's (#17399). So is a test behind `#[cfg(any(unix, windows))]`: every
+//! native host is one of the two (#22552). A Cargo configuration that may select another build
 //! target, and any other target negation, keep the assertion uncredited.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
@@ -86,6 +87,9 @@ fn a_test_gated_off_only_for_wasm_pins_like_an_ungated_one() -> Result<(), Strin
         "#![cfg(not(target_arch = \"wasm32\"))]\n",
         "#[cfg(not(any(target_arch = \"wasm32\", target_arch = \"wasm64\")))]\n",
         "#[cfg(all(test, not(target_family = \"wasm\")))]\n",
+        // #20686: a host build drops the whole attribute.
+        "#[cfg_attr(target_family = \"wasm\", wasm_bindgen_test)]\n",
+        "#[cfg_attr(target_arch = \"wasm32\", ignore)]\n",
     ] {
         assert_eq!(
             class_with(gate, None)?,
@@ -104,14 +108,45 @@ fn a_test_gated_off_only_for_wasm_pins_like_an_ungated_one() -> Result<(), Strin
     Ok(())
 }
 
+/// #22552: gitoxide gates its hostname tests this way.
+#[test]
+fn a_test_gated_to_unix_or_windows_pins_like_an_ungated_one() -> Result<(), String> {
+    for gate in [
+        "#[cfg(any(unix, windows))]\n",
+        "#![cfg(any(unix, windows))]\n",
+        "#[cfg(any(target_family = \"windows\", target_family = \"unix\"))]\n",
+    ] {
+        assert_eq!(
+            class_with(gate, None)?,
+            ExposureClass::Exposed,
+            "every native host `cargo test` compiles this test: {gate:?}"
+        );
+    }
+    assert_ne!(
+        class_with(
+            "#[cfg(any(unix, windows))]\n",
+            Some("[build]\ntarget = \"wasm32-wasip1\"\n")
+        )?,
+        ExposureClass::Exposed,
+        "a WebAssembly build compiles neither family"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_target_gate_a_native_host_does_not_settle_keeps_the_assertion_uncredited() -> Result<(), String>
 {
     for gate in [
         "#[cfg(target_family = \"wasm\")]\n",
         "#[cfg(not(unix))]\n",
+        "#[cfg(unix)]\n",
+        "#[cfg(windows)]\n",
+        "#[cfg(not(any(unix, windows)))]\n",
         "#[cfg(not(target_os = \"linux\"))]\n",
         "#[cfg(not(any(target_arch = \"wasm32\", unix)))]\n",
+        "#[cfg_attr(not(target_family = \"wasm\"), ignore)]\n",
+        "#[cfg_attr(unix, ignore)]\n",
+        "#[wasm_bindgen_test]\n",
     ] {
         assert_ne!(
             class_with(gate, None)?,
@@ -131,11 +166,16 @@ fn a_target_gate_a_native_host_does_not_settle_keeps_the_assertion_uncredited() 
         "include = [{ path = \"wasm.toml\", optional = true }]\n",
         "include = []\n\n[env]\nTMPDIR = { value = \"target\", relative = true }\n",
     ] {
-        assert_ne!(
-            class_with("#[cfg(not(target_family = \"wasm\"))]\n", Some(config))?,
-            ExposureClass::Exposed,
-            "the configured build may not be the host's: {config:?}"
-        );
+        for gate in [
+            "#[cfg(not(target_family = \"wasm\"))]\n",
+            "#[cfg_attr(target_family = \"wasm\", wasm_bindgen_test)]\n",
+        ] {
+            assert_ne!(
+                class_with(gate, Some(config))?,
+                ExposureClass::Exposed,
+                "the configured build may not be the host's: {config:?}"
+            );
+        }
     }
     Ok(())
 }

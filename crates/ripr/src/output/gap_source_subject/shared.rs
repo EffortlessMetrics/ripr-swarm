@@ -264,10 +264,11 @@ pub(crate) fn derive_source_subject(
     output_root: &Path,
     required: &BTreeSet<String>,
 ) -> Result<GapSourceSubject, &'static str> {
+    let one_directory = same_root(input_root, output_root);
     let corpus = input_stamp
         .and_then(|stamp| stamp.get("corpus"))
         .map(|corpus| {
-            if same_root(input_root, output_root) {
+            if one_directory {
                 corpus.clone()
             } else {
                 serde_json::json!({"unavailable": "input_source_subject_corpus_root_mismatch"})
@@ -292,6 +293,12 @@ pub(crate) fn derive_source_subject(
     for file in subject.files {
         if subject_relative_path(input_root, &file.path).as_deref() != Some(file.path.as_str()) {
             return Err(INPUT_SOURCE_SUBJECT_MALFORMED);
+        }
+        // Two names of one directory hold the same relative paths, also of a
+        // file that is gone, which a lookup by absolute path cannot find.
+        if one_directory {
+            digests.insert(file.path, file.digest);
+            continue;
         }
         let absolute = input_absolute.join(&file.path);
         if let Some(path) = subject_relative_path(output_root, &absolute.to_string_lossy()) {

@@ -176,6 +176,12 @@ pub(crate) struct ReviewCommentsRunReceipt<S = &'static str> {
     pub(crate) root_identity: String,
     pub(crate) base_sha: String,
     pub(crate) head_sha: String,
+    /// Build identity of the binary that wrote the guidance (`build_identity::
+    /// cache_identity`), matching `gate-decision.subject.analyzer_version`
+    /// (#21666). Absent on receipts written before #21666; optional on
+    /// deserialize so schema `0.1` documents stay readable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) analyzer_version: Option<String>,
     pub(crate) configured_timeout_ms: u64,
     pub(crate) last_completed_phase: Option<String>,
     pub(crate) active_phase: Option<String>,
@@ -252,6 +258,10 @@ pub(crate) fn is_completed_receipt(value: &Value) -> bool {
             .limitations
             .iter()
             .all(|l| !l.category.trim().is_empty() && !l.repair_route.trim().is_empty())
+        && receipt
+            .analyzer_version
+            .as_ref()
+            .is_some_and(|build| !build.trim().is_empty())
 }
 
 pub(crate) fn attach_to_json(
