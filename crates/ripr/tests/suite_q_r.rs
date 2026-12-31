@@ -140,8 +140,6 @@ mod rust_moved_item;
 mod rust_named_scope_literal_mount;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
-#[path = "rust_path_argument.rs"]
-mod rust_path_argument;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_trait_default_override_receivers.rs"]

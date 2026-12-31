@@ -62,6 +62,8 @@ mod associated_call_beside_owner;
 mod associated_type_name_receiver;
 #[path = "async_hop_inherent_owner.rs"]
 mod async_hop_inherent_owner;
+#[path = "attribute_path_argument.rs"]
+mod attribute_path_argument;
 #[path = "awaited_matches_pin.rs"]
 mod awaited_matches_pin;
 #[path = "backslash_file_name_repair_route.rs"]
