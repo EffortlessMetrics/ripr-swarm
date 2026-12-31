@@ -3150,6 +3150,7 @@ pub(super) fn initializer_constants(
         })
         .filter_map(|name| {
             let constant = crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 &name,
                 owner.start_line,
@@ -14597,6 +14598,7 @@ fn boundary_constant(
         crate::analysis::value_resolution::NamedConstant::Undeclared,
         |facts| {
             crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 name,
                 owner.start_line,
@@ -14624,20 +14626,22 @@ pub(super) fn constant_boundary_literals(
     [left, right]
         .iter()
         .filter_map(|operand| {
-            let constant = boundary_constant(owner, operand, index);
-            let own = constant.as_ref().is_none_or(|constant| {
-                index.files().get(&owner.file).is_some_and(|file| {
-                    super::argument_fold::declared_beside(
-                        &file.data().source,
-                        owner,
-                        &constant.name,
-                    )
-                })
-            });
-            visible_operand(operand, constant.as_ref()).filter(|_| own)
+            constant_operand_literal(operand, owner, index).or_else(|| {
+                visible_operand(operand, None).map(|operand| operand.value.replace('_', ""))
+            })
         })
-        .map(|operand| operand.value.replace('_', ""))
         .collect()
+}
+
+/// The integer of the constant that one compared operand names, when the
+/// owner's own module or `impl` declares it.
+pub(super) fn constant_operand_literal(
+    operand: &str,
+    owner: &FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let constant = boundary_constant(owner, operand, index)?;
+    visible_operand(operand, Some(&constant)).map(|operand| operand.value.replace('_', ""))
 }
 
 /// The statically visible value of the right-hand boundary operand: its

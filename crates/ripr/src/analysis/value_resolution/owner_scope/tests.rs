@@ -6,11 +6,23 @@ fn value(text: &str) -> NamedConstant {
 }
 
 fn bare(source: &str, name: &str, line: usize) -> NamedConstant {
-    owner_scoped_constant(source, name, line, ConstantSpelling::Bare)
+    owner_scoped_constant(
+        Path::new("src/lib.rs"),
+        source,
+        name,
+        line,
+        ConstantSpelling::Bare,
+    )
 }
 
 fn through_self(source: &str, name: &str, line: usize) -> NamedConstant {
-    owner_scoped_constant(source, name, line, ConstantSpelling::ThroughSelf)
+    owner_scoped_constant(
+        Path::new("src/lib.rs"),
+        source,
+        name,
+        line,
+        ConstantSpelling::ThroughSelf,
+    )
 }
 
 #[test]
@@ -104,10 +116,11 @@ fn an_owner_line_that_holds_no_function_reads_nothing() {
 }
 
 #[test]
-fn a_child_modules_constant_is_read_through_the_owners_one_named_import() {
+fn a_child_modules_constant_is_read_through_the_owners_one_import() {
     for import in [
         "use config::LIMIT;",
         "use self::config::LIMIT;",
+        "use crate::config::LIMIT;",
         "use config::{LIMIT, OTHER};",
         "use config::{\n    OTHER,\n    LIMIT,\n};",
         "use config::LIMIT;\nuse limits::*;",
@@ -132,7 +145,7 @@ fn an_import_that_is_not_that_one_path_reads_nothing() {
         "use config::OTHER;",
         "use config::OTHER as LIMIT;",
         "use limits::*;",
-        "use crate::config::LIMIT;",
+        "use crate::limits::LIMIT;",
         "use config::*;\nuse limits::LIMIT;",
         "use config::inner::LIMIT;",
         "use limits::{config::LIMIT};",
@@ -240,5 +253,68 @@ fn a_parent_modules_constant_is_read_through_a_super_import() {
             .position(|line| line.contains("pub fn over"))
             .map_or(0, |at| at + 1);
         assert_eq!(bare(&source, "LIMIT", line), expected, "{import}");
+    }
+}
+
+#[test]
+fn a_path_through_the_files_own_modules_is_followed() {
+    let inner = |import: &str| {
+        format!(
+            "mod config {{\n    pub const LIMIT: u32 = 10;\n}}\nmod inner {{\n    {import}\n    pub fn over(x: u32) -> bool {{\n        x > LIMIT\n    }}\n}}\n"
+        )
+    };
+    for (import, read) in [
+        ("use crate::config::LIMIT;", true),
+        ("use super::config::LIMIT;", true),
+        ("use super::config::*;", true),
+        ("use crate::{config::{LIMIT}};", true),
+        ("use crate::other::LIMIT;", false),
+        ("use super::super::config::LIMIT;", false),
+        ("use config::LIMIT;", false),
+        ("use crate::config::LIMIT as TOP;", false),
+    ] {
+        let source = inner(import);
+        let expected = if read {
+            value("10")
+        } else {
+            NamedConstant::OtherModule
+        };
+        assert_eq!(bare(&source, "LIMIT", 6), expected, "{import}");
+    }
+    // `crate` is another file there.
+    let source = inner("use crate::config::LIMIT;");
+    assert_eq!(
+        owner_scoped_constant(
+            Path::new("src/a.rs"),
+            &source,
+            "LIMIT",
+            6,
+            ConstantSpelling::Bare
+        ),
+        NamedConstant::OtherModule
+    );
+}
+
+#[test]
+fn a_use_in_the_owners_body_counts_before_the_modules() {
+    let over = |body: &str| {
+        format!(
+            "mod config {{\n    pub const LIMIT: u32 = 10;\n}}\npub fn over(x: u32) -> bool {{\n    {body}\n    x > LIMIT\n}}\nuse config::LIMIT;\n"
+        )
+    };
+    for (body, read) in [
+        ("use config::LIMIT;", true),
+        ("use std::cmp::min;", true),
+        ("use config::*;", true),
+        ("use limits::LIMIT;", false),
+        ("use limits::*;", false),
+        ("{ use std::cmp::min; }", false),
+    ] {
+        let expected = if read {
+            value("10")
+        } else {
+            NamedConstant::OtherModule
+        };
+        assert_eq!(bare(&over(body), "LIMIT", 4), expected, "{body}");
     }
 }
