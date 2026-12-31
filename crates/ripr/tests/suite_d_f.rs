@@ -156,6 +156,8 @@ mod fallible_owner_return;
 mod ffi_attribute_literals;
 #[path = "field_match_selector.rs"]
 mod field_match_selector;
+#[path = "field_name_for_another_reason.rs"]
+mod field_name_for_another_reason;
 #[path = "field_write_loop_and_unread.rs"]
 mod field_write_loop_and_unread;
 #[path = "field_write_seam.rs"]

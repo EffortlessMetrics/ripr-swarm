@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -5,5 +5,5 @@
+ 
+ impl Item {
+     pub fn total(&self) -> u32 {
+-        self.size * self.cap
++        self.size + self.cap
+     }
