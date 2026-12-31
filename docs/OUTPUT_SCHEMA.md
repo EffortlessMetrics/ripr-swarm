@@ -7337,6 +7337,14 @@ Field contract:
   is represented as direct argv. These descriptions are not execution
   permission, and arbitrary preview test commands remain legacy advisory text
   until their producer supplies an executable boundary.
+- `seams[].evidence_record.recommendation.nearest_test_to_imitate` - a related
+  test offered as a model assertion, or `null`. It never carries
+  `oracle_strength: "none"` (#12824). `canonical_item.related_test` is the place
+  to work, not a model: a strong test matching the seam kind when there is one,
+  else the first related test that does not pin a different arm (with no such
+  test, the proposed target, `reason: "recommended_test_target"`). It can
+  therefore differ from `nearest_test_to_imitate` and may name a test with no
+  credited oracle, whose strength is listed in `related_tests[]`.
 - `seams[].evidence_record.canonical_item.primary_anchor` - preferred
   placement hint for downstream surfaces when the canonical item has a safe
   source location. It is `null` only when RIPR cannot safely name a placement.

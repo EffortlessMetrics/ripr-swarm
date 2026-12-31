@@ -2406,3 +2406,67 @@ fn ripr_zero_refuses_inconsistent_diff_review_counts() -> Result<(), serde_json:
     }
     Ok(())
 }
+
+/// #12824: with no test to imitate, `related_test` names the existing test to
+/// work in, not the proposed one.
+#[test]
+fn ripr_zero_status_related_test_names_the_place_to_work_not_a_proposal() -> Result<(), String> {
+    let delta = json!({
+        "schema_version": "0.1",
+        "tool": "ripr",
+        "kind": "baseline_debt_delta",
+        "baseline": {"entries": 0},
+        "delta": {
+            "still_present": 0,
+            "resolved": 0,
+            "new_policy_eligible": 1,
+            "acknowledged": 0,
+            "suppressed": 0,
+            "stale_baseline_entry": 0,
+            "invalid_baseline_entry": 0,
+            "missing_current_input": 0
+        },
+        "items": [{
+            "bucket": "new_policy_eligible",
+            "identity": {"seam_id": "seam"},
+            "path": "src/lib.rs",
+            "line": 2,
+            "evidence_record": {
+                "seam_id": "seam",
+                "recommendation": {
+                    "nearest_test_to_imitate": null,
+                    "recommended_test": {"name": "proposed", "file": "tests/lib.rs"}
+                },
+                "canonical_item": {"related_test": {
+                    "name": "lone_runs",
+                    "file": "src/lib.rs",
+                    "reason": "direct_owner_call"
+                }}
+            }
+        }]
+    });
+    let report = build_ripr_zero_status_report(RiprZeroStatusInput {
+        root: ".".to_string(),
+        generated_at: "unix_ms:100000000".to_string(),
+        baseline_path: None,
+        delta_path: "target/ripr/reports/baseline-debt-delta.json".to_string(),
+        gap_ledger_path: None,
+        gate_path: None,
+        pr_guidance_path: None,
+        recommendation_calibration_path: None,
+        baseline_json: None,
+        delta_json: Ok(delta.to_string()),
+        gap_ledger_json: None,
+        gate_json: None,
+        pr_guidance_json: None,
+        recommendation_calibration_json: None,
+    });
+    let rendered = render_ripr_zero_status_json(&report)?;
+    let value = serde_json::from_str::<Value>(&rendered).map_err(|err| err.to_string())?;
+    assert_eq!(
+        value["repair_routes"][0]["related_test"],
+        Value::from("src/lib.rs::lone_runs"),
+        "{rendered}"
+    );
+    Ok(())
+}

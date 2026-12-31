@@ -7269,6 +7269,15 @@ pub(crate) fn related_test_is_example_to_follow(test: &RelatedTestGrip) -> bool 
     !pins_other_arm(&test.oracle_kind, &test.oracle_strength)
 }
 
+/// Whether a related-test row may be offered as a model assertion: it has a
+/// credited oracle. A row at strength `none` has nothing to imitate, whether
+/// the test asserts nothing, its assertion's credit was withheld, or it pins
+/// a different arm. Such a row can still be named as a place to work in
+/// ([`related_test_is_example_to_follow`]) (#12824).
+pub(crate) fn related_test_has_oracle_to_imitate(test: &RelatedTestGrip) -> bool {
+    test.oracle_strength != OracleStrength::None
+}
+
 pub(crate) fn first_related_test_to_follow<'a, I>(tests: I) -> Option<&'a RelatedTestGrip>
 where
     I: IntoIterator<Item = &'a RelatedTestGrip>,
