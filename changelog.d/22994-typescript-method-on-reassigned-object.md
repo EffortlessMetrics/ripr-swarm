@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a changed method that a test calls on an object ripr does not follow is no longer reported as "no test path". That covers a variable that gets a second `new A(..)`, one that a hook sets again or clears, and a property of an object literal. The same holds for a getter that the test reads, also beside a setter. ripr now says it cannot tell and names the test file. (#22994)

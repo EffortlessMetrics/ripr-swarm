@@ -21,7 +21,7 @@ use super::parse::parse_on_worker;
 use super::paths::normalized_path;
 use super::related_tests::normalized_module_path;
 use super::source_type_for;
-use super::types::{TypeScriptOwner, TypeScriptTest};
+use super::types::{TypeScriptMethodKind, TypeScriptOwner, TypeScriptTest};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -87,6 +87,11 @@ struct Supplied {
     /// Those a class gives its instances: inside a class body, or by
     /// `Known.prototype.member = ..`.
     of_classes: HashMap<String, usize>,
+    /// Those of both that leave a getter or setter of that name in place
+    /// (#22994): `x.member = ..` runs the setter, a `set` belongs to the `get`
+    /// beside it, and `new Known({ member: .. })` is an option.
+    beside_accessor: HashMap<String, usize>,
+    classes_beside_accessor: HashMap<String, usize>,
     /// Class bodies around the code being read.
     depth: usize,
     /// `Known = ..`.
@@ -130,6 +135,8 @@ struct Declared {
     /// something calls them; `false` for one that is another name's value,
     /// as `a` in `{ a }`.
     functions: BTreeMap<String, bool>,
+    /// The members of a class that are a getter or a setter.
+    accessors: BTreeSet<String>,
     /// The class it extends, whose members it has too, except those it
     /// declares again without `super.a`.
     extends: Option<String>,
@@ -523,7 +530,8 @@ impl<'a> CallerReachIndex<'a> {
             member,
             owner: true,
             alias: false,
-            function: true,
+            // `expect(s.wide)` runs a getter, but only looks at a method.
+            function: owner.method_kind != TypeScriptMethodKind::Getter,
         };
         // Each place with the one it was reached from.
         let mut seen: HashMap<Place, Option<Place>> = HashMap::from([(start.clone(), None)]);
@@ -539,8 +547,10 @@ impl<'a> CallerReachIndex<'a> {
             for next in self.users(&place)? {
                 match next {
                     // A test that names the owner itself is the related-test
-                    // graph's to read.
-                    User::Test(_, None) if place.owner => {}
+                    // graph's to read. A method is named by its object, which
+                    // the graph does not follow through a second assignment, a
+                    // hook or a literal (#22994).
+                    User::Test(_, None) if place.owner && place.member.is_none() => {}
                     User::Test(test_file, through) => {
                         used = true;
                         if !self.far_below_an_entry(&place, &seen)
@@ -705,6 +715,7 @@ impl<'a> CallerReachIndex<'a> {
         let mut files: BTreeSet<&Path> = BTreeSet::from([test_file]);
         let mut members: BTreeSet<(&str, Option<&Path>)> = BTreeSet::new();
         let mut names: BTreeSet<&str> = BTreeSet::new();
+        let mut accessors: BTreeSet<&str> = BTreeSet::new();
         let mut at = Some(place);
         while let Some(step) = at {
             let file = self
@@ -720,6 +731,15 @@ impl<'a> CallerReachIndex<'a> {
                         .and_then(|file| self.names_of(file))
                         .is_some_and(|module| module.declares(&step.name, member));
                 members.insert((member, file.filter(|_| declared)));
+                let is_accessor = file
+                    .and_then(|file| self.names_of(file))
+                    .is_some_and(|module| {
+                        let mut named = module.declarations.iter();
+                        named.any(|it| it.name == step.name && it.accessors.contains(member))
+                    });
+                if is_accessor {
+                    accessors.insert(member);
+                }
                 names.insert(&step.name);
             }
             at = seen.get(step).and_then(Option::as_ref);
@@ -728,17 +748,25 @@ impl<'a> CallerReachIndex<'a> {
             self.names_of(file).is_none_or(|module| {
                 let supplied = &module.supplied;
                 // `ky.create = ..` elsewhere is a member of another object.
-                let given = if *file == test_file || *file == owner.file {
-                    &supplied.members
+                let (given, kept) = if *file == test_file || *file == owner.file {
+                    (&supplied.members, &supplied.beside_accessor)
                 } else {
-                    &supplied.of_classes
+                    (&supplied.of_classes, &supplied.classes_beside_accessor)
+                };
+                let count = |list: &HashMap<String, usize>, member: &str| {
+                    list.get(member).copied().unwrap_or(0)
                 };
                 supplied.any
                     || names.iter().any(|name| supplied.names.contains(*name))
                     || members.iter().any(|(member, _)| {
                         let own = members.contains(&(*member, Some(*file)));
                         *member != CONSTRUCTOR
-                            && given.get(*member).copied().unwrap_or(0) > usize::from(own)
+                            && count(given, member)
+                                > usize::from(own)
+                                    + match accessors.contains(member) {
+                                        true => count(kept, member),
+                                        false => 0,
+                                    }
                     })
             })
         })
@@ -1842,6 +1870,7 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
     let mut members: BTreeMap<String, Uses> = BTreeMap::new();
     let mut rest = Uses::default();
     let mut functions = BTreeMap::new();
+    let mut accessors = BTreeSet::new();
     let mut replaced = BTreeSet::new();
     for decorator in &class.decorators {
         rest.visit_decorator(decorator);
@@ -1907,7 +1936,9 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
             Some(key) => {
                 let accessor = matches!(element, ClassElement::MethodDefinition(method)
                     if method.kind.is_accessor());
-                if !accessor {
+                if accessor {
+                    accessors.insert(key.clone());
+                } else {
                     functions.insert(key.clone(), true);
                 }
                 members.entry(key).or_default().merge_uses(uses);
@@ -1920,6 +1951,7 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         uses: rest,
         members: members.into_iter().collect(),
         functions,
+        accessors,
         extends,
         replaced,
         ..Declared::default()
@@ -1941,13 +1973,55 @@ impl Supplied {
             *self.of_classes.entry(member.to_string()).or_default() += 1;
         }
     }
+
+    /// Notes that the last `supply` of `member` replaces no accessor.
+    fn beside_accessor(&mut self, member: &str) {
+        let lists = [
+            Some(&mut self.beside_accessor),
+            (self.depth > 0).then_some(&mut self.classes_beside_accessor),
+        ];
+        for list in lists.into_iter().flatten() {
+            *list.entry(member.to_string()).or_default() += 1;
+        }
+    }
 }
 
 impl<'a> Visit<'a> for Supplied {
     fn visit_class(&mut self, class: &Class<'a>) {
         self.depth += 1;
+        let accessors = |kind: MethodDefinitionKind| {
+            let mut names = BTreeSet::new();
+            for element in &class.body.body {
+                if let ClassElement::MethodDefinition(method) = element
+                    && method.kind == kind
+                    && let Some(name) = method.key.static_name()
+                {
+                    names.insert((method.r#static, name.to_string()));
+                }
+            }
+            names
+        };
+        let getters = accessors(MethodDefinitionKind::Get);
+        for (_, name) in accessors(MethodDefinitionKind::Set).intersection(&getters) {
+            self.beside_accessor(name);
+        }
         walk::walk_class(self, class);
         self.depth -= 1;
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        for argument in &new.arguments {
+            if let Argument::ObjectExpression(options) = argument {
+                for property in &options.properties {
+                    if let ObjectPropertyKind::ObjectProperty(property) = property
+                        && let Some(key) = property.key.static_name()
+                    {
+                        self.beside_accessor(&key);
+                    }
+                }
+            }
+        }
+        walk::walk_new_expression(self, new);
     }
 
     fn visit_class_element(&mut self, element: &ClassElement<'a>) {
@@ -2012,6 +2086,9 @@ impl<'a> Visit<'a> for Supplied {
                 .is_some_and(of_prototype);
             self.depth += usize::from(prototype);
             self.supply(name);
+            if !prototype {
+                self.beside_accessor(name);
+            }
             self.depth -= usize::from(prototype);
         }
         if let Some(Expression::Identifier(name)) = assignment
