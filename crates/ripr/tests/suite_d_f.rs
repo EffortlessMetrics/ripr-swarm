@@ -24,6 +24,10 @@ mod default_base_advice;
 mod default_feature_test_gate;
 #[path = "default_suppression_disclosure.rs"]
 mod default_suppression_disclosure;
+#[path = "dependency_same_named_type.rs"]
+mod dependency_same_named_type;
+#[path = "dependent_same_named_type.rs"]
+mod dependent_same_named_type;
 #[path = "diagnostic_witness_envelope.rs"]
 mod diagnostic_witness_envelope;
 #[path = "diff_json_schema.rs"]

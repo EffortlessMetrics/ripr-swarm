@@ -32,6 +32,7 @@ mod const_readers;
 mod context;
 pub(in crate::analysis) mod custom_eq;
 mod decision;
+mod dependency_type_name;
 mod derived_value;
 mod diff_touched;
 mod discarded_owner_value;
@@ -218,6 +219,7 @@ pub(in crate::analysis) use decision::{
     missing_evidence, recommended_next_step, recommended_next_step_with_boundary,
     self_comparison_next_step, stop_reasons,
 };
+pub(in crate::analysis) use dependency_type_name::owner_type_name_may_come_from_a_dependency;
 pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
 pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
 pub(in crate::analysis) use element_field_pin::{
@@ -318,6 +320,7 @@ pub(in crate::analysis) use owner_pin::{
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,
+    owner_type_declared_outside,
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
@@ -386,6 +389,7 @@ pub(in crate::analysis) use related_tests::{
     owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
     requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
 };
+pub(in crate::analysis) use related_tests::{package_may_name, path_dependency_names};
 pub(in crate::analysis) use removed_owner_lines::{
     one_line_tail_change, whole_body_tail_lost_its_old_return,
 };

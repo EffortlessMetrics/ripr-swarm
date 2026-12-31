@@ -158,6 +158,8 @@ test = [
   { name = "default_base_advice", path = "tests/default_base_advice.rs", test = false },
   { name = "default_feature_test_gate", path = "tests/default_feature_test_gate.rs", test = false },
   { name = "default_suppression_disclosure", path = "tests/default_suppression_disclosure.rs", test = false },
+  { name = "dependency_same_named_type", path = "tests/dependency_same_named_type.rs", test = false },
+  { name = "dependent_same_named_type", path = "tests/dependent_same_named_type.rs", test = false },
   { name = "diagnostic_witness_envelope", path = "tests/diagnostic_witness_envelope.rs", test = false },
   { name = "diff_json_schema", path = "tests/diff_json_schema.rs", test = false },
   { name = "diff_scope_properties", path = "tests/diff_scope_properties.rs", test = false },

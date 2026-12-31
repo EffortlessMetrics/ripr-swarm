@@ -4953,6 +4953,62 @@ fn use_path_names_owner(rest: &str, owner_name: &str) -> bool {
 /// adjacency manifest identity. The scan root's own manifest is the empty
 /// prefix. `None` when no discovered manifest directory covers the file:
 /// the identity is unattributable and the admit fails closed.
+/// Whether the package of `user` may name an item of the package of `target`:
+/// a path dependency of any section, dev-dependencies included, leads from one
+/// to the other, or the dependencies are not all known (#21625).
+pub(in crate::analysis) fn package_may_name(
+    adjacency: &PathDependencyAdjacency,
+    manifest_dir_prefixes: &[String],
+    user: &Path,
+    target: &Path,
+) -> bool {
+    let (Some(user), Some(target)) = (
+        nearest_manifest_identity(manifest_dir_prefixes, user),
+        nearest_manifest_identity(manifest_dir_prefixes, target),
+    ) else {
+        return true;
+    };
+    if adjacency.status() != PathDependencyGraphStatus::Complete || user == target {
+        return true;
+    }
+    let mut seen = BTreeSet::from([user.as_str()]);
+    let mut pending = vec![user.as_str()];
+    while let Some(manifest) = pending.pop() {
+        for next in adjacency.forward_neighbors(manifest).into_iter().flatten() {
+            if *next == target {
+                return true;
+            }
+            if seen.insert(next) {
+                pending.push(next);
+            }
+        }
+    }
+    false
+}
+
+/// The names by which the package of `user` declares its path dependencies, or
+/// `None` when they are not all known (#23404).
+pub(in crate::analysis) fn path_dependency_names(
+    adjacency: &PathDependencyAdjacency,
+    manifest_dir_prefixes: &[String],
+    user: &Path,
+) -> Option<BTreeSet<String>> {
+    let user = nearest_manifest_identity(manifest_dir_prefixes, user)?;
+    if adjacency.status() != PathDependencyGraphStatus::Complete {
+        return None;
+    }
+    Some(
+        adjacency
+            .forward_neighbors(&user)
+            .into_iter()
+            .flatten()
+            .filter_map(|target| adjacency.forward_dependency_declarations(&user, target))
+            .flatten()
+            .map(|(_, name)| name.replace('-', "_"))
+            .collect(),
+    )
+}
+
 pub(super) fn nearest_manifest_identity(
     manifest_dir_prefixes: &[String],
     file: &Path,
