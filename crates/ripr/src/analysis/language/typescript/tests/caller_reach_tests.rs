@@ -93,6 +93,60 @@ fn a_test_of_code_that_leads_to_the_function_is_named() -> Result<(), String> {
     Ok(())
 }
 
+/// tap, tape and AVA hand each test what it checks with, under names ripr
+/// reads as no assertion (#23405, fast-redact).
+#[test]
+fn a_runner_that_hands_its_checks_to_the_test_counts() -> Result<(), String> {
+    let width = "module.exports = make;\nfunction make() {\n  return function width(n) {\n    return n + 1;\n  };\n}\n";
+    let index = "const width = require(\"./lib/width\");\nconst go = width();\nmodule.exports = run;\nfunction run(o) {\n  return go(o.n);\n}\n";
+    let class = |label: &str, test: &str| {
+        let files = [
+            ("index.js", index),
+            ("lib/width.js", width),
+            ("test/index.test.js", test),
+        ];
+        finding(label, "lib/width.js", &files)
+    };
+    let says = "`test/index.test.js` uses the default export of `index`, whose code leads to it";
+    for (label, runner, body) in [
+        (
+            "tap-is",
+            "const { test } = require(\"tap\");",
+            "(t) => { t.is(run({ n: 1 }), 2); t.end(); }",
+        ),
+        (
+            "tap-same-taken",
+            "const { test } = require('tap');",
+            "({ end, same }) => { same(run({ n: 1 }), 2); end(); }",
+        ),
+        (
+            "tape-ok",
+            "const test = require(\"tape\");",
+            "(t) => { t.looseEqual(run({ n: 1 }), 2); t.end(); }",
+        ),
+    ] {
+        let test = format!("{runner}\nconst run = require(\"..\");\ntest(\"a\", {body});\n");
+        let found = class(label, &test)?;
+        let missing = found.missing.first().cloned().unwrap_or_default();
+        assert_eq!(found.class, UNKNOWN, "{label}: {missing}");
+        assert!(missing.contains(says), "{label}: {missing}");
+    }
+    for (label, runner, body) in [
+        // The test takes nothing to check with.
+        (
+            "tap-unchecked",
+            "const { test } = require(\"tap\");",
+            "() => { run({ n: 1 }); }",
+        ),
+        // Jest hands over a callback, not a check.
+        ("jest-done", "", "(done) => { run({ n: 1 }); done(); }"),
+    ] {
+        let test = format!("{runner}\nconst run = require(\"..\");\ntest(\"a\", {body});\n");
+        assert_eq!(class(label, &test)?.class, GAP, "{label}");
+    }
+    Ok(())
+}
+
 /// A test takes the method from an object that the code around it makes.
 #[test]
 #[rustfmt::skip] // one row per line

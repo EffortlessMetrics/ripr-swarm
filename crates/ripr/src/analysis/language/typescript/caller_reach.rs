@@ -445,6 +445,19 @@ impl<'a> CallerReachIndex<'a> {
         (barrel || source.contains("throw ")).then_some(false)
     }
 
+    /// Whether `file` loads a runner that hands each test what it checks with
+    /// (#23405): `t.is(..)`, `({ same }) => same(..)`. ripr reads few of these as
+    /// assertions.
+    fn hands_checks(&self, file: &Path) -> bool {
+        let source = self.graph.sources.get(&normalized_path(file));
+        source.is_some_and(|source| loads_a_handing_runner(source))
+    }
+
+    fn a_runner_hands_checks(&self) -> bool {
+        let mut sources = self.graph.inputs.sources.iter();
+        sources.any(|(file, source)| is_test_file(file) && loads_a_handing_runner(source))
+    }
+
     /// Every link to `module`, read once.
     fn links(&self, module: &str) -> Option<Rc<Importers>> {
         if let Some(known) = self.links.borrow().get(module) {
@@ -486,7 +499,7 @@ impl<'a> CallerReachIndex<'a> {
 
     /// The nearest test that uses something whose code leads to `owner`.
     pub(crate) fn caller_reach_of(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
-        if self.asserting.is_empty() {
+        if self.asserting.is_empty() && !self.a_runner_hands_checks() {
             return None;
         }
         // A method starts from its class.
@@ -835,7 +848,9 @@ impl<'a> CallerReachIndex<'a> {
         };
         let locals = std::slice::from_ref(&import.local);
         let mut found = declarations_using(module, path, locals, member.as_deref(), place);
-        if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
+        if is_test_file(file)
+            && (self.asserting.contains_key(&normalized_path(file)) || self.hands_checks(file))
+        {
             // `lib.parse(..)` runs one member of a default export, and which
             // one leads to the owner is not known here.
             let whole = matches!(import.imported.as_deref(), None | Some(DEFAULT));
@@ -2149,6 +2164,20 @@ const ASSERTS: [&str; 5] = ["expect", "assert", "should", "check", "verify"];
 /// itself with: `toThrow`, `rejects`, `RangeError`. A `throw` statement and a
 /// `catch` clause go by their keywords.
 const ERRORS: [&str; 6] = ["throw", "reject", "error", "catch", "fail", "status"];
+
+/// Runners whose tests get their checks as an argument.
+const HANDING_RUNNERS: [&str; 4] = ["ava", "tap", "tape", "zora"];
+
+fn loads_a_handing_runner(source: &str) -> bool {
+    HANDING_RUNNERS.iter().any(|runner| {
+        source.match_indices(runner).any(|(at, _)| {
+            let quote = |ch: char| matches!(ch, '\'' | '"');
+            let before = source[..at].strip_suffix(quote).map(str::trim_end);
+            source[at + runner.len()..].starts_with(quote)
+                && before.is_some_and(|it| it.ends_with("from") || it.ends_with("require("))
+        })
+    })
+}
 
 /// Whether `body` is a function that a test named by `names` runs, and then
 /// whether the runner hands it something. `test.describe(..)` is a suite and
