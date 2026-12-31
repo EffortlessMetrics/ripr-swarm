@@ -508,10 +508,8 @@ fn loop_values(iterated: &Expr) -> Option<Vec<Value>> {
 /// Whether the statements only check and call: none gives a name a value or
 /// leaves a loop.
 fn only_checks(body: &[Stmt]) -> bool {
-    body.iter().all(|statement| match statement {
-        Stmt::Assert(_) | Stmt::Expr(_) | Stmt::Pass(_) => true,
-        _ => false,
-    })
+    body.iter()
+        .all(|statement| matches!(statement, Stmt::Assert(_) | Stmt::Expr(_) | Stmt::Pass(_)))
 }
 
 /// What a method of `unittest` asks, as the condition of an `assert`:
