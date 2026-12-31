@@ -1,0 +1,9 @@
+# A changed constant is reached through files that export it again (#23220).
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs::module_initializer_observer_relation",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/credited_constant_tests.rs::a_constant_read_through_an_index_file_is_reached",
+]

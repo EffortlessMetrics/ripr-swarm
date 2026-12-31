@@ -1121,6 +1121,15 @@ pub(crate) fn is_module_scalar_constant(line_text: &str) -> bool {
 
 /// The literal a column-zero module scalar constant declaration assigns.
 pub(crate) fn module_scalar_constant_literal(line_text: &str) -> Option<&str> {
+    module_scalar_constant(line_text).map(|(_, literal)| literal)
+}
+
+/// The name such a declaration gives its constant.
+pub(crate) fn module_scalar_constant_name(line_text: &str) -> Option<&str> {
+    module_scalar_constant(line_text).map(|(name, _)| name)
+}
+
+fn module_scalar_constant(line_text: &str) -> Option<(&str, &str)> {
     let line = line_text.trim_end();
     if line.starts_with(char::is_whitespace) {
         return None;
@@ -1146,7 +1155,7 @@ pub(crate) fn module_scalar_constant_literal(line_text: &str) -> Option<&str> {
         .strip_suffix(';')
         .unwrap_or(initializer)
         .trim_end();
-    is_scalar_literal(initializer).then_some(initializer)
+    is_scalar_literal(initializer).then_some((name, initializer))
 }
 
 /// A JavaScript numeric literal: decimal with optional fraction and exponent,

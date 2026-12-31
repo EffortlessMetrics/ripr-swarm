@@ -801,7 +801,7 @@ fn numeric_literals(text: &str) -> Vec<f64> {
 
 /// `Object.is` equality: `0` and `-0` differ, so a sign-only change is never
 /// reported as agreeing.
-fn same_value(a: &Val, b: &Val) -> bool {
+pub(super) fn same_value(a: &Val, b: &Val) -> bool {
     match (a, b) {
         (Val::Num(x), Val::Num(y)) => !x.is_nan() && x.to_bits() == y.to_bits(),
         // #19680: deep equality, element by element (`toEqual`).

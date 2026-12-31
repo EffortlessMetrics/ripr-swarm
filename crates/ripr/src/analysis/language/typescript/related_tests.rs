@@ -1397,6 +1397,45 @@ impl ReExportIndex {
         module.to_string()
     }
 
+    /// The locals under which an import of the test file takes `owner`, from its
+    /// own module or through re-exports (#23101): of a named import, or of a
+    /// `namespace` import that `owner` is a member of (#23220).
+    pub(super) fn import_locals(
+        &self,
+        test: &TypeScriptTest,
+        owner: &TypeScriptOwner,
+        namespace: bool,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Vec<String> {
+        let owner_module = normalized_module_path(&owner.file);
+        let imports = test
+            .imports_in_file
+            .iter()
+            .filter(|import| import.namespace == namespace);
+        imports
+            .filter(|import| {
+                let module = normalized_relative_import_module(
+                    &test.file,
+                    &import.source,
+                    alias_map,
+                    workspace_root,
+                );
+                let name = if namespace {
+                    Some(owner.name.as_str())
+                } else {
+                    import.imported.as_deref()
+                };
+                let found = module.zip(name).map(|(module, name)| {
+                    self.resolve_export(&module, name, 0, &mut Vec::new(), &|_| false)
+                });
+                matches!(found, Some(ExportResolution::Found(file, name))
+                    if file == owner_module && name == owner.name)
+            })
+            .map(|import| import.local.clone())
+            .collect()
+    }
+
     /// Resolve `name` as exported by `module` through the bounded re-export
     /// graph. `stack` holds the `(module, name)` pairs being resolved on the
     /// current path (cycle guard).
@@ -4037,8 +4076,13 @@ fn owner_call_relation_with_imports(
         );
     }
     if owner.owner_kind == OwnerKind::ModuleFunction {
-        return module_initializer_observer_relation(test, owner, alias_map, workspace_root)
-            .then_some(TypeScriptRelationKind::ModuleValueReference);
+        if module_initializer_observer_relation(test, owner, None, alias_map, workspace_root) {
+            return Some(TypeScriptRelationKind::ModuleValueReference);
+        }
+        // The same constant through an index file (#23220) discloses the hop.
+        let index = Some(reexport_index);
+        return module_initializer_observer_relation(test, owner, index, alias_map, workspace_root)
+            .then_some(TypeScriptRelationKind::ReExportChainFollowed);
     }
     if owner.owner_kind == OwnerKind::Method {
         return receiver_owner_call_relation(test, owner, alias_map, workspace_root).then(|| {
@@ -5011,9 +5055,12 @@ pub(crate) fn module_entry_owner(
     }
 }
 
-pub(crate) fn module_initializer_observer_relation(
+/// Whether an `expect(...)` of `test` reads the constant `owner`: imported from
+/// its own module, or, with `reexports`, through files that export it again.
+fn module_initializer_observer_relation(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
+    reexports: Option<&ReExportIndex>,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> bool {
@@ -5029,15 +5076,35 @@ pub(crate) fn module_initializer_observer_relation(
         return true;
     }
     test.imports_in_file.iter().any(|import| {
-        if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
+        let imported = if import.namespace {
+            Some(owner.name.as_str())
+        } else {
+            import.imported.as_deref()
+        };
+        let reaches = match (reexports, imported) {
+            (_, None) => false,
+            (None, Some(name)) => {
+                name == owner.name
+                    && import_source_matches_owner(
+                        import,
+                        &test.file,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    )
+            }
+            (Some(index), Some(name)) => {
+                index.resolve_to_owner(test, &import.source, name, owner, alias_map, workspace_root)
+            }
+        };
+        if !reaches {
             return false;
         }
         if import.namespace {
             return import_of_owner_name_reaches_declaration(&owner.name, owner)
                 && expect_actual_references_member(&test.body_text, &import.local, &owner.name);
         }
-        import.imported.as_deref() == Some(owner.name.as_str())
-            && import_of_owner_name_reaches_declaration(&owner.name, owner)
+        import_of_owner_name_reaches_declaration(&owner.name, owner)
             && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && expect_actual_references_identifier(&test.body_text, &import.local)
     })
@@ -5074,8 +5141,23 @@ fn module_value_use_relation(
     test.imports_in_file.iter().any(|import| {
         let direct =
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
-        if (!direct && !import.namespace) || enclosing_scope_shadows(test, &import.local) {
+        if enclosing_scope_shadows(test, &import.local) {
             return false;
+        }
+        if !direct && !import.namespace {
+            // Through an index file that exports it again (#23220).
+            return import.imported.as_deref().is_some_and(|imported| {
+                reexport_index.resolve_to_owner(
+                    test,
+                    &import.source,
+                    imported,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
+            }) && import_of_owner_name_reaches_declaration(&owner.name, owner)
+                && !local_identifier_declared_in_test_body(body, &import.local)
+                && contains_identifier_reference(body, &import.local);
         }
         if import.namespace {
             if !import_of_owner_name_reaches_declaration(&owner.name, owner) {

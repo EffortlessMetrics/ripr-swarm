@@ -121,7 +121,7 @@ fn computed_or_structured_initializers_are_not_scalar_constants() {
 }
 
 #[test]
-fn a_test_expecting_the_edited_literal_does_not_credit_the_edit() -> Result<(), String> {
+fn a_test_expecting_the_edited_literal_credits_the_edit() -> Result<(), String> {
     for (label, line, expected) in [
         ("same-num", "export const LIMIT = 11;", "11"),
         ("same-str", "export const LIMIT = \"ready\";", "'ready'"),
@@ -129,7 +129,7 @@ fn a_test_expecting_the_edited_literal_does_not_credit_the_edit() -> Result<(), 
     ] {
         let finding =
             const_finding_expecting(label, &format!("{line}\n"), "LIMIT", line, expected)?;
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
     }
     // A string never equals the number, boolean or null the edit wrote.
     for (label, line, expected) in [
@@ -141,7 +141,7 @@ fn a_test_expecting_the_edited_literal_does_not_credit_the_edit() -> Result<(), 
             const_finding_expecting(label, &format!("{line}\n"), "LIMIT", line, expected)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
     }
-    // The previous value is pinned instead: the edit is caught.
+    // The previous value is pinned instead: the test fails on the edit.
     let line = "export const LIMIT = 11;";
     let finding = const_finding_expecting("old", &format!("{line}\n"), "LIMIT", line, "10")?;
     assert_eq!(finding.class, ExposureClass::Exposed);
