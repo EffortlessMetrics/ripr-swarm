@@ -131,16 +131,18 @@ fn is_own_header(text: &str, name: &str) -> bool {
 /// - exactly one production function calls the name other than by method
 ///   syntax (a declaration of the name is not a call), and it is one of those
 ///   methods;
-/// - that method hands out the call's value on every path
+/// - that method hands out the call's value whenever it gets to the call
 ///   ([`delegation_call`]), and the call resolves to the owner by
 ///   [`qualified_free_hop`]'s rules.
+///
+/// The `bool` is [`Delegation::may_not_run`] (#23461).
 ///
 /// The chain has that one hop. It is not climbed by name: a test reaches the
 /// method only by a receiver call whose receiver is typed as the impl type.
 pub(in crate::analysis) fn namesake_method_delegation(
     owner: &FunctionSummary,
     index: &RustIndex,
-) -> Option<HelperHop> {
+) -> Option<(HelperHop, bool)> {
     if owner.item.container != FunctionContainer::Free
         || owner.source_role != FunctionSourceRole::Production
         || !call_identity::owner_is_private_to_its_crate(index, owner)
@@ -187,22 +189,38 @@ pub(in crate::analysis) fn namesake_method_delegation(
     }
     // The call is read from the syntax, so the method's layout and its own
     // header line say nothing about it.
+    let delegation = delegation_call(&caller.body, &owner.name)?;
     let call = CallFact {
         line: caller.start_line,
         name: owner.name.clone(),
-        text: delegation_call(&caller.body, &owner.name)?.into(),
+        text: delegation.call.into(),
     };
-    qualified_hop_to(caller, owner, &call, index)
+    Some((
+        qualified_hop_to(caller, owner, &call, index)?,
+        delegation.may_not_run,
+    ))
+}
+
+/// The delegating call [`delegation_call`] read in a method.
+struct Delegation {
+    call: String,
+    /// A `?` or `return` of the method can leave it before the call is made:
+    /// in an earlier statement, or in the call's own arguments (#23032). The
+    /// function runs for the inputs that do not take that exit, so the edge
+    /// is kept, but reach through it is not established (#23461).
+    may_not_run: bool,
 }
 
 /// The text of the path call of `name` in the method `body`, when it is the
-/// only mention of `name` besides the method's own and every run of the method
-/// evaluates it: the call, or a method chain or `?` on it, is the body's tail
-/// expression or a `return` statement of the body itself. A call under a
-/// branch, loop, closure, block or macro, one after a statement that can leave
-/// the body early, one whose own arguments can leave the method by a `?` or
-/// `return`, and a body holding any attribute answer `None`.
-fn delegation_call(body: &str, name: &str) -> Option<String> {
+/// only mention of `name` besides the method's own and the method hands out
+/// its value: the call, or a method chain or `?` on it, is the body's tail
+/// expression or a `return` statement of the body itself. A `?` or `return`
+/// that can leave the method before the call, earlier in the body or in the
+/// call's own arguments, sets [`Delegation::may_not_run`]. A call under a
+/// branch, loop, closure, block or macro, one after a macro or after a `?` or
+/// `return` inside a closure or nested body, and a body holding any attribute
+/// answer `None`.
+fn delegation_call(body: &str, name: &str) -> Option<Delegation> {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasArgList, ast::HasName};
     let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
     let function = parse
@@ -252,27 +270,6 @@ fn delegation_call(body: &str, name: &str) -> Option<String> {
         }
         value = parent;
     }
-    // An argument that leaves the method first (`f(self.guard()?)`, a
-    // `return` in an `if` argument) means the callee may never run (#23032).
-    // A `?` or `return` in a closure, nested `fn` or `async` block of the
-    // argument leaves only that body, and a `break` or `continue` can only
-    // target a loop inside the argument, since the call is not under one.
-    if call.arg_list().is_some_and(|arguments| {
-        arguments.syntax().descendants().any(|node| {
-            (ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind()))
-                && !node
-                    .ancestors()
-                    .take_while(|ancestor| ancestor != arguments.syntax())
-                    .any(|ancestor| {
-                        ast::ClosureExpr::can_cast(ancestor.kind())
-                            || ast::Fn::can_cast(ancestor.kind())
-                            || ast::BlockExpr::cast(ancestor)
-                                .is_some_and(|block| block.async_token().is_some())
-                    })
-        })
-    }) {
-        return None;
-    }
     let returns = matches!(value, ast::Expr::ReturnExpr(_));
     let is_tail = statements
         .tail_expr()
@@ -283,18 +280,51 @@ fn delegation_call(body: &str, name: &str) -> Option<String> {
     if !(is_tail || (returns && own_statement)) {
         return None;
     }
-    // Nothing before it may leave the body: a `return`, a `?` or a macro
-    // (`panic!`) could make the delegation run for some inputs or none.
+    // A macro before it (`todo!()`, `panic!`) can end every run.
     let start = value.syntax().text_range().start();
-    if statements.syntax().descendants().any(|node| {
-        node.text_range().end() <= start
-            && (ast::ReturnExpr::can_cast(node.kind())
-                || ast::TryExpr::can_cast(node.kind())
-                || ast::MacroCall::can_cast(node.kind()))
-    }) {
-        return None;
+    let mut may_not_run = false;
+    for node in statements.syntax().descendants() {
+        if node.text_range().end() > start {
+            continue;
+        }
+        if ast::MacroCall::can_cast(node.kind()) {
+            return None;
+        }
+        if ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind()) {
+            if !leaves_the_method(&node, statements.syntax()) {
+                return None;
+            }
+            may_not_run = true;
+        }
     }
-    Some(call.syntax().text().to_string())
+    // An argument that leaves the method first (`f(self.guard()?)`, a
+    // `return` in an `if` argument) means the callee may not run (#23032).
+    // A `break` or `continue` can only target a loop inside the argument,
+    // since the call is not under one.
+    may_not_run |= call.arg_list().is_some_and(|arguments| {
+        arguments.syntax().descendants().any(|node| {
+            (ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind()))
+                && leaves_the_method(&node, arguments.syntax())
+        })
+    });
+    Some(Delegation {
+        call: call.syntax().text().to_string(),
+        may_not_run,
+    })
+}
+
+/// Whether the `?` or `return` at `node`, inside `within`, leaves the method:
+/// one in a closure, nested `fn` or `async` block leaves only that body.
+fn leaves_the_method(node: &ra_ap_syntax::SyntaxNode, within: &ra_ap_syntax::SyntaxNode) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    !node
+        .ancestors()
+        .take_while(|ancestor| ancestor != within)
+        .any(|ancestor| {
+            ast::ClosureExpr::can_cast(ancestor.kind())
+                || ast::Fn::can_cast(ancestor.kind())
+                || ast::BlockExpr::cast(ancestor).is_some_and(|block| block.async_token().is_some())
+        })
 }
 
 /// The qualifier this route resolved for `hop`, spelled as the caller wrote

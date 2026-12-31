@@ -6741,25 +6741,27 @@ fn contains_word(text: &str, word: &str) -> bool {
 /// `chain` with the delegation above its top function: the one inherent
 /// method of that function's own name, which the name-keyed walk cannot
 /// climb (`qualified_hop::namesake_method_delegation`, #5330). `None` when
-/// there is no such edge. The classifier reads this only when `chain` relates
-/// no test that reaches `owner`.
+/// there is no such edge. The `bool` says the delegating call may not run
+/// (#23461). The classifier reads this only when `chain` relates no test that
+/// reaches `owner`.
 pub(in crate::analysis) fn namesake_delegation_chain(
     chain: &HelperChain,
     owner: &FunctionSummary,
     index: &RustIndex,
     workspace_complete: bool,
-) -> Option<HelperChain> {
+) -> Option<(HelperChain, bool)> {
     if !workspace_complete || chain.hops.len() >= MAX_HELPER_HOPS {
         return None;
     }
     let top = chain.hops.last().map_or(owner, |hop| &hop.caller);
-    let delegation = qualified_hop::namesake_method_delegation(top, index)?;
+    let (delegation, may_not_run) = qualified_hop::namesake_method_delegation(top, index)?;
     let mut hops = chain.hops.clone();
     hops.push(delegation);
-    Some(HelperChain {
+    let chain = HelperChain {
         hops,
         stop_above: None,
-    })
+    };
+    Some((chain, may_not_run))
 }
 
 #[cfg(test)]

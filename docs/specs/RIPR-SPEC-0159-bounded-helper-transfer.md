@@ -1110,15 +1110,24 @@ itself and for a private function the walk reaches below it. All of:
 - exactly one production function calls the name other than by method syntax,
   and it is one of those methods. A declaration of the name (another type's
   `fn min_version`) is not a call;
-- that method hands out the call's value on every run: the call, or a method
-  chain or `?` on it, is the body's tail expression or a `return` statement of
-  the body itself. A call under a branch, loop, closure, nested block or macro,
-  one bound to a `let` or passed as an argument, one after a `return`, `?` or
-  macro, and a body holding an attribute all decline. So does a call whose own
-  arguments hold a `return` or `?` (`eval::min_version(self.guard()?)`) outside
-  a closure, nested `fn` or `async` block: the argument can leave the method
-  before the function runs (#23032). The method's layout does not matter;
+- that method hands out the call's value: the call, or a method chain or `?`
+  on it, is the body's tail expression or a `return` statement of the body
+  itself. A call under a branch, loop, closure, nested block or macro, one
+  bound to a `let` or passed as an argument, one after a macro or after a
+  `return` or `?` that leaves only a closure, nested `fn` or `async` block, and
+  a body holding an attribute all decline. The method's layout does not matter;
 - the call resolves to the function by the module-qualified hop rules above.
+
+**A delegation that may not run (#23461).** A `return` or `?` that can leave the
+method before the call, in an earlier statement or in the call's own arguments
+(`eval::min_version(self.guard()?)`, #23032), means the function may not run.
+The exit may also not happen for the tested input, so "no test reaches this" is
+not established either. The tests stay related, the reach and propagation
+stages are `unknown`, and the evidence says that the delegating call in the
+method may not run. So the finding reads an unknown class
+(`propagation_unknown`, or `infection_unknown` or `static_unknown` where an
+earlier rule of the class decision applies): never `exposed`, `weakly_exposed`,
+`reachable_unrevealed` or `no_static_path`, whatever the test asserts.
 
 **Read only when nothing else reaches.** The edge is added only when no test
 reaches the changed function without it. Where a test does, the finding is

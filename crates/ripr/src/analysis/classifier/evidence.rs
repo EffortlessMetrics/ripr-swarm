@@ -4274,6 +4274,31 @@ impl ClassifiedProbeEvidence {
             propagate
         };
 
+        // #23461: the method may leave before it delegates, so no related test
+        // is shown to run the owner. Unknown reach and propagation keep every
+        // class that states reach (`exposed`, `weakly_exposed`,
+        // `reachable_unrevealed`, `no_static_path`) out of the decision.
+        let (reach, propagate) = match context.helper_chain.as_ref().and_then(|c| c.hops.last()) {
+            Some(delegation) if context.namesake_delegation_may_not_run => {
+                let why = format!(
+                    "the delegating call in the method `{}` may not run (an early `?` or `return` can leave the method before it)",
+                    delegation.caller.name
+                );
+                let unknown = |stage: &str| {
+                    StageEvidence::new(
+                        StageState::Unknown,
+                        Confidence::Low,
+                        format!("{stage}: {why}"),
+                    )
+                };
+                (
+                    unknown("Reach not established"),
+                    unknown("Propagation unknown"),
+                )
+            }
+            _ => (reach, propagate),
+        };
+
         let ripr = RiprEvidence {
             reach: reach.clone(),
             infect: infect.clone(),

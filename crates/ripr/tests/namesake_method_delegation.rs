@@ -6,10 +6,12 @@
 //! integration tests calling `req.min_version()` related to nothing. The
 //! method spells the free function's module path, and a method call can never
 //! run a free function, so the hop is read by identity. It establishes reach
-//! only: no row here may read `exposed`.
+//! only: no row here may read `exposed`. Where the method may leave before the
+//! call, not even reach is established (#23461).
 
-use ripr::domain::RelationReason;
+use ripr::domain::{RelationReason, StageState};
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -63,6 +65,7 @@ fn api(imports: &str, items: &str, body: &str) -> String {
 const REQ: &str = "use verreq::Req;";
 const FACTORY: &str = "fn req(n: u64) -> Req {\n    Req::new(n)\n}\n";
 const EXACT: &str = "    let r = req(3);\n    assert_eq!(r.lowest(), Some(5));";
+const SILENT: &str = "    let r = req(3);\n    let _ = r.lowest();";
 
 struct TempRepo {
     root: PathBuf,
@@ -388,10 +391,11 @@ fn a_call_the_method_may_never_make_relates_nothing() -> Result<(), String> {
         "let _f = || eval::lowest(self);\n        Some(0)",
         "for _ in 0..0 {\n            return eval::lowest(self);\n        }\n        Some(0)",
         "match self.n {\n            0 => eval::lowest(self),\n            _ => None,\n        }",
-        "if self.n < 100 {\n            return None;\n        }\n        eval::lowest(self)",
         "todo!();\n        eval::lowest(self)",
         "Some(0).or_else(|| eval::lowest(self))",
         "let out = eval::lowest(self);\n        None",
+        // An exit that leaves only a closure before the call is not read.
+        "let _f = || -> Option<u64> { Some(self.n.checked_add(1)?) };\n        eval::lowest(self)",
     ] {
         let findings = findings_for(&lib(body, ""), &api(REQ, FACTORY, EXACT), &[])?;
         assert_unrelated(&findings, body);
@@ -399,36 +403,200 @@ fn a_call_the_method_may_never_make_relates_nothing() -> Result<(), String> {
     Ok(())
 }
 
-/// An argument that leaves the method before the call is made means the
-/// free function may never run (#23032).
-#[test]
-fn an_argument_that_leaves_the_method_first_relates_nothing() -> Result<(), String> {
-    let guard = "
+const GUARD: &str = "
 impl Req {
     fn guard(&self) -> Option<&Req> {
-        if self.n > 0 { None } else { Some(self) }
+        if self.n > 100 { None } else { Some(self) }
     }
 }
 ";
-    for body in [
-        "eval::lowest(self.guard()?)",
-        "eval::lowest(if self.n > 0 { return None } else { self })",
-        "eval::lowest(match self.guard() {\n            Some(req) => req,\n            None => return None,\n        })",
-    ] {
-        let findings = findings_for(&lib(body, guard), &api(REQ, FACTORY, EXACT), &[])?;
-        assert_unrelated(&findings, body);
+
+/// The delegations whose method can leave before the free function is called:
+/// by a `?` or `return` in an earlier statement, or in the call's arguments.
+const MAY_NOT_RUN: [&str; 6] = [
+    "if self.n > 100 {\n            return None;\n        }\n        eval::lowest(self)",
+    "let _n = self.n.checked_add(1)?;\n        eval::lowest(self)",
+    "for n in 0..self.n {\n            if n > 100 {\n                return None;\n            }\n        }\n        eval::lowest(self)",
+    "eval::lowest(self.guard()?)",
+    "eval::lowest(if self.n > 100 { return None } else { self })",
+    "eval::lowest(match self.guard() {\n            Some(req) => req,\n            None => return None,\n        })",
+];
+
+const MAY_NOT_RUN_REASON: &str = "the delegating call in the method `lowest` may not run (an early `?` or `return` can leave the method before it)";
+
+/// Every finding lists `pins`, reads `propagation_unknown` with unknown reach,
+/// and names why.
+fn assert_may_not_run(findings: &[Finding], control: &str) {
+    assert_eq!(called_by(findings), ["pins"], "{control}: {findings:?}");
+    for finding in findings {
+        assert_eq!(
+            finding.class,
+            ExposureClass::PropagationUnknown,
+            "{control}: {finding:?}"
+        );
+        assert_eq!(
+            finding.ripr.reach.state,
+            StageState::Unknown,
+            "{control}: {finding:?}"
+        );
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|line| line.contains(MAY_NOT_RUN_REASON)),
+            "{control}: {finding:?}"
+        );
     }
-    // An argument that cannot leave the method keeps the relation: one that
-    // only computes, a `?` or `return` that leaves a closure or nested `fn`,
-    // and a `break` of a loop inside the argument.
+}
+
+/// The early exit may not happen for the tested input, so the test stays
+/// related, but reach is not established (#23461).
+#[test]
+fn a_delegation_that_may_not_run_is_related_and_unknown() -> Result<(), String> {
+    for body in MAY_NOT_RUN {
+        let findings = findings_for(&lib(body, GUARD), &api(REQ, FACTORY, EXACT), &[])?;
+        assert_may_not_run(&findings, body);
+    }
+    // A plain delegation says nothing of the kind.
+    let findings = findings_for(&delegating_lib(""), &api(REQ, FACTORY, EXACT), &[])?;
+    assert!(
+        findings
+            .iter()
+            .flat_map(|finding| &finding.evidence)
+            .all(|line| !line.contains("may not run")),
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+/// Without an assertion the class would state that the test reaches the code
+/// and reveals nothing; reach is what is not known.
+#[test]
+fn a_may_not_run_delegation_without_an_assertion_is_not_reachable_unrevealed() -> Result<(), String>
+{
+    let tests = api(REQ, FACTORY, SILENT);
+    // Premise: through a plain delegation the same test reads that way.
+    let findings = findings_for(&delegating_lib(""), &tests, &[])?;
+    assert_reached(&findings, ExposureClass::ReachableUnrevealed);
+    for body in MAY_NOT_RUN {
+        let findings = findings_for(&lib(body, GUARD), &tests, &[])?;
+        assert_may_not_run(&findings, body);
+    }
+    Ok(())
+}
+
+/// The other changed lines a delegation can carry: a predicate, a match arm,
+/// a call and a private helper below the free function.
+#[test]
+fn every_probe_family_behind_a_may_not_run_delegation_is_unknown() -> Result<(), String> {
+    let cases = [
+        (
+            "predicate",
+            "    if req.n > 10 {",
+            "    if req.n >= 10 {",
+            "use crate::Req;\n\npub(crate) fn lowest(req: &Req) -> Option<u64> {\n    if req.n >= 10 {\n        return None;\n    }\n    Some(req.n)\n}\n",
+        ),
+        (
+            "match arm",
+            "        3 => Some(7),",
+            "        3 => Some(5),",
+            "use crate::Req;\n\npub(crate) fn lowest(req: &Req) -> Option<u64> {\n    match req.n {\n        3 => Some(5),\n        _ => None,\n    }\n}\n",
+        ),
+        (
+            "call",
+            "    record(req.n);",
+            "    record(0);",
+            "use crate::Req;\n\nfn record(_n: u64) {}\n\npub(crate) fn lowest(req: &Req) -> Option<u64> {\n    record(0);\n    Some(req.n)\n}\n",
+        ),
+        (
+            "helper below",
+            WAS,
+            CHANGED,
+            "use crate::Req;\n\npub(crate) fn lowest(req: &Req) -> Option<u64> {\n    step(req)\n}\n\nfn step(req: &Req) -> Option<u64> {\n    Some(req.n + 2)\n}\n",
+        ),
+    ];
+    let mut families = BTreeSet::new();
+    for (control, was, changed, eval) in cases {
+        for tests in [EXACT, SILENT] {
+            let findings = TempRepo::create(
+                &lib("eval::lowest(self.guard()?)", GUARD),
+                eval,
+                (was, changed),
+                &api(REQ, FACTORY, tests),
+                &[],
+            )?
+            .findings()?;
+            assert_may_not_run(&findings, control);
+            families.extend(findings.iter().map(|finding| finding.probe.family.as_str()));
+        }
+    }
+    for family in ["predicate", "match_arm", "call_deletion", "return_value"] {
+        assert!(families.contains(family), "{family}: {families:?}");
+    }
+    Ok(())
+}
+
+/// A test that reaches the free function without the method is read alone, as
+/// if the may-not-run edge were not there.
+#[test]
+fn another_reaching_test_reads_as_without_a_may_not_run_delegation() -> Result<(), String> {
+    let eval = format!(
+        "{EVAL}{}",
+        unit_test("assert_eq!(lowest(&Req::new(3)), Some(5));")
+    );
+    let mut readings = Vec::new();
+    // The second method does not call the free function, so there is no edge.
+    for body in ["eval::lowest(self.guard()?)", "Some(self.guard()?.n)"] {
+        let findings = TempRepo::create(
+            &lib(body, GUARD),
+            &eval,
+            (WAS, CHANGED),
+            &api(REQ, FACTORY, EXACT),
+            &[],
+        )?
+        .findings()?;
+        assert!(called_by(&findings).is_empty(), "{body}: {findings:?}");
+        readings.push(
+            findings
+                .iter()
+                .map(|finding| {
+                    (
+                        finding.class.clone(),
+                        finding.evidence.clone(),
+                        finding
+                            .related_tests
+                            .iter()
+                            .map(|test| test.name.clone())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(readings[0], readings[1]);
+    Ok(())
+}
+
+/// An argument that cannot leave the method keeps the plain delegation: one
+/// that only computes, a `?` or `return` that leaves a closure or nested `fn`,
+/// and a `break` of a loop inside the argument.
+#[test]
+fn an_argument_that_cannot_leave_the_method_is_a_plain_delegation() -> Result<(), String> {
     for body in [
         "eval::lowest(&*self)",
         "eval::lowest((|| -> Option<&Req> { Some(self.guard()?) })().unwrap_or(self))",
         "eval::lowest({\n            fn same(req: &Req) -> &Req {\n                return req;\n            }\n            same(self)\n        })",
         "eval::lowest(loop {\n            break self;\n        })",
     ] {
-        let findings = findings_for(&lib(body, guard), &api(REQ, FACTORY, EXACT), &[])?;
+        let findings = findings_for(&lib(body, GUARD), &api(REQ, FACTORY, EXACT), &[])?;
         assert_reached(&findings, ExposureClass::PropagationUnknown);
+        assert!(
+            findings
+                .iter()
+                .flat_map(|finding| &finding.evidence)
+                .all(|line| !line.contains("may not run")),
+            "{body}: {findings:?}"
+        );
     }
     Ok(())
 }
@@ -517,20 +685,28 @@ pub(crate) fn lowest(req: &Req, limit: u64) -> Result<u64, Outcome> {
         "",
         "    let r = Req::new(0);\n    assert_eq!(r.lowest(5), Err(Outcome::Big));",
     );
-    let findings = TempRepo::create(
-        lib,
-        eval,
-        (
-            "        return Err(Outcome::Huge); // limit",
-            "        return Err(Outcome::Big); // limit",
-        ),
-        &tests,
-        &[],
-    )?
-    .findings()?;
-    assert_eq!(called_by(&findings), ["pins"], "{findings:?}");
-    for finding in &findings {
-        assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    // Nor through a method that may leave before the call.
+    let guarded = lib.replace(
+        "        eval::lowest(self, limit)",
+        "        if self.n > 100 {\n            return Err(Outcome::Big);\n        }\n        eval::lowest(self, limit)",
+    );
+    assert_ne!(guarded, lib);
+    for lib in [lib, guarded.as_str()] {
+        let findings = TempRepo::create(
+            lib,
+            eval,
+            (
+                "        return Err(Outcome::Huge); // limit",
+                "        return Err(Outcome::Big); // limit",
+            ),
+            &tests,
+            &[],
+        )?
+        .findings()?;
+        assert_eq!(called_by(&findings), ["pins"], "{findings:?}");
+        for finding in &findings {
+            assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        }
     }
     Ok(())
 }
