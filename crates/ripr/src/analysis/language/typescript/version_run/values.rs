@@ -44,7 +44,7 @@ pub(super) enum Value<'a> {
     /// A `Map` or a `Set`.
     Keyed(Rc<Collection<'a>>),
     /// What `keys()`, `values()` or `entries()` gives, to be run through once.
-    Iterated(Rc<Vec<Value<'a>>>),
+    Iterated(Rc<Vec<Value<'a>>>, Rc<Collection<'a>>),
     /// The `arguments` of a call.
     Args(Rc<Vec<Value<'a>>>),
     Regex(Rc<Pattern>),
@@ -265,7 +265,7 @@ impl<'a> Value<'a> {
             return None;
         }
         match self {
-            Value::Arr(items) | Value::Args(items) | Value::Iterated(items) => {
+            Value::Arr(items) | Value::Args(items) | Value::Iterated(items, _) => {
                 items.iter().try_for_each(|item| item.fits(depth + 1))
             }
             Value::Keyed(collection) => collection.fits(depth + 1),
@@ -302,7 +302,7 @@ impl<'a> Value<'a> {
             }
             // One that a name still holds could be run through again, and
             // would then be empty.
-            Value::Iterated(items) if Rc::strong_count(items) == 1 => Some(items.to_vec()),
+            Value::Iterated(items, _) if Rc::strong_count(items) == 1 => Some(items.to_vec()),
             Value::Keyed(collection) => collection.items(),
             Value::Str(letters) => letters
                 .chars()
@@ -421,11 +421,18 @@ impl<'a> Value<'a> {
     }
 
     /// `Number(value)` of a primitive.
+    pub(super) fn converted_number(&self) -> Option<f64> {
+        match self {
+            Value::Big(number) if number.unsigned_abs() < 1 << 53 => Some(*number as f64),
+            other => other.to_number(),
+        }
+    }
+
+    /// The number arithmetic uses for the value; a `bigint` throws there.
     pub(super) fn to_number(&self) -> Option<f64> {
         Some(match self {
             Value::Undefined => f64::NAN,
             Value::Null => 0.0,
-            Value::Big(number) if number.unsigned_abs() < 1 << 53 => *number as f64,
             Value::Bool(flag) => f64::from(u8::from(*flag)),
             Value::Num(number) => *number,
             Value::Str(text) => {
@@ -533,7 +540,25 @@ impl<'a> Value<'a> {
             (Value::Num(a), Value::Num(b)) if a.partial_cmp(b).is_some_and(Ordering::is_eq) => {
                 false
             }
-            _ => !self.same(other),
+            (Value::Hole, Value::Undefined) | (Value::Undefined, Value::Hole) => false,
+            _ => !self.same_content(other) && !(self.is_opaque() && other.is_opaque()),
+        }
+    }
+
+    /// Whether the value is, or holds, one that is known only in part.
+    fn is_opaque(&self) -> bool {
+        match self {
+            Value::Arr(items) | Value::Args(items) => items.iter().any(Value::is_opaque),
+            Value::Obj(members) => members.iter().any(|(_, member)| member.is_opaque()),
+            Value::Keyed(collection) => collection.entries().is_none_or(|entries| {
+                entries
+                    .iter()
+                    .any(|(key, value)| key.is_opaque() || value.is_opaque())
+            }),
+            Value::Promise(value) => value.is_opaque(),
+            Value::Thrown(thrown) => thrown.1.iter().any(Value::is_opaque),
+            Value::Func(_) | Value::Regex(_) | Value::Host(_) | Value::Iterated(..) => true,
+            _ => false,
         }
     }
 

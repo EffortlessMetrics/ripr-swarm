@@ -108,6 +108,17 @@ fn built_in_calls_and_written_places_have_the_value_javascript_gives_them() {
             "-1",
         ),
         (r#"String.raw`a/\d`.length"#, "4"),
+        ("[[1, , 2]].flat().length", "2"),
+        ("[1].flatMap(() => new Array(3)).length", "0"),
+        ("Object.create(null) instanceof Object", "false"),
+        ("Number.isFinite(new Date().getTime())", "true"),
+        ("((x = 4) => x).apply(null, Array(1))", "4"),
+        (r#""a".match(/(?:(?=(a))b|a)/)[1] === undefined"#, "true"),
+        ("Number(1n) + (2n > 1 ? 1 : 0)", "2"),
+        (
+            "(async (f) => { try { return await f(); } catch { return 1; } })(async () => { throw 1; }) instanceof Promise",
+            "true",
+        ),
     ];
     for (expression, expected) in cases {
         assert_eq!(read(expression).as_deref(), Some(expected), "{expression}");
@@ -129,6 +140,16 @@ fn a_place_without_a_value_or_an_array_two_names_hold_is_not_read() {
         "Object(1)",
         "\"isPrototypeOf\" in {}",
         "((a) => a)([]) instanceof Array.from",
+        "Object.prototype.toString.call(function* () {})",
+        "((p) => { try { p(); } catch { return 1; } return 2; })(() => new Promise(() => { throw 1; }))",
+        "((f) => { try { return f(); } catch { return 1; } })(async () => { throw 1; })",
+        "((o, copy) => { copy(o, { x: 1 }); return o.x; })({ x: 0 }, Object.assign)",
+        "((m) => { m.forEach((v, k) => m.set(2, v)); return m.size; })(new Map([[1, 5], [2, 6]]))",
+        "((m) => { for (const k of m.keys()) { m.set(k + 1, 0); } return 1; })(new Map([[1, 5]]))",
+        "Object.create(null).toString()",
+        "1n + 1",
+        "+1n",
+        "Math.floor(1n)",
     ] {
         assert_eq!(read(expression), None, "{expression}");
     }
@@ -1110,6 +1131,7 @@ fn two_returned_functions_are_not_read_as_a_difference() {
     assert_eq!(arms("{ a: 1, b: undefined }", "{ a: 1 }"), Some(false));
     assert_eq!(arms("{ a: 1, b: null }", "{ a: 1 }"), Some(true));
     assert_eq!(arms("[1, { a: 1 }]", "[1, { a: 2 }]"), Some(true));
+    assert_eq!(arms("[, 1]", "[undefined, 1]"), Some(false));
     // Another function of the file can hand out the inner object.
     let limits = |held: &str, read: &str| {
         let source = |operator: &str| {

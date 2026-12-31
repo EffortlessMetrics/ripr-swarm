@@ -531,7 +531,7 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
                 after,
             }));
         }
-        unwritten = true;
+        unwritten |= before.always_differs(&after);
     }
     unwritten.then_some(None)
 }
