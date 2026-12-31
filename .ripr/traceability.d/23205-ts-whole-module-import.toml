@@ -1,0 +1,7 @@
+# Registers credit for callers reached through a whole-module import (#23205).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/caller_credit_tests.rs::a_caller_of_a_whole_module_import_notices_the_edit",
+  "crates/ripr/src/analysis/language/typescript/tests/caller_credit_tests.rs::a_whole_module_import_that_hides_the_edit_earns_nothing",
+]

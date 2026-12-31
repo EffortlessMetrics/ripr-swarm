@@ -172,6 +172,13 @@ impl<'a> TestFile<'a> {
                 names.push((owner, Binding::Value(version.owner.clone())));
             }
             for module in &self.modules {
+                // The module itself holds the callers of the owner too.
+                let is_linked = names
+                    .iter()
+                    .any(|(name, held)| name == module && matches!(held, Binding::Module(_)));
+                if is_linked && !matches!(version.owner, Value::Class(..)) {
+                    continue;
+                }
                 let member = (version.name.to_string(), version.owner.clone());
                 let whole = Value::object(vec![member])?;
                 names.push((module, Binding::Value(whole)));
