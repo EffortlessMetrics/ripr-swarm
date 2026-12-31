@@ -2762,11 +2762,6 @@ fn resolve_operands(
         .collect()
 }
 
-/// [`assertion_operands`], plus the scrutinee and pinned value of a literal
-/// `matches!` assertion (#15414). Invisibility only: `matches!(owner(0),
-/// Ok(0))` passes on both versions when the owner folds to the same value
-/// there, so reading it can only withhold credit; the credit-granting callers
-/// of [`assertion_operands`] keep their equality-only reading.
 /// Smoke-only `unwrap()`/`expect()` fragments are indexed as oracles
 /// (RIPR-SPEC-0227) but are not assertions the invisibility fold reads.
 fn oracle_participates_in_invisibility(oracle_text: &str) -> bool {
@@ -2775,6 +2770,11 @@ fn oracle_participates_in_invisibility(oracle_text: &str) -> bool {
         || crate::analysis::classify::literal_matches_assertion_operands(oracle_text).is_some()
 }
 
+/// [`assertion_operands`], plus the scrutinee and pinned value of a literal
+/// `matches!` assertion (#15414). Invisibility only: `matches!(owner(0),
+/// Ok(0))` passes on both versions when the owner folds to the same value
+/// there, so reading it can only withhold credit; the credit-granting callers
+/// of [`assertion_operands`] keep their equality-only reading.
 fn invisibility_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand> {
     let operands = assertion_operands(oracle_text, test_body);
     if !operands.is_empty() {
@@ -3008,16 +3008,6 @@ struct ResolvedOperand {
     projection: Vec<Step>,
 }
 
-/// The initializer of the `let [mut] name = init;` in `body` that binds the
-/// `name` the assertion reads.
-///
-/// When `assertion` occurs once in `body`, that is the last plain `let` of
-/// `name` before it whose block is still open there, so a later rebind
-/// (`let got = owner(1); let got = owner(2); assert_eq!(got, ..)`) resolves to
-/// the call the assertion actually pins and a rebind inside a closed nested
-/// block does not (#14569). An initializer that reads `name` itself
-/// (`let got = got.unwrap();`) is not resolved. Without a single anchor, only
-/// a sole plain binding resolves, as before.
 /// When `operand` is `name.suffix` and `name` has one initializer, the fold
 /// reads `initializer.suffix` (#22396). A `mut` binding stays a name: a call
 /// between the two (`v.grow()`) may have changed what it holds.
@@ -3055,6 +3045,16 @@ fn binds_mutably(body: &str, name: &str) -> bool {
         .any(|rest| !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_'))
 }
 
+/// The initializer of the `let [mut] name = init;` in `body` that binds the
+/// `name` the assertion reads.
+///
+/// When `assertion` occurs once in `body`, that is the last plain `let` of
+/// `name` before it whose block is still open there, so a later rebind
+/// (`let got = owner(1); let got = owner(2); assert_eq!(got, ..)`) resolves to
+/// the call the assertion actually pins and a rebind inside a closed nested
+/// block does not (#14569). An initializer that reads `name` itself
+/// (`let got = got.unwrap();`) is not resolved. Without a single anchor, only
+/// a sole plain binding resolves, as before.
 fn let_initializer(body: &str, name: &str, assertion: &str) -> Option<String> {
     // Most operands are calls or literals: finding the assertion reads the
     // whole body, so only a name asks for it.

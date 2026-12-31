@@ -287,11 +287,18 @@ impl ReceiverConstructors {
             }
         }
         // Register trait `from_str` before delegation targets so inherent fns
-        // such as `parse` can forward to it (#22396).
-        if let Some(from_str) = from_str_function(root.syntax(), self_type, &field_types) {
-            constructors
-                .entry("from_str".to_string())
-                .or_insert(from_str);
+        // such as `parse` can forward to it (#22396). `Self::from_str(s)` calls
+        // an inherent `from_str` when there is one, and `s.parse()` the
+        // trait's, so with both nothing is read through the trait.
+        let inherent_from_str = functions.iter().any(|function| {
+            function
+                .name()
+                .is_some_and(|name| name.text() == "from_str")
+        });
+        if !inherent_from_str
+            && let Some(from_str) = from_str_function(root.syntax(), self_type, &field_types)
+        {
+            constructors.insert("from_str".to_string(), from_str);
         }
         let mut delegates = BTreeMap::new();
         for function in &functions {
@@ -302,8 +309,7 @@ impl ReceiverConstructors {
                 continue;
             }
             if let Some(target) = delegation_target(function, self_type).or_else(|| {
-                str_parse_delegation_target(function, self_type)
-                    .filter(|_| constructors.contains_key("from_str"))
+                str_parse_delegation_target(function, self_type).filter(|_| !inherent_from_str)
             }) && constructors.contains_key(&target)
             {
                 delegates.insert(name, target);
@@ -634,18 +640,25 @@ fn from_str_function(
         return None;
     }
     let mut string_arms = BTreeMap::new();
+    let mut taken = std::collections::BTreeSet::new();
     let arm_list = match_expr.match_arm_list()?;
     for arm in arm_list.arms() {
         if arm.guard().is_some() {
             return None;
         }
-        let Some(key) = match_single_string_pat(&arm.pat()?) else {
-            continue;
+        // The first arm that takes a text decides it. A pattern that is not
+        // made of plain strings may take any text, so no later arm is read.
+        let Some(keys) = string_patterns(&arm.pat()?) else {
+            break;
         };
-        let Some(fields) = ok_self_tuple_fields(&arm.expr()?, self_type, field_types) else {
-            continue;
-        };
-        string_arms.insert(key, fields);
+        let fields = ok_self_tuple_fields(&arm.expr()?, self_type, field_types);
+        for key in keys {
+            if taken.insert(key.clone())
+                && let Some(fields) = &fields
+            {
+                string_arms.insert(key, fields.clone());
+            }
+        }
     }
     if string_arms.is_empty() {
         return None;
@@ -671,16 +684,26 @@ fn from_str_function(
     })
 }
 
-/// One string-literal pattern in a `match` arm.
-fn match_single_string_pat(pattern: &ast::Pat) -> Option<String> {
-    let text = pattern.syntax().text().to_string();
-    let text = text.trim();
-    if text.len() < 2 || !text.starts_with('"') || !text.ends_with('"') {
-        return None;
+/// The texts of a `match` arm that takes plain strings only: `"m"` or
+/// `"m" | "medium"`.
+fn string_patterns(pattern: &ast::Pat) -> Option<Vec<String>> {
+    match pattern {
+        ast::Pat::LiteralPat(literal) => {
+            let text = literal.syntax().text().to_string();
+            if !text.starts_with('"') {
+                return None;
+            }
+            let text = crate::analysis::classify::rust_string_literals(&text)
+                .into_iter()
+                .next()?;
+            Some(vec![text])
+        }
+        ast::Pat::OrPat(either) => {
+            let each: Option<Vec<_>> = either.pats().map(|pat| string_patterns(&pat)).collect();
+            each.map(|texts| texts.concat())
+        }
+        _ => None,
     }
-    crate::analysis::classify::rust_string_literals(text)
-        .into_iter()
-        .next()
 }
 
 /// Field expressions from `Ok(Self(..))` or `Ok(Type(..))`.

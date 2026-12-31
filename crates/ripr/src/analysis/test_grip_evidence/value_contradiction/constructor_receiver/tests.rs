@@ -532,6 +532,59 @@ fn from_str_constructor_lists_the_m_arm() -> Result<(), String> {
     Ok(())
 }
 
+/// `match` takes the first arm that fits, so a later `"m"` arm is not the
+/// value of `"m"`, and nothing is read behind an arm that may fit any text.
+#[test]
+fn the_first_from_str_arm_that_takes_the_text_decides() -> Result<(), String> {
+    let arm = "\"m\" => Ok(Self(4)),";
+    assert!(SIZE_COCHANGE_LIB.contains(arm));
+    for (arms, expected) in [
+        ("\"m\" => Ok(Self(4)),", Some(4)),
+        ("\"s\" => Ok(Self(1)), \"m\" => Ok(Self(4)),", Some(4)),
+        (
+            "\"m\" | \"x\" => Ok(Self(5)), \"m\" => Ok(Self(4)),",
+            Some(5),
+        ),
+        (
+            "\"x\" | \"m\" => Ok(Self(5)), \"m\" => Ok(Self(4)),",
+            Some(5),
+        ),
+        ("\"m\" => Err(()), \"m\" => Ok(Self(4)),", None),
+        ("MED => Ok(Self(5)), \"m\" => Ok(Self(4)),", None),
+    ] {
+        let source = SIZE_COCHANGE_LIB.replace(arm, arms);
+        assert_eq!(size_of_m(&source)?, expected, "{arms}");
+    }
+    // `Self::from_str(s)` calls the inherent function, not the trait's.
+    let both = SIZE_COCHANGE_LIB.replace(
+        "    pub fn size(",
+        "    fn from_str(s: &str) -> Result<Self, ()> {\n        Ok(Self(s.len() as u32))\n    }\n\n    pub fn size(",
+    );
+    assert_ne!(both, SIZE_COCHANGE_LIB);
+    assert_eq!(size_of_m(&both)?, None);
+    Ok(())
+}
+
+/// The field `Size::parse("m")` builds, as the constructors in `source` read.
+fn size_of_m(source: &str) -> Result<Option<i128>, String> {
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "size")
+        .ok_or("owner")?;
+    let constructors = ReceiverConstructors::beside_owner(source, owner);
+    Ok(super::super::owner_fold::receiver_call(
+        "Size::parse(\"m\").unwrap().size()",
+        "Size",
+        "size",
+        constructors.as_ref(),
+    )
+    .and_then(|(receiver, _)| receiver.get("0").copied()))
+}
+
 #[test]
 fn parse_m_receiver_call_reads_field_from_from_str() -> Result<(), String> {
     use super::super::owner_fold::receiver_call;
