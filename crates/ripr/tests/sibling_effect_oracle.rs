@@ -591,6 +591,11 @@ fn a_scope_end_carrier_credits_the_destructor() -> Result<(), String> {
             "{shape}: {finding}"
         );
     }
+    // #10827: a function whose name only starts with `drop` shadows nothing,
+    // so an explicit `drop(g);` beside it keeps its carrier.
+    let source = drop_guard_with("fn drop_count() {}", &shared_cell_body("drop_call")?);
+    let finding = destructor_finding(&source)?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 

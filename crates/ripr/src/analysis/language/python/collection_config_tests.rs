@@ -522,6 +522,49 @@ fn python_files_option_withholds_credit_for_unmatched_file_names() -> Result<(),
     )
 }
 
+/// `[tool.pytest.ini_options]` alone is one section: a module it names is
+/// collected, as it is with the same option in `pytest.ini` (#22812).
+#[test]
+fn a_module_named_by_pyproject_python_files_keeps_credit() -> Result<(), String> {
+    let named = "tests/calc_tests.py";
+    let option = "python_files = [\"tests.py\", \"*_tests.py\"]\n";
+    let controls = |label: &str, config: &str| {
+        controls_of(
+            label,
+            &[("pyproject.toml", config), (named, TEST_BODY)],
+            named,
+        )
+    };
+    let one = format!("[tool.black]\nline-length = 88\n\n[tool.pytest.ini_options]\n{option}");
+    assert!(controls("pyproject-names", &one)?.is_empty());
+    let native = format!("[tool.pytest]\n{option}");
+    assert!(controls("pyproject-native", &native)?.is_empty());
+
+    // A second section with options of its own leaves the default names, and
+    // so does a section that does not set the option.
+    let both = format!("[tool.pytest]\nminversion = \"9\"\n\n{one}");
+    for (label, config) in [
+        ("pyproject-both", both.as_str()),
+        (
+            "pyproject-unset",
+            "[tool.pytest.ini_options]\nminversion = \"8\"\n",
+        ),
+        ("pyproject-none", "[tool.black]\nline-length = 88\n"),
+    ] {
+        assert_eq!(
+            controls(label, config)?,
+            ["pytest.collection(module name)"],
+            "{label}"
+        );
+    }
+    let other = one.replace("*_tests.py", "check_*.py");
+    assert_eq!(
+        controls("pyproject-other", &other)?,
+        ["pytest.collection(python_files)"]
+    );
+    Ok(())
+}
+
 #[test]
 fn testpaths_and_ignore_options_withhold_credit() -> Result<(), String> {
     assert_withheld(
@@ -1263,6 +1306,37 @@ fn collection_item_keyword_filter_reads_paths_and_added_markers() -> Result<(), 
         } else {
             assert_credited(argument, &files)?;
             assert_credited(argument, &plugin)?;
+        }
+    }
+    Ok(())
+}
+
+/// #22134: a conftest or plugin with an open bracket, as while someone types,
+/// may add the keyword. The check never ended on it.
+#[test]
+fn a_module_with_an_open_bracket_may_add_the_keyword() -> Result<(), String> {
+    let mark = "import pytest\n\ndef mark(item):\n    item.add_marker(pytest.mark.fast";
+    let named = "pytest_plugins = ['tests.plugin']\n";
+    let (open, closed) = (format!("{mark}\n"), format!("{mark})\n"));
+    let (open_names, no_marks) = (named.replace(']', ""), "X = 1\n");
+    for (name, conftest, plugin, withheld) in [
+        ("open-conftest", open.as_str(), no_marks, true),
+        ("closed-conftest", closed.as_str(), no_marks, false),
+        ("open-plugin", named, open.as_str(), true),
+        ("closed-plugin", named, closed.as_str(), false),
+        ("open-plugin-list", open_names.as_str(), no_marks, true),
+        ("closed-plugin-list", named, no_marks, false),
+    ] {
+        let files = [
+            ("tests/conftest.py", SLOW_FILTER),
+            ("conftest.py", conftest),
+            ("tests/plugin.py", plugin),
+            ("tests/test_calc.py", TEST_BODY),
+        ];
+        if withheld {
+            assert_withheld(name, &files, super::collection_item_filter::CONTROL)?;
+        } else {
+            assert_credited(name, &files)?;
         }
     }
     Ok(())

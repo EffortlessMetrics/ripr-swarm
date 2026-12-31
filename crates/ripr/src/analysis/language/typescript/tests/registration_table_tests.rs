@@ -63,7 +63,29 @@ fn looped_registration(label: &str, body: &str) -> Result<(bool, bool), String> 
 }
 
 /// Shapes whose registration is known to run: credited end to end.
-const CREDITED: [(&str, &str); 10] = [
+const CREDITED: [(&str, &str); 15] = [
+    (
+        "let-rows",
+        "let rows = [['a', '/a'], ['b', '/b']];\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
+    ),
+    (
+        "var-rows",
+        "var rows = [['a', '/a'], ['b', '/b']];\nrows.forEach(function ([a, b]) {\n  REGISTRATION\n});\n",
+    ),
+    (
+        "var-rows-flag",
+        "var rows = [['a', '/a', true], ['b', '/b']];\nfor (const [a, b, skip] of rows) {\n  if (!skip) {\n    REGISTRATION\n  }\n}\n",
+    ),
+    // jonschlinkert/is-number test.js: each suite names its own table alike,
+    // and some rows are not constants.
+    (
+        "var-rows-of-the-same-name-in-two-suites",
+        "describe('empty', function () {\n  var rows = ['x', +new Date()];\n  rows.forEach(function (row) {\n    it(String(row), function () {});\n  });\n});\ndescribe('joins', function () {\n  var rows = [['a', '/a'], ['b', '/b']];\n  rows.forEach(function ([a, b]) {\n    REGISTRATION\n  });\n});\n",
+    ),
+    (
+        "var-rows-read-in-a-nested-suite",
+        "var rows = [['a', '/a']];\ndescribe('joins', function () {\n  rows.forEach(function ([a, b]) {\n    REGISTRATION\n  });\n});\n",
+    ),
     (
         "array-rows",
         "const rows = [['a', '/a'], ['b', '/b']];\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
@@ -110,7 +132,33 @@ const CREDITED: [(&str, &str); 10] = [
 
 /// Shapes where the registration may never run: reached, never credited.
 /// Each was `exposed` before #18939 or would be without its guard.
-const WITHHELD: [(&str, &str); 46] = [
+const WITHHELD: [(&str, &str); 52] = [
+    // `let` and `var` can be bound again.
+    (
+        "let-reassigned",
+        "let rows = [['a', '/a']];\nrows = [];\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
+    ),
+    (
+        "var-reassigned-in-a-function",
+        "var rows = [['a', '/a']];\nfunction clear() { rows = []; }\nclear();\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
+    ),
+    (
+        "var-declared-again-in-a-block",
+        "var rows = [['a', '/a']];\nif (process.env.CI) { var rows = []; }\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
+    ),
+    (
+        "var-bound-again-by-a-loop-header",
+        "var rows = [['a', '/a']];\nfor (var rows of [[]]) {}\nfor (const [a, b] of rows) {\n  REGISTRATION\n}\n",
+    ),
+    (
+        "var-declared-again-by-a-block-function",
+        "var rows = [['a', '/a']];\n{ function rows() {} }\nfor (const [a, b] of rows as any) {\n  REGISTRATION\n}\n",
+    ),
+    // `for (... in undefined)` runs no pass.
+    (
+        "var-read-before-its-initializer",
+        "for (const a in rows) {\n  const b = `/${a}`;\n  REGISTRATION\n}\nvar rows = { a: '/a' };\n",
+    ),
     // A loop that can end before its last row says nothing about later
     // rows (review of #18939).
     (
@@ -709,7 +757,7 @@ fn uses(source: &str) -> (bool, bool) {
 fn table_uses_allow_only_listed_reads() {
     let declared = "const rows = [[1]];\n";
     // (use, container stable, contents stable)
-    let cases: [(&str, bool, bool); 48] = [
+    let cases: [(&str, bool, bool); 51] = [
         ("for (const row of rows) {}", true, true),
         ("for (const [k, v] of Object.entries(rows)) {}", true, true),
         ("for (const k in rows) {}", true, true),
@@ -732,7 +780,6 @@ fn table_uses_allow_only_listed_reads() {
         ("Object.values(rows).length;", true, false),
         ("rows[0].push(2);", true, false),
         ("rows[0]['pop']();", true, false),
-        ("rows[0][0] = 2;", true, false),
         (
             "for (const a of rows) {}\nfor (const b of rows) {}",
             true,
@@ -746,6 +793,11 @@ fn table_uses_allow_only_listed_reads() {
         // Writes, mutating or unknown methods, aliases and escapes.
         ("rows.length = 0;", false, false),
         ("rows[0] = [];", false, false),
+        // #22733: a write below the first index changes the table too.
+        ("rows[0][0] = 2;", false, false),
+        ("rows[0][1]++;", false, false),
+        ("delete rows[0][0];", false, false),
+        ("rows[0].q = 2;", false, false),
         ("rows.sort();", false, false),
         ("delete rows[0];", false, false),
         ("const alias = rows;", false, false),

@@ -83,6 +83,7 @@ fn evaluate(imports: &str, body: &str, label: &str) -> Result<Row, String> {
         only_new_returns: None,
         returns_expected: None,
         strictness: None,
+        changed_line: owner.start_line + 1,
     };
     Ok(Row {
         relation: candidate.relation,

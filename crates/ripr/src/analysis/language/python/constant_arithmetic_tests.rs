@@ -397,6 +397,58 @@ fn shapes_the_evaluator_cannot_decide_keep_the_exposed_verdict() -> Result<(), S
     Ok(())
 }
 
+/// A returned comparison whose operator changes, on an input off the edge and
+/// on the edge (#22036).
+#[test]
+fn a_changed_operator_in_a_returned_comparison_needs_an_input_on_the_edge() -> Result<(), String> {
+    for (old, new) in [
+        ("0 <= n < 10", "0 <= n <= 10"),
+        ("(0 <= n < 10)", "(0 <= n <= 10)"),
+        ("not 0 <= n < 10", "not 0 <= n <= 10"),
+        ("not n < 10", "not n <= 10"),
+        ("(n < 10)", "(n <= 10)"),
+        ("bool(n < 10)", "bool(n <= 10)"),
+        ("n < 10", "n <= 10  # the limit counts too"),
+        ("n < 10  # was", "n <= 10  # n < 10 before"),
+        ("0 <= n < 10", "0 <= n <= 10  # both ends"),
+    ] {
+        let read = |input: i64| {
+            classify_edit(
+                &format!("def f(n):\n    return {old}\n"),
+                2,
+                &format!("    return {new}"),
+                &format!(
+                    "from src.lib import f\n\n\ndef test_f():\n    assert f({input}) == True\n"
+                ),
+            )
+        };
+        let (off, on) = (read(3)?, read(10)?);
+        assert_eq!(off.class, ExposureClass::WeaklyExposed, "{old} -> {new}");
+        assert_eq!(on.class, ExposureClass::Exposed, "{old} -> {new}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_changed_operator_reads_every_operand_of_the_chain() -> Result<(), String> {
+    let read = |arguments: &str| {
+        classify_edit(
+            "def f(low, n, high):\n    return low <= n < high\n",
+            2,
+            "    return low <= n <= high",
+            &format!(
+                "from src.lib import f\n\n\ndef test_f():\n    assert f({arguments}) == True\n"
+            ),
+        )
+        .map(|finding| finding.class)
+    };
+    assert_eq!(read("0, 3, 10")?, ExposureClass::WeaklyExposed);
+    // On the edge, but the first comparison already fails.
+    assert_eq!(read("20, 10, 10")?, ExposureClass::WeaklyExposed);
+    assert_eq!(read("0, 10, 10")?, ExposureClass::Exposed);
+    Ok(())
+}
+
 #[test]
 fn a_shadowed_round_is_not_read_as_the_builtin() -> Result<(), String> {
     let finding = classify_edit(

@@ -1,0 +1,41 @@
+{
+  "subject_id": "authored-py-mined-traps",
+  "origin": "authored",
+  "version_label": "authored@80b49036a",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "mined/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "mined/cache_positive.py",
+      "sha256": "220e7f2a9f028e7e300a8e0c0b26b5d1e08e7936a3b7b3e7966d91916d5dce29"
+    },
+    {
+      "path": "mined/table_negative.py",
+      "sha256": "830681d55f73a116f384cba8c862e7fe5be5003c4a44c576a9d2cfca588f00a7"
+    },
+    {
+      "path": "mined/table_positive.py",
+      "sha256": "827db79ea6a8bb9dc7407c2b7dc5d8d2e5cc2357a025c4c255cb919aec1cc5d5"
+    },
+    {
+      "path": "setup.cfg",
+      "sha256": "9e706600071cc952d9f43219c6a3eb68a963cf2a0d91d17c4ffa950b8df8fcc9"
+    },
+    {
+      "path": "tests/__init__.py",
+      "sha256": "8ef19c06cc2bfd58ff479bce2ec4fe592368772254c6a608104bafc0068c2e0c"
+    },
+    {
+      "path": "tests/test_cache_positive.py",
+      "sha256": "a4736ddaaf811a73c0224dd7895fe5df01ea0c1806a019ee1aa461bafb39b530"
+    },
+    {
+      "path": "tests/test_mined.py",
+      "sha256": "9ef5ddb13d5d480818eb2e36dbb0a20eb156a17f4eac75da59781839fb1c7466"
+    }
+  ]
+}

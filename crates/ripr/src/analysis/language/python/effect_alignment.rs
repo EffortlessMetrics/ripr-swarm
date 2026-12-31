@@ -852,11 +852,17 @@ fn call_names(test: &PythonTest, owner: &PythonOwner, rebuilt: bool) -> Vec<Stri
             }
         }
     } else {
-        names.push(owner.name.clone());
+        if super::related_tests::test_binds_bare_owner_name(test, owner) {
+            names.push(owner.name.clone());
+        }
         names.extend(
             test.imports
                 .iter()
-                .filter(|import| import.imported == owner.name)
+                .filter(|import| {
+                    import.imported == owner.name
+                        && import.alias != owner.name
+                        && import_source_module_matches_owner(import, owner, &test.file)
+                })
                 .map(|import| import.alias.clone()),
         );
         names.extend(owner_module_callees(test, owner));
@@ -1085,8 +1091,8 @@ pub(super) fn test_may_read_effect(
                         return true;
                     };
                     let root_start = receiver
-                        .rfind(|ch: char| !is_python_identifier_char(ch) && ch != '.')
-                        .map_or(0, |at| at + 1);
+                        .trim_end_matches(|ch: char| is_python_identifier_char(ch) || ch == '.')
+                        .len();
                     let root = receiver[root_start..].split('.').next().unwrap_or_default();
                     if root.is_empty() {
                         // `C().add(3)`: only a constructed temporary.

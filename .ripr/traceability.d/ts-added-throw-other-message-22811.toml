@@ -1,0 +1,10 @@
+# A new throw is not the error that names another message (#22811).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message/tests.rs::a_new_throw_of_another_message_is_not_the_error_a_check_saw",
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard/tests.rs::rule_4a_a_new_throw_needs_a_payload_that_its_message_meets",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/error_payload_guard.rs::adds_throw_of_other_message",
+]

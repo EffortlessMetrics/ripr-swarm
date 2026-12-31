@@ -224,7 +224,11 @@ fn subscript_chain(operand: &str) -> Option<(&str, Vec<&str>)> {
                 // A display, not a subscript: nothing callable or indexable
                 // stands right before the bracket.
                 if !before.is_some_and(|prev| {
-                    prev == b')' || prev == b']' || prev == b'_' || prev.is_ascii_alphanumeric()
+                    prev == b')'
+                        || prev == b']'
+                        || prev == b'_'
+                        || prev.is_ascii_alphanumeric()
+                        || !prev.is_ascii()
                 }) {
                     return None;
                 }
@@ -243,6 +247,7 @@ fn subscript_chain(operand: &str) -> Option<(&str, Vec<&str>)> {
                                 || prev == b']'
                                 || prev == b'_'
                                 || prev.is_ascii_alphanumeric()
+                                || !prev.is_ascii()
                         });
                     if chain_start.is_some() || subscript {
                         return None;
@@ -260,7 +265,10 @@ fn subscript_chain(operand: &str) -> Option<(&str, Vec<&str>)> {
                 // Outside brackets only a dotted name may stand, and nothing
                 // may follow the chain.
                 if chain_start.is_some()
-                    || !(byte == b'.' || byte == b'_' || byte.is_ascii_alphanumeric())
+                    || !(byte == b'.'
+                        || byte == b'_'
+                        || byte.is_ascii_alphanumeric()
+                        || !byte.is_ascii())
                 {
                     return None;
                 }

@@ -476,9 +476,15 @@ fn load_review_comments_analysis_outcome(
 }
 
 /// Findings a validated `ripr check --json` document marks suppressed (#13895).
-fn load_check_output_suppressed_findings(
+fn load_check_output_findings(
     path: &Path,
-) -> Result<Vec<output::review_comments::CheckOutputSuppressedFinding>, String> {
+) -> Result<
+    (
+        Vec<output::review_comments::CheckOutputSuppressedFinding>,
+        Vec<output::review_comments::CheckOutputOpenFinding>,
+    ),
+    String,
+> {
     let text = crate::bounded_input::read_regular_artifact_text(path).map_err(|error| {
         format!(
             "review-comments --check-output {} {}",
@@ -495,8 +501,9 @@ fn load_check_output_suppressed_findings(
             path.display()
         )
     })?;
-    Ok(output::review_comments::check_output_suppressed_findings(
-        &document,
+    Ok((
+        output::review_comments::check_output_suppressed_findings(&document),
+        output::review_comments::check_output_open_findings(&document),
     ))
 }
 
@@ -637,6 +644,20 @@ fn review_comments_with_admission(
     // `started` is observed immediately before admission, making the run's
     // full budget the remaining budget at this point.
     let revision_budget = Some(Duration::from_millis(options.timeout_ms));
+    // #21186: Git reads a name that is both a tag and a branch as the tag. The
+    // names are looked at before the receipt pins their commits (#18667).
+    let ambiguous_name_warnings = [("--base", &options.base), ("--head", &options.head)]
+        .into_iter()
+        .filter(|_| options.gap_ledger.is_none())
+        .filter_map(|(flag, revision)| {
+            crate::app::ambiguous_revision::ambiguous_name_warning(
+                &input.root,
+                flag,
+                revision,
+                Duration::from_millis(options.timeout_ms),
+            )
+        })
+        .collect::<Vec<_>>();
     let mut receipt = ReviewCommentsReceiptRun::new(
         &input.root,
         &options.base,
@@ -740,6 +761,7 @@ fn review_comments_with_admission(
             mode: &input.mode,
             config: &config,
             suppression: None,
+            check_findings: &[],
         };
         let rendered_json =
             output::review_comments::render_gap_record_review_comments_json_for_subject(
@@ -867,6 +889,9 @@ fn review_comments_with_admission(
             }
         }
     })?;
+    for warning in &ambiguous_name_warnings {
+        eprintln!("ripr: warning: {warning}");
+    }
     // #19023: the diff is the committed range, but owners, tests and evidence
     // are read from the files on disk. When those are not the head commit the
     // run goes on, and every surface says the guidance is not bound to it.
@@ -1183,6 +1208,7 @@ fn review_comments_with_admission(
         record_review_comments_error(&mut receipt, &receipt_path, "route_construction", error)
     })?;
     selection.warnings.extend(worktree_head_warning);
+    selection.warnings.extend(ambiguous_name_warnings);
     if !scoped_inventory.absent_changed_files.is_empty() {
         let listed = scoped_inventory
             .absent_changed_files
@@ -1288,11 +1314,11 @@ fn review_comments_with_admission(
     // The `--check-output` document was validated above as a consumable
     // producer envelope; honor the suppressions its run recorded. With an
     // explicit policy as well, the union applies.
-    let check_output_suppressed = match options.check_output.as_deref() {
-        Some(path) => load_check_output_suppressed_findings(path).map_err(|error| {
+    let (check_output_suppressed, check_findings) = match options.check_output.as_deref() {
+        Some(path) => load_check_output_findings(path).map_err(|error| {
             record_review_comments_error(&mut receipt, &receipt_path, "static_rendering", error)
         })?,
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     // Uniqueness of a finding id is judged over every seam the streamed
     // inventory observed, never over the capped selection (#13895).
@@ -1320,6 +1346,7 @@ fn review_comments_with_admission(
         mode: &input.mode,
         config: &config,
         suppression: suppression.as_ref(),
+        check_findings: &check_findings,
     };
     let rendered_json = output::review_comments::render_review_comments_json_for_subject(
         &render_context,

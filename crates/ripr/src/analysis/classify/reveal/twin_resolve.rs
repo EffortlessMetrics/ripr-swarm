@@ -303,7 +303,7 @@ pub(super) fn twin_body_for_literal_args(body: &str, args: &[String]) -> String 
     let lit_start = skip_ascii_whitespace(&masked, if_at + if_arm.len());
     let lit_end = lit_start
         + masked[lit_start..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '-'))
             .unwrap_or(masked.len() - lit_start);
     let Some(threshold) = twin_i64_from_numeric_literal(&masked[lit_start..lit_end]) else {
         return body.to_string();
@@ -326,7 +326,7 @@ pub(super) fn twin_body_for_literal_args(body: &str, args: &[String]) -> String 
     if masked
         .as_bytes()
         .get(after_else_keyword)
-        .is_some_and(|next| next.is_ascii_alphanumeric() || *next == b'_')
+        .is_some_and(|next| (next.is_ascii_alphanumeric() || !next.is_ascii()) || *next == b'_')
     {
         return body.to_string();
     }
@@ -361,7 +361,7 @@ fn twin_fn_first_param(body: &str) -> Option<String> {
         return None;
     }
     let has_fn_keyword = prefix
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .any(|token| token == "fn");
     if !has_fn_keyword {
         return None;
