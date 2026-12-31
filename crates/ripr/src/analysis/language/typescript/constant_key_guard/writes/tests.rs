@@ -25,7 +25,7 @@ fn a_changed_method_rules_out_the_keys_it_cannot_write() -> Result<(), String> {
         ("A() { this.B = 500 }", keys(&["B"])),
         ("A: () => { codes.B = 500 }", keys(&["B"])),
         ("A() { this.B += this.C + 500 }", keys(&["B"])),
-        ("A() { this.B.x = 500; this.C++ }", keys(&["B", "C"])),
+        ("A() { this.B.x = 500; this.C++ }", keys(&["B", "x", "C"])),
         ("A: () => reset(codes, 500)", Writes::Unknown),
         ("A() { this.list.push(500) }", Writes::Unknown),
         ("A() { [this.B] = [500] }", Writes::Unknown),
@@ -64,6 +64,12 @@ fn a_test_may_run_a_key_it_spells_or_hands_on() -> Result<(), String> {
         ("", "codes['A'](); expect(codes.B).toBe(1);", true),
         ("", "codes[key](); expect(codes.B).toBe(1);", true),
         ("", "run(codes); expect(codes.B).toBe(1);", true),
+        ("", "run({ ...codes }); expect(codes.B).toBe(1);", true),
+        (
+            "",
+            "expect(m.codes).toBeDefined(); expect(codes.B).toBe(1);",
+            false,
+        ),
         ("", "helper(); expect(codes.B).toBe(1);", true),
         ("beforeEach(() => codes.A());\n", read, true),
         ("const go = () => codes.A();\n", read, true),
@@ -89,9 +95,19 @@ fn a_test_may_run_a_key_it_spells_or_hands_on() -> Result<(), String> {
 
 #[test]
 fn an_inner_method_writes_the_keys_of_its_own_object() -> Result<(), String> {
-    let source = "export const codes = {\n  x: {\n    A() { this.B = 500 },\n    B: 1,\n    C: 2\n  },\n  y: 3\n}\n";
-    let key = key_at(source, "500")?;
-    assert!(!key.only_other_keys("codes.x.B", &["codes"], &|_| true));
-    assert!(key.only_other_keys("codes.x.C", &["codes"], &|_| true));
+    for target in ["this.B", "codes.x.B"] {
+        let source = format!(
+            "export const codes = {{\n  x: {{\n    A() {{ {target} = 500 }},\n    B: 1,\n    C: 2\n  }},\n  y: 3\n}}\n"
+        );
+        let key = key_at(&source, "500")?;
+        assert!(
+            !key.only_other_keys("codes.x.B", &["codes"], &|_| true),
+            "{target}"
+        );
+        assert!(
+            key.only_other_keys("codes.x.C", &["codes"], &|_| true),
+            "{target}"
+        );
+    }
     Ok(())
 }

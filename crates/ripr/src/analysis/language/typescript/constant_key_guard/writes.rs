@@ -161,21 +161,23 @@ fn written_state(value: &Expression<'_>, constant: &str) -> Writes {
         unknown: bool,
     }
     impl Finder<'_> {
-        /// The first key of a static member chain on `this` or the constant.
-        fn own_key(&self, member: &StaticMemberExpression<'_>) -> Option<String> {
-            match member.object.get_inner_expression() {
-                Expression::ThisExpression(_) => Some(member.property.name.to_string()),
-                Expression::Identifier(object) if object.name == self.constant => {
-                    Some(member.property.name.to_string())
-                }
-                Expression::StaticMemberExpression(inner) => self.own_key(inner),
-                _ => None,
-            }
+        /// The keys of a static member chain on `this` or the constant. A
+        /// write to `codes.x.count` is one of `x` to the constant and one of
+        /// `count` to the object under `x`.
+        fn own_keys(&self, member: &StaticMemberExpression<'_>) -> Option<Vec<String>> {
+            let mut keys = match member.object.get_inner_expression() {
+                Expression::ThisExpression(_) => Vec::new(),
+                Expression::Identifier(object) if object.name == self.constant => Vec::new(),
+                Expression::StaticMemberExpression(inner) => self.own_keys(inner)?,
+                _ => return None,
+            };
+            keys.push(member.property.name.to_string());
+            Some(keys)
         }
 
-        fn write(&mut self, key: Option<String>) {
-            match key {
-                Some(key) => self.keys.push(key),
+        fn write(&mut self, keys: Option<Vec<String>>) {
+            match keys {
+                Some(keys) => self.keys.extend(keys),
                 None => self.unknown = true,
             }
         }
@@ -189,7 +191,7 @@ fn written_state(value: &Expression<'_>, constant: &str) -> Writes {
         }
         fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
             // `this.count` alone reads a key; in a call it may be changed.
-            if self.calls > 0 || self.own_key(member).is_none() {
+            if self.calls > 0 || self.own_keys(member).is_none() {
                 walk::walk_static_member_expression(self, member);
             }
         }
@@ -210,14 +212,14 @@ fn written_state(value: &Expression<'_>, constant: &str) -> Writes {
         }
         fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
             let key = match &update.argument {
-                SimpleAssignmentTarget::StaticMemberExpression(member) => self.own_key(member),
+                SimpleAssignmentTarget::StaticMemberExpression(member) => self.own_keys(member),
                 _ => None,
             };
             self.write(key);
         }
         fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
             let key = match &assignment.left {
-                AssignmentTarget::StaticMemberExpression(member) => self.own_key(member),
+                AssignmentTarget::StaticMemberExpression(member) => self.own_keys(member),
                 _ => None,
             };
             self.write(key);
@@ -293,8 +295,11 @@ fn without_tests(file: &str) -> String {
 fn hands_on(code: &str, names: &[&str]) -> bool {
     names.iter().any(|name| {
         code.match_indices(name).any(|(at, _)| {
-            let rest = &code[at + name.len()..];
-            if code[..at].ends_with(|ch| is_javascript_identifier_char(ch) || ch == '.')
+            let (before, rest) = (&code[..at], &code[at + name.len()..]);
+            // `m.codes` is another object's; `...codes` is this one.
+            let of_another = before.ends_with('.') && !before.ends_with("...");
+            if of_another
+                || before.ends_with(is_javascript_identifier_char)
                 || rest.starts_with(is_javascript_identifier_char)
             {
                 return false;
