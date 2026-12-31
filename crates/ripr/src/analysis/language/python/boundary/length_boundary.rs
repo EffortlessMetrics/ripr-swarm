@@ -62,6 +62,7 @@ use crate::analysis::language::python::{OwnerKind, PythonOwner, PythonTest};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, ExprContext, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, parse};
 use std::collections::BTreeMap;
 
 /// The item count of a list or tuple display (`["a", b, f()]`). None for a
@@ -76,6 +77,158 @@ pub(super) fn display_length(text: &str) -> Option<usize> {
         _ => return None,
     };
     (!items.iter().any(|item| matches!(item, Expr::Starred(_)))).then_some(items.len())
+}
+
+/// A collection length static evidence can read without running the test:
+/// a list/tuple/set display, a dict-literal `.keys()` / `.values()` / `.items()`,
+/// or an unfiltered generator over one of those iterables (`#22302`).
+pub(super) fn static_length(text: &str) -> Option<usize> {
+    display_length(text)
+        .or_else(|| set_display_length(text))
+        .or_else(|| range_literal_length(text))
+        .or_else(|| dict_view_length(text))
+        .or_else(|| generator_length(text))
+}
+
+fn strip_outer_parens(text: &str) -> &str {
+    let mut trimmed = text.trim();
+    loop {
+        let inner = trimmed
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+            .map(str::trim);
+        let Some(inner) = inner else {
+            break;
+        };
+        if parse_expression(inner).is_none() {
+            break;
+        }
+        trimmed = inner;
+    }
+    trimmed
+}
+
+fn set_display_length(text: &str) -> Option<usize> {
+    let text = strip_outer_parens(text);
+    if !text.starts_with('{') {
+        return None;
+    }
+    let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
+        return None;
+    };
+    let Expr::Set(set) = expression.body.as_ref() else {
+        return None;
+    };
+    distinct_literal_elements(text, &set.elts)
+}
+
+fn dict_view_length(text: &str) -> Option<usize> {
+    let text = strip_outer_parens(text);
+    for suffix in [".keys()", ".values()", ".items()"] {
+        let Some(dict) = text.strip_suffix(suffix) else {
+            continue;
+        };
+        let keys = super::super::call_variant::literal_dict_keys(dict.trim())?;
+        return distinct_literal_count(&keys);
+    }
+    None
+}
+
+fn generator_length(text: &str) -> Option<usize> {
+    let text = text.trim();
+    let Mod::Expression(expression) = parse(text, Mode::Expression, "<argument>").ok()? else {
+        return None;
+    };
+    let Expr::GeneratorExp(generator) = expression.body.as_ref() else {
+        return None;
+    };
+    if generator.generators.len() != 1 {
+        return None;
+    }
+    let comprehension = &generator.generators[0];
+    if comprehension.is_async || !comprehension.ifs.is_empty() {
+        return None;
+    }
+    if matches!(
+        &*generator.elt,
+        Expr::GeneratorExp(_) | Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_)
+    ) {
+        return None;
+    }
+    if matches!(
+        &comprehension.iter,
+        Expr::GeneratorExp(_) | Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_)
+    ) {
+        return None;
+    }
+    static_length(expr_source(text, &comprehension.iter)?)
+}
+
+/// Distinct scalar literals under Python equality; None when any element is unread.
+fn distinct_literal_elements(source: &str, elements: &[Expr]) -> Option<usize> {
+    let mut values: Vec<String> = Vec::new();
+    for element in elements {
+        if matches!(element, Expr::Starred(_)) {
+            return None;
+        }
+        values.push(super::literal_value(expr_source(source, element)?)?);
+    }
+    distinct_literal_count(&values)
+}
+
+/// Count distinct literal values; `None` when equality is unknown between two strings.
+fn distinct_literal_count(values: &[String]) -> Option<usize> {
+    use super::super::discriminators::python_string_literal_value;
+    for value in values {
+        if python_string_literal_value(value).is_some_and(|body| body.contains('\\')) {
+            return None;
+        }
+    }
+    let mut distinct: Vec<String> = Vec::new();
+    'next_value: for value in values {
+        for existing in &distinct {
+            match super::literals_equal(existing, value) {
+                Some(true) => continue 'next_value,
+                None if literals_collide_unknown_strings(existing, value) => return None,
+                Some(false) | None => {}
+            }
+        }
+        distinct.push(value.clone());
+    }
+    Some(distinct.len())
+}
+
+fn literals_collide_unknown_strings(left: &str, right: &str) -> bool {
+    use super::super::discriminators::python_string_literal_value;
+    python_string_literal_value(left).is_some()
+        && python_string_literal_value(right).is_some()
+        && super::literals_equal(left, right).is_none()
+}
+
+fn expr_source<'a>(source: &'a str, expr: &Expr) -> Option<&'a str> {
+    source.get(usize::from(expr.start())..usize::from(expr.end()))
+}
+
+fn range_literal_length(text: &str) -> Option<usize> {
+    let text = strip_outer_parens(text);
+    let Expr::Call(call) = parse_expression(text)? else {
+        return None;
+    };
+    let Expr::Name(func) = call.func.as_ref() else {
+        return None;
+    };
+    if func.id.as_str() != "range" || !call.keywords.is_empty() {
+        return None;
+    }
+    match call.args.as_slice() {
+        [end] => integer(end),
+        [start, end] => {
+            let start = integer(start)?;
+            let end = integer(end)?;
+            end.checked_sub(start)
+        }
+        _ => None,
+    }
 }
 
 /// Whether the test body, below its header, names `name` exactly once. The
@@ -294,7 +447,7 @@ impl LengthGuard {
     ) -> Option<Self> {
         let new =
             LengthTest::read(&header_condition(line_text)?).filter(LengthTest::is_relational)?;
-        let old = match old_line_text {
+        let old = match old_line_text.filter(|old| !old.trim().is_empty()) {
             Some(old) if holds_no_condition(old) => None,
             Some(old) => Some(
                 LengthTest::read(&header_condition(old)?)
@@ -1314,7 +1467,8 @@ pub(super) fn evidence(
     guard.entering_is_enough = entering.is_some();
     guard.arm_is_new = added.all_new;
     let constants = unrebound_constants(owner, related_candidates);
-    let detail = strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false);
+    let detail =
+        strong_owner_call_rows_detail(owner, &constants, related_candidates, focus, false, None);
     let rows: Vec<(&CallRow, Option<usize>)> = detail
         .rows
         .iter()
@@ -1345,7 +1499,7 @@ pub(super) fn evidence(
             // A gap beside an unread call is a call that gave no row. An unread
             // argument of a call with a row may be another parameter's.
             let (rows, gaps, unread) =
-                candidate_call_rows(owner, &constants, candidate, method_call, skip, false);
+                candidate_call_rows(owner, &constants, candidate, method_call, skip, false, None);
             guard.settled_unread |= raises && gaps && unread;
             for row in &rows {
                 match row_length(row, &guard.parameter, guard.length_of_none) {

@@ -565,7 +565,8 @@ loop variable or callback parameter named `test`, `it` or `describe` is not
 descended. The dropped-registration disclosure no longer fires for these shapes.
 
 **Rule 21b. A registration loop reads a literal table through its rows (#18939).**
-A `const` bound to an array or object literal carries the literal's shape:
+A `const`, `let` or `var` bound to an array or object literal carries the
+literal's shape:
 arrays element by element, objects property by property, constants as truthy or
 falsy, and everything else (a call, a name, a spread, a hole, a computed,
 repeated or `__proto__` key, an accessor, an object with an own `length`,
@@ -609,6 +610,13 @@ values: a `var` is one variable for every pass, and a deferred `describe`
 callback reads it after the last pass. A `.forEach` whose callback is a
 generator is not walked, since `forEach` discards the generator without running
 its body.
+
+A `let` or `var` counts like a `const` while the file never writes the name
+again. A `var` also needs to be the only `var` or `function` of that name in
+its function, since those share one variable whatever block they are in, and it
+counts only for the statements after it: before its initializer runs it reads as
+`undefined`, and `for (const key in undefined)` runs no pass. The same three
+conditions decide which name is a known non-empty literal under Rule 21.
 
 The literal says what runs only while the file leaves it as written. One pass
 over the file records how each name is used, and every use is unsafe unless
@@ -1393,7 +1401,8 @@ For a fixed boolean expectation, regrade these actual expressions.
   member keys, optional calls and `window` or `globalThis` qualification.
   This is a shape rule. It assumes the named builtins and can also
   weaken a conversion of a boolean owner. A bare boolean owner call
-  still keeps its grade.
+  still keeps its grade, and RIPR-SPEC-0247 rule 5 gives the credit back
+  to `!` on a call to an owner declared `boolean` (#21991).
 - `String(x).startsWith(...)`, `String(x).includes(...)` and a regex
   literal's `test(...)` read smoke. A hit on an anchored plain literal
   regex such as `/^2$/` pins the complete string and keeps its grade; a
@@ -3224,7 +3233,8 @@ StaticUnknown families always pass it.
 
   An exact `toBe`, `toEqual` or `toStrictEqual` comparison of two fixed
   literals cannot observe a changed effect (#11244). This applies to
-  scalars and the all-literal containers above (#11255), even when a key
+  scalars, to arithmetic over scalars such as `1 + 1` (#20694),
+  and to the all-literal containers above (#11255), even when a key
   or string names the changed call. Either operand can read a side channel,
   so `expect(1).toBe(log.length)` keeps its existing reading. A separate
   assertion in the same test can still establish observation.
@@ -3763,7 +3773,8 @@ a literal-bound string of printable ASCII characters (#17985),
 arguments (a non-empty pattern, a replacement without `$`) and
 `slice(start)` / `slice(start, end)` with integer bounds of magnitude at
 most 1e9 on such a string
-(#19680),
+(#19680), `substring` / `substr` with the same bounds and `as`, `satisfies`
+or `!` on a read value (#20446),
 literal arrays of these values (a spread of an evaluated array included,
 no holes, at most 16 elements) with `sort()` / `toSorted()`, with no
 argument (by plain-ASCII string form, which needs integer numbers) or one
@@ -3801,6 +3812,14 @@ holding only the discarded call and the tautology, with no other test, reads
 the test body is read, so an assertion count declared in a hook or setup file
 is not seen. A test that fails by another unlisted means (a `done` that is
 never called, a helper that throws) is also a limit.
+
+A one-line replacement inside an `if` arm is judged only on the calls that can
+run it (#20446). A call whose literal arguments provably leave the arm untaken,
+by the same reading as the unentered-guard rule (#8569), passes on both
+versions, so it neither keeps nor withdraws credit; at least one other call
+must agree. A condition on `const type = typeof input;` is read as
+`typeof input` when the owner declares no other `type`. The owner's module must
+not name the owner again, and an unreadable condition keeps the verdict.
 
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a
@@ -3870,7 +3889,8 @@ still reads unexercised (#9436). An operator edit changes no number, so it
 keeps the boundary-witness reading. A boolean argument is also probed at its
 negation, and a printable-ASCII string argument in upper case, in lower case,
 padded with a space on each side, empty (#17985), doubled, and repeated past
-64 characters (#19680); an array argument is probed reversed and with an
+64 characters (#19680) and past each whole number up to 10,000 that the edit
+adds or removes (#20446, an added `.slice(0, 100)`); an array argument is probed reversed and with an
 element below every other appended (#19680), so `a && b` changed to
 `a || b` with only the `(true, true)` and `(false, false)` rows, and
 `s.toLowerCase()` changed to `s` with only a lower-case input,
@@ -6788,6 +6808,19 @@ keys); do not take the next number.
   production-path positives and negatives, with the fixtures
   `typescript_early_exit_taken_before_change` and
   `typescript_early_exit_passed_before_change`.
+- #22434: the early-exit condition is read only when the diff replaces one
+  line, because in a wider hunk the exit's own guard may be what changed and
+  a call that leaves early on the new side may have reached the line on the
+  old. A function the diff adds whole has no old side (the old module has no
+  function it could have been, `OldOwner::Absent`), so there every changed
+  line reads the early exits before it, whatever the hunk's width. A
+  function that already existed keeps the one-line limit. The condition
+  reader also no longer refuses a `?` inside a string literal
+  (`s.includes("?")`) as if it were a ternary or optional chain.
+  `crates/ripr/tests/typescript_new_function_early_exit.rs` holds the
+  production-path positives and negatives, with the fixtures
+  `typescript_new_function_early_exit_taken` and
+  `typescript_new_function_early_exit_passed`.
 - #8569: a line inside a lone `case <literal>:` clause of `switch (identifier)`
   reads `identifier === literal` when the clause above ends in `break`,
   `return`, `throw` or `continue`, so only dispatch can enter it. Stacked
@@ -7248,7 +7281,13 @@ keys); do not take the next number.
   tell the versions apart: `a && b` to `a || b` or `a && true`, and `n > 0` to
   `n >= 0`, keep every `true`. Both conditions must only read, the result must
   be `true` or `false` itself (a called function must return nothing else),
-  and a clause the old result does not settle refuses. An edit that settles
+  and a clause the old result does not settle refuses. So does a return inside
+  the block of a `try`: the old condition may have thrown for a tested input,
+  and the `catch` returned the expected boolean (#21989). It does not refuse
+  when every judged call passes a string literal and the old expression cannot
+  throw for a string: the `catch` never ran. A return changed to a literal
+  gives the value the `catch` returned, and is judged as outside a `try`; a
+  test that checks what else the `catch` did is a known miss. An edit that settles
   both results, or only reorders or regroups the clauses, changes nothing and
   keeps its reading, and so does a line any other rule already speaks about.
   So does an edit whose two results are already worked out at a checked input
@@ -7450,6 +7489,26 @@ keys); do not take the next number.
   the bare call, the filled call, the ambiguous-argument controls, and the
   division, non-null, nested-template, second-import-name, other-route and
   namespace-default controls.
+- #20530: the reading of a default edit does not depend on how the owner's
+  lines are broken. `f(n = 3) { return n * 2; }` holds the body on the
+  signature line, so an edit to the default alone read as a changed return and
+  an exact assertion earned `exposed` whether or not a call applied the
+  default. An edit that differs only in one default value on the owner's first
+  line of an owner whose body is one returned expression is now read as the
+  signature edit it is, on one line or several. A one-line body with more
+  statements keeps the reading of its line.
+  `default_applied` covers an ordinary class method called on its class, on
+  `new Class(...)` or on a local bound once to it, under the receiver checks of
+  #15393. The value witness (#17065) reads an owner whose body is one returned
+  expression in any layout, including an expression-bodied arrow, and refuses
+  an `async` or generator owner and an expression it cannot evaluate, such as
+  one that reads `this`. Without the witness an applied default stays
+  `weakly_exposed`. A receiver the reader cannot place, such as one assigned in
+  `beforeEach`, keeps `infection_unknown`.
+  `crates/ripr/tests/typescript_default_applied.rs::a_method_default_reads_the_same_on_one_line_and_on_three`
+  pins both layouts for nine tests, and
+  `a_method_default_is_not_credited_through_another_receiver` pins another
+  class's method, a replaced member, an `async` method and a generator.
 - Planned: one unit test per changed example (5, 6, 7, 8, 13, 14, 16, 18,
   19, 22, 23, 24, 31, 32, 33, 34, 35), and a verdict corpus holding all
   35 examples, each with

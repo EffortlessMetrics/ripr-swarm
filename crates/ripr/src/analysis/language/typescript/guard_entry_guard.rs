@@ -67,6 +67,13 @@ impl GuardCondition {
             format!("!({text})")
         }
     }
+
+    /// Replace the text with one that names only parameters and literals.
+    /// It no longer reads what the statements before the guard bind.
+    pub(crate) fn write_out(&mut self, text: String) {
+        self.text = text;
+        self.entry_prefix = None;
+    }
 }
 
 /// A literal value a test passes or a guard compares against.
@@ -2209,8 +2216,9 @@ impl CallInputs<'_> {
             return None;
         }
         let condition = condition.trim();
-        // A ternary (or optional chain) changes precedence.
-        if condition.contains('?') {
+        // A ternary (or optional chain) changes precedence. A `?` inside a
+        // string literal (`s.includes("?")`) is neither (#22434).
+        if ts_mask_literals_and_comments(condition).contains('?') {
             return None;
         }
         if let Some(parts) = split_top_level(condition, "||") {

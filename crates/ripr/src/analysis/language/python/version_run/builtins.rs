@@ -264,6 +264,26 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
     }
 }
 
+/// A call of a function of the module `math`.
+pub(super) fn math(name: &str, arguments: &[Value]) -> Option<Value> {
+    let [value] = arguments else {
+        return None;
+    };
+    let whole = |rounded: fn(f64) -> f64| match value.number()? {
+        Number::Int(value) => Some(Value::Int(value)),
+        Number::Float(value) => (value.abs() < 1e15).then(|| Value::Int(rounded(value) as i128)),
+    };
+    match name {
+        "floor" => whole(f64::floor),
+        "ceil" => whole(f64::ceil),
+        "trunc" => whole(f64::trunc),
+        "fabs" => float(value.number()?.float()?.abs()),
+        // Both round the root to the nearest float; a negative number raises.
+        "sqrt" => float(value.number()?.float()?.sqrt()),
+        _ => None,
+    }
+}
+
 /// The first of the least or the greatest items, as Python picks it.
 fn best(name: &str, items: &[Value]) -> Option<Value> {
     let (first, rest) = items.split_first()?;

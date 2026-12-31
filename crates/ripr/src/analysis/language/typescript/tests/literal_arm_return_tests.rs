@@ -546,12 +546,13 @@ fn an_assertion_expecting_the_arms_new_result_keeps_exposed() -> Result<(), Stri
 }
 
 /// The arm rule left the finding alone. A rule that reads which calls enter
-/// the arm (#21282) may still withdraw the credit of a test that never does.
+/// the arm (#21282, #20797) may still withdraw the credit of a test that never
+/// does, or say that no input is shown to reach the return.
 fn assert_arm_rule_left(label: &str, finding: &Finding) {
     assert!(
         matches!(
             finding.class,
-            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed | ExposureClass::InfectionUnknown
         ),
         "{label}: {:?} {:?}",
         finding.class,

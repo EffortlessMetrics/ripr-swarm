@@ -1,6 +1,7 @@
 name: Rust Test Shards
 
-# The hosted required test phase, split into two nextest partitions (#10507).
+# The hosted required test phase, split into two jobs by kind of test target
+# (#10507, #20418).
 # `rust-gates.yml` runs every gate that needs no test run (policy, Clippy, goldens,
 # fixtures, corpora, doctests, PR evidence) and, called with `test-shards: 2`,
 # leaves `cargo nextest run --workspace --profile ci` to this workflow. The caller
@@ -9,14 +10,17 @@ name: Rust Test Shards
 # the shard minutes (#10346 traded for latency), and the caller's result requires
 # both. The self-hosted routes keep the one-command step inside rust-gates.yml.
 #
-# Two `--partition hash:N/2` runs together select exactly the tests the single
-# unsharded command selects. `verify` is the check that makes that true rather
-# than assumed: every shard must have exited zero with a fresh JUnit report naming
-# a test, and the two partition lists must be pairwise disjoint and equal the
-# full workspace list. A missing or cancelled shard is a failure, never a pass.
-# Two workers each retain a private build and source tree. This removes two
-# complete workspace builds without introducing an archive producer dependency;
-# whole-route elapsed time and runner occupancy remain separately measured (#8194).
+# Shard 1 runs the library, program and example unit tests and the xtask
+# integration tests, shard 2 the other integration tests. Together they run
+# exactly the tests the single unsharded command selects. `verify` is the check
+# that makes that true rather than assumed: every shard must have exited zero
+# with a fresh JUnit report equal to the list of all tests its programs hold,
+# and the programs both shards built must be exactly the test targets `cargo
+# metadata` names, each one once. A missing or cancelled shard is a failure,
+# never a pass.
+# Two workers each retain a private build and source tree, and each compiles only
+# what it runs. Whole-route elapsed time and runner occupancy remain separately
+# measured (#8194).
 on:
   workflow_call:
     inputs:
@@ -212,6 +216,32 @@ jobs:
       - name: Bind source inputs for optional guide help
         run: python3 -I tools/ci/guide-help.py prepare || echo "::notice::optional guide help preparation unavailable"
 
+      # The `ripr` library test, the unit that needs most of the runner's memory,
+      # is built once per run: shard 1 runs the library, program and example unit
+      # tests, shard 2 the integration tests. The xtask integration tests are in
+      # shard 1: with them in shard 2 its test step passed 40 minutes while shard
+      # 1 needed 16 (run 52706898406). `verify` recomputes both selections from
+      # the retained metadata and refuses a missing, repeated or unknown target.
+      # Integration targets are named because `--test '*'` would also select the
+      # `test = false` files that the suites include (#20709).
+      - name: Select the test targets of this shard
+        run: |
+          mkdir -p target/nextest/ci
+          cargo metadata --no-deps --locked --format-version 1 > target/nextest/ci/cargo-metadata.json
+          for scope in without-xtask workspace; do
+            jq -r --arg scope "$scope" --argjson shard ${{ matrix.shard }} '
+              [.packages[] | .name as $package | select($scope == "workspace" or $package != "xtask") |
+                .targets[] | select(.test) | . + {xtask: ($package == "xtask")}] |
+              if $shard == 1 then
+                "--lib", "--bins", (.[] |
+                  if .kind == ["example"] then "--example", .name
+                  elif .kind == ["test"] and .xtask then "--test", .name
+                  else empty end)
+              else
+                .[] | select(.kind == ["test"] and (.xtask | not)) | "--test", .name
+              end' target/nextest/ci/cargo-metadata.json > "target/nextest/ci/test-targets-$scope.txt"
+          done
+
       - name: Check native queue group before test build
         id: queue-build-current
         uses: ./.github/actions/queue-group-current
@@ -272,15 +302,20 @@ jobs:
             } > "$metrics/$phase.txt"; then echo "::warning::build phase metrics unavailable: $phase"; printf 'native_exit=%s\nmeasurement=unavailable\n' "$native_exit" > "$metrics/$phase.txt" || true; fi
             return "$native_exit"
           }
-          # The `ripr` lib test is one rustc that needs most of the runner's memory.
-          # Beside the 664 integration targets it took 21 to 28 minutes in swap;
-          # alone it takes 9 to 10. Compiled first, the whole build took 20:47 to
-          # 23:30 in three trials against 22:42 to 29:26 in five trials without
-          # this phase (#20418). The next command reuses this phase's units and
-          # still builds everything else, so the test selection is unchanged.
-          build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics
-          build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
-          build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics
+          mapfile -t without_xtask < target/nextest/ci/test-targets-without-xtask.txt
+          mapfile -t workspace < target/nextest/ci/test-targets-workspace.txt
+          if [ "${{ matrix.shard }}" = 1 ]; then
+            # The `ripr` lib test is one rustc that needs most of the runner's
+            # memory: beside other targets it took 21 to 28 minutes in swap,
+            # alone 9 to 10 (#20418), so it is compiled first.
+            build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics
+          fi
+          # The list wrapper, covered-by check and `verify` run the normal xtask
+          # program, xtask tests the normal ripr program. Cargo builds a program
+          # only for an integration target of its package: compile one of each.
+          workspace+=(--test kani_version_probe --test wrapped_owner_pins)
+          build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask "${without_xtask[@]}" --message-format=json-render-diagnostics
+          build_phase workspace cargo test --no-run --locked --workspace "${workspace[@]}" --message-format=json-render-diagnostics
 
       # The background removal above normally ends within the build's first
       # minutes. Wait for it here, up to 300 seconds, so the test step does not
@@ -353,7 +388,7 @@ jobs:
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages ${CAPTURE_LIBRARY_TESTS:+"$CAPTURE_LIBRARY_TESTS"} "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
           mkdir -p target/nextest/ci/build-metrics
           for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
@@ -405,7 +440,8 @@ jobs:
           set -o pipefail
           mkdir -p target/nextest/ci
           rm -rf -- target/nextest/ci/discovery
-          rm -f target/nextest/ci/junit.xml target/nextest/ci/run-context.txt target/nextest/ci/shard-*.status target/nextest/ci/list-*.txt
+          rm -f target/nextest/ci/junit.xml target/nextest/ci/run-context.txt target/nextest/ci/shard-*.status target/nextest/ci/list-*.txt target/nextest/ci/binaries-*.json
+          mapfile -t test_targets < target/nextest/ci/test-targets-workspace.txt
           checkout_sha="$(git rev-parse HEAD)"
           # The four authenticated inputs include this exact literal configuration.
           # It activates listing supervision only for these native calls.
@@ -425,7 +461,7 @@ jobs:
           rm -f target/nextest/ci/native-argv-*.bin
           {
             printf 'repository=%s\ncheckout_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_REPOSITORY" "$checkout_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-            printf 'profile=ci\nshard=%s/2\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/2\n' "${{ matrix.shard }}" "${{ matrix.shard }}"
+            printf 'profile=ci\nshard=%s/2\ncommand=cargo nextest run --workspace --profile ci\ntest_targets=%s\n' "${{ matrix.shard }}" "${{ matrix.shard == 1 && 'unit-and-xtask' || 'integration-except-xtask' }}"
             printf 'command_semantics=normalized-test-selection\nnative_list_supervision=native-list-v1\n'
             cargo nextest --version
             rustc --version
@@ -433,21 +469,19 @@ jobs:
             printf 'input_blobs (Cargo.lock, nextest.toml, rust-gates.yml, rust-test-shards.yml):\n'
             git hash-object Cargo.lock .config/nextest.toml .github/workflows/rust-gates.yml .github/workflows/rust-test-shards.yml
           } > target/nextest/ci/run-context.txt
-          # The partition lists let `verify` prove the shards are a disjoint cover.
-          # Listing reuses the build step's binaries; shard 1 also lists the whole
-          # workspace. The lists are taken before the run, from the same binaries
-          # the run executes: taken after it, shard 4 spent 4.3 to 6.1 minutes here
-          # on every run (4 to 16 seconds on the other shards), with the cause
-          # hidden by the discarded stderr (#12915).
-          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline > target/nextest/ci/native-argv-partition.bin
-          cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt
-          if [ "${{ matrix.shard }}" = 1 ]; then
-            printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline > target/nextest/ci/native-argv-full.bin
-            cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-all.txt
-          fi
-          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2 > target/nextest/ci/native-argv-run.bin
+          # The lists let `verify` prove that each shard ran every test of its
+          # programs and that together they hold every test target. Listing
+          # reuses the build step's binaries. The lists are taken before the run,
+          # from the same binaries the run executes: taken after it, shard 4 spent
+          # 4.3 to 6.1 minutes here on every run (4 to 16 seconds on the other
+          # shards), with the cause hidden by the discarded stderr (#12915).
+          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace "${test_targets[@]}" --profile ci --color never --list-type binaries-only --message-format json > target/nextest/ci/native-argv-binaries.bin
+          cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace "${test_targets[@]}" --profile ci --color never --list-type binaries-only --message-format json > target/nextest/ci/binaries-${{ matrix.shard }}.json
+          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace "${test_targets[@]}" --profile ci --color never --message-format oneline > target/nextest/ci/native-argv-tests.bin
+          cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace "${test_targets[@]}" --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt
+          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace "${test_targets[@]}" --profile ci > target/nextest/ci/native-argv-run.bin
           set +e
-          cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2
+          cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace "${test_targets[@]}" --profile ci
           test_exit=$?
           set -e
           printf 'nextest_exit=%s\n' "$test_exit" >> target/nextest/ci/run-context.txt
@@ -471,6 +505,8 @@ jobs:
             target/nextest/ci/build-metrics/
             target/nextest/ci/shard-${{ matrix.shard }}.status
             target/nextest/ci/list-*.txt
+            target/nextest/ci/binaries-*.json
+            target/nextest/ci/cargo-metadata.json
             target/nextest/ci/native-argv-*.bin
             target/nextest/ci/nextest-list-tool-config.toml
             target/nextest/ci/discovery/
@@ -606,7 +642,7 @@ jobs:
       # current attempt: every attempt's shard artifacts come down, and
       # `verify-test-shards` reads each shard's latest attempt at or below the
       # verifying one (its run-context check binds the choice to this run,
-      # checkout, and partition).
+      # checkout, and shard).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         with:
@@ -619,12 +655,12 @@ jobs:
       # Earlier-attempt reuse is not proof of no later uploadless producer;
       # authoritative job supersession remains the #14500 lifecycle obligation.
       # `verify-test-shards` accepts the shards only as conservation of the one
-      # unpartitioned run: each shard's status, run context (repository, checkout,
-      # run, attempt, profile, partition, exit) and JUnit report (complete, no
-      # failures, testcases equal to its partition list) must be green for the
+      # unsharded run: each shard's status, run context (repository, checkout,
+      # run, attempt, profile, target kind, exit) and JUnit report (complete, no
+      # failures, testcases equal to its test list) must be green for the
       # shard's latest attempt at or below the verifying attempt, and the
-      # partition lists must be a disjoint cover of the workspace list. It
-      # writes the combined junit.xml and run-context.txt the unpartitioned step
+      # shards' programs must be the workspace's test targets, each once. It
+      # writes the combined junit.xml and run-context.txt the unsharded step
       # retains, so consumers of `<artifact>-nextest-<attempt>` read the same
       # files; a partial re-run is disclosed as `verified_attempts` in the
       # combined context.
@@ -641,6 +677,7 @@ jobs:
             --provenance target/nextest/ci/verifier-artifact.json \
             -- verify-test-shards \
             --require-native-list-supervision \
+            --by-target-kind \
             --dir shards \
             --artifact "$ARTIFACT_PREFIX" \
             --attempt "$GITHUB_RUN_ATTEMPT" \

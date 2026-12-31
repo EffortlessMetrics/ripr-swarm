@@ -140,8 +140,8 @@ fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+        .is_some_and(|first| first == '_' || first.is_alphabetic())
+        && chars.all(|c| c == '_' || crate::analysis::is_name_letter(c))
 }
 
 /// A value whose evaluation cannot raise, call code or yield: one plain
@@ -168,11 +168,12 @@ fn inert(value: &str) -> bool {
                     quote = None;
                 }
             }
-            None if c.is_ascii_alphanumeric() || c == '_' => word.push(c),
+            None if crate::analysis::is_name_letter(c) || c == '_' => word.push(c),
             None => {
                 // A prefixed string (`f"..."`, `b'..'`) runs or changes
                 // type; only a bare literal counts.
-                if (c == '"' || c == '\'') && (previous.is_ascii_alphanumeric() || previous == '_')
+                if (c == '"' || c == '\'')
+                    && (crate::analysis::is_name_letter(previous) || previous == '_')
                 {
                     return false;
                 }
@@ -237,11 +238,11 @@ fn parameters<'a>(header: &[&'a str]) -> Vec<&'a str> {
                 }
                 _ => {}
             }
-            if started && depth == 1 && item_start && (c == '_' || c.is_ascii_alphabetic()) {
+            if started && depth == 1 && item_start && (c == '_' || c.is_alphabetic()) {
                 item_start = false;
                 let rest = text.get(index..).unwrap_or("");
                 let end = rest
-                    .find(|ch: char| ch != '_' && !ch.is_ascii_alphanumeric())
+                    .find(|ch: char| ch != '_' && !crate::analysis::is_name_letter(ch))
                     .unwrap_or(rest.len());
                 if let Some(name) = rest.get(..end) {
                     names.push(name);
