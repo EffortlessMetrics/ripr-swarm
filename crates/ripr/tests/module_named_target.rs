@@ -225,3 +225,128 @@ fn a_real_build_directory_stays_unread() -> Result<(), String> {
     );
     Ok(())
 }
+
+fn rate_test(call: &str) -> String {
+    format!(
+        "#[test]\nfn t() {{\n    assert_eq!({call}(5), 0);\n    assert_eq!({call}(9), 1);\n}}\n"
+    )
+}
+
+/// A root member called `target` is a package, so its integration tests,
+/// its flat `lib.rs` and its changes are read like any other member's. A
+/// half reading (the change seeded, the test unseen) would be a false gap.
+#[test]
+fn a_root_member_named_target_reads_its_tests_and_flat_root() -> Result<(), String> {
+    let workspace = "[workspace]\nmembers = [\"target\"]\nresolver = \"2\"\n";
+    let flat = format!("{MANIFEST}[lib]\npath = \"lib.rs\"\n");
+    let flat_source = format!("{RATE}{}", boundary_test("crate::rate"));
+    let integration = rate_test("demo::rate");
+    for (files, changed) in [
+        (
+            vec![
+                ("Cargo.toml", workspace),
+                ("target/Cargo.toml", MANIFEST),
+                ("target/src/lib.rs", RATE),
+                ("target/tests/it.rs", integration.as_str()),
+            ],
+            "target/src/lib.rs",
+        ),
+        (
+            vec![
+                ("Cargo.toml", workspace),
+                ("target/Cargo.toml", flat.as_str()),
+                ("target/lib.rs", flat_source.as_str()),
+            ],
+            "target/lib.rs",
+        ),
+    ] {
+        assert_eq!(
+            verdicts(&findings(&files, &boundary_diff(changed))?),
+            exposed_in(changed)
+        );
+    }
+    Ok(())
+}
+
+/// A `target` that no `Cargo.toml` sits beside and Cargo never marked is a
+/// source directory, wherever the manifest puts the sources.
+#[test]
+fn a_target_directory_outside_the_usual_source_trees_is_analyzed() -> Result<(), String> {
+    let test = boundary_test("crate::target::rate");
+    let custom_lib = format!("{MANIFEST}[lib]\npath = \"my_src/lib.rs\"\n");
+    let custom_root = format!("pub mod target;\n{test}");
+    let flat = format!("{MANIFEST}[lib]\npath = \"lib.rs\"\n");
+    let own = format!("{RATE}{}", boundary_test("crate::rate"));
+    for (files, changed) in [
+        (
+            vec![
+                ("Cargo.toml", custom_lib.as_str()),
+                ("my_src/lib.rs", custom_root.as_str()),
+                ("my_src/target/mod.rs", RATE),
+            ],
+            "my_src/target/mod.rs",
+        ),
+        (
+            vec![
+                ("Cargo.toml", "[workspace]\nmembers = [\"crates/target\"]\n"),
+                ("crates/target/Cargo.toml", flat.as_str()),
+                ("crates/target/lib.rs", own.as_str()),
+            ],
+            "crates/target/lib.rs",
+        ),
+        (
+            vec![
+                (
+                    "Cargo.toml",
+                    "[workspace]\nmembers = [\"crates/target/foo\"]\n",
+                ),
+                ("crates/target/foo/Cargo.toml", MANIFEST),
+                ("crates/target/foo/src/lib.rs", own.as_str()),
+            ],
+            "crates/target/foo/src/lib.rs",
+        ),
+    ] {
+        assert_eq!(
+            verdicts(&findings(&files, &boundary_diff(changed))?),
+            exposed_in(changed)
+        );
+    }
+    Ok(())
+}
+
+/// A packaged copy of a crate under a build directory is not source, even
+/// where the path runs through `examples/`.
+#[test]
+fn a_committed_packaged_copy_seeds_nothing() -> Result<(), String> {
+    let source = format!("{RATE}{}", boundary_test("crate::rate"));
+    let copy = "examples/demo/target/package/demo-0.1.0/src/lib.rs";
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"examples/demo\"]\n"),
+        ("examples/demo/Cargo.toml", MANIFEST),
+        ("examples/demo/src/lib.rs", source.as_str()),
+        (copy, source.as_str()),
+    ];
+    assert_eq!(verdicts(&findings(&files, &boundary_diff(copy))?), vec![]);
+    Ok(())
+}
+
+/// Cargo's output inside a member called `target` stays unread.
+#[test]
+fn the_build_output_of_a_member_named_target_stays_unread() -> Result<(), String> {
+    let source = format!("{RATE}{}", boundary_test("crate::rate"));
+    let files = [
+        ("Cargo.toml", "[workspace]\nmembers = [\"target\"]\n"),
+        ("target/Cargo.toml", MANIFEST),
+        ("target/src/lib.rs", source.as_str()),
+        ("target/CACHEDIR.TAG", "x\n"),
+        ("target/debug/build/g/out/copy.rs", source.as_str()),
+    ];
+    let diff = ["target/src/lib.rs", "target/debug/build/g/out/copy.rs"]
+        .map(boundary_diff)
+        .concat();
+    assert_eq!(
+        verdicts(&findings(&files, &diff)?),
+        exposed_in("target/src/lib.rs")
+    );
+    Ok(())
+}

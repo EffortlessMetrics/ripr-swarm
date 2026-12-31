@@ -298,6 +298,7 @@ pub(crate) use workspace::path_enters_ignored_dir;
 pub(crate) use workspace::resolve_workspace_root;
 pub(crate) use workspace::seeds_diff_probes;
 pub(crate) use workspace::seeds_repo_seams;
+pub(crate) use workspace::walk_enters;
 pub(crate) use workspace::{ImplicitRootReason, resolve_project_root};
 pub(crate) use workspace::{UnlinkedPythonTests, discover_python_test_files};
 pub(crate) use workspace::{enclosing_cargo_package_above, owning_manifest_dir};

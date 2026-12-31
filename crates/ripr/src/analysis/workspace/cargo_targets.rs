@@ -1755,9 +1755,7 @@ pub(crate) fn explicit_target_roots_are_covered(
     }
     roots.into_iter().all(|target| {
         lexical(&target).strip_prefix(&root).is_ok_and(|relative| {
-            !super::discover::path_enters_ignored_dir(
-                &relative.to_string_lossy().replace('\\', "/"),
-            ) && indexed(relative)
+            super::discover::walk_enters(&root, relative) && indexed(relative)
         })
     })
 }
@@ -1850,6 +1848,7 @@ where
     // sits in its own directory, both lexically resolved and anchored.
     let mut module_dirs: BTreeSet<(PathBuf, PathBuf)> = BTreeSet::new();
     for file in &files {
+        context.record_target_dirs(workspace_root, [*file]);
         let anchored = workspace_root.join(file);
         let Some(root) = owning_package_dir(workspace_root, &anchored) else {
             continue;
@@ -1925,9 +1924,7 @@ impl SourceRoleContext {
                 && !["tests", "benches", "examples"]
                     .iter()
                     .any(|dir| local.starts_with(dir))
-                && !super::discover::path_enters_ignored_dir(
-                    &relative.to_string_lossy().replace('\\', "/"),
-                )
+                && super::discover::walk_enters(workspace_root, relative)
                 && super::discover::is_regular_source_below_root(workspace_root, relative)
                 && !self.build_scripts.contains(relative)
                 && !self.declared_test_targets.contains(relative)

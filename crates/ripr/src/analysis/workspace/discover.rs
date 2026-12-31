@@ -30,12 +30,12 @@ pub(crate) fn is_ignored_dir_name(name: &str) -> bool {
 /// Directories below which Cargo resolves a package's modules.
 const SOURCE_TREE_DIRS: [&str; 4] = ["src", "tests", "benches", "examples"];
 
-/// Whether a repo-relative directory path component named `target`, with the
-/// components `before` it and `next` after it, is an ordinary directory of
-/// Rust sources rather than Cargo's build output (#23446): it sits in a source
-/// tree, where `mod target;` mounts it, or it is a package that owns a `src`
-/// (Cargo never writes `target/src`). The path-only form of
-/// [`walk_skips_rust_dir`], for consumers that hold no directory to inspect.
+/// The answer of [`walk_skips_rust_dir`] for a consumer that holds only a
+/// path: whether a directory named `target`, with the components `before` it
+/// and `next` after it, holds Rust sources rather than Cargo's build output
+/// (#23446). It sits in a source tree, or it is a package that owns a `src`
+/// (Cargo never writes `target/src`). A consumer with the workspace at hand
+/// records [`walk_enters`] in the source-role context instead, which wins.
 pub(crate) fn is_source_target_dir(before: &[&str], next: Option<&str>) -> bool {
     next == Some("src")
         || before
@@ -43,53 +43,71 @@ pub(crate) fn is_source_target_dir(before: &[&str], next: Option<&str>) -> bool 
             .any(|component| SOURCE_TREE_DIRS.contains(component))
 }
 
-/// Whether the Rust source walk never enters `dir`, below the workspace
-/// `root`. The single owner of that rule for every walk that must see the same
-/// Rust files as discovery.
-///
-/// `target` is Cargo's build output only by position, never by name alone
-/// (#23446). It is skipped beside a `Cargo.toml`, when it carries the marker
-/// files Cargo writes, and outside every source tree; a `src/target/` module
-/// is entered. A `target` that holds its own `Cargo.toml` is a package of that
-/// name, and is entered; when Cargo also builds into it, only its source
-/// directories are. The other names are skipped wherever they are.
-pub(crate) fn walk_skips_rust_dir(root: &Path, dir: &Path) -> bool {
+/// Whether the Rust source walk never enters `dir`: an ignored name other
+/// than `target`, or a Cargo build directory ([`walk_skips_build_dir`]).
+/// The single owner of that rule for every walk that must see the same Rust
+/// files as discovery.
+pub(crate) fn walk_skips_rust_dir(dir: &Path) -> bool {
+    walk_skips_build_dir(dir)
+        || dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name != "target" && is_ignored_dir_name(name))
+}
+
+/// Whether `dir` holds what Cargo built, judged by position and never by the
+/// name `target` alone (#23446). A `target` is build output beside a
+/// `Cargo.toml` or when it carries Cargo's marker files. A `target` with its
+/// own `Cargo.toml` is a package of that name and is entered; when Cargo also
+/// builds into it, its output directories are not.
+pub(crate) fn walk_skips_build_dir(dir: &Path) -> bool {
     let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    let parent = dir.parent().unwrap_or(root);
+    let parent = dir.parent().unwrap_or(dir);
     if parent.file_name().is_some_and(|parent| parent == "target")
         && !SOURCE_TREE_DIRS.contains(&name)
+        && (matches!(name, "debug" | "release" | "package" | "doc" | "tmp")
+            || has_profile_lock(dir)
+            || has_profile_lock(&dir.join("debug"))
+            || has_profile_lock(&dir.join("release")))
         && has_build_markers(parent)
         && is_file_at(&parent.join("Cargo.toml"))
     {
         return true;
     }
-    if !is_ignored_dir_name(name) {
-        return false;
-    }
-    if name != "target" {
-        return true;
-    }
-    if is_file_at(&dir.join("Cargo.toml")) {
-        return false;
-    }
-    if is_file_at(&parent.join("Cargo.toml")) || has_build_markers(dir) {
-        return true;
-    }
-    !dir.strip_prefix(root)
-        .unwrap_or(dir)
-        .components()
-        .any(|component| {
-            component
-                .as_os_str()
-                .to_str()
-                .is_some_and(|component| SOURCE_TREE_DIRS.contains(&component))
+    name == "target"
+        && !is_file_at(&dir.join("Cargo.toml"))
+        && (is_file_at(&parent.join("Cargo.toml")) || has_build_markers(dir))
+}
+
+/// The markers Cargo writes into a build directory. They are never committed,
+/// so they are read from disk even on a committed-history run.
+fn has_build_markers(dir: &Path) -> bool {
+    dir.join("CACHEDIR.TAG").is_file()
+        || dir.join(".rustc_info.json").is_file()
+        || std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|entry| has_profile_lock(&entry.path()))
         })
 }
 
-fn has_build_markers(dir: &Path) -> bool {
-    dir.join("CACHEDIR.TAG").is_file() || dir.join(".rustc_info.json").is_file()
+fn has_profile_lock(dir: &Path) -> bool {
+    dir.join(".cargo-lock").is_file()
+}
+
+/// Whether the Rust source walk reaches the file `relative` below `root`: it
+/// skips no directory on the way.
+pub(crate) fn walk_enters(root: &Path, relative: &Path) -> bool {
+    let Some(parent) = relative.parent() else {
+        return true;
+    };
+    let mut dir = root.to_path_buf();
+    parent.components().all(|component| {
+        dir.push(component);
+        !walk_skips_rust_dir(&dir)
+    })
 }
 
 /// Whether any directory component of a repo-relative `/`-separated path is
@@ -921,7 +939,7 @@ fn visit(
         // regular files are sources, as in the Python and TypeScript reads.
         let file_type = entry.file_type().ok();
         if file_type.is_some_and(|kind| kind.is_dir()) {
-            if walk_skips_rust_dir(root, &path) {
+            if walk_skips_rust_dir(&path) {
                 continue;
             }
             visit(root, &path, adapter, out, unreadable)?;

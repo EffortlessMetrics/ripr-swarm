@@ -166,8 +166,8 @@ fn collect(root: &Path, directory: &Path, out: &mut Vec<String>) -> bool {
             return true;
         };
         if kind.is_dir() {
-            if SKIPPED_DIRS.contains(&name)
-                && (name != "target" || super::workspace::walk_skips_rust_dir(root, &path))
+            if (name != "target" && SKIPPED_DIRS.contains(&name))
+                || super::workspace::walk_skips_build_dir(&path)
             {
                 continue;
             }

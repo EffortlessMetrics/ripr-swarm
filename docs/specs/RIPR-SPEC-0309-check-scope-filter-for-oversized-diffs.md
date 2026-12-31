@@ -114,14 +114,21 @@ still refused (#14307).
    a package named `target` with its own `src` (#23446).
 
    The workspace walk skips a `target` directory by position, not by name
-   (#23446): beside a `Cargo.toml`, carrying `CACHEDIR.TAG` or
-   `.rustc_info.json`, or outside every `src`, `tests`, `benches` and
-   `examples` tree. A `target` below one of those (`src/target/mod.rs`,
-   `tests/target/mod.rs`) is a module directory: its changes seed probes and
-   its tests are evidence. A `target` holding its own `Cargo.toml` is a
-   package of that name; when Cargo also builds into it, only its source
-   directories are read. An `editors/` or `xtask/` directory below a `src` is
-   production source; `editors/` or a root `xtask/` elsewhere keeps its role.
+   (#23446): beside a `Cargo.toml`, or carrying Cargo's `CACHEDIR.TAG`,
+   `.rustc_info.json` or a profile's `.cargo-lock`. Any other `target` is
+   source (`src/target/mod.rs`, `tests/target/mod.rs`, `lib/target/`,
+   `crates/target/foo/`): its changes seed probes and its tests are evidence.
+   A `target` holding its own `Cargo.toml` is a package of that name; when
+   Cargo also builds into it, its output directories are not read. The source
+   roles and the root `target/` rule take the walk's answer for the file, so a
+   package's tests are not read as build output and a packaged copy in a build
+   directory is not read as production. An `editors/` or `xtask/` directory
+   below a `src` is production source; `editors/` or a root `xtask/` elsewhere
+   keeps its role.
+
+   Still skipped, as before: a module directory named `target` directly beside
+   a `Cargo.toml` (`[lib] path = "lib.rs"` with `mod target;`), and one that
+   carries a Cargo marker.
 7. A scoped `ripr check` prints its `--path`/`--exclude` flags (shell-quoted)
    on the explain, context, and `check --json` drill-in commands. `ripr explain`
    and `ripr context` accept the same flags and apply the same intake filter,

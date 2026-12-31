@@ -104,6 +104,10 @@ pub(crate) struct SourceRoleContext {
     /// entries, plus the asked-about `src/` modules only such a target
     /// compiles (`apply_module_graph_evidence`, #21212).
     pub(crate) declared_bench_targets: BTreeSet<PathBuf>,
+    /// For each asked-about file below a directory named `target`, whether
+    /// the source walk reaches it ([`super::discover::walk_enters`]). The
+    /// workspace's answer, which the path alone cannot give (#23446).
+    pub(crate) target_dir_files: BTreeMap<PathBuf, bool>,
     /// Relative paths opted in via `[analysis] production_like_targets`.
     pub(crate) production_like_targets: BTreeSet<PathBuf>,
     /// Relative paths registered via `[analysis.test_harnesses]` (#3532):
@@ -146,6 +150,39 @@ impl SourceRoleContext {
     pub(crate) fn empty() -> Self {
         Self::default()
     }
+
+    /// Record [`Self::target_dir_files`] for the workspace-relative `files`.
+    pub(crate) fn record_target_dirs<'a>(
+        &mut self,
+        workspace_root: &Path,
+        files: impl IntoIterator<Item = &'a Path>,
+    ) {
+        for file in files {
+            let file = normalize(file);
+            if file.components().any(|part| part.as_os_str() == "target") {
+                let entered = super::discover::walk_enters(workspace_root, &file);
+                self.target_dir_files.insert(file, entered);
+            }
+        }
+    }
+
+    /// `path` as the layout rules should read it: `None` for a file in a
+    /// build directory, and with `target` renamed where it is a source
+    /// directory.
+    fn layout_path(&self, path: &Path) -> Option<PathBuf> {
+        match self.target_dir_files.get(path) {
+            Some(false) => None,
+            Some(true) => Some(
+                path.components()
+                    .map(|part| match part.as_os_str().to_str() {
+                        Some("target") => std::ffi::OsStr::new("target_sources"),
+                        _ => part.as_os_str(),
+                    })
+                    .collect(),
+            ),
+            None => Some(path.to_path_buf()),
+        }
+    }
 }
 
 /// Classify a workspace-relative path with full authoritative context
@@ -164,7 +201,11 @@ pub(crate) fn classify_with(path: &Path, context: &SourceRoleContext) -> SourceR
     if context.declared_bench_targets.contains(&normalized) {
         return SourceRole::BenchEvidence;
     }
-    classify(&normalized)
+    context
+        .layout_path(&normalized)
+        .map_or(SourceRole::FixtureOrReceiptEvidence, |layout| {
+            classify(&layout)
+        })
 }
 
 /// Bounded positive test-surface recognition over a portable repo-relative
@@ -490,8 +531,8 @@ fn diff_only_candidate(path: &Path, context: &SourceRoleContext) -> Option<DiffO
     if is_repo_automation_subject(path, role) {
         return Some(DiffOnlyCandidate::Automation);
     }
-    let normalized = normalize(path);
-    let components = normalized.components().collect::<Vec<_>>();
+    let layout = context.layout_path(&normalize(path))?;
+    let components = layout.components().collect::<Vec<_>>();
     (!in_registered_directory(&components)).then_some(DiffOnlyCandidate::Declarable)
 }
 

@@ -551,8 +551,14 @@ fn a_mount_inside_a_source_directory_named_target_keeps_credit_in_every_mode() -
     // #14962 review u1: `b/src/target` is a module, not Cargo's build
     // directory, so the scan must read it. Since #23446 discovery reads it
     // too, so every mode must answer as it does for a module of any other
-    // name. In Deep and Ready, which index `b`, both read `static_unknown`:
-    // two crates declare `shared.rs`, and the composition stays fail-closed.
+    // name.
+    //
+    // Known under-credit: in Deep and Ready, which index `b`, both read
+    // `static_unknown` although `cargo test -p b` runs `t`. `shared.rs` is
+    // declared by `a/src/lib.rs` and by `b/src/<name>/mod.rs`, and module
+    // composition admits two owners only when each is a Cargo target root, so
+    // a mount from a nested module reads as ambiguous. Before #23446 `target`
+    // escaped this only because the walk did not read the mounting file.
     let mounted = |name: &str| {
         let library = format!("pub mod {name};\n");
         let module = format!("b/src/{name}/mod.rs");
