@@ -793,6 +793,47 @@ fn a_method_or_constructor_is_followed_where_its_class_is_named() -> Result<(), 
     Ok(())
 }
 
+/// yup's `object({ .. }).cast(..)` (#23638).
+#[test]
+fn a_method_of_what_a_factory_makes_counts() -> Result<(), String> {
+    let schema = "import { width } from \"./width\";\nexport default class Schema {\n  constructor(public n: number) {}\n  cast() {\n    return [this.n].map(width)[0];\n  }\n  kind() {\n    return \"a\";\n  }\n}\nexport function create(n: number) {\n  return new Schema(n);\n}\nexport const make = (n: number) => {\n  const next = new Schema(n);\n  return next;\n};\nexport const one = new Schema(1);\nexport class Other extends Schema {\n  cast() {\n    return 2;\n  }\n}\nexport const other = () => new Other(1);\n";
+    let index = "export { create as schema, make, one, other } from \"./schema\";\n";
+    for (label, body, expected) in [
+        (
+            "factory-variable",
+            "const s = schema(1);\n  expect(s.cast()).toBe(2);",
+            UNKNOWN,
+        ),
+        (
+            "factory-inline",
+            "expect(schema(1).cast()).toBe(2);",
+            UNKNOWN,
+        ),
+        ("factory-arrow", "expect(make(1).cast()).toBe(2);", UNKNOWN),
+        ("factory-instance", "expect(one.cast()).toBe(2);", UNKNOWN),
+        (
+            "factory-other-member",
+            "expect(schema(1).kind()).toBe(\"a\");",
+            GAP,
+        ),
+        ("factory-subclass", "expect(other().cast()).toBe(2);", GAP),
+        ("factory-unchecked", "schema(1).cast();", GAP),
+    ] {
+        let test = format!(
+            "import {{ expect, it }} from \"vitest\";\nimport {{ make, one, other, schema }} from \"../src/index\";\nit(\"casts\", () => {{\n  {body}\n}});\n"
+        );
+        let files = [
+            ("src/width.ts", CHANGED),
+            ("src/schema.ts", schema),
+            ("src/index.ts", index),
+            ("test/schema.test.ts", test.as_str()),
+        ];
+        let found = finding(label, "src/width.ts", &files)?;
+        assert_eq!(found.class, expected, "{label}: {:?}", found.missing);
+    }
+    Ok(())
+}
+
 /// Cut down from immer, whose suites call `enableMapSet()` once per file.
 #[test]
 fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(), String> {

@@ -110,9 +110,8 @@ another (`Card.Item = Item`, `static Item = Item`) or that extends a base of its
 own and renders only through `createElement`, `getDerivedStateFromProps`,
 `require("./m").a` in place, a statement of a source module that declares
 nothing (`app.get("/", ..)`), a `require` inside a hook, a namespace, an object
-that a source module makes from the class (`export const s = new S()`), one from
-a helper file of the tests, a function of the test file that wraps `s.save(n)`,
-and a second way to the function beside one that the test mocks. `const { a } =
+from a helper file of the tests, a function of the test file that wraps
+`s.save(n)`, and a second way to the function beside one that the test mocks. `const { a } =
 require("./m")`, and `m.a` of `const m = require("./m")`, take the member `a` of
 the object the module assigns to `module.exports`, and a changed function
 written as `exports.a = (n) => ..` is `a` of that module; a named import of an ES

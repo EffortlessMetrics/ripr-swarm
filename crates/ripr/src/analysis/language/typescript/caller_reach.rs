@@ -1076,6 +1076,19 @@ fn declarations_using(
         if uses(&declared.uses) {
             users.push(place(None, thrown(declared, &declared.uses)));
         }
+        // `object({..}).cast(..)` of `const object = (s) => new Schema(s)`: what
+        // a function here makes from the class has the member.
+        if let Some(name) = member
+            && !name.starts_with('#')
+            && name != CONSTRUCTOR
+            && declared.extends.is_none()
+            && made.contains(declared.name.as_str())
+            && let User::Place(mut place) = place(Some(name.to_string()), used.thrown)
+        {
+            place.function = used.function;
+            place.alias = false;
+            users.push(User::Place(place));
+        }
         // A private member is not inherited, and a subclass renders its own.
         if let Some(name) = member
             && !name.starts_with('#')
