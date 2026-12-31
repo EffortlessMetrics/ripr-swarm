@@ -276,6 +276,7 @@ mod module_class_nodes;
 mod module_constant_witness;
 mod module_entries;
 mod module_load_reach;
+mod module_objects;
 mod module_value_reads;
 mod namespace_functions;
 #[cfg(test)]
