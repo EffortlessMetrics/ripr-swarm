@@ -11063,7 +11063,12 @@ fn resolve_directory_module_uncached(root: &Path, module: &str) -> Option<String
     } else {
         root.join(module)
     };
-    if !is_real_directory(&directory) || (!directory_only && file_module_exists(root, module)) {
+    // The project folder itself may be opened through a symlink (#23579).
+    let is_directory = match module.is_empty() {
+        true => directory.is_dir(),
+        false => is_real_directory(&directory),
+    };
+    if !is_directory || (!directory_only && file_module_exists(root, module)) {
         return None;
     }
     let manifest = directory.join("package.json");
