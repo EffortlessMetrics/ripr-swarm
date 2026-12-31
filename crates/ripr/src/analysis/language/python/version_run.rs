@@ -15,7 +15,7 @@
 //! list are no concern. Text is ASCII, where Python's case and whitespace rules agree
 //! with Rust's.
 
-use super::module_constants::{ModuleBindingFacts, body_bound_names, walk_expr};
+use super::module_constants::{ModuleBindingFacts, body_bound_names_and_walrus, walk_expr};
 use rustpython_parser::ast::{self, Constant, Expr, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,6 +24,7 @@ mod equal_answers;
 mod formats;
 mod growing;
 mod methods;
+mod named;
 mod raised;
 mod telling_input;
 mod witness;
@@ -390,6 +391,8 @@ struct Run<'m, 'a> {
     copied: usize,
     /// The locals that running loops walk over.
     walked: Vec<String>,
+    /// The start of the `:=` whose name is bound already (`named.rs`).
+    named: Option<usize>,
     /// What the run raised. Set where the run ends: nothing in the model
     /// catches an exception.
     raised: Option<Raised>,
@@ -407,6 +410,7 @@ impl<'m, 'a> Run<'m, 'a> {
             nesting: 0,
             copied: 0,
             walked: Vec::new(),
+            named: None,
             raised: None,
             read: BTreeSet::new(),
         }
@@ -493,7 +497,7 @@ impl<'m, 'a> Run<'m, 'a> {
         }
         // Python decides which names are local before it runs the body.
         let locals = Locals {
-            bound: body_bound_names(function.body)?,
+            bound: body_bound_names_and_walrus(function.body)?,
             grown: growing::grown_names(function.body, &parameters, &self.module.names),
         };
         self.calls += 1;
@@ -563,7 +567,7 @@ impl<'m, 'a> Run<'m, 'a> {
                     names.insert(name.to_string(), value);
                 }
                 Stmt::If(branch) => {
-                    let taken = self.local_value(&branch.test, names, locals)?.truth();
+                    let taken = self.tested(&branch.test, names, locals)?;
                     let body = if taken { &branch.body } else { &branch.orelse };
                     match self.block(body, names, locals)? {
                         Exit::Through => {}
@@ -606,7 +610,7 @@ impl<'m, 'a> Run<'m, 'a> {
                 }
                 Stmt::While(looped) => {
                     let mut broke = false;
-                    while self.local_value(&looped.test, names, locals)?.truth() {
+                    while self.tested(&looped.test, names, locals)? {
                         self.step()?;
                         match self.block(&looped.body, names, locals)? {
                             Exit::Returned(value) => return Some(Exit::Returned(value)),
@@ -690,6 +694,7 @@ impl<'m, 'a> Run<'m, 'a> {
                 Constant::Str(text) => text.is_ascii().then(|| Value::Str(text.clone())),
                 _ => None,
             },
+            Expr::NamedExpr(named) => self.held_by(named, names),
             Expr::Name(name) => {
                 let name = name.id.as_str();
                 if let Some(value) = names.get(name) {

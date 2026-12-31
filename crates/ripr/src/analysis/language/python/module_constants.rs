@@ -1817,6 +1817,17 @@ pub(super) fn body_bound_names(body: &[Stmt]) -> Option<Vec<String>> {
     (!bindings.opaque && !contains_nested_scope(body)).then_some(bindings.names)
 }
 
+/// [`body_bound_names`], and the names a `:=` in a test or a plain expression
+/// binds, for a reader that follows them (#23566).
+pub(super) fn body_bound_names_and_walrus(body: &[Stmt]) -> Option<Vec<String>> {
+    let mut bindings = ScopeBindings {
+        counts_walrus: true,
+        ..ScopeBindings::default()
+    };
+    collect_scope_bindings(body, &mut bindings);
+    (!bindings.opaque && !contains_nested_scope(body)).then_some(bindings.names)
+}
+
 /// A local constructor receiver is not stable after another binding in its
 /// scope. Reuse the scope collector's repeated names (including delete/loop/with
 /// targets), and the shared pattern walker for captures the constant collector
@@ -2492,6 +2503,8 @@ pub(super) fn scope_binds_once(statements: &[Stmt], name: &str) -> bool {
 /// marks a construct that can bind names this walk does not enumerate.
 #[derive(Default)]
 struct ScopeBindings {
+    /// Whether a `:=` is a binding like others, not an opaque one.
+    counts_walrus: bool,
     names: Vec<String>,
     opaque: bool,
 }
@@ -2603,7 +2616,13 @@ fn collect_scope_bindings(statements: &[Stmt], out: &mut ScopeBindings) {
 /// A named expression binds a name this walk does not enumerate.
 fn opaque_on_walrus(expr: &Expr, out: &mut ScopeBindings) {
     walk_expr(expr, &mut |inner| {
-        out.opaque |= matches!(inner, Expr::NamedExpr(_));
+        let Expr::NamedExpr(named) = inner else {
+            return;
+        };
+        match named.target.as_ref() {
+            Expr::Name(name) if out.counts_walrus => out.names.push(name.id.to_string()),
+            _ => out.opaque = true,
+        }
     });
 }
 

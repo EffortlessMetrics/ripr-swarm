@@ -3886,6 +3886,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`
     and `crates/ripr/tests/python_rebound_operand_20310.rs`.
 
+    The test of an `if` or a `while` may bind a name with `:=` where Python reads
+    it first in its comparison and the value is no list or dict:
+    `if (size := len(text)) > 3:` (#23566).
+
     A plain method is run the same way when its test builds the object
     (`Cart(1000).big(3)`, or `cart = Cart(1000)` and `cart.big(3)`). The class has
     no base, decorator or attribute hook, `__init__` sets each attribute once from

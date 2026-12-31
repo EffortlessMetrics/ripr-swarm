@@ -1,0 +1,16 @@
+# RIPR-SPEC-0238 rule 37: a name that a test binds with `:=` (#23566).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/version_run/named.rs",
+]
+fixtures = [
+  "fixtures/python_walrus_test_equal_answers",
+  "fixtures/python_walrus_test_equal_answers_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_walrus_test_equal_answers",
+]

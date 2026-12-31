@@ -233,6 +233,28 @@ const BODIES: &[(&str, &str)] = &[
     ("return LIMIT + 1", "6"),
     (r#""""Say.""""#, "None"),
     ("a = b = 2\nreturn a * b", "4"),
+    // A name bound in a test.
+    ("if (k := LIMIT):\n    return k + 1\nreturn 0", "6"),
+    ("if (k := len(\"abcd\")) > 3:\n    return k\nreturn 0", "4"),
+    ("if not (k := helper(0)):\n    return k - 1\nreturn 9", "-1"),
+    ("if (k := 2) and k == 2:\n    return k\nreturn 0", "2"),
+    ("if (k := 2) + k > 4:\n    return 1\nreturn k", "2"),
+    (
+        "if False:\n    return 1\nelif (k := 3):\n    return k\nreturn 0",
+        "3",
+    ),
+    (
+        "n = 3\nout = 0\nwhile (k := n):\n    out += k\n    n -= 1\nreturn out",
+        "6",
+    ),
+    (
+        "LIMIT = 1\nif (LIMIT := LIMIT + 1):\n    return LIMIT\nreturn 0",
+        "2",
+    ),
+    ("k = 1\nif k > 3 or (k := 5):\n    return k\nreturn 0", "5"),
+    ("k = 4\nif k > 3 or (k := 5):\n    return k\nreturn 0", "4"),
+    ("if (k := 1) and (m := 2):\n    return k + m\nreturn 0", "3"),
+    ("if not ((k := 1) and k > 1):\n    return k\nreturn 0", "1"),
     // Loops.
     ("for x in [1]:\n    return x\nreturn 2", "1"),
     ("while False:\n    pass\nreturn 1", "1"),
@@ -320,6 +342,16 @@ const BODIES: &[(&str, &str)] = &[
 ];
 
 const UNREAD_BODIES: &[&str] = &[
+    // A name still unbound, a comparison that reads another one first, or one list
+    // under two names.
+    "if False and (k := 1):\n    return 1\nreturn k",
+    "k = 1\nif k < (k := 5):\n    return k\nreturn 0",
+    "if (k := 1) < (m := 2):\n    return k + m\nreturn 0",
+    "xs = [1]\nif (k := xs):\n    k.append(2)\nreturn xs",
+    "if (len := 3):\n    return len(\"a\")\nreturn 0",
+    "x = (k := 3)\nreturn x + k",
+    "if (LIMIT := LIMIT):\n    return LIMIT\nreturn 0",
+    "if LIMIT == 5:\n    return 1\nif (LIMIT := 2):\n    return LIMIT\nreturn 0",
     // Runs that do not end, or would hold too much.
     "while True:\n    pass\nreturn 1",
     "text = \"ab\"\nfor _ in range(60):\n    text += text\nreturn len(text)",

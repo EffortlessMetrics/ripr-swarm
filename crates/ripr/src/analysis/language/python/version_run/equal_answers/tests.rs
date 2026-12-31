@@ -85,12 +85,17 @@ fn other_than(
 const RETURN: &str = "def f(n):\n    return EDIT\n";
 const LOCAL: &str = "def f(n):\n    text = EDIT\n    return text + \"!\"\n";
 
+const WALRUS: &str = "def f(n):\n    if (k := abs(n)) > 1:\n        return EDIT\n    return 0\n";
+const WALRUS_LOOP: &str = "def f(n):\n    while (k := n):\n        return EDIT\n    return 0\n";
+
 const TWO: &str = "def f(n, flag=True):\n    return EDIT\n";
 const DEFAULT: &str = "def f(n, limit=EDIT):\n    return n > limit\n";
 
 /// Each edit with a call that gets one value from both lines, and a call that
 /// gets two.
 const PAIRS: &[(&str, &str, &str, &str, &str)] = &[
+    (WALRUS, "k + 2", "k * 2", "f(2) == 4", "f(3) == 5"),
+    (WALRUS_LOOP, "k + 1", "k * 2", "f(1) == 2", "f(3) == 4"),
     (
         RETURN,
         "n.replace(\"a\", \"b\")",
