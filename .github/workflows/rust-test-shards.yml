@@ -12,7 +12,7 @@ name: Rust Test Shards
 #
 # Shard 1 runs the library, program and example unit tests, the xtask
 # integration tests and the `ripr` programs `cli_smoke`, `suite_python` and
-# `suite_q_r`, shard 2 the other integration tests. Together they run
+# `suite_typescript`, shard 2 the other integration tests. Together they run
 # exactly the tests the single unsharded command selects. `verify` is the check
 # that makes that true rather than assumed: every shard must have exited zero
 # with a fresh JUnit report equal to the list of all tests its programs hold,
@@ -225,10 +225,10 @@ jobs:
       # tests, shard 2 the integration tests. The xtask integration tests are in
       # shard 1: with them in shard 2 its test step passed 40 minutes while shard
       # 1 needed 16 (run 52706898406). Shard 2 still tested for 25 to 37 minutes
-      # beside 14 to 24, so `cli_smoke`, `suite_python` and `suite_q_r`, about a
-      # fifth of its test time, are in shard 1 too (#20418). `verify` recomputes both
-      # selections from
-      # the retained metadata and refuses a missing, repeated or unknown target.
+      # beside 14 to 24, so `cli_smoke`, `suite_python` and `suite_typescript`,
+      # about a sixth of its test time, are in shard 1 too (#20418). `verify`
+      # recomputes both selections from the retained metadata and refuses a
+      # missing, repeated or unknown target.
       # Integration targets are named because `--test '*'` would also select the
       # `test = false` files that the suites include (#20709).
       - name: Select the test targets of this shard
@@ -239,7 +239,7 @@ jobs:
             jq -r --arg scope "$scope" --argjson shard ${{ matrix.shard }} '
               [.packages[] | .name as $package | select($scope == "workspace" or $package != "xtask") |
                 .targets[] | select(.test) | . + {first: ($package == "xtask" or
-                  ($package == "ripr" and (.name | IN("cli_smoke", "suite_python", "suite_q_r"))))}] |
+                  ($package == "ripr" and (.name | IN("cli_smoke", "suite_python", "suite_typescript"))))}] |
               if $shard == 1 then
                 "--lib", "--bins", (.[] |
                   if .kind == ["example"] then "--example", .name
