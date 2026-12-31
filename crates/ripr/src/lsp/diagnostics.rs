@@ -4197,7 +4197,7 @@ fn full_refresh_reports_building_output_after_the_spot_inventory() -> Result<(),
         trace
             .lock()
             .map(|trace| trace.clone())
-            .map_err(|_| "trace lock poisoned".to_string())
+            .map_err(|err| format!("trace lock poisoned: {err}"))
     };
 
     let full = run(false)?;
