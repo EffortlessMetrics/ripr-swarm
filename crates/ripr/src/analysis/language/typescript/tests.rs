@@ -195,6 +195,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         mock_spread_sources_in_file: Default::default(),
         conditional_registration: None,
         factory_call_line: None,
+        runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         imports_in_file: Default::default(),
         masked_file_text: Default::default(),
@@ -23054,6 +23055,7 @@ mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
+mod object_member_hook_spy_tests;
 mod object_property_entry_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;

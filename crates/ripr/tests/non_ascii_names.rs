@@ -14,6 +14,7 @@ const CASES: &[(&str, &str)] = &[
     ("return_value_helper_guard_unentered", "api"),
     ("invisible_change_tuple_agreeing_component", "pair"),
     ("rust_deref_receiver_inline_owner", "limit"),
+    ("rust_deleted_arm_shared_variant_not_confirmed", "Byte"),
     ("call_wrapped_clamp_separating_input_exposed", "level"),
     ("typescript_effect_unrelated_state_assertion", "audit"),
     ("typescript_guard_skipped_beside_test_constants", "total"),
