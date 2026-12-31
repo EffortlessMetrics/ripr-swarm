@@ -3,7 +3,7 @@
 id = "RIPR-SPEC-0005"
 tests = [
   "crates/ripr/tests/rust_main_rs_test_target_scope.rs::a_directory_style_test_target_keeps_its_macros_to_itself",
-  "crates/ripr/tests/rust_main_rs_test_target_scope.rs::a_main_rs_that_is_not_a_discovered_target_still_refuses",
+  "crates/ripr/tests/rust_main_rs_test_target_scope.rs::a_macro_call_of_another_crate_keeps_to_itself_whatever_target_holds_it",
 ]
 code = [
   "crates/ripr/src/analysis/facts/member_crates.rs",

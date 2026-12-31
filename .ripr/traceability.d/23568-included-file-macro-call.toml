@@ -1,0 +1,9 @@
+# A macro call in an included file that is not indexed keeps to itself (#23568), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/include_limit_scope.rs::a_macro_call_in_an_unread_fragment_keeps_to_itself",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]

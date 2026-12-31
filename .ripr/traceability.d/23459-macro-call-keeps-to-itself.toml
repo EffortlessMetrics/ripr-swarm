@@ -1,0 +1,11 @@
+# A macro call that mentions an assertion macro keeps its doubt to the tests inside it (#23459), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_beside_a_macro_call.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/activation.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+]

@@ -3,7 +3,7 @@
 id = "RIPR-SPEC-0369"
 tests = [
   "crates/ripr/tests/tokio_select_versions_20595.rs::a_select_of_a_read_tokio_release_leaves_other_assertions_readable",
-  "crates/ripr/tests/tokio_select_versions_20595.rs::a_select_of_a_release_nobody_read_keeps_the_crate_unread",
+  "crates/ripr/tests/tokio_select_versions_20595.rs::a_select_of_a_release_nobody_read_leaves_other_tests_readable",
 ]
 code = [
   "crates/ripr/src/analysis/facts/drop_in.rs",
