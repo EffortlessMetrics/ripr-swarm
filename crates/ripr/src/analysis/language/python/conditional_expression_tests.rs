@@ -135,6 +135,40 @@ fn a_changed_arm_is_no_moved_limit() -> Result<(), String> {
             "{line}: {missed:?}"
         );
     }
+    // Only a call the exact assertion compares shows the arm: the test passes on
+    // both versions while another call takes it.
+    let owner = "def cap(n):\n    return n * 3 if n > 3 else 0";
+    let old_zero = "    return n * 2 if n > 3 else 0";
+    for (body, class) in [
+        (
+            "cap(5)\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert cap(2) == 0\n    cap(5)",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("cap(5); assert cap(2) == 0", ExposureClass::WeaklyExposed),
+        (
+            "assert cap(5) > 3\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert isinstance(cap(5), int)\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert cap(2) == 0\n    assert cap(5) == 15",
+            ExposureClass::Exposed,
+        ),
+        (
+            "got = cap(5)\n    assert cap(2) == 0\n    assert got == 15",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let test = format!("def test_cap():\n    {body}\n");
+        assert_eq!(classify(owner, old_zero, &test)?, class, "{body}");
+    }
     // A moved limit still asks for the input on it.
     let moved = finding(
         "def cap(n):\n    return n * 3 if n >= 3 else n",

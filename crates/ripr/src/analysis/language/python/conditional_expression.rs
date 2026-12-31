@@ -25,6 +25,7 @@ use super::discriminators::python_string_literal_value;
 use super::guard_activation::{GuardedArmGap, condition_holds, name_may_be_rebound_in_owner};
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
+use super::term_activation::strong_assertion_observes;
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact;
 
@@ -154,8 +155,8 @@ pub(super) fn python_conditional_expression_gap(
 }
 
 /// Whether the edit changes one arm of a conditional expression and the strong
-/// related calls show which arm they take: one of them takes the changed arm,
-/// or all of them take the other one. The condition did not move, so no input
+/// related calls show which arm they take: one whose result a strong assertion
+/// compares takes the changed arm, or all of them take the other one. The condition did not move, so no input
 /// on its limit is missing, and the readers of the arm judge the edit.
 pub(super) fn edits_an_arm_the_calls_settle(
     owner: &PythonOwner,
@@ -173,19 +174,21 @@ pub(super) fn edits_an_arm_the_calls_settle(
         let (rows, gaps) =
             strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
         let mut all_miss = !rows.is_empty() && !gaps;
-        for row in &rows {
+        for row in rows {
             let truth = condition_truth(
                 &new.condition,
-                row,
+                &row,
                 &constants,
                 owner,
                 owner_source,
                 line_index,
             );
-            if truth == Some(runs_when) {
+            all_miss &= truth == Some(!runs_when);
+            if truth == Some(runs_when)
+                && strong_assertion_observes(owner, related_candidates, focus, row)
+            {
                 return Some(true);
             }
-            all_miss &= truth.is_some();
         }
         Some(all_miss)
     };
