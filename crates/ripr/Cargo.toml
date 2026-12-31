@@ -460,6 +460,7 @@ test = [
   { name = "npm_consumer", path = "tests/npm_consumer.rs", test = false },
   { name = "observation_wording_python_literals", path = "tests/observation_wording_python_literals.rs", test = false },
   { name = "observation_wording_source_literals", path = "tests/observation_wording_source_literals.rs", test = false },
+  { name = "old_value_returned", path = "tests/old_value_returned.rs", test = false },
   { name = "one_hop_field_projection", path = "tests/one_hop_field_projection.rs", test = false },
   { name = "operand_callee_identity", path = "tests/operand_callee_identity.rs", test = false },
   { name = "operand_whitespace", path = "tests/operand_whitespace.rs", test = false },
