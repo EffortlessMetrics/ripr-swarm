@@ -58,6 +58,13 @@ fn prefix_not_comparisons_and_double_assertions_keep_their_meaning() {
 
 #[test]
 fn prefix_not_before_a_regex_still_masks_the_regex_body() {
+    let multiline = "const t = `\n  line\n`;\n";
+    let masked = ts_mask_literals_and_comments(multiline);
+    assert_eq!(
+        masked.lines().count(),
+        multiline.lines().count(),
+        "template literals must keep line breaks when masked"
+    );
     let masked = ts_mask_literals_and_comments("ok = !/NotFound/.test(x); y = 1;");
     assert!(!masked.contains("NotFound"), "{masked:?}");
 }

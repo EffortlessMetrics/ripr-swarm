@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- The `xtask` Muse setup trial tests no longer write a Unix shell stub and execute it in one step under multi-threaded `cargo test`. Inline `/bin/sh -c` peers and staged script publication remove the `Text file busy (os error 26)` flake class (#21608).

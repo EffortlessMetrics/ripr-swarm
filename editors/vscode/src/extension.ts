@@ -368,6 +368,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAgentBriefCommand')
     ),
     vscode.commands.registerCommand(
+      'ripr.copyBeforeSnapshotCommand',
+      async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyBeforeSnapshotCommand')
+    ),
+    vscode.commands.registerCommand(
       'ripr.copyAfterSnapshotCommand',
       async (target?: RiprAgentLoopCommandTarget) => controller?.copyAgentLoopCommand(target, 'ripr.copyAfterSnapshotCommand')
     ),
