@@ -64,9 +64,10 @@ pub(super) struct BeforeEdit {
 }
 
 impl BeforeEdit {
-    /// Whether every tested value is the same on this file and on the new one.
-    /// A test that tells the two apart notices the edit, also when another of
-    /// its lines makes the difference. `None` when this file or a result is
+    /// Whether this file leaves the answer to the one line: the tested values
+    /// are the same here, or the calls whose values differ ran the old line
+    /// here and the new one there, so the difference is not the edit leading
+    /// them to the line or away from it. `None` when this file or a result is
     /// not read.
     fn agrees(
         &self,
@@ -75,6 +76,7 @@ impl BeforeEdit {
         files: &[ObservingFile],
         allocator: &Allocator,
     ) -> Option<bool> {
+        let mut same = true;
         // The lines around an added one are not matched up: any will do.
         let whole = 0..u32::try_from(self.source.len()).ok()?;
         let line = self.line.as_ref().unwrap_or(&whole);
@@ -93,14 +95,20 @@ impl BeforeEdit {
             test.link(&mut before, load, allocator)?;
             test.link(&mut after, load, allocator)?;
             for observed in &file.observed {
+                before.run.changed_ran = false;
+                after.run.changed_ran = false;
                 let then = test.values(observed, &mut before, allocator)?;
                 let now = test.values(observed, &mut after, allocator)?;
-                if !observed.agree(&then, &now) {
+                if observed.agree(&then, &now) {
+                    continue;
+                }
+                same = false;
+                if before.skips_the_line() || after.skips_the_line() {
                     return Some(false);
                 }
             }
         }
-        Some(true)
+        Some(same || self.line.is_some())
     }
 }
 
