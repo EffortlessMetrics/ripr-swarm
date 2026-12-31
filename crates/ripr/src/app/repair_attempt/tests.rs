@@ -5362,3 +5362,73 @@ fn analysis_input_paths_are_exact_file_names() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The before phase records an absolute root and one fixed follow-up command.
+/// A manifest that says anything else is not one it wrote, even when its
+/// commitment matches (#17514).
+#[test]
+fn manifest_with_another_root_spelling_or_follow_up_is_refused() -> Result<(), String> {
+    for store_path in [None, Some(Path::new("target/ripr/alt-attempts"))] {
+        let root = test_repo_root("recorded-follow-up")?;
+        let source = root.join("before.json");
+        std::fs::write(&source, "{}").map_err(|error| error.to_string())?;
+        for suffix in [
+            None,
+            Some(crate::agent::PYTHON_REPAIR_AUTHORIZATION_SUFFIX),
+            Some(crate::app::focused_run::PROPOSAL_FOCUSED_RESULT_FLAG),
+        ] {
+            let published = begin_repair_attempt_with(BeginRepairAttemptOptions {
+                root: &root,
+                root_argument: &root,
+                seam_id: "seam:sample",
+                sources: &[BeforeArtifactSource {
+                    role: "before_snapshot",
+                    path: &source,
+                }],
+                expected_repository_head: None,
+                next_command_suffix: suffix,
+                store: store_path,
+            })?;
+            let store = resolve_store(&root, store_path, RepairAttemptStoreAccess::Prepare)?;
+            let check = |edit: &dyn Fn(&mut RepairAttemptManifest)| -> Result<(), String> {
+                let mut manifest = published.manifest.clone();
+                edit(&mut manifest);
+                let commitment = published
+                    .manifest_path
+                    .with_file_name(REPAIR_ATTEMPT_COMMITMENT);
+                std::fs::write(
+                    &commitment,
+                    sha256_bytes(&manifest_before_bytes(&manifest)?),
+                )
+                .map_err(|error| error.to_string())?;
+                validate_manifest_at(&store, &published.manifest_path, &manifest)
+            };
+            check(&|_| {}).map_err(|error| format!("{suffix:?} refused: {error}"))?;
+            let command = published.manifest.next_command.clone();
+            for changed in [
+                "ripr status".to_string(),
+                format!("{command} --json"),
+                command.replacen("ripr ", "ripr  ", 1),
+                command.replacen(&root.display().to_string(), ".", 1),
+                command.replacen("--root ", "--root /elsewhere ", 1),
+            ] {
+                let refusal = check(&|manifest| manifest.next_command = changed.clone());
+                assert!(
+                    refusal
+                        .as_ref()
+                        .is_err_and(|error| error.contains("next command differs")),
+                    "{changed}: {refusal:?}"
+                );
+            }
+            let refusal = check(&|manifest| manifest.root = ".".to_string());
+            assert!(
+                refusal
+                    .as_ref()
+                    .is_err_and(|error| error.contains("not an absolute path")),
+                "{refusal:?}"
+            );
+        }
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
