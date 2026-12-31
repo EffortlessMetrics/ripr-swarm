@@ -561,9 +561,12 @@ fn an_arm_body_that_gives_one_number_on_both_versions_is_not_credited() -> Resul
             &argument,
             "let n = 1;\n    assert_eq!(f(&Kind::Beta, n + 1), 14);",
         ),
-        (&by_value, "let a = 2;\n    assert_eq!(f(Some(a)), 14);"),
     ] {
         expect_exposed(&arm_classes(owner, "", body)?, body)?;
     }
+    // `Some(9)` stands first and the local's value is not read, so this one has
+    // no credit to keep. It only has to end with a report.
+    let body = "let a = 2;\n    assert_eq!(f(Some(a)), 14);";
+    expect_not_exposed(&arm_classes(&by_value, "", body)?, body)?;
     Ok(())
 }
