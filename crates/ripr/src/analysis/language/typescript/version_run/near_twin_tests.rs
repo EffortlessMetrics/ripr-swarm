@@ -2,7 +2,6 @@
 //! expected values are the ones Node 22 gives.
 
 use super::tests::{assert_values, read, unseen};
-use super::*;
 
 #[test]
 fn a_built_in_with_a_near_twin_has_the_value_javascript_gives_it() {
