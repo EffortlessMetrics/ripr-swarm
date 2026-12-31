@@ -608,7 +608,7 @@ fn identity_shapes_are_one_scan_per_index_shared_across_packages() -> Result<(),
 /// (#12771).
 #[test]
 fn test_dir_path_attributes_stay_only_below_their_directory() {
-    let stays = |source: &str| super::path_attributes_climb_at_most(source, 0);
+    let stays = |source: &str| super::path_attributes_stay(source, &[]);
     assert!(stays("mod rows;\n#[path = \"other/rows.rs\"]\nmod far;\n"));
     assert!(stays(
         "#[path = \"a.rs\"] mod a;\nmod b { #[path = \"c/d.rs\"] mod d; }\n"
@@ -632,8 +632,8 @@ fn test_dir_path_attributes_stay_only_below_their_directory() {
     }
 }
 
-/// A file in a directory below `tests/` may climb back to `tests/` and no
-/// further (#23178).
+/// A file below `tests/`, `benches/` or `examples/` may climb to a file of
+/// one of these folders, and to no other (#23178, #23259).
 #[test]
 fn a_test_path_attribute_may_climb_to_the_tests_directory() {
     for (file, literal, stays) in [
@@ -643,17 +643,29 @@ fn a_test_path_attribute_may_climb_to_the_tests_directory() {
         ("tests/retry/main.rs", "../../src/x.rs", false),
         ("tests/retry/main.rs", "other/../support.rs", false),
         ("tests/retry.rs", "../src/x.rs", false),
+        ("examples/echo.rs", "../benches/support/mod.rs", true),
+        ("crates/a/benches/dynamic.rs", "../tests/tools/odb.rs", true),
+        (
+            "examples/echo/main.rs",
+            "../../benches/support/mod.rs",
+            true,
+        ),
+        ("examples/echo.rs", "../src/x.rs", false),
+        ("examples/echo.rs", "../shared/x.rs", false),
+        ("examples/echo.rs", "../../b/benches/x.rs", false),
+        ("examples/echo/main.rs", "../inner/src/x.rs", false),
+        ("examples/echo/src/main.rs", "../support.rs", false),
         ("src/retry/mod.rs", "../support.rs", false),
     ] {
-        let climb = super::directories_below_tests(Path::new(file));
+        let folders = super::target_folders(Path::new(file));
         let source = format!("#[path = \"{literal}\"]\nmod support;\n");
         assert_eq!(
-            super::path_attributes_climb_at_most(&source, climb),
+            super::path_attributes_stay(&source, &folders),
             stays,
             "{file} {literal}"
         );
         assert_eq!(
-            super::path_literals_climb_at_most(&source, climb),
+            super::path_literals_stay(&source, &folders),
             stays,
             "{file} {literal}"
         );

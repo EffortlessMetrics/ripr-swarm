@@ -1037,10 +1037,12 @@ another integration-test file of the package (`tests/modules.rs` mounting
 stays inside the package's `tests/` directory: it only rearranges that test
 crate, so the owner's module path is unchanged (#12771). A file in a directory
 below `tests/` may climb back to it (`../support.rs` in
-`tests/retry/main.rs`, #23178). Any other `..` segment, an absolute, drive
+`tests/retry/main.rs`, #23178). `benches/` and `examples/` count like `tests/`,
+and a literal may lead from one to another (`../benches/support/mod.rs` in
+`examples/echo.rs`, #23259). Any other `..` segment, an absolute, drive
 or backslash literal, a raw string, a `cfg_attr` carrier, a `#[path]` inside a
-macro body, a file that does not parse, any `#[path]` outside `tests/`, or an
-owner that itself lives under `tests/` keeps it off, and the owner reads
+macro body, a file that does not parse, any `#[path]` outside these folders, or an
+owner that itself lives in one of them keeps it off, and the owner reads
 unresolved rather than credited.
 A `path = ".."` argument of another attribute (`#[utoipa::path(get, path =
 "/pets")]`, `#[template(path = "x.html")]`) is no `#[path]`, whether or not a

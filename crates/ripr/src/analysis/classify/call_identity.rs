@@ -789,9 +789,9 @@ impl std::fmt::Debug for CallIdentityMemos {
 /// off) and how the package splits `src/` between its crates.
 struct PackageCallIdentityShape {
     remaps_module_paths: bool,
-    /// A `tests/` file remaps only modules below its package's `tests/`
-    /// ([`path_attributes_climb_at_most`]): that moves no module of an
-    /// owner outside `tests/`, so only owners under `tests/` turn the rule off.
+    /// A file of `tests/`, `benches/` or `examples/` remaps only modules of
+    /// these folders ([`path_attributes_stay`]): that moves no module of an
+    /// owner outside them, so only owners in one of them turn the rule off.
     remaps_test_modules: bool,
     /// The module segments of every file a `#[path]` of the package moves,
     /// when all of them settle ([`moved_modules`], #21838).
@@ -801,8 +801,8 @@ struct PackageCallIdentityShape {
     /// integration test) into a crate its location does not show.
     includes_source: bool,
     /// A `#[path]` of the package may name a file outside the directory of
-    /// the file that declares it, or outside `tests/` for a test file
-    /// ([`path_literals_climb_at_most`]), so it can mount a `tests/` file into
+    /// the file that declares it, or outside `tests/`, `benches/` and `examples/`
+    /// for a file of these ([`path_literals_stay`]), so it can mount a `tests/` file into
     /// the library or a `src/` file into an integration test.
     mounts_outside_directory: bool,
     layout: CrateLayout,
@@ -832,12 +832,12 @@ fn read_call_identity_file(
     facts: crate::analysis::facts::FileFactsView<'_>,
 ) -> CallIdentityFileReading {
     let source = &facts.data().source;
-    let climb = directories_below_tests(path);
+    let folders = target_folders(path);
     let remap = (has_path_attribute(source)
         && !path_attributes_only_select_cfg_alternatives(source))
-    // A `tests/` file whose remaps stay in `tests/` can only
-    // rearrange that integration-test crate (#12771).
-    .then(|| under_tests_dir(path) && path_attributes_climb_at_most(source, climb));
+    // Remaps between `tests/`, `benches/` and `examples/` can only rearrange
+    // the crates of these folders (#12771, #23259).
+    .then(|| !folders.is_empty() && path_attributes_stay(source, &folders));
     let moves = (remap == Some(false))
         .then(|| moved_modules::module_moves(path, source))
         .flatten();
@@ -854,7 +854,7 @@ fn read_call_identity_file(
         package: package_key_in(index, path),
         includes_source: source_includes_a_file(source),
         mounts_outside_directory: has_path_attribute(source)
-            && !path_literals_climb_at_most(source, climb),
+            && !path_literals_stay(source, &folders),
         remap,
         moves,
         root,
@@ -2153,11 +2153,12 @@ fn package_remaps_module_paths(index: &RustIndex, package: Option<&str>) -> bool
 }
 
 /// Whether a `#[path]` in `package` may move a module path of `owner`'s
-/// crate: any remap outside `tests/`, or a `tests/` remap when the owner
-/// itself lives under `tests/` (#12771).
+/// crate: any remap outside `tests/`, `benches/` and `examples/`, or one of
+/// these when the owner itself lives there (#12771, #23259).
 fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary) -> bool {
     let shape = call_identity_shape(index, package_key_in(index, &owner.file).as_deref());
-    shape.remaps_module_paths || (shape.remaps_test_modules && under_tests_dir(&owner.file))
+    shape.remaps_module_paths
+        || (shape.remaps_test_modules && !target_folders(&owner.file).is_empty())
 }
 
 /// [`package_remaps_owner_module_paths`] for a reader that takes module paths
@@ -2166,7 +2167,7 @@ fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary)
 /// (#21838).
 fn package_moves_are_unsettled(index: &RustIndex, owner: &FunctionSummary) -> bool {
     package_remaps_owner_module_paths(index, owner)
-        && (under_tests_dir(&owner.file)
+        && (!target_folders(&owner.file).is_empty()
             || call_identity_shape(index, package_key_in(index, &owner.file).as_deref())
                 .moved
                 .is_none())
@@ -2250,38 +2251,57 @@ pub(super) fn is_plain_integration_test_file(index: &RustIndex, file: &Path) -> 
     under_tests_dir(file) && package_compiles_files_in_place(index, file)
 }
 
-/// How many directories lie between a file under a package's `tests/` and that
-/// `tests/` itself: 1 for `tests/retry/main.rs`, 0 for `tests/retry.rs` and for
-/// a file of no such place. A `#[path]` may climb that far and still name only
-/// files of integration-test crates (#23178).
-fn directories_below_tests(file: &Path) -> usize {
-    if !under_tests_dir(file) {
-        return 0;
-    }
+/// The folders above `file` from its package's `tests/`, `benches/` or
+/// `examples/` on, which hold crates of their own; none for a file elsewhere
+/// (#23178, #23259).
+fn target_folders(file: &Path) -> Vec<String> {
     let normalized = super::related_tests::normalize_path(file);
-    let package = package_key(file).unwrap_or_default();
-    normalized
-        .strip_prefix(&package)
-        .and_then(|inner| inner.strip_prefix("tests/"))
-        .map_or(0, |inner| inner.matches('/').count())
+    let mut folders: Vec<&str> = normalized.split('/').collect();
+    folders.pop();
+    if folders.contains(&"src") {
+        return Vec::new();
+    }
+    let Some(at) = folders.iter().rposition(|folder| is_target_folder(folder)) else {
+        return Vec::new();
+    };
+    folders[at..]
+        .iter()
+        .map(|part| (*part).to_string())
+        .collect()
+}
+
+fn is_target_folder(name: &str) -> bool {
+    matches!(name, "tests" | "benches" | "examples")
 }
 
 /// Whether a `#[path]` value is relative, has no drive and no backslash, and
-/// climbs with at most `climb` leading `..` segments.
-fn path_value_climbs_at_most(value: &str, climb: usize) -> bool {
+/// stays with the crates it is written for: below its own directory, or, from
+/// the [`target_folders`] `folders`, in one of the three folders and outside
+/// any `src/`.
+fn path_value_stays(value: &str, folders: &[String]) -> bool {
+    if value.is_empty() || value.starts_with('/') || value.contains(['\\', ':', '"']) {
+        return false;
+    }
     let up = value.split('/').take_while(|part| *part == "..").count();
-    !(value.is_empty()
-        || value.starts_with('/')
-        || value.contains(['\\', ':', '"'])
-        || up > climb
-        || value.split('/').skip(up).any(|part| part == ".."))
+    let below: Vec<&str> = value.split('/').skip(up).collect();
+    if below.contains(&"..") {
+        return false;
+    }
+    if up == 0 {
+        return true;
+    }
+    let Some(kept) = folders.len().checked_sub(up) else {
+        return false;
+    };
+    let mut target = folders[..kept].iter().map(String::as_str).chain(below);
+    target.next().is_some_and(is_target_folder) && target.all(|part| part != "src")
 }
 
 /// Whether every `path = ..` in `source` is followed by a string literal
-/// that [`path_value_climbs_at_most`] accepts. A raw scan, so a `#[path]` inside a
+/// that [`path_value_stays`] accepts. A raw scan, so a `#[path]` inside a
 /// macro body or a `cfg_attr` is read too; a `path =` with any other value
 /// fails closed, and one in a comment or string can only fail closed.
-fn path_literals_climb_at_most(source: &str, climb: usize) -> bool {
+fn path_literals_stay(source: &str, folders: &[String]) -> bool {
     let mut rest = source;
     while let Some(at) = rest.find("path") {
         let before = &rest[..at];
@@ -2304,7 +2324,7 @@ fn path_literals_climb_at_most(source: &str, climb: usize) -> bool {
         else {
             return false;
         };
-        if !path_value_climbs_at_most(literal, climb) {
+        if !path_value_stays(literal, folders) {
             return false;
         }
     }
@@ -2469,16 +2489,15 @@ fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
         })
 }
 
-/// Whether every `#[path]` in a `tests/` file is a plain `#[path = ".."]` on
-/// a module declaration whose literal climbs at most `climb` directories, the
-/// distance to the package's `tests/` ([`path_value_climbs_at_most`], #12771,
-/// #23178). Such a remap
-/// only mounts files of `tests/` into its integration-test crate, so
+/// Whether every `#[path]` in a file of [`target_folders`] `folders` is a plain
+/// `#[path = ".."]` on a module declaration whose literal stays with these
+/// folders ([`path_value_stays`], #12771, #23178). Such a remap only mounts
+/// their files into the crates they hold, so
 /// it cannot move the module path of an owner or rival read from `src/`
 /// (a file mounted from a nested `src/` under `tests/` is classified by its
 /// own package key, as it was before this rule). A `#[path]` inside a macro body, a `cfg_attr` carrier, a
 /// parse error or any other shape fails closed (`false`).
-fn path_attributes_climb_at_most(source: &str, climb: usize) -> bool {
+fn path_attributes_stay(source: &str, folders: &[String]) -> bool {
     use ra_ap_syntax::{
         AstNode,
         ast::{self, HasAttrs},
@@ -2505,7 +2524,7 @@ fn path_attributes_climb_at_most(source: &str, climb: usize) -> bool {
             let Some(value) = path_attribute_literal(&attr) else {
                 return false;
             };
-            if !path_value_climbs_at_most(&value, climb) {
+            if !path_value_stays(&value, folders) {
                 return false;
             }
             accepted += 1;

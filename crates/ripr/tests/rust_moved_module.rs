@@ -223,7 +223,8 @@ fn a_moved_file_that_owns_no_folder_keeps_the_doubt() -> Result<(), String> {
     Ok(())
 }
 
-/// Integration tests in directories share a helper of `tests/` (#23178).
+/// Integration tests in directories share a helper of `tests/` (#23178), and
+/// examples one of `benches/` (#23259).
 #[test]
 fn a_test_file_that_loads_a_shared_helper_takes_no_credit() -> Result<(), String> {
     let support = |path: &str| {
@@ -242,7 +243,14 @@ fn a_test_file_that_loads_a_shared_helper_takes_no_credit() -> Result<(), String
             "tests/common/s.rs",
             true,
         ),
+        (
+            "examples/echo.rs",
+            "../benches/support/mod.rs",
+            "benches/support/mod.rs",
+            true,
+        ),
         // This helper is a file of the library too.
+        ("examples/echo.rs", "../src/help.rs", "src/help.rs", false),
         (
             "tests/retry/main.rs",
             "../../src/help.rs",
