@@ -11,7 +11,8 @@ The test makes the object from a literal, hands it to the owner in one
 statement of its own, and otherwise only names it in `expect(..)`; the assertion
 stands after the call in the same block. The owner uses the parameter for field
 reads, field assignments and `return o` alone, sets the field once, and calls
-nothing on it. A guard the input does not enter, a value both versions agree on,
+nothing on it. An object handed over in two arguments
+(`f(o, o)`), a guard the input does not enter, a value both versions agree on,
 an object with a getter or a setter, and an expression the reader does not know
 give no credit, and the finding keeps its ordinary reading.
 

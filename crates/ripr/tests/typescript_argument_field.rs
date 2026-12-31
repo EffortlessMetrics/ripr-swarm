@@ -234,6 +234,13 @@ fn a_test_that_passes_on_both_lines_is_not_credited() -> Result<(), String> {
             "  o.b = 4;",
             "  const o: any = { b: 1 };\n  expect(o.b).toBe(1);\n  f(o);\n",
         ),
+        // same-twice: the write through the other name covers the edit
+        (
+            "export function f(a: any, o: any) {\n  o.b = 2;\n  a.b = 3;\n}\n",
+            "  o.b = 2;",
+            "  o.b = 1;",
+            "  const o: any = {};\n  f(o, o);\n  expect(o.b).toBe(3);\n",
+        ),
         // later-over
         (
             "export function f(o: any) {\n  o.b = 3;\n  o.b = 5;\n}\n",

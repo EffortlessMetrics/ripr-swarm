@@ -143,6 +143,10 @@ impl FieldWrite {
         if calls.next().is_some() || !is_own_statement(&code[..call]) {
             return None;
         }
+        // `f(o, o)`: the owner writes the same object under another name.
+        if roots(code.get(call_span.clone())?, object).count() != 1 {
+            return None;
+        }
         // Every other mention declares the object or checks it.
         let mut declared = None;
         let mut asserted = None;
