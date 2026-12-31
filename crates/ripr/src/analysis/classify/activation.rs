@@ -942,7 +942,14 @@ fn receiver_constructor_boundary_facts(
             crate::analysis::value_resolution::test_let_initializer(&test.body, name)
                 .filter(|_| let_governs_every_use(&test.body, name))
         };
-        let binding = |name: &str| super::helper_transfer::integer_literal(&let_bound(name)?);
+        // #23677: a helper or a constant that stands beside the test.
+        let module = std::cell::LazyCell::new(|| {
+            super::helper_transfer::TestModule::of(index, test, &owner.file)
+        });
+        let binding = |name: &str| match let_bound(name) {
+            Some(bound) => super::helper_transfer::integer_literal(&bound),
+            None => module.as_ref()?.constant(name),
+        };
         for call in test.body_calls() {
             if call.name != owner.name {
                 continue;
@@ -960,6 +967,10 @@ fn receiver_constructor_boundary_facts(
             ) else {
                 continue;
             };
+            let receiver = module
+                .as_ref()
+                .and_then(|module| module.built(&receiver, &binding))
+                .unwrap_or(receiver);
             let stored = match &record {
                 Some(record) => record.stored_value(&receiver, &binding),
                 None => super::helper_transfer::receiver_tuple_field(
@@ -1024,7 +1035,9 @@ pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
                             && (test.start_line..=test.end_line).contains(&fact.line)
                     })
                     .is_some_and(|test| {
-                        sides.owner_is_called_from(index, &test.file) && sides.agree_for(&test.body)
+                        sides.owner_is_called_from(index, &test.file)
+                            && sides
+                                .agree_for(&super::helper_transfer::with_named_helpers(index, test))
                     })
             })
     });

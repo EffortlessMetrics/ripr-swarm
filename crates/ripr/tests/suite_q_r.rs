@@ -150,6 +150,8 @@ mod rust_named_scope_literal_mount;
 mod rust_only_pipeline_outcome;
 #[path = "rust_owner_named_like_its_method.rs"]
 mod rust_owner_named_like_its_method;
+#[path = "rust_receiver_built_by_a_helper.rs"]
+mod rust_receiver_built_by_a_helper;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_second_crate_type.rs"]

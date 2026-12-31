@@ -67,8 +67,8 @@ mod receiver_shape_tests;
 mod receiver_value;
 pub(in crate::analysis) use receiver_value::{ChangedRustFiles, single_tuple_field_type};
 pub(in crate::analysis::classify) use receiver_value::{
-    ReceiverSides, RecordType, integer_literal, integer_max, is_integer_type, is_receiver_cell,
-    project_receiver_field, receiver_cell_value,
+    ReceiverSides, RecordType, TestModule, integer_literal, integer_max, is_integer_type,
+    is_receiver_cell, project_receiver_field, receiver_cell_value, with_named_helpers,
 };
 mod selected_inherent_call;
 pub(in crate::analysis) use field_projection::{FieldProjectionReceipt, field_projection_receipt};
