@@ -26,6 +26,8 @@ mod readiness_agree;
 mod reads_owner_result_reveal_withhold_22216;
 #[path = "rebound_assertion_root.rs"]
 mod rebound_assertion_root;
+#[path = "rebound_local_boundary_pairing.rs"]
+mod rebound_local_boundary_pairing;
 #[path = "receipt_cross_ref_advice.rs"]
 mod receipt_cross_ref_advice;
 #[path = "receipt_ledger_round_trip.rs"]
@@ -54,10 +56,14 @@ mod related_test_miss_conformance;
 mod related_window_near_owner;
 #[path = "relative_root_custom_lib_path.rs"]
 mod relative_root_custom_lib_path;
+#[path = "removed_branch_whole_tail.rs"]
+mod removed_branch_whole_tail;
 #[path = "removed_field_declaration.rs"]
 mod removed_field_declaration;
 #[path = "removed_function_line_affinity.rs"]
 mod removed_function_line_affinity;
+#[path = "removed_line_above_tail_21972.rs"]
+mod removed_line_above_tail_21972;
 #[path = "renamed_library_import_root.rs"]
 mod renamed_library_import_root;
 #[path = "renamed_type_import_call.rs"]
@@ -120,8 +126,12 @@ mod returned_render_buffer;
 mod review_moved_threshold_20561;
 #[path = "review_test_changes.rs"]
 mod review_test_changes;
+#[path = "rewrapped_statement.rs"]
+mod rewrapped_statement;
 #[path = "ripr_check_action.rs"]
 mod ripr_check_action;
+#[path = "rival_method_chain.rs"]
+mod rival_method_chain;
 #[path = "rival_name_boundary_input.rs"]
 mod rival_name_boundary_input;
 #[path = "root_glob_entry_reach.rs"]
