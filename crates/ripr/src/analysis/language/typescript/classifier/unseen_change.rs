@@ -11,8 +11,9 @@ use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
     TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
-        Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
-        identifier_offsets, other_names_of_owner, owner_call_left_unread,
+        JudgedFile, Read, another_test_may_run_owner, calls_only_the_owner,
+        expected_moves_with_owner, identifier_offsets, other_names_of_owner,
+        owner_call_left_unread, without_skipped_tests,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
@@ -21,7 +22,10 @@ use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, ResultsAlike, ReturnsExpected, change_is_unseen,
     results_alike, results_differ, versions_that_return,
 };
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
 /// Matchers that compare arrays and objects by content, so equal content on
 /// both versions is the same outcome.
@@ -115,7 +119,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 None => {
                     files.push(ObservingFile {
                         path: test.file.clone(),
-                        source: analyzed_source(root, &test.file)?,
+                        source: analyzed_test_source(root, &test.file)?,
                         receivers: unshadowed_owner_namespace_receivers(
                             test,
                             owner,
@@ -128,6 +132,12 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 }
             }
             let at = files.iter().position(|file| file.path == test.file)?;
+            if let Some(file) = files.get_mut(at)
+                && let Some(last) = file.observed.last_mut()
+                && last.start.is_none()
+            {
+                last.start = place_on_line(&file.source, assertion.line, &last.text);
+            }
             let named = mentions.get_mut(at)?;
             named.names.extend(ts_owner_call_names(
                 candidate,
@@ -163,15 +173,23 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     let mut judged = Vec::new();
     for file in &files {
         let observed = file.observed.iter().map(|o| (o.text.clone(), o.start));
-        judged.push((file.path.clone(), observed.collect::<Vec<_>>()));
+        judged.push((
+            file.path.clone(),
+            file.source.clone(),
+            observed.collect::<Vec<_>>(),
+        ));
     }
     let unseen = change_is_unseen(versions, files)?;
-    let judged: Vec<(&Path, Vec<Read<'_>>)> = judged
+    let judged: Vec<JudgedFile<'_>> = judged
         .iter()
         .zip(&mentions)
-        .map(|((path, observed), named)| {
+        .map(|((path, source, observed), named)| {
             let observed = observed.iter().map(|(text, start)| (text.as_str(), *start));
-            (path.as_path(), places(observed, &named.lines))
+            JudgedFile {
+                path,
+                source: Some(source),
+                reads: places(observed, &named.lines),
+            }
         })
         .collect();
     let tells_apart =
@@ -387,7 +405,21 @@ pub(in super::super) fn ts_use_beside_may_notice(
     alias_map: Option<&TsAliasMap>,
     tells_apart: &dyn Fn(&[String]) -> Option<bool>,
 ) -> bool {
-    let mut judged: Vec<(&Path, Vec<Read<'_>>)> = Vec::new();
+    // The places in `accounted` point into the text as it is written.
+    let inlined: HashMap<&Path, String> = match accounted {
+        [] => (candidates.iter())
+            .map(|candidate| candidate.test.file.as_path())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|file| {
+                let written = sources.get(file)?;
+                let text = with_helpers_inlined(file, written.clone());
+                (text != *written).then_some((file, text))
+            })
+            .collect(),
+        _ => HashMap::new(),
+    };
+    let mut judged: Vec<JudgedFile<'_>> = Vec::new();
     for candidate in candidates {
         let test = candidate.test;
         let reads = test.assertions.iter().filter_map(|assertion| {
@@ -397,17 +429,22 @@ pub(in super::super) fn ts_use_beside_may_notice(
                 line: assertion.line,
             })
         });
-        match judged.iter_mut().find(|(path, _)| *path == test.file) {
-            Some((_, all)) => all.extend(reads),
-            None => judged.push((&test.file, reads.collect())),
+        match judged.iter_mut().find(|file| file.path == test.file) {
+            Some(file) => file.reads.extend(reads),
+            None => judged.push(JudgedFile {
+                path: &test.file,
+                source: inlined.get(test.file.as_path()).map(String::as_str),
+                reads: reads.collect(),
+            }),
         }
         // `f(0); expect("a").toBe("a")` passes whatever `f` returns.
-        if let Some(source) = sources.get(&test.file)
+        let source = inlined.get(test.file.as_path());
+        if let Some(source) = source.or_else(|| sources.get(&test.file))
             && (checks_nothing(test, &owner.name) || skips_itself(test, source))
-            && let Some((_, all)) = judged.iter_mut().find(|(path, _)| *path == test.file)
+            && let Some(file) = judged.iter_mut().find(|file| file.path == test.file)
             && let Some(start) = offset_from_line(source, test.file_body(), test.line)
         {
-            all.push(Read {
+            file.reads.push(Read {
                 text: test.file_body(),
                 start: Some(start),
                 line: test.line,
@@ -415,8 +452,8 @@ pub(in super::super) fn ts_use_beside_may_notice(
         }
     }
     for (path, uses) in accounted {
-        if let Some((_, all)) = judged.iter_mut().find(|(judged, _)| *judged == path) {
-            all.extend(uses.iter().map(|(text, start)| Read {
+        if let Some(file) = judged.iter_mut().find(|file| file.path == path) {
+            file.reads.extend(uses.iter().map(|(text, start)| Read {
                 text,
                 start: Some(*start),
                 // Only read where the place is not known.
@@ -453,6 +490,34 @@ fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
         .and_then(super::super::decode_source_bytes)
         // Every place the analysis knows is a place in the text with `\n`.
         .map(super::super::normalize_crlf)
+}
+
+/// The text the analysis read the tests of `file` from: a small check helper
+/// stands as its assertions in each test that calls it (#9636, #21474).
+fn analyzed_test_source(root: &Path, file: &Path) -> Option<String> {
+    Some(with_helpers_inlined(file, analyzed_source(root, file)?))
+}
+
+/// `source` as the tests are read from it. A call in a skipped test never runs,
+/// so it does not keep the helper standing beside its assertions.
+fn with_helpers_inlined(file: &Path, source: String) -> String {
+    if !super::super::named_helper::may_declare_helper(&source) {
+        return source;
+    }
+    let source = without_skipped_tests(&source).into_owned();
+    super::super::tests_extract::source_with_helpers_inlined(file, source)
+}
+
+/// Where `text` stands on the 1-based `line` of `source`, when it stands there
+/// once. An assertion moved out of a helper has a line but no place of its own.
+fn place_on_line(source: &str, line: usize, text: &str) -> Option<u32> {
+    let mut lines = source.split_inclusive('\n');
+    let before: usize = (lines.by_ref().take(line.checked_sub(1)?).map(str::len)).sum();
+    let mut found = lines.next()?.match_indices(text);
+    match (found.next(), found.next()) {
+        (Some((at, _)), None) => u32::try_from(before + at).ok(),
+        _ => None,
+    }
 }
 
 /// The owner's file with the changed line, and with the old line in its

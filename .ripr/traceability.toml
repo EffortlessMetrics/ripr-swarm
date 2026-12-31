@@ -21560,7 +21560,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_the_rewrite_is_exactly_the_substituted_assertions",
   "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_opaque_files_are_not_inlined",
   "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_callbacks_that_are_not_plain_sync_arrows_are_not_inlined",
-  "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_a_test_nested_in_describe_is_not_inlined",
+  "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_a_test_in_a_plain_describe_is_inlined",
   "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_a_call_that_does_not_own_its_lines_is_not_inlined",
   "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_an_assertion_the_substitution_cannot_prove_is_not_inlined",
   "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_a_body_with_a_non_expression_statement_is_not_inlined",

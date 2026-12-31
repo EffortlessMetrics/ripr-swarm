@@ -216,7 +216,11 @@ fn a_test_file_that_loads_the_module_its_own_way_may_run_the_owner() {
         assert_eq!(
             another_test_may_run_owner(
                 &owner,
-                &[(judged.as_path(), Vec::new())],
+                &[JudgedFile {
+                    path: &judged,
+                    source: None,
+                    reads: Vec::new()
+                }],
                 &sources,
                 None,
                 &|_| None
@@ -552,7 +556,11 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
         assert_eq!(
             another_test_may_run_owner(
                 &owner,
-                &[(judged.as_path(), Vec::new())],
+                &[JudgedFile {
+                    path: &judged,
+                    source: None,
+                    reads: Vec::new()
+                }],
                 &sources,
                 None,
                 &|_| None

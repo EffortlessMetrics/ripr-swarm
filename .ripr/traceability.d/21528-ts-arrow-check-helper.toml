@@ -1,0 +1,23 @@
+# Registers the check helper tests and fixtures (#21528, #21474).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_a_helper_held_in_a_const_is_inlined",
+  "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_a_helper_that_is_no_plain_const_function_is_kept",
+  "crates/ripr/src/analysis/language/typescript/helper_inline_tests.rs::ts_a_list_or_object_argument_is_inlined_where_it_is_read_once",
+  "crates/ripr/src/analysis/language/typescript/assertion_helper/tests.rs::a_helper_held_in_a_const_is_replaced",
+  "crates/ripr/src/analysis/language/typescript/assertion_helper/tests.rs::the_declaration_of_a_replaced_helper_can_be_blanked",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_check_helper_is_read_with_the_inputs_it_passes",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_check_helper_beside_a_test_that_tells_nothing_is_read_the_same",
+]
+fixtures = [
+  "fixtures/typescript_arrow_check_helper_blind",
+  "fixtures/typescript_arrow_check_helper_seen_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_arrow_check_helper_blind",
+  "fixtures/typescript_arrow_check_helper_seen_control",
+]

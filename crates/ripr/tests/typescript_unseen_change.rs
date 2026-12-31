@@ -2401,3 +2401,130 @@ fn a_wide_space_reads_as_a_space() -> Result<(), String> {
         "weakly_exposed",
     )
 }
+
+/// #21474, #21528: a small check helper stands for the assertions it makes,
+/// however the test file writes it.
+#[test]
+fn a_check_helper_is_read_with_the_inputs_it_passes() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function fee(n: number): number {\n  return @@;\n}\n",
+        old: "n * 2",
+        new: "n * 3",
+    };
+    for (label, helper) in [
+        (
+            "a function",
+            "function check(n: any, want: any) {\n  expect(fee(n)).toEqual(want);\n}",
+        ),
+        (
+            "an arrow function",
+            "const check = (n: any, want: any) => {\n  expect(fee(n)).toEqual(want);\n};",
+        ),
+        (
+            "a one-line arrow function",
+            "const check = (n: any, want: any) => expect(fee(n)).toEqual(want);",
+        ),
+        (
+            "a function expression",
+            "const check = function (n: any, want: any) {\n  expect(fee(n)).toEqual(want);\n};",
+        ),
+    ] {
+        let test = |input: &str, want: &str| {
+            file(&format!(
+                "import {{ fee }} from \"./m\";\n\n{helper}\n\nit(\"c\", () => {{\n  check({input}, {want});\n}});\n"
+            ))
+        };
+        assert_class(&[(label, &edit, test("0", "0"))], "weakly_exposed")?;
+        assert_class(&[(label, &edit, test("4", "12"))], "exposed")?;
+        // The same call in a suite, and with a local of the test.
+        for (place, open, close) in [
+            (
+                "in a suite",
+                "describe(\"d\", () => {\n  it(\"c\", () => {\n    check(N, WANT);",
+                "\n  });\n});",
+            ),
+            (
+                "with a local",
+                "it(\"c\", () => {\n  const n = N;\n  check(n, WANT);",
+                "\n});",
+            ),
+        ] {
+            let test = |input: &str, want: &str| {
+                let call = open.replace("WANT", want).replace('N', input);
+                file(&format!(
+                    "import {{ fee }} from \"./m\";\n\n{helper}\n\n{call}{close}\n"
+                ))
+            };
+            let label = format!("{label} {place}");
+            assert_class(&[(&label, &edit, test("0", "0"))], "weakly_exposed")?;
+            assert_class(&[(&label, &edit, test("4", "12"))], "exposed")?;
+        }
+    }
+    // A helper that only returns the call.
+    let value = |input: &str, want: &str| {
+        file(&format!(
+            "import {{ fee }} from \"./m\";\n\nconst twice = (n: number) => fee(n);\n\nit(\"c\", () => {{\n  expect(twice({input})).toBe({want});\n}});\n"
+        ))
+    };
+    assert_class(
+        &[("a value helper", &edit, value("0", "0"))],
+        "weakly_exposed",
+    )?;
+    assert_class(&[("a value helper", &edit, value("4", "12"))], "exposed")
+}
+
+/// An object handed to a check helper is read like one written in the assertion.
+#[test]
+fn a_check_helper_is_read_with_the_object_it_passes() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function weigh(box: { n: number }): number {\n  return box.n * @@;\n}\n",
+        old: "2",
+        new: "3",
+    };
+    let test = |input: &str, want: &str| {
+        file(&format!(
+            "import {{ weigh }} from \"./m\";\n\nconst check = (box: {{ n: number }}, want: number) => {{\n  expect(weigh(box)).toBe(want);\n}};\n\ndescribe(\"d\", () => {{\n  it(\"c\", () => {{\n    check({input}, {want});\n  }});\n}});\n"
+        ))
+    };
+    assert_class(
+        &[("an empty box", &edit, test("{ n: 0 }", "0"))],
+        "weakly_exposed",
+    )?;
+    assert_class(&[("a box of one", &edit, test("{ n: 1 }", "3"))], "exposed")
+}
+
+/// A second test that tells nothing, or that never runs, does not hide which
+/// inputs the helper passed.
+#[test]
+fn a_check_helper_beside_a_test_that_tells_nothing_is_read_the_same() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function tidy(s: string): string {\n  return s.@@();\n}\n",
+        old: "trim",
+        new: "trimStart",
+    };
+    for helper in [
+        "const check = (a: any, w: any) => {\n  expect(tidy(a)).toBe(w);\n};",
+        "function check(a: any, w: any) {\n  expect(tidy(a)).toBe(w);\n}",
+    ] {
+        for (label, beside) in [
+            ("alone", ""),
+            (
+                "a weak check",
+                "it(\"u\", () => {\n  expect(tidy(\"a \")).toBeDefined();\n});",
+            ),
+            (
+                "a skipped test",
+                "it.skip(\"u\", () => {\n  check(\"a \", \"a \");\n});",
+            ),
+        ] {
+            let test = |input: &str, want: &str| {
+                file(&format!(
+                    "import {{ tidy }} from \"./m\";\n\n{helper}\n\nit(\"t\", () => {{\n  check(\"{input}\", \"{want}\");\n}});\n{beside}\n"
+                ))
+            };
+            assert_class(&[(label, &edit, test("a", "a"))], "weakly_exposed")?;
+            assert_class(&[(label, &edit, test("a ", "a "))], "exposed")?;
+        }
+    }
+    Ok(())
+}
