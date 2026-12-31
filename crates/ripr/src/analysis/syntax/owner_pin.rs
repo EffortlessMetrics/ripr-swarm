@@ -1923,7 +1923,8 @@ fn macro_binding_sites_in_tree(
         // including calls in modules declared below it in other files, so
         // the call-range confinement below would not hold there. Textual
         // scope never leaves the crate; an exported definition can reach
-        // another crate only through an import the calling file shows.
+        // another crate only through an import the calling file shows, which
+        // the audit of that call reads (#23182).
         if redefines_pass_through_wrapper(node) {
             let wrapper = ast::MacroRules::cast(node.clone())
                 .and_then(|item| item.name())
@@ -1933,7 +1934,7 @@ fn macro_binding_sites_in_tree(
             ambiguous.extend(all(
                 line_of(node),
                 MacroBindingKind::WrapperRedefinition(wrapper),
-                !is_exported_macro(node),
+                true,
             ));
         }
         let definition = ast::MacroRules::cast(node.clone())
@@ -2103,16 +2104,10 @@ fn macro_binding_sites_in_tree(
                         .syntax()
                         .parent()
                         .map_or_else(|| line_of(node), |parent| item_line(&parent, source));
-                    // `#[macro_use] extern crate` only imports into this crate. An
-                    // unresolved `#[macro_use] mod` may `#[macro_export]` its macros,
-                    // which other crates reach through a glob, so it stays
-                    // workspace-wide.
-                    let extern_crate = attr
-                        .syntax()
-                        .parent()
-                        .is_some_and(|parent| ast::ExternCrate::can_cast(parent.kind()));
-                    let mut sites =
-                        all(line, MacroBindingKind::MacroUse(item.clone()), extern_crate);
+                    // `#[macro_use] extern crate` only imports into this crate. A
+                    // macro that an unresolved `#[macro_use] mod` exports reaches
+                    // another crate as one of an unparsed file does (#23182).
+                    let mut sites = all(line, MacroBindingKind::MacroUse(item.clone()), true);
                     for (name, site) in &mut sites {
                         if let Some(krate) = literal_macro_use_crate(&attr, name) {
                             site.kind = MacroBindingKind::ExternMacroUse {

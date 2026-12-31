@@ -6587,6 +6587,15 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
     ] {
         assert_eq!(weight_refusal(tests, &[other]), None, "{other:?}");
     }
+    // #23182: what an unresolved `#[macro_use] mod` or a file that does not
+    // parse exports reaches this crate only through an import here.
+    for other in ["#[macro_use]\nmod generated;", "fn broken( {"] {
+        assert_eq!(
+            weight_refusal(tests, &[("benches/b.rs", other)]),
+            None,
+            "{other}"
+        );
+    }
     // Exported or re-exported bindings, and files ripr cannot place in a
     // recognized target root, still reach every test.
     for other in [
@@ -6595,8 +6604,6 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
             "#[macro_export] macro_rules! assert_eq { ($a:expr, $b:expr) => {} }",
         ),
         ("benches/b.rs", "pub use other::assert_eq;"),
-        // An unresolved `#[macro_use] mod` may `#[macro_export]` its macros.
-        ("benches/b.rs", "#[macro_use]\nmod generated;"),
         ("src/tests/b.rs", "#[macro_use]\nextern crate bencher;"),
         ("src/other.rs", "#[macro_use]\nextern crate bencher;"),
     ] {

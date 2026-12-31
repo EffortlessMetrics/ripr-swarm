@@ -5177,15 +5177,15 @@ file has the same limit. This is a recorded limit. The rows are in
   `an_undeclared_file_outside_the_layout_stays_unplaced`). humantime's
   `benches/datetime_format.rs`
   (`#[macro_use] extern crate bencher;`) no longer refuses the library's
-  `tests/*.rs` assertions. An unresolved `#[macro_use] mod` may
-  `#[macro_export]` its macros, so it stays workspace-wide like exported
-  definitions. Exported definitions, `pub` imports, sites in
+  `tests/*.rs` assertions. Exported definitions, `pub` imports, sites in
   another macro's arguments, and any file or test whose
-  root is not recognized stay workspace-wide. A file that does not parse is
-  charged to its own crate (#23182): another crate takes a macro from it only
-  through an import or a `#[macro_use] extern crate` of its own, which reports
-  its own site
-  (`a_file_that_does_not_parse_keeps_the_doubt_in_its_crate`). Workspace-wide
+  root is not recognized stay workspace-wide. A file that does not parse,
+  an unresolved `#[macro_use] mod` and an exported `pin!` or `proptest!` that
+  replaces the audited one are charged to their own crate (#23182): another
+  crate takes a macro from it only through an import or a
+  `#[macro_use] extern crate` of its own, which reports its own site
+  (`a_file_that_does_not_parse_keeps_the_doubt_in_its_crate`,
+  `an_unread_module_and_an_own_pin_macro_stay_in_their_crate`). Workspace-wide
   too is any file another crate can also compile: an `include!` fragment or a module below one (a
   recorded include target, include edge, or include target as a module
   parent), a non-root file under a flat `tests/*.rs` root (a shared

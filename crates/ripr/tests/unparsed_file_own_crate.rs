@@ -1,5 +1,6 @@
-//! A file that does not parse leaves the assertions of the other crates alone
-//! (#23182; RIPR-SPEC-0197).
+//! What a file that does not parse, an unresolved `#[macro_use]` module or a
+//! macro of its own named `pin!` may do to an assertion stays in the crate that
+//! holds it (#23182; RIPR-SPEC-0197).
 
 use ripr::{CheckInput, OutputFormat, check_workspace, render_check};
 use std::path::PathBuf;
@@ -33,8 +34,8 @@ mod tests {
 const BROKEN: &str = "static LazyCell<TERA>: Tera = 1;\nfn check() { assert_eq!(1, 1); }\n";
 
 /// The class of `n > 5` to `n >= 5` in the package `app`, whose library ends
-/// with `tail`, beside the package `bench`, when the file `broken` does not parse.
-fn class(tail: &str, broken: &str) -> Result<String, String> {
+/// with `tail`, beside the package `bench`, when the file `path` holds `held`.
+fn class(tail: &str, path: &str, held: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-unparsed-own-crate-{}-{}",
@@ -58,7 +59,7 @@ fn class(tail: &str, broken: &str) -> Result<String, String> {
         ),
         ("bench/src/lib.rs", "mod ssr;\n"),
         ("bench/src/ssr.rs", "\n"),
-        (broken, BROKEN),
+        (path, held),
         (
             "change.diff",
             "diff --git a/app/src/lib.rs b/app/src/lib.rs\n--- a/app/src/lib.rs\n+++ b/app/src/lib.rs\n@@ -2 +2 @@\n-    if n > 5 { 1 } else { 0 }\n+    if n >= 5 { 1 } else { 0 }\n",
@@ -84,25 +85,42 @@ fn class(tail: &str, broken: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no class in {text}"))
 }
 
+const SSR: &str = "bench/src/ssr.rs";
+
 #[test]
 fn a_file_that_does_not_parse_keeps_the_doubt_in_its_crate() -> Result<(), String> {
-    assert_eq!(class("", "bench/src/ssr.rs")?, "exposed");
+    assert_eq!(class("", SSR, BROKEN)?, "exposed");
     // The same file in the crate of the test may bind the assertion.
-    assert_ne!(class("mod ssr;\n", "app/src/ssr.rs")?, "exposed");
+    assert_ne!(class("mod ssr;\n", "app/src/ssr.rs", BROKEN)?, "exposed");
     // So may what the test's own crate takes from the other one.
     for taken in [
         "#[macro_use]\nextern crate bench;\n",
         "use bench::assert_eq;\n",
     ] {
-        assert_ne!(class(taken, "bench/src/ssr.rs")?, "exposed", "{taken}");
+        assert_ne!(class(taken, SSR, BROKEN)?, "exposed", "{taken}");
     }
     // A file another crate mounts belongs to that crate as well.
     assert_ne!(
         class(
             "#[path = \"../../bench/src/ssr.rs\"]\nmod ssr;\n",
-            "bench/src/ssr.rs"
+            SSR,
+            BROKEN
         )?,
         "exposed"
     );
+    Ok(())
+}
+
+#[test]
+fn an_unread_module_and_an_own_pin_macro_stay_in_their_crate() -> Result<(), String> {
+    for held in [
+        // serde's `#[cfg(docsrs)] #[macro_use] #[path = ..] mod crate_root;`
+        "#[macro_use]\n#[path = \"core/crate_root.rs\"]\nmod crate_root;\n",
+        // tokio's own `pin!`
+        "#[macro_export]\nmacro_rules! pin { ($($x:ident),*) => { $( let mut $x = $x; )* }; ($($t:tt)*) => { $($t)* }; }\n",
+    ] {
+        assert_eq!(class("", SSR, held)?, "exposed", "{held}");
+        assert_ne!(class(held, SSR, "\n")?, "exposed", "{held}");
+    }
     Ok(())
 }
