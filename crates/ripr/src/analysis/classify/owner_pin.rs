@@ -3137,7 +3137,17 @@ impl OwnerPinSyntax {
                 "rust_module_context_unavailable".into(),
             ));
         }
-        None
+        let own_harness = context
+            .as_ref()
+            .as_ref()
+            .map(|context| &context.roots)
+            .filter(|roots| {
+                roots
+                    .iter()
+                    .all(|root| index.member_crates.brings_own_harness(root))
+            })
+            .and_then(|roots| roots.first());
+        own_harness.map(|root| AssertionRefusal::OwnHarness { root: root.clone() })
     }
 
     /// A module-parent file's declaration admissions, read once per run with
@@ -5337,6 +5347,9 @@ pub(in crate::analysis) enum AssertionRefusal {
     LexicalFallback,
     /// Module composition could not place the test file; the reason code.
     UnresolvedModule(String),
+    /// Every crate that compiles the test sets `harness = false`, so a plain
+    /// `#[test]` never runs unless the crate brings a runner (#23344).
+    OwnHarness { root: PathBuf },
     /// The test file is composed through `include!`, so its declaration
     /// context is not exact.
     IncludedFile { parent: PathBuf, line: usize },
@@ -5431,7 +5444,10 @@ impl AssertionRefusal {
     /// RIPR-SPEC-0240 withhold a gap.
     pub(in crate::analysis) fn is_analyzer_limit(&self) -> bool {
         match self {
-            Self::LexicalFallback | Self::UnresolvedModule(_) | Self::IncludedFile { .. } => true,
+            Self::LexicalFallback
+            | Self::UnresolvedModule(_)
+            | Self::OwnHarness { .. }
+            | Self::IncludedFile { .. } => true,
             // trap-tally-reached-assert-control: the guard spares the
             // expected value, so the assertion's reach is value-dependent.
             Self::ValueGuard { .. } | Self::ExpectedPanicUnresolved => true,
@@ -5604,6 +5620,10 @@ impl AssertionRefusal {
             Self::UnresolvedModule(reason) => {
                 format!("ripr could not place its file in the crate's module tree ({reason})")
             }
+            Self::OwnHarness { root } => format!(
+                "the `Cargo.toml` of {} sets `harness = false`, so `cargo test` runs a plain `#[test]` only if the crate brings its own test runner",
+                at(root, 0)
+            ),
             Self::IncludedFile { parent, line } => {
                 format!(
                     "its file is pulled in by `include!` at {}",

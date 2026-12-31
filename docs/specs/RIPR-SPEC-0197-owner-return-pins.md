@@ -344,6 +344,11 @@ wrong credits.
    `serial`, `parallel`, `file_serial` and `file_parallel`, which run the
    body unchanged, and only with no arguments or bare lock keys;
    `inner_attrs`, `crate`, `path` or any other argument shape refuses it.
+   No assertion is credited when every crate that compiles the test is a
+   library or binary with `harness = false` in its manifest (#23344): Cargo
+   builds it without libtest, so a plain `#[test]` runs only if the crate
+   brings a runner, which the manifest does not show. The reason names the
+   setting.
    A bare `#[test]` is libtest's only while nothing rebinds `test` (#6749): a
    `use` in the test's module (or, through `use super::*`, an enclosing
    module of the file, however many `super` levels up) that binds the name

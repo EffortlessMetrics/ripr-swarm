@@ -471,6 +471,7 @@ test = [
   { name = "outside_target_haystack", path = "tests/outside_target_haystack.rs", test = false },
   { name = "overwritten_local_boundary_pairing", path = "tests/overwritten_local_boundary_pairing.rs", test = false },
   { name = "own_crate_test_helper_hop", path = "tests/own_crate_test_helper_hop.rs", test = false },
+  { name = "own_test_harness", path = "tests/own_test_harness.rs", test = false },
   { name = "owner_call_input_separation", path = "tests/owner_call_input_separation.rs", test = false },
   { name = "owner_module_constant", path = "tests/owner_module_constant.rs", test = false },
   { name = "owner_pin_execution", path = "tests/owner_pin_execution.rs", test = false },
