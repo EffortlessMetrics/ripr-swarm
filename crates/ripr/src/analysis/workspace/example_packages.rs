@@ -168,8 +168,12 @@ fn read_mounts(workspace_root: &Path) -> Option<Vec<(PathBuf, String)>> {
     Some(mounts)
 }
 
+/// The pieces between two quotes that end like a Rust file.
 fn rust_file_names(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split('"')
+    let quoted = text.rsplit_once('"').map_or("", |(before, _)| before);
+    quoted
+        .split('"')
+        .skip(1)
         .filter(|piece| piece.ends_with(".rs") && !piece.contains('\n'))
         .map(|piece| piece.replace('\\', "/"))
 }
