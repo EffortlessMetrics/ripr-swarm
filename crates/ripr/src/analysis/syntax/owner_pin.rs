@@ -11511,19 +11511,33 @@ fn names_candidate_assertion(path: &str) -> bool {
 
 /// `std::assert_eq!` or `::core::assert_eq!` under a root nothing in the
 /// file can rebind runs as the standard macro, so it is no escape (#7857).
-/// Only the six admitted assertion macros qualify (#8983): the classify side
-/// adds the workspace root proof for the credited one.
+/// The six admitted assertion macros qualify (#8983), for which the classify
+/// side adds the workspace root proof of the credited one, and so do the other
+/// macros of the standard prelude (`std::panic!`, `std::println!`, #23513).
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
     let Some(leaf) = path.rsplit("::").next() else {
         return false;
     };
-    if !(STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf)) {
+    if !trusted.contains(&leaf) {
         return false;
     }
     let unrooted = path.strip_prefix("::").unwrap_or(path.as_str());
-    matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
+    let exported = is_core_prelude_macro(leaf)
+        || unrooted.starts_with("std::")
+            && matches!(
+                leaf,
+                "vec" | "format" | "print" | "println" | "eprint" | "eprintln" | "dbg"
+            );
+    // Another reader still takes `std::println!()` for a call it cannot pair,
+    // so without arguments such a macro stays the unknown it was.
+    let empty = call
+        .token_tree()
+        .is_none_or(|tree| tree.syntax().children_with_tokens().count() <= 2);
+    exported
+        && (STANDARD_ASSERTIONS.contains(&leaf) || !empty)
+        && matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
         && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
 
