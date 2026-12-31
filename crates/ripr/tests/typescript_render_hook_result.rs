@@ -738,6 +738,129 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         write_file(&workspace.0, path, contents)?;
         assert_eq!(workspace.class(MEMBER)?, "exposed", "{path}");
     }
+    // A project helper module that passes the package on unchanged reads as
+    // the package does; one that can put anything else under the name keeps
+    // the test as written (#23712).
+    let helper_header = "import { renderHook } from '../src/testing/helpers';";
+    let star = "export * from '@testing-library/react';\n";
+    let stub = "export function renderHook(callback: () => any): any {\n  return { result: { current: { label: 'yes' } } };\n}\n";
+    let cases: &[(&str, &[(&str, &str)], bool)] = &[
+        (star, &[], true),
+        (
+            "import { render } from '@testing-library/react';\n// renderHook comes with the rest\nexport * from '@testing-library/react';\nexport const customRender = (ui: any) => render(ui);\nexport { customRender as render };\n",
+            &[],
+            true,
+        ),
+        (
+            "export { render, renderHook } from '@testing-library/react';\n",
+            &[],
+            true,
+        ),
+        // Another test file that mocks an unrelated module.
+        (
+            star,
+            &[(
+                "test/other.test.ts",
+                "import { render } from '../src/testing/helpers';\njest.mock('../src/other');\ntest('other', () => {});\n",
+            )],
+            true,
+        ),
+        // The helper's own function, a wrapper, or a renamed export.
+        (
+            "export * from '@testing-library/react';\nexport function renderHook(callback: () => any): any {\n  return { result: { current: { label: 'yes' } } };\n}\n",
+            &[],
+            false,
+        ),
+        (
+            "import { renderHook as real } from '@testing-library/react';\nconst renderHook = (callback: () => any) => real(callback);\nexport { renderHook };\n",
+            &[],
+            false,
+        ),
+        (
+            "export { render as renderHook } from '@testing-library/react';\n",
+            &[],
+            false,
+        ),
+        (
+            "export { renderHook } from './mine';\n",
+            &[("src/testing/mine.ts", stub)],
+            false,
+        ),
+        // A star export of another module, alone or beside the package.
+        (
+            "export * from './mine';\n",
+            &[("src/testing/mine.ts", stub)],
+            false,
+        ),
+        (
+            "export * from '@testing-library/react';\nexport * from './mine';\n",
+            &[("src/testing/mine.ts", stub)],
+            false,
+        ),
+        (
+            "export * as library from '@testing-library/react';\n",
+            &[],
+            false,
+        ),
+        (
+            "// export * from '@testing-library/react';\nexport * from './mine';\n",
+            &[("src/testing/mine.ts", stub)],
+            false,
+        ),
+        // The helper mocks, or builds its exports by hand.
+        (
+            "jest.mock('@testing-library/react');\nexport * from '@testing-library/react';\n",
+            &[],
+            false,
+        ),
+        (
+            "export * from '@testing-library/react';\nmodule.exports.renderHook = () => ({ result: { current: { label: 'yes' } } });\n",
+            &[],
+            false,
+        ),
+        // The helper is mocked or mapped from somewhere else.
+        (
+            star,
+            &[(
+                "test/setup.ts",
+                "jest.mock('../src/testing/helpers', () => ({ renderHook: () => ({ result: { current: { label: 'yes' } } }) }));\n",
+            )],
+            false,
+        ),
+        (star, &[("src/testing/__mocks__/helpers.ts", stub)], false),
+        (
+            star,
+            &[(
+                "jest.config.json",
+                "{ \"moduleNameMapper\": { \"testing/helpers$\": \"<rootDir>/src/test-utils.ts\" } }\n",
+            )],
+            false,
+        ),
+        // Two files answer to the specifier.
+        (star, &[("src/testing/helpers/index.ts", stub)], false),
+    ];
+    // The same helper through a `paths` alias the compiler config resolves.
+    let aliased = Workspace::new(
+        MEMBER,
+        "import { renderHook } from '@/testing/helpers';",
+        &body,
+    )?;
+    write_file(&aliased.0, "src/testing/helpers.ts", star)?;
+    write_file(
+        &aliased.0,
+        "tsconfig.json",
+        "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
+    )?;
+    assert_eq!(aliased.class(MEMBER)?, "exposed", "paths alias");
+    for (helper, files, credited) in cases {
+        let workspace = Workspace::new(MEMBER, helper_header, &body)?;
+        write_file(&workspace.0, "src/testing/helpers.ts", helper)?;
+        for (path, contents) in *files {
+            write_file(&workspace.0, path, contents)?;
+        }
+        let class = workspace.class(MEMBER)?;
+        assert_eq!(class == "exposed", *credited, "{class}: {helper} {files:?}");
+    }
     Ok(())
 }
 

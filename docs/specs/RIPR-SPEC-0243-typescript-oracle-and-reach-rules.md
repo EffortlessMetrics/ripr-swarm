@@ -3415,11 +3415,18 @@ read the call's arguments see them. The test must establish the reading:
 
 - `renderHook` is imported under its own name from `@testing-library/react`,
   `@testing-library/react-hooks`, `@testing-library/react-native`,
-  `@testing-library/preact` or `@testing-library/preact-hooks`. A project
-  module that exports a `renderHook`, a renamed or namespace import, and a
-  declaration in the test file or in an enclosing `describe` promise no such
-  contract and keep the
-  assertion's own spelling.
+  `@testing-library/preact` or `@testing-library/preact-hooks`, or from a
+  project module that passes one of those on unchanged (#23712): the
+  specifier names exactly one workspace file, relative or through a
+  resolved `paths` alias, and that file either has one `export * from`,
+  from the package, and spells `renderHook` nowhere, or spells it once, in
+  an `export { .. } from` the package. The module must not mock, spy,
+  `require` or write `exports`, no `__mocks__` file may carry its name, and
+  no analyzed source or config above the test may name it in a mock call
+  or beside a module mapping. Any other project module that exports a
+  `renderHook`, a renamed or namespace import, and a declaration in the
+  test file or in an enclosing `describe` promise no such contract and keep
+  the assertion's own spelling.
 - The test body calls `renderHook` once, in a `const` declaration that binds
   either the `result` property (`const { result } = ...`,
   `const { result: hook } = ...`) or the whole return value
@@ -3504,7 +3511,7 @@ what else the file does, or the loop a test sits in) use that spelling, so a
 rewritten test changes nothing for them or for the other tests of its file.
 It does not apply to a test that drives the hook before asserting, to effect
 edits (#20694), to a helper that wraps `renderHook` (#18016) or to a
-`renderHook` a project module re-exports.
+`renderHook` a project module re-exports through a second project module.
 
 In JSX and TSX tests, bare calls must occur in code. Text such as
 `<b>price(1)</b>` and quoted attribute values do not supply that evidence

@@ -21,13 +21,13 @@ const RENDER_HOOK_MODULES: &[&str] = &[
     "@testing-library/preact-hooks",
 ];
 
-fn is_ident_char(c: char) -> bool {
+pub(super) fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 
 /// Byte offsets of every whole-identifier occurrence of `ident` in `text`
 /// that is not a member segment (`other.result` is another object's member).
-fn bare_occurrences(text: &str, ident: &str) -> Vec<usize> {
+pub(super) fn bare_occurrences(text: &str, ident: &str) -> Vec<usize> {
     text.match_indices(ident)
         .filter(|(at, _)| {
             let before = text[..*at].trim_end();
@@ -209,7 +209,7 @@ fn brackets_balance(arguments: &str, close: usize) -> bool {
 /// The masked form of `text` with every byte in its place, so an offset
 /// found in the result is the same offset in `text`. `None` when the mask
 /// could not keep the bytes in place.
-fn aligned_mask(text: &str) -> Option<String> {
+pub(super) fn aligned_mask(text: &str) -> Option<String> {
     let masked = super::classifier::ts_mask_keeping_byte_offsets(text);
     // Equal lengths alone can hide two shifts that cancel: each character
     // must be itself or blanks over its own bytes.
@@ -532,7 +532,12 @@ fn rewrite(text: &str, reading: &Reading<'_>) -> String {
 /// in any read source (a spy names its member in a string), no `__mocks__`
 /// stand-in for the package among the read sources, and no runner or
 /// compiler config above the test that maps a Testing Library specifier.
-pub(super) fn apply(root: &Path, sources: &HashMap<PathBuf, String>, tests: &mut [TypeScriptTest]) {
+pub(super) fn apply(
+    root: &Path,
+    sources: &HashMap<PathBuf, String>,
+    alias_map: Option<&TsAliasMap>,
+    tests: &mut [TypeScriptTest],
+) {
     if !tests
         .iter()
         .any(|test| test.body_text.contains("renderHook"))
@@ -555,7 +560,20 @@ pub(super) fn apply(root: &Path, sources: &HashMap<PathBuf, String>, tests: &mut
     }
     let mut mapped_dirs: HashMap<PathBuf, bool> = HashMap::new();
     for test in tests.iter_mut() {
-        if !test.body_text.contains("renderHook") || !imports_render_hook(test) {
+        if !test.body_text.contains("renderHook") {
+            continue;
+        }
+        let passes_on = |specifier: &str| {
+            super::render_hook_reexport::passes_library_render_hook(
+                root,
+                sources,
+                alias_map,
+                &test.file,
+                specifier,
+                RENDER_HOOK_MODULES,
+            )
+        };
+        if !imports_render_hook(test, passes_on) {
             continue;
         }
         if runner_config_maps_library(root, &test.file, &mut mapped_dirs) {
@@ -634,15 +652,27 @@ pub(super) fn apply(root: &Path, sources: &HashMap<PathBuf, String>, tests: &mut
 
 /// `true` when the test file binds `renderHook` only as the named import of
 /// a Testing Library package that nothing mocks or binds whole.
-fn imports_render_hook(test: &TypeScriptTest) -> bool {
-    let named = test.imports_in_file.iter().any(|import| {
-        !import.namespace
-            && import.local == "renderHook"
-            && import.imported.as_deref() == Some("renderHook")
-            && RENDER_HOOK_MODULES.contains(&import.source.as_str())
-    });
+fn imports_render_hook(test: &TypeScriptTest, passes_on: impl Fn(&str) -> bool) -> bool {
+    let named_from = |library: &dyn Fn(&str) -> bool| {
+        test.imports_in_file.iter().find(|import| {
+            !import.namespace
+                && import.local == "renderHook"
+                && import.imported.as_deref() == Some("renderHook")
+                && library(&import.source)
+        })
+    };
+    // The package itself, or a project module that passes its `renderHook`
+    // on unchanged (#23712).
+    let Some(source) = named_from(&|source| RENDER_HOOK_MODULES.contains(&source))
+        .or_else(|| named_from(&|source| passes_on(source)))
+        .map(|import| import.source.as_str())
+    else {
+        return false;
+    };
+    let is_source =
+        |specifier: &str| specifier == source || RENDER_HOOK_MODULES.contains(&specifier);
     let bound_whole = test.imports_in_file.iter().any(|import| {
-        RENDER_HOOK_MODULES.contains(&import.source.as_str())
+        is_source(&import.source)
             && (import.namespace
                 || import
                     .imported
@@ -652,19 +682,19 @@ fn imports_render_hook(test: &TypeScriptTest) -> bool {
     let mocked = test
         .mocks_in_file
         .iter()
-        .any(|mock| RENDER_HOOK_MODULES.contains(&mock.specifier.as_str()));
+        .any(|mock| is_source(&mock.specifier));
     // A declaration in an enclosing `describe` shadows the import for the
     // tests inside it.
     let shadowed = test
         .scope_bindings
         .iter()
         .any(|binding| binding.name == "renderHook" && !binding.file_level);
-    named && !bound_whole && !mocked && !shadowed
+    !bound_whole && !mocked && !shadowed
 }
 
 /// The config files whose module mapping can point a package specifier at a
 /// project file.
-const MAPPING_CONFIGS: &[&str] = &[
+pub(super) const MAPPING_CONFIGS: &[&str] = &[
     "package.json",
     "tsconfig.json",
     "jsconfig.json",
