@@ -549,15 +549,39 @@ fn mounted_from_b_with(member_a: &str, extra: &[(&str, &str)]) -> Result<TempCra
 fn a_mount_inside_a_source_directory_named_target_keeps_credit_in_every_mode() -> Result<(), String>
 {
     // #14962 review u1: `b/src/target` is a module, not Cargo's build
-    // directory, so the scan must read it.
-    let fixture = mounted_from_b(&[
-        ("b/src/lib.rs", "pub mod target;\n"),
-        (
-            "b/src/target/mod.rs",
-            "#[path = \"../../../a/src/shared.rs\"]\npub mod shared;\n",
-        ),
-    ])?;
-    assert_exposed_in_every_mode(&fixture, "a mount under `src/target`")
+    // directory, so the scan must read it. Since #23446 discovery reads it
+    // too, so every mode must answer as it does for a module of any other
+    // name. In Deep and Ready, which index `b`, both read `static_unknown`:
+    // two crates declare `shared.rs`, and the composition stays fail-closed.
+    let mounted = |name: &str| {
+        let library = format!("pub mod {name};\n");
+        let module = format!("b/src/{name}/mod.rs");
+        mounted_from_b(&[
+            ("b/src/lib.rs", library.as_str()),
+            (
+                module.as_str(),
+                "#[path = \"../../../a/src/shared.rs\"]\npub mod shared;\n",
+            ),
+        ])
+    };
+    let fixture = mounted("target")?;
+    let control = mounted("goal")?;
+    for mode in MODES {
+        let finding = fixture.finding_in(mode.clone())?;
+        let twin = control.finding_in(mode.clone())?;
+        assert_eq!(
+            finding.class, twin.class,
+            "a mount under `src/target` in {mode:?}: {finding:?}"
+        );
+        if matches!(mode, Mode::Instant | Mode::Draft | Mode::Fast) {
+            assert_eq!(
+                finding.class,
+                ExposureClass::Exposed,
+                "{mode:?}: {finding:?}"
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]
