@@ -207,38 +207,39 @@ fn same_start_line_tests_keep_separate_prep() -> Result<(), String> {
 }
 
 /// Growing assertion count should scale roughly linearly, not quadratically.
+///
+/// One pass takes a few milliseconds, so one pause of the machine can triple a
+/// single sample. Each size keeps its fastest of several alternating passes,
+/// every one on a fresh index: a second pass over one index reuses its table.
 #[test]
 fn parse_assertion_admission_scales_linearly() -> Result<(), String> {
-    let (small_index, small_owner) = index_for_fixture(40)?;
-    let (large_index, large_owner) = index_for_fixture(120)?;
-    let small_first = 3;
-    let large_first = 3;
-    let small_test = small_index.tests().first().ok_or("small test")?;
-    let large_test = large_index.tests().first().ok_or("large test")?;
+    const SAMPLES: usize = 7;
     let changed = "\"w1\" => Ok(Self::V1),";
-
-    let time_batch = |index: &RustIndex,
-                      owner: &FunctionSummary,
-                      test: &crate::analysis::facts::TestSummary,
-                      first_line: usize,
-                      count: usize|
-     -> Duration {
+    let first_line = 3;
+    let time_batch = |count: usize| -> Result<Duration, String> {
+        let (index, owner) = index_for_fixture(count)?;
+        let test = index.tests().first().ok_or("fixture must index one test")?;
         let started = Instant::now();
         for i in 0..count {
             let line = first_line + i;
             let text = format!("assert_eq!(\"w{i}\".parse::<U>().unwrap(), U::V{i});");
-            let _ = assertion_misses_parse_result(index, owner, test, line, &text, changed);
+            if assertion_misses_parse_result(&index, &owner, test, line, &text, changed) {
+                return Err(format!("assertion {i} of {count} must observe its parse"));
+            }
         }
-        started.elapsed()
+        Ok(started.elapsed())
     };
 
-    let small_elapsed = time_batch(&small_index, &small_owner, small_test, small_first, 40);
-    let large_elapsed = time_batch(&large_index, &large_owner, large_test, large_first, 120);
+    let (mut small, mut large) = (Duration::MAX, Duration::MAX);
+    for _ in 0..SAMPLES {
+        small = small.min(time_batch(40)?);
+        large = large.min(time_batch(120)?);
+    }
     // 3x more assertions: allow generous overhead, refuse ~9x quadratic growth.
-    let ratio = large_elapsed.as_secs_f64() / small_elapsed.as_secs_f64().max(1e-9);
+    let ratio = large.as_secs_f64() / small.as_secs_f64().max(1e-9);
     if ratio > 8.0 {
         return Err(format!(
-            "120 assertions took {ratio:.1}x longer than 40 ({large_elapsed:?} vs {small_elapsed:?})"
+            "120 assertions took {ratio:.1}x longer than 40 ({large:?} vs {small:?})"
         ));
     }
     Ok(())
