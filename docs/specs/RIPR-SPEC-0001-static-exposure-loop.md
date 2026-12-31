@@ -1142,6 +1142,14 @@ owner's own source file through the shared named-constant lookup in
 - a constant declared exactly once as an integer literal resolves to that
   value, so a related test input equal to it (`discounted_total(10_000)`)
   observes the equality boundary;
+- the declaration counts only where the changed function reads it (#20577):
+  an item of its own module or of its body, an item of a module beside it
+  imported as `use m::NAME;`, or one of the module around it imported as
+  `use super::NAME;`. Without a named import, `use m::*;` brings in the public
+  one and `use super::*;` any one. `Self::NAME` is read from the function's own `impl` or
+  from an inherent `impl` of the same type. Any other declaration of the name
+  (another module, a trait's default) leaves the boundary unresolved, because
+  the function may import a different constant of that name;
 - a test argument that names the constant itself
   (`discounted_total(DISCOUNT_THRESHOLD)`, `pricing::DISCOUNT_THRESHOLD`)
   observes the boundary by identity when the owner's file declares that
@@ -1609,6 +1617,11 @@ appended item's identical closer as context. All of the following must hold:
 
 Any other function-end closer keeps its probe. That includes an indented
 method closer followed by its `impl`'s closer, and a closer whose run has a gap.
+
+`ripr pilot` and `ripr agent brief` read the changed lines of a Rust file the
+same way as the next paragraph says for `check` (#16230), from the file in the
+tree, and keep the diff as Git wrote it when that file is not the diff's new
+side.
 
 Before probes are seeded, `check` also re-pairs the unchanged end of an edited
 function (#21997). When code is appended after the function, Git may match the

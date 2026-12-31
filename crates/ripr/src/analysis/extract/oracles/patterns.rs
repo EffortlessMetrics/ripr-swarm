@@ -415,6 +415,61 @@ pub(crate) fn is_inline_unwrap_err_error_assertion(line: &str) -> bool {
     pins_against(left, right) || pins_against(right, left)
 }
 
+/// The inline pin with the call bound first (#20742): `let actual = f(1);`
+/// then `assert_eq!(actual.unwrap_err(), E::V)` pins the same value as
+/// `assert_eq!(f(1).unwrap_err(), E::V)`, and is read by the same rule.
+/// `call_results` holds the names the test binds once to a call's own result.
+pub(crate) fn is_bound_result_error_assertion(
+    line: &str,
+    call_results: &std::collections::BTreeSet<String>,
+) -> bool {
+    if call_results.is_empty() {
+        return false;
+    }
+    let oracle_text = assertion_oracle_text(line);
+    let line = oracle_text.as_deref().unwrap_or(line);
+    if contains_macro_invocation(line, "assert_ne!")
+        || contains_macro_invocation(line, "debug_assert_ne!")
+    {
+        return false;
+    }
+    let Some(args) = equality_assertion_arguments(line) else {
+        return false;
+    };
+    let (Some(left), Some(right)) = (args.first(), args.get(1)) else {
+        return false;
+    };
+    // `actual.unwrap_err()` spelled as the call it holds.
+    let as_call = |operand: &str| {
+        let operand = peel_grouping(operand);
+        call_results.iter().find_map(|name| {
+            let rest = operand.strip_prefix(name.as_str())?;
+            rest.trim_start()
+                .starts_with('.')
+                .then(|| format!("{name}(){rest}"))
+        })
+    };
+    let (left_call, right_call) = (as_call(left), as_call(right));
+    (left_call.is_some() || right_call.is_some())
+        && is_inline_unwrap_err_error_assertion(&format!(
+            "assert_eq!({}, {});",
+            left_call.as_deref().unwrap_or(left),
+            right_call.as_deref().unwrap_or(right)
+        ))
+}
+
+/// Whether `value`, already masked, is a call's own result with its error
+/// intact: not an `Err(..)` or `Ok(..)` the test builds, and not read through
+/// an adapter that can replace the error.
+pub(super) fn is_owner_call_result(value: &str) -> bool {
+    let builds_result = value
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|word| matches!(word, "Err" | "Ok"));
+    !builds_result
+        && super::scan::receiver_keeps_call_error(&format!("{}.unwrap_err()", value.trim()))
+        && !has_error_replacing_adapter(value)
+}
+
 /// Looks through outer grouping parentheses around an assertion operand.
 fn peel_grouping(operand: &str) -> &str {
     let mut operand = operand.trim();

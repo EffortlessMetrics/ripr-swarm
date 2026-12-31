@@ -105,6 +105,8 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
+/// Diff-scoped Rust workspace discovery/index progress and boundaries (#21570).
+pub(crate) mod workspace_prep_progress;
 pub(crate) use ripr_contract::analysis::source_text;
 pub(crate) mod stale_raised_type_pin;
 mod submodule_worktree_note;
@@ -195,11 +197,14 @@ pub(crate) use language::{
     python_module_fstring_reader_finding, python_module_reader_assertion_parses,
     python_module_string_reader_finding, python_module_value_without_import_identity,
 };
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
+pub(crate) use probes::escape_id_path;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use probes::normalize_expression;
 pub(crate) use probes::{before_is_whole_line_over_condition, old_condition_of_whole_line};
 pub(crate) use probes::{
-    fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_rust_expression, sanitize_path,
+    escape_id_controls, fingerprint_probe_id, legacy_whole_line_diff_probe_id,
+    normalize_rust_expression, sanitize_path,
 };
 pub(crate) use rust_index::{DeclinedRustFile, IndexDisclosureRun, RustIndex};
 #[cfg(test)]
@@ -214,6 +219,7 @@ pub(crate) fn retention_fixture_finding(
 ) -> crate::domain::Finding {
     classifier::tests::retention_finding(docs, demoted_call, demoted_asserts)
 }
+pub(crate) use probes::function_tail::realigned_in_tree as realign_function_ends_in_tree;
 pub(crate) use rust_index::SecondaryPassGuard;
 pub use seam_cache::cache_layer_names;
 pub(crate) use seam_classification::ClassifiedSeam;

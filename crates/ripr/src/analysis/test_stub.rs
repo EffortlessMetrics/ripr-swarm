@@ -742,7 +742,10 @@ fn scope_contains_test_fn(
     let expected = normalize_test_fn_text(rendered);
     // A previous ripr wrote an earlier prompt for this same test. Match
     // those complete renderings too so --write preserves an existing stub.
-    let mut previous: Vec<String> = whole_chain_prompt(seam, &expected).into_iter().collect();
+    let mut previous: Vec<String> = whole_chain_prompt(seam, &expected)
+        .into_iter()
+        .chain(beside::without_asks(&expected))
+        .collect();
     if expected.contains(PREDICATE_CHANGE_HINT) {
         // Every prompt in the stub: one per mutable output.
         let endings: Vec<String> = std::iter::once(&expected)
@@ -1498,10 +1501,39 @@ fn stub_body(
     match variant {
         _ if !asserts_return => {}
         Some(pattern) => {
-            lines.push(format!(
-                "assert!(matches!(actual, Err({pattern})), \"expected Err({})\");",
-                escape(&pattern)
-            ));
+            let path = pattern.strip_suffix(" { .. }").unwrap_or(&pattern);
+            let payload = match seam.required_discriminator() {
+                RequiredDiscriminator::ErrorVariant { variant } => {
+                    error_payload::payload(seam.expression(), variant)
+                }
+                _ => None,
+            };
+            // #20742: a variant check passes for any payload. Private fields
+            // of an error struct can be written only from a child module.
+            let whole = payload
+                .as_ref()
+                .filter(|_| {
+                    matches!(path_scope, PathScope::ChildModule)
+                        && matches!(
+                            value_traits(&return_type, source),
+                            ValueTraits::PartialEqAndDebug
+                        )
+                })
+                .and_then(|payload| payload.fill_in(path));
+            if let Some((value, labels)) = whole {
+                lines.push(format!("assert_eq!(actual, Err({value}));"));
+                fill_ins.extend(labels);
+            } else {
+                lines.push(format!(
+                    "assert!(matches!(actual, Err({pattern})), \"expected Err({})\");",
+                    escape(&pattern)
+                ));
+                if let Some(payload) = payload {
+                    let label = payload.unchecked_label(path);
+                    lines.push(format!("todo!(\"{}\");", escape(&label)));
+                    fill_ins.push(label);
+                }
+            }
         }
         // A value seam, or an error seam whose variant is not a nameable
         // path: assert the whole value the developer writes.
@@ -2436,7 +2468,7 @@ fn input_hint(
         RequiredDiscriminator::MatchArmTaken { arm } if !arm.trim().is_empty() => {
             format!(" so the `{}` arm runs", one_line(arm))
         }
-        _ => String::new(),
+        _ => beside::ask(source, seam, binding),
     }
 }
 
@@ -3208,7 +3240,9 @@ fn escape(text: &str) -> String {
         .replace('}', "}}")
 }
 
+mod beside;
 mod boundary_reads;
+mod error_payload;
 mod expected_value;
 use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};
 pub(in crate::analysis) use expected_value::{TEXT_METHODS, condition_value_with_text_methods};

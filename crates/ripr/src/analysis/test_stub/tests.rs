@@ -351,6 +351,36 @@ pub fn parse(input: &str) -> Result<u8, ParseError> {
         "assert!(matches!(actual, Err(ParseError::TooLong { .. })), \"expected Err(ParseError::TooLong {{ .. }})\");"
     ));
     assert!(!stub.text.contains("let expected"));
+    // #20742: `ParseError` has no visible `PartialEq`, so the payload is a
+    // fill-in instead of a comparison that may not compile.
+    assert!(
+        stub.text
+            .contains("todo!(\"ripr: the line above checks only the variant; ")
+    );
+    assert!(
+        stub.fill_ins
+            .iter()
+            .any(|label| label.contains("`input.len()`"))
+    );
+
+    // The same owner with a comparable error asserts the payload itself.
+    let comparable = format!("#[derive(Debug, PartialEq)]\n{source}");
+    let seam = seam_at(
+        "src/lib.rs",
+        &comparable,
+        "Err(ParseError::TooLong(input.len()))",
+        SeamKind::ErrorVariant,
+        RequiredDiscriminator::ErrorVariant {
+            variant: "ParseError::TooLong".to_string(),
+        },
+    )?;
+    let stub =
+        rust_test_stub(&seam, None, &comparable, None).map_err(|r| r.reason().to_string())?;
+    assert!(
+        stub.text
+            .contains("assert_eq!(actual, Err(ParseError::TooLong(todo!(")
+    );
+    assert!(!stub.text.contains("matches!"));
     Ok(())
 }
 
@@ -2575,6 +2605,60 @@ mod tests {
         let second =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
         assert!(second.already_present, "{earlier}");
+    }
+    Ok(())
+}
+
+/// #22540: an input only a condition beside the changed one reads must keep
+/// that condition from deciding, or the test does not notice the change.
+#[test]
+fn an_input_beside_the_changed_condition_must_not_decide() -> Result<(), String> {
+    let asks = |part: &str, value: bool| {
+        format!("choose `c` so that `{part}` is {value} (otherwise it hides the change)")
+    };
+    for (condition, changed, wanted) in [
+        ("a || b || c", "a || b", Some(asks("c", false))),
+        ("a && b && c", "a && b", Some(asks("c", true))),
+        ("a && b || c", "a && b", Some(asks("c", false))),
+        ("!(a || b) && !c", "a || b", Some(asks("!c", true))),
+        ("a || b", "a || b", None),
+        // A `match` around the condition does not join it to `c`.
+        ("match c { true => a || b, false => a }", "a || b", None),
+    ] {
+        let source = format!(
+            "pub fn pick(a: bool, b: bool, c: bool) -> bool {{\n    {condition}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n"
+        );
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            changed,
+            SeamKind::PredicateBoundary,
+            boundary(changed),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        let plain = "choose `c`\")";
+        match &wanted {
+            Some(ask) => {
+                assert!(
+                    stub.text.contains(ask.as_str()),
+                    "{condition}: {}",
+                    stub.text
+                );
+                // `--write` keeps a stub an earlier ripr wrote without the ask.
+                let earlier = stub.text.replace(&format!("{ask}\")"), plain);
+                assert_ne!(earlier, stub.text, "{condition}");
+                let TestStubPlacement::ExistingInlineModule { offset, .. } = stub.placement else {
+                    return Err("expected inline placement".to_string());
+                };
+                let (head, tail) = source.split_at_checked(offset).ok_or("invalid offset")?;
+                let written = format!("{head}{earlier}{tail}");
+                let second = rust_test_stub(&seam, None, &written, None)
+                    .map_err(|r| r.reason().to_string())?;
+                assert!(second.already_present, "{earlier}");
+            }
+            None => assert!(stub.text.contains(plain), "{condition}: {}", stub.text),
+        }
     }
     Ok(())
 }
@@ -5142,7 +5226,7 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
             }
             None => {
                 assert!(
-                    stub.text.contains(" = todo!(\"ripr: choose `amount`\");"),
+                    stub.text.contains(" = todo!(\"ripr: choose `amount`"),
                     "{}",
                     stub.text
                 );

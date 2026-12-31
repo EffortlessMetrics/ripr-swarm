@@ -1246,8 +1246,8 @@ wrong credits.
      import of the name (`use util::version;`) binds, with no binding of the
      name in the test's body. The function is free, has a body, is not
      `async`, and carries only attributes the compiler resolves to nothing
-     (`track_caller`, `inline`, `allow`, ..), and the test is no documentation
-     test. Its declared return type is one
+     (`track_caller`, `inline`, `allow`, ..) or a `cfg` that its tests always
+     satisfy, as below; the test is no documentation test. Its declared return type is one
      plain name, not one of its type parameters, that leads from the
      function's own module to the workspace's one declaration of a type of
      that name, which no `cfg` may drop. A module reaches the declaration by
@@ -1266,9 +1266,24 @@ wrong credits.
      2015 a bare path outside the crate root are not followed. The called
      name is followed to its function in the same way, from the test's module
      or its own top-level import; in the test's own crate `#[cfg(test)]` drops
-     nothing. An attribute that may be a macro on an import or a module, and
-     an inner attribute in the function's body, refuse. A name no declaration or import is seen to bind types
-     nothing: `String` of the prelude and `Duration` of `use std::time::*`
+     nothing. So a helper in a file that only tests compile
+     (`#[cfg(test)] mod test_util;`) types its receiver in the tests of
+     another file of that crate that import it by name at a module's top
+     level, or by a glob that is that module's only one. Each `cfg` on the function, its file, the files
+     above it and the `mod` items that mount them must hold in a test build
+     whatever the features and the target are (Miri aside): `cfg(test)` and
+     `cfg(any(test, feature = "x"))` do, `cfg(all(test, feature = "x"))`
+     does not. An integration test, a binary or another package links the
+     library without those files, so there they stay refused. For such a
+     helper, and for any in a test module that imports the name or holds a
+     glob, a macro ripr cannot read may write a second item of the name: a
+     derive other than the standard ones or an attribute that may be a macro
+     in the test's body refuses, and beside a glob so do those two on an item
+     other than a function and a macro call that no indexed `macro_rules!`
+     defines. An attribute
+     that may be a macro on an import or a module, and an inner attribute in
+     the function's body, refuse. A name no declaration or import is seen to
+     bind types nothing: `String` of the prelude and `Duration` of `use std::time::*`
      are not a workspace `String` or `Duration`. A `Result` or
      `Option` return, a reference, a qualified or generic return type, and a
      helper called by path (`util::version(..)`) keep the earlier reading.
@@ -1747,6 +1762,13 @@ general combinator, callback or mutation adequacy.
    `use pricing::score;` in a sibling member that depends on `pricing` by
    path pins `score`, and the same line under a `pricing` key that names
    another package does not.
+   A type that a second workspace library hands on (#22730) is not foreign
+   either: with one plain `pub use base::Plan;` (or `base::plans::Plan`) in
+   the root of `facade`, `use facade::Plan;` in a test names the type of
+   `base`, and its methods pin. The manifest of `facade` must give the name
+   `base` to that crate, the import may carry no alias and no `cfg`, the root may
+   hold no glob import, `facade` may hand on no other outside item of the
+   name, and the workspace may declare one type named `Plan` only.
 6. Clone field pins (#6692). A `field_construction` probe on field `f` of
    a hand-written `impl Clone for T` is confirmed by
    `assert_eq!(recv.clone(), recv)` (either operand order). The owner is
@@ -4789,6 +4811,32 @@ single-assertion fallback to a weak observer of the owner's result (#20176): a
 assertion. An observer of anything else, a stronger assertion and a test that
 drops the owner's result gain nothing from it.
 
+### Another type's same-named call lends no boundary input (#21039)
+
+An assertion that the two readings above refuse as an observer (another
+workspace type's own method, #17875, or a number receiver's, #20159) is also
+refused by the same-test boundary pairing of a predicate change. Its call's
+argument never reaches the owner, so it is not a boundary input the test's
+exact owner assertions could pair with. In
+
+```rust
+assert_eq!(real.wrapping_add(9), 10); // the owner, far from the boundary
+assert_eq!(5u32.wrapping_add(5), 10); // u32's method, at the boundary value
+```
+
+the change `x > 5` to `x >= 5` reads `weakly_exposed`, as without the second
+assertion, where it read `exposed`. Both tests pass on both versions. An
+owner call at the boundary (`real.wrapping_add(5)`) still pairs, whatever
+other assertions stand beside it.
+
+The refusal does not apply when a value the owner returned may reach the
+assertion through the test's locals: `let got = m.discount(100);
+assert_eq!(got, f.discount(100));` compares the changed owner with a second
+implementation, so its input pairs. A closure or collection that holds the
+owner's call counts, and so does the owner's result passed to the other type's
+method. `let got = 100;` in its place reads nothing of the owner and stays
+refused.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
@@ -7254,6 +7302,63 @@ Returned comparisons retain the same unresolved boundary reason as predicates.
 An admitted exact boundary input still supplies the discriminator. The adaptor
 element-run reader (`sequence_runs`) is unchanged.
 
+### A body that is one constant (#21004)
+
+`fn count(s: &str) -> usize { 0 }` returns 0 for every input, so
+`assert_eq!(count("b"), 0)` holds on the new version whatever the old one
+returned. When the whole new body is one constant and the test expects that
+constant, the pin is credited as `exposed` only if ripr reads that the old
+version returns something else there:
+
+- the old body is a different constant (`10` to `20`),
+- the old body builds the other side of the `Option` or `Result`, with no `?`
+  or `return` inside, a macro's arguments included (`Err(..)` to `Ok(())`), or
+- one line changed, and both versions are evaluated at the test's literal
+  arguments and differ (`x + 1` to `0` at 4). An old body that only
+  wraps an argument, or takes the length of one that is a text, is read too:
+  `Some(s.len())` gave `Some(3)` for `n("abc")`.
+
+A constant is an integer, float, `bool`, `char` or string literal, `None`, `()`,
+an empty `String`, a list of constants, or one of these inside `Some`, `Ok` or `Err`.
+`Default::default()` is read through the declared return type, and
+`usize::default()` through its own path (#21207). The default of a type ripr
+does not know, such as `Config` or `HashMap`, equals another spelling of a
+default (`Config::default()`, `HashMap::new()`) and is never read as different
+from a constant.
+`"x".into()`, `.to_string()`, `.to_owned()`, `String::from` and
+`Cow::Borrowed` keep the text they are given. An expected value ripr does not
+read as a constant keeps its earlier reading, except a local that the test
+binds once to one.
+
+A function that the diff adds has no old body, so a test of it keeps its
+credit.
+
+This holds an existing test to have passed before the change. A test that the
+same diff adds or edits may well have failed before, so it keeps its credit. So
+does a test that calls a test helper the diff edits: a function of a test
+module in the test's own file, or one in a directory below its `tests/`
+(`tests/common/mod.rs`).
+
+The tests are `crates/ripr/tests/constant_body_pin.rs`.
+
+The constant also decides a side check of the owner's own call (#21084).
+`assert!(find("a").is_some())` fails for every input when the whole new body is
+`None`, so an unconditional assertion of that form is credited as `exposed`.
+The checks are `is_some`, `is_none`, `is_ok` and `is_err`, and `is_empty` on a
+returned `String`, `&str`, `Cow`, `Vec` or slice, each plain or negated and
+alone in the `assert!`. When the constant makes the check hold, or a workspace
+trait or a workspace type named like the std one has a method of that name,
+nothing is credited.
+
+A whole body that is `true` or `false` is the returned value, so
+`assert!(owner(..))` against `false` and `assert!(!owner(..))` against `true`
+are credited by the same rule, and by the pin rules for a returned `bool`. When
+no plain `mod` declaration leads to the owner's file, or a macro may declare a
+module in its place, the test may run another function and propagation stays
+unknown.
+
+The tests are `crates/ripr/tests/constant_side_check.rs`.
+
 ### A deleted early return that gives the remaining tail's value (#14936)
 
 Deleting `if x == 0 { return Vec::new(); }` from a function whose remaining
@@ -7385,6 +7490,36 @@ helper whose parameter or return type differs from the owner's return type, an
 `assert!(inc(weight(4)) == 13)`, a helper in a parent module reached through a
 glob and a helper another module imports by name all keep `weakly_exposed`.
 The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
+
+### An operator that is neutral at a zero state local (#20727)
+
+`idx * 64` and `idx / 64` agree when `idx` is 0. ripr compares the two
+versions at a test's literal inputs, but it cannot read a local that the owner
+binds from `self` (`let (idx, block) = self.blocks.iter().enumerate()...`). An
+exact pin there passes on both versions when the state gives 0, so it is not
+credited as `exposed`.
+
+This applies when the whole change is one operator, both operators agree at a
+zero operand, and that operand is such a local: the left operand of `*`, `/`
+and `%`, the right operand of `+` and `-`, and either operand of `<<` and `>>`.
+An operand that is zero when the local is zero counts too: a product with the
+local as a factor (`max - idx * 64`), or the local behind a cast. Any other
+operand keeps its earlier reading, including a literal, a parameter
+and a local the owner binds without `self`.
+
+The pin keeps its credit when the test shows that the local is not zero:
+
+- the changed expression is the whole returned value (or the payload of a
+  returned `Some` or `Ok`), and at zero it would be another number than the
+  test expects: `idx * 64` pinned to 192, or `100 + idx` pinned to 105. A
+  parameter is read as the number the method call passes for it, unless the
+  body can give its name another value: `x + n` pinned to 13 by `b.off(10)`,
+  which a zero would make 10; or
+- the local is a plain copy of a field (`let idx = self.idx;`, or
+  `let St { idx, .. } = self;`), and the test calls the method on a struct
+  literal that gives the field a non-zero number.
+
+The tests are `crates/ripr/tests/neutral_state_operand_pin.rs`.
 
 ### The operand reads a wrapper's result (#20202)
 

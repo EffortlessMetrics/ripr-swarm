@@ -4058,6 +4058,12 @@ JSON fields:
   line. With
   it, a bare `toThrow()` packet targets `toThrow('<message>')` (RIPR-SPEC-0087
   G-C). Without it, the generic `Error` gets no packet.
+  When the previous error already matches the named class (#22005),
+  `typescript_error_class_accepts_old: <class>` rules out a bare class
+  target. This covers the same class and named same-file bases. A
+  `typescript_error_message_pin` can still supply a distinguishing literal
+  for a single replaced throw of a built-in error or empty local subclasses
+  that inherit its constructor. Otherwise the packet stays unavailable.
   Pinned error class (#22006): `typescript_error_class_pin: <Class>` evidence
   names the new class when a change swaps one built-in error class for a
   sibling, the related tests check only the message, and their calls certainly
@@ -13579,7 +13585,9 @@ Field contract:
   receipt says the files it read are not the `head_sha` commit, or were not
   compared with it, `producer_subject` also carries `worktree_limitation`
   (`worktree_differs_from_head` or `worktree_head_unverified`) and the
-  decision's `warnings` say so, which keeps the status off `pass` (#19107). A
+  decision's `warnings` say so, which keeps the status off `pass` (#19107). In
+  `calibrated-gate` it also makes the top-level `status` `blocked` (exit `3`),
+  and no acknowledgement label lifts that block (#21184). A
   receipt with a `null` `reusable_cache_identity` and neither limitation reads
   as `worktree_head_unverified`. The field is absent otherwise. The block
   has no timestamp: identical evaluations stay byte-identical, and staleness
@@ -21427,6 +21435,8 @@ Seam diagnostics also drive editor code actions:
   from the same seam packet guidance.
 - `Agent handoff: copy packet command` and `Agent handoff: copy brief command`
   copy the selected seam's agent packet and brief commands.
+- `Before adding the test: copy before-snapshot command` copies the
+  `ripr pilot` command that writes the before snapshot verify reads.
 - `Verify after test: copy after-snapshot command` and
   `Verify after test: copy verify command` copy the static after-snapshot and
   verify commands.
@@ -21538,6 +21548,7 @@ JSON shape:
   },
   "agent_packet_command": "ripr agent packet --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-packet.json",
   "agent_brief_command": "ripr agent brief --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-brief.json",
+  "before_snapshot_command": "ripr pilot --root . --mode draft",
   "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json",
   "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
   "receipt_command": "ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-receipt.json",
@@ -22286,6 +22297,7 @@ JSON shape:
           "Start repair: copy repair command",
           "Agent handoff: copy packet command",
           "Agent handoff: copy brief command",
+          "Before adding the test: copy before-snapshot command",
           "Verify after test: copy after-snapshot command",
           "Verify after test: copy verify command",
           "Review result: copy receipt command",
@@ -22299,6 +22311,7 @@ JSON shape:
           "ripr.copyAgentRepairCommand",
           "ripr.copyAgentPacketCommand",
           "ripr.copyAgentBriefCommand",
+          "ripr.copyBeforeSnapshotCommand",
           "ripr.copyAfterSnapshotCommand",
           "ripr.copyAgentVerifyCommand",
           "ripr.copyAgentReceiptCommand",

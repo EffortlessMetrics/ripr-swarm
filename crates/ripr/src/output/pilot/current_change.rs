@@ -126,7 +126,10 @@ impl PilotCurrentChange {
             };
         }
         let mut lines: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-        for file in crate::analysis::parse_unified_diff(text) {
+        for file in &crate::analysis::parse_unified_diff(text) {
+            // The same reading of the diff as `ripr check`: an edited
+            // function's unchanged end is no change (#16230).
+            let file = crate::analysis::realign_function_ends_in_tree(root, file);
             let entry = lines.entry(normalized(&file.path)).or_default();
             // Added lines name themselves; a removal is anchored at the
             // new-side position where the removed text used to be.
