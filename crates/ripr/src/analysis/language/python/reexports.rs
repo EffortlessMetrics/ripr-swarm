@@ -32,6 +32,7 @@
 //! relation still requires the test to call the owner's name through that
 //! path, so an unrelated name imported from the same package stays unrelated.
 
+use super::module_parse::parse_module_shared;
 use super::related_tests::{ProjectNameIndex, owner_module_paths};
 use super::sink_alignment::pattern_binds_name;
 use super::source_facts::parse_module_result;
@@ -301,6 +302,7 @@ fn apply_with<'s>(
         bodies: HashMap::new(),
         dynamic: HashMap::new(),
         primed: HashMap::new(),
+        bound: HashMap::new(),
     };
     star_exports.prime(
         owners
@@ -322,6 +324,17 @@ fn apply_with<'s>(
             }
         }
     }
+    // The owner loop asks `binds_once` for each name a plain module imports.
+    star_exports.prime_bound(
+        owners
+            .iter()
+            .filter(|owner| {
+                by_imported
+                    .get(owner.name.as_str())
+                    .is_some_and(|indexes| indexes.iter().any(|index| !exporters[*index].is_init))
+            })
+            .map(|owner| (owner.file.as_path(), owner.name.as_str())),
+    );
     // Only an initializer re-exports by star.
     let star: Vec<usize> = by_imported
         .get("*")
@@ -803,6 +816,9 @@ struct StarExports<'s, F: Fn(&Path) -> Option<&'s str>> {
     /// Answers for every star-exportable owner's own file, from one parallel
     /// parse per file (#10914); anything else falls back to the lazy maps.
     primed: HashMap<PathBuf, PrimedStarFacts>,
+    /// `binds_once` for names `primed` does not answer, because `__all__`
+    /// leaves them out or they are private (#20592).
+    bound: HashMap<PathBuf, BTreeMap<String, bool>>,
 }
 
 /// One module's star-export answers for the names its owners define. A pure
@@ -875,6 +891,41 @@ impl<'s, F: Fn(&Path) -> Option<&'s str>> StarExports<'s, F> {
         self.primed.extend(primed);
     }
 
+    /// Answer `binds_once` for the names `primed` has no answer for, parsing
+    /// each file once on the rayon workers. Left to the lazy reader they are
+    /// parsed one after another on the caller, which also keeps every tree.
+    fn prime_bound<'o>(&mut self, asked: impl Iterator<Item = (&'o Path, &'o str)>) {
+        let mut names_by_file: HashMap<&Path, HashSet<&str>> = HashMap::new();
+        for (file, name) in asked {
+            let answered = self
+                .primed
+                .get(file)
+                .is_some_and(|primed| primed.binds_once.contains_key(name));
+            if !answered {
+                names_by_file.entry(file).or_default().insert(name);
+            }
+        }
+        let work: Vec<(&Path, &'s str, HashSet<&str>)> = names_by_file
+            .into_iter()
+            .filter_map(|(file, names)| Some((file, (self.source_of)(file)?, names)))
+            .collect();
+        let token = crate::analysis::cancellation::current_token();
+        self.bound = work
+            .par_iter()
+            .map(|(file, source, names)| {
+                crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                    let parsed = parse_module_shared(file, source).ok();
+                    let body = match parsed.as_deref() {
+                        Some(Mod::Module(module)) => Some(module.body.as_slice()),
+                        _ => None,
+                    };
+                    let answers = names_bound_once(source, body, names.iter().copied());
+                    (file.to_path_buf(), answers)
+                })
+            })
+            .collect();
+    }
+
     /// Whether exactly one top-level statement of `file` binds `name` (its
     /// own definition). A reassignment, a second definition or a conditional
     /// binding means a star import may bind something else, so this reader
@@ -884,9 +935,12 @@ impl<'s, F: Fn(&Path) -> Option<&'s str>> StarExports<'s, F> {
             .primed
             .get(file)
             .and_then(|primed| primed.binds_once.get(name))
+            .or_else(|| self.bound.get(file).and_then(|names| names.get(name)))
         {
             return *answer;
         }
+        #[cfg(test)]
+        LAZY_BINDS_ONCE.with(|count| count.set(count.get() + 1));
         let source_of = &self.source_of;
         let body = self.bodies.entry(file.to_path_buf()).or_insert_with(|| {
             source_of(file).and_then(|source| match parse_module_result(file, source) {
@@ -1010,15 +1064,30 @@ pub(super) fn primed_star_facts_of(
     names: &HashSet<&str>,
 ) -> PrimedStarFacts {
     let declaration = body.map_or(AllDeclaration::Unresolved, all_declaration_of);
+    // A star import asks `binds_once` only for a name `exports` admits, so a
+    // name `__all__` excludes is not scanned here; one a plain module imports
+    // is answered by `StarExports::prime_bound`.
+    let admitted = names
+        .iter()
+        .copied()
+        .filter(|name| declares(&declaration, name));
+    let binds_once = names_bound_once(source, body, admitted);
+    PrimedStarFacts {
+        declaration,
+        binds_once,
+    }
+}
+
+/// [`StarExports::binds_once`] for several names of one module.
+fn names_bound_once<'n>(
+    source: &str,
+    body: Option<&[Stmt]>,
+    names: impl Iterator<Item = &'n str>,
+) -> BTreeMap<String, bool> {
     // Neither condition depends on the name, so each is checked once.
     let static_body = body
         .filter(|body| !writes_namespace_dynamically(source) && !body.iter().any(is_star_import));
-    // The caller asks `binds_once` only for a name `exports` admits, so a
-    // name `__all__` excludes is not scanned here; one asked anyway still
-    // gets the lazy answer.
-    let binds_once = names
-        .iter()
-        .filter(|name| declares(&declaration, name))
+    names
         .map(|name| {
             let once = static_body.is_some_and(|body| {
                 body.iter()
@@ -1026,13 +1095,9 @@ pub(super) fn primed_star_facts_of(
                     .count()
                     == 1
             });
-            ((*name).to_string(), once)
+            (name.to_string(), once)
         })
-        .collect();
-    PrimedStarFacts {
-        declaration,
-        binds_once,
-    }
+        .collect()
 }
 
 /// The names [`apply_package_reexports`] asks a file's star-export facts
@@ -1302,6 +1367,8 @@ fn is_package_init(file: &Path) -> bool {
 thread_local! {
     /// Whole-source scans on this thread: dynamic writers and rebound classes.
     static SOURCE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Names the owner loop had to work out itself on this thread.
+    static LAZY_BINDS_ONCE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

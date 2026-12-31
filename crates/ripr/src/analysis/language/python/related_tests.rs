@@ -252,6 +252,8 @@ pub(super) struct PythonRepairPlacement {
 /// one `all_tests` slice; the lifetime ties its candidates to it.
 #[derive(Default)]
 pub(super) struct RelatedCandidateMemo<'a> {
+    /// The file last asked about and where its owners stand (#20592).
+    file_owners: Option<(PathBuf, std::ops::Range<usize>)>,
     by_owner: HashMap<OwnerKey, Vec<PythonRelatedCandidate<'a>>>,
     membership: HashMap<PathBuf, Rc<super::membership_activation::MembershipSites>>,
     helpers: HashMap<OwnerKey, Vec<HelperOwnerCallCandidate<'a>>>,
@@ -321,6 +323,28 @@ impl<'a> RelatedCandidateMemo<'a> {
                 helper_owner_call_candidates_indexed(owner, owners, all_tests, Some(&by_class))
             })
             .clone()
+    }
+
+    /// [`owners_around`](super::workspace::owners_around) of `file`, found
+    /// once for all its changed lines (#20592). `owners` is the run's list.
+    pub(super) fn owners_around<'o>(
+        &mut self,
+        file: &Path,
+        owners: &'o [PythonOwner],
+    ) -> &'o [PythonOwner] {
+        if let Some((kept, range)) = &self.file_owners
+            && kept == file
+            && let Some(run) = owners.get(range.clone())
+        {
+            return run;
+        }
+        let run = super::workspace::owners_around(file, owners);
+        let start = run
+            .first()
+            .and_then(|first| owners.iter().position(|owner| std::ptr::eq(owner, first)))
+            .unwrap_or(0);
+        self.file_owners = Some((file.to_path_buf(), start..start + run.len()));
+        run
     }
 
     /// [`cross_module_callers_exceed_cap`] for the owner, once per run
