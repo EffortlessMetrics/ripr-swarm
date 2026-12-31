@@ -417,6 +417,7 @@ pub(super) fn array_method<'a>(
     }
 }
 
+/// `sort` on a copy; stable, as JavaScript's is.
 fn compared<'a>(
     run: &mut Run<'a>,
     by: &Value<'a>,
@@ -429,7 +430,6 @@ fn compared<'a>(
     }
 }
 
-/// `sort` on a copy; stable, as JavaScript's is.
 pub(super) fn sorted<'a>(
     run: &mut Run<'a>,
     items: &[Value<'a>],

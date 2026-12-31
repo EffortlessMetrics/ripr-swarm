@@ -82,6 +82,20 @@ pub(super) fn text<'a>(value: impl AsRef<str>) -> Option<Value<'a>> {
 }
 
 impl<'a> Value<'a> {
+    /// Whether a function is reachable in the value. `true` past the budget.
+    pub(super) fn holds_a_function(&self) -> bool {
+        if budget::spend(1).is_none() {
+            return true;
+        }
+        match self {
+            Value::Func(_) => true,
+            Value::Arr(items) => items.iter().any(Self::holds_a_function),
+            Value::Obj(members) => members.iter().any(|(_, value)| value.holds_a_function()),
+            Value::Promise(value) => value.holds_a_function(),
+            _ => false,
+        }
+    }
+
     /// `None` for a value nested too deeply, or past the budget.
     pub(super) fn array(items: Vec<Value<'a>>) -> Option<Self> {
         for item in &items {

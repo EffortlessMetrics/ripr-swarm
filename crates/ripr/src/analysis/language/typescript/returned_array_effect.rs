@@ -59,6 +59,12 @@ const MAX_LENGTH: usize = 1_000;
 const MAX_ITEMS: usize = 50_000;
 const MAX_BYTES: usize = 4_000_000;
 
+/// Whether a test file leaves its matchers, its hooks and the process alone,
+/// so that an assertion in it can fail its test.
+pub(crate) fn test_file_keeps_its_runner(file: &Path, source: &str) -> bool {
+    TestFile::parse(file, source).is_some()
+}
+
 /// One strict whole-result assertion to decide.
 struct Case<'a> {
     file: &'a Path,

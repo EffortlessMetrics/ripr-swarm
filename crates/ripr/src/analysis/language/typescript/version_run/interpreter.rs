@@ -21,11 +21,20 @@ pub(super) enum Binding<'a> {
     Value(Value<'a>),
     /// A `const` whose initializer has not been needed yet.
     Pending(&'a Expression<'a>),
+    /// A name of `const { a } = value` or `const [a] = value`, likewise.
+    Part(&'a Expression<'a>, Place<'a>),
     /// A function declaration.
     Function(&'a Function<'a>),
     /// A name the reader does not follow: an import, a parameter of the test
     /// callback, a `let` something assigns.
     Unread,
+}
+
+/// Where a destructured name takes its value from.
+#[derive(Clone, Copy)]
+pub(super) enum Place<'a> {
+    Member(&'a str),
+    Item(usize),
 }
 
 struct Frame<'a> {
@@ -55,17 +64,25 @@ pub(super) struct Run<'a> {
     pub(super) looped: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
-    /// Module or test `const`s that hold an array or an object.
+    /// Module `const`s that hold an array or an object.
     pub(super) shared: BTreeSet<&'a str>,
+    /// The same for a test file's; the two files may use one name twice.
+    pub(super) shared_in_test: BTreeSet<&'a str>,
+    /// The scopes around the assertion of a test file.
+    pub(super) test_frames: std::ops::Range<usize>,
     /// One of them holds another array or object, which other code of the file
     /// can hand out and a test can then write.
     pub(super) shared_holds_more: bool,
+    /// The ones that do, and whether a test file declares them.
+    pub(super) nested: BTreeSet<(bool, &'a str)>,
     /// Where the call stands whose result is awaited or returned at once.
     settled_call: Option<u32>,
     /// The call about to run is that one.
     settles: bool,
     /// Whether an `await` ran since the innermost loose call began.
     awaited: bool,
+    /// Those of them that came with a function: calling it may change them.
+    pub(super) alive: BTreeSet<&'a str>,
 }
 
 impl<'a> Run<'a> {
@@ -79,7 +96,11 @@ impl<'a> Run<'a> {
             owner_calls: Vec::new(),
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
+            shared_in_test: BTreeSet::new(),
+            test_frames: 0..0,
             shared_holds_more: false,
+            alive: BTreeSet::new(),
+            nested: BTreeSet::new(),
             settled_call: None,
             settles: false,
             awaited: false,
@@ -139,6 +160,7 @@ impl<'a> Run<'a> {
         };
         let scope = self.frames.get(at)?;
         let lasting = scope.lasting;
+        let mut came_with_function = false;
         let value = match scope.names.get(slot)?.1.clone() {
             Binding::Value(value) => value,
             Binding::Unread => return None,
@@ -150,10 +172,35 @@ impl<'a> Run<'a> {
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Value(value.clone());
                 value
             }
+            // Read anew each time, so that what stood beside it is known.
+            Binding::Part(initializer, place) => {
+                self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Unread;
+                let from = self.value(initializer, at)?;
+                self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Part(initializer, place);
+                came_with_function = from.holds_a_function();
+                match (place, &from) {
+                    (Place::Member(member), _) => self.member(&from, member)?,
+                    (Place::Item(item), Value::Arr(items)) => {
+                        items.get(item).cloned().unwrap_or(Value::Undefined)
+                    }
+                    (Place::Item(_), _) => return None,
+                }
+            }
         };
         if lasting && matches!(value, Value::Arr(_) | Value::Obj(_)) {
-            self.shared.insert(name);
-            self.shared_holds_more |= value.holds_a_reference();
+            let in_test = self.test_frames.contains(&at);
+            if in_test {
+                self.shared_in_test.insert(name);
+            } else {
+                self.shared.insert(name);
+            }
+            if value.holds_a_reference() {
+                self.shared_holds_more = true;
+                self.nested.insert((in_test, name));
+            }
+            if came_with_function || value.holds_a_function() {
+                self.alive.insert(name);
+            }
         }
         Some(value)
     }
@@ -1155,6 +1202,29 @@ fn function_name<'a>(function: &'a Function<'a>, names: &mut Vec<(&'a str, Bindi
     }
 }
 
+/// Where a pattern of one level puts `name`. A default, a rest and a nested
+/// pattern are not followed.
+fn place_of<'a>(pattern: &'a BindingPattern<'a>, name: &str) -> Option<Place<'a>> {
+    let is_it = |pattern: &BindingPattern<'_>| matches!(pattern, BindingPattern::BindingIdentifier(known) if known.name == name);
+    match pattern {
+        BindingPattern::ObjectPattern(object) => object
+            .properties
+            .iter()
+            .find(|property| !property.computed && is_it(&property.value))
+            .and_then(|property| match &property.key {
+                PropertyKey::StaticIdentifier(key) => Some(Place::Member(key.name.as_str())),
+                PropertyKey::StringLiteral(key) => Some(Place::Member(key.value.as_str())),
+                _ => None,
+            }),
+        BindingPattern::ArrayPattern(array) => array
+            .elements
+            .iter()
+            .position(|element| element.as_ref().is_some_and(is_it))
+            .map(Place::Item),
+        _ => None,
+    }
+}
+
 fn declaration_names<'a>(
     declaration: &'a Declaration<'a>,
     names: &mut Vec<(&'a str, Binding<'a>)>,
@@ -1167,6 +1237,12 @@ fn declaration_names<'a>(
                 for name in declarator.id.get_binding_identifiers() {
                     let binding = match &declarator.init {
                         Some(init) if whole && !variables.kind.is_var() => Binding::Pending(init),
+                        Some(init) if !variables.kind.is_var() => {
+                            match place_of(&declarator.id, name.name.as_str()) {
+                                Some(place) => Binding::Part(init, place),
+                                None => Binding::Unread,
+                            }
+                        }
                         _ => Binding::Unread,
                     };
                     names.push((name.name.as_str(), binding));

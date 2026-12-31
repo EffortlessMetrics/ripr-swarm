@@ -52,6 +52,8 @@ pub(super) struct FileFacts {
     /// References, and the ones that can only read.
     references: BTreeMap<String, usize>,
     reads: BTreeMap<String, usize>,
+    /// The references that cannot hand out an array or object held inside.
+    inner_reads: BTreeMap<String, usize>,
     /// Functions known not to change or keep an argument.
     readers: Vec<String>,
     in_target: usize,
@@ -74,6 +76,15 @@ impl FileFacts {
         !self.written.contains(name)
             && self.references.get(name).copied().unwrap_or(0)
                 == self.reads.get(name).copied().unwrap_or(0)
+    }
+
+    /// Whether no line of the file can hold a part of `name` to change it
+    /// there (`const user = input.user; user.name = "a"`): each reference is
+    /// looked at in an `expect(..)`, goes to a function known only to read, or
+    /// is an operand.
+    pub(super) fn keeps_parts(&self, name: &str) -> bool {
+        self.references.get(name).copied().unwrap_or(0)
+            == self.inner_reads.get(name).copied().unwrap_or(0)
     }
 
     /// Whether `name` has one declaration in the whole file.
@@ -116,6 +127,23 @@ impl FileFacts {
     fn reads(&mut self, expression: &Expression<'_>) {
         if let Expression::Identifier(name) = unwrapped_any(expression) {
             *self.reads.entry(name.name.to_string()).or_default() += 1;
+        }
+    }
+
+    /// `expression`, a name or a member of one, is used up where it stands.
+    fn reads_inside(&mut self, mut expression: &Expression<'_>) {
+        loop {
+            expression = unwrapped_any(expression);
+            match expression {
+                Expression::Identifier(name) => {
+                    *self.inner_reads.entry(name.name.to_string()).or_default() += 1;
+                    return;
+                }
+                other => match other.as_member_expression() {
+                    Some(member) => expression = member.object(),
+                    None => return,
+                },
+            }
         }
     }
 
@@ -173,7 +201,7 @@ impl<'a> Visit<'a> for FileFacts {
 
     fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
         self.hands_on_a_builtin |=
-            import.specifiers.is_none() && import.source.value.starts_with('.');
+            import.specifiers.is_none() && is_project_code(&import.source.value);
         walk::walk_import_declaration(self, import);
     }
 
@@ -224,6 +252,8 @@ impl<'a> Visit<'a> for FileFacts {
         if binary.operator == BinaryOperator::In {
             self.reads(&binary.right);
         }
+        self.reads_inside(&binary.left);
+        self.reads_inside(&binary.right);
         walk::walk_binary_expression(self, binary);
     }
 
@@ -251,10 +281,18 @@ impl<'a> Visit<'a> for FileFacts {
                     | "Array.isArray"
             ) || self.readers.contains(&callee)
         });
+        // `Object.values(input)` hands the parts on; the others do not.
+        let keeps_parts = !matches!(
+            dotted(&call.callee).as_deref(),
+            Some("Object.values" | "Object.entries" | "Object.freeze")
+        );
         if reader {
             for argument in &call.arguments {
                 if let Some(argument) = argument.as_expression() {
                     self.reads(argument);
+                    if keeps_parts {
+                        self.reads_inside(argument);
+                    }
                 }
             }
         } else if let Some(Argument::Identifier(changed)) = call.arguments.first()
@@ -296,6 +334,91 @@ impl<'a> Visit<'a> for FileFacts {
         }
         walk::walk_export_default_declaration(self, export);
     }
+}
+
+/// Whether the file may replace a built-in method the interpreter stands in
+/// for: `String.prototype.trim = ...`, however the prototype is reached, or a
+/// project file loaded only for what it does (`import "./patch"`), which is
+/// not read here.
+pub(super) fn may_replace_builtins(source: &str, statements: &[Statement<'_>]) -> bool {
+    if ["prototype", "Prototype", "__proto__"]
+        .iter()
+        .any(|way_in| source.contains(way_in))
+    {
+        return true;
+    }
+    let mut loads = LoadsForEffect(false);
+    for statement in statements {
+        loads.visit_statement(statement);
+    }
+    loads.0
+}
+
+struct LoadsForEffect(bool);
+
+impl LoadsForEffect {
+    /// The value of `expression` is dropped, so a load in it is for effect.
+    fn dropped(&mut self, expression: &Expression<'_>) {
+        let module = match unwrapped_any(expression) {
+            Expression::AwaitExpression(awaited) => return self.dropped(&awaited.argument),
+            Expression::UnaryExpression(unary) => return self.dropped(&unary.argument),
+            Expression::ImportExpression(import) => Some(&import.source),
+            Expression::CallExpression(call)
+                if dotted(&call.callee).as_deref() == Some("require") =>
+            {
+                call.arguments.first().and_then(Argument::as_expression)
+            }
+            _ => return,
+        };
+        self.0 |= match module {
+            Some(Expression::StringLiteral(module)) => is_project_code(&module.value),
+            _ => true,
+        };
+    }
+}
+
+impl<'a> Visit<'a> for LoadsForEffect {
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        self.0 |= import
+            .specifiers
+            .as_ref()
+            .is_none_or(|names| names.is_empty())
+            && is_project_code(&import.source.value);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        self.dropped(&statement.expression);
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        // `beforeAll(() => import("./patch"))`: whoever calls it drops it.
+        if arrow.expression
+            && let Some(Statement::ExpressionStatement(only)) = arrow.body.statements.first()
+        {
+            self.dropped(&only.expression);
+        }
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+}
+
+/// Whether `module` names code of the project: a relative path or a usual
+/// path alias, and no style sheet, image or data file.
+fn is_project_code(module: &str) -> bool {
+    const ASSETS: [&str; 14] = [
+        "css", "scss", "sass", "less", "styl", "stylus", "pcss", "postcss", "svg", "png", "jpg",
+        "gif", "json", "html",
+    ];
+    let path = module.split('?').next().unwrap_or(module);
+    let extension = path
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map_or("", |(_, extension)| extension);
+    [".", "/", "@/", "~", "#"]
+        .iter()
+        .any(|start| path.starts_with(start))
+        && !ASSETS.contains(&extension)
 }
 
 /// The literals written on one line, and after them the ones on the owner's

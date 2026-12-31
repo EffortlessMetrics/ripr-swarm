@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a test now earns `exposed` when the changed line reads a value the function computes itself, such as `const text = value.trim()` before `text.length <= 3`, and an exact assertion states what only one of the two versions returns (#21049). ripr runs the old and the new function on the tested call to decide. A loop, an imported helper or an assertion that may not run keeps the class as it was.

@@ -1,0 +1,23 @@
+# Registers credit through values the owner computes (#21049) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_computed_value.rs::an_assertion_that_states_one_versions_value_is_credited",
+  "crates/ripr/tests/typescript_computed_value.rs::an_assertion_that_does_not_is_left_alone",
+  "crates/ripr/tests/typescript_computed_value.rs::the_finding_names_the_assertion_and_both_results",
+]
+fixtures = [
+  "fixtures/typescript_computed_local_boundary_pinned",
+  "fixtures/typescript_computed_local_boundary_away_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/computed_value_witness.rs",
+  "crates/ripr/src/analysis/language/typescript/version_run/witness.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_computed_local_boundary_pinned",
+  "fixtures/typescript_computed_local_boundary_away_control",
+]

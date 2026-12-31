@@ -292,8 +292,8 @@ fn a_strong_typescript_check_is_inspected_before_adding_an_input() -> Result<(),
     let test = r#"import { expect, test } from "vitest";
 import { withTrailingSlash } from "../src/utils";
 
-test("falsy value", () => {
-  expect(withTrailingSlash()).toBe("/");
+test("plain value", () => {
+  expect(withTrailingSlash("a")).toBe("a/");
 });
 "#;
     let long = format!("withTrailingSlash_{}", "input_".repeat(48));

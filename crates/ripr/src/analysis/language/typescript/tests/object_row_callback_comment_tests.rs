@@ -101,21 +101,22 @@ fn object_each_spread_preserves_rows_without_claiming_a_missed_boundary() -> Res
     rows[1].0 = Some("quotedTitle(...[1000])".to_string());
     assert_eq!(observed_and_expected(&source), rows);
     let below = source.replace("1000", "998").replace("gold", "silver");
-    for (label, table) in [("both", source), ("below", below)] {
-        let finding = quoted_title_finding(label, &table)?;
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
-        let summary = &finding.ripr.reveal.discriminate.summary;
-        assert!(summary.contains("spread arguments"), "{summary}");
-        assert!(summary.contains("cannot determine"), "{summary}");
-        assert!(summary.contains("1000 == input"), "{summary}");
-        assert_eq!(finding.missing.first(), Some(summary));
-        assert!(
-            finding
-                .missing
-                .iter()
-                .all(|note| !note.contains("inputs on one side"))
-        );
-    }
+    // Running both versions reads the spread of the row at the boundary (#21049).
+    let both = quoted_title_finding("both", &source)?;
+    assert_eq!(both.class, ExposureClass::Exposed);
+    let finding = quoted_title_finding("below", &below)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    let summary = &finding.ripr.reveal.discriminate.summary;
+    assert!(summary.contains("spread arguments"), "{summary}");
+    assert!(summary.contains("cannot determine"), "{summary}");
+    assert!(summary.contains("1000 == input"), "{summary}");
+    assert_eq!(finding.missing.first(), Some(summary));
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|note| !note.contains("inputs on one side"))
+    );
     Ok(())
 }
 

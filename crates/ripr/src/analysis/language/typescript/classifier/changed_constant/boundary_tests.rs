@@ -179,10 +179,9 @@ fn a_test_at_the_discriminating_input_is_exposed() -> Result<(), String> {
 }
 
 #[test]
-fn an_input_off_both_constants_is_not_exposed_and_names_a_discriminator() -> Result<(), String> {
-    // `x > 10` to `x > 4` changes the answer on 5..=10; the reader names the
-    // old end and does not pin a single module boundary input, so the
-    // packet is not ready.
+fn an_input_between_the_constants_is_exposed_and_one_off_both_is_not() -> Result<(), String> {
+    // `x > 10` to `x > 4` changes the answer on 5..=10. No single boundary
+    // input is pinned, but running both versions on 7 tells them apart (#21049).
     let wide = run(
         "const-gt-wide-between",
         "  if (x > 10) {",
@@ -190,8 +189,7 @@ fn an_input_off_both_constants_is_not_exposed_and_names_a_discriminator() -> Res
         "number",
         "  expect(pick(7)).toBe(\"b\");",
     )?;
-    assert_eq!(wide.class, ExposureClass::WeaklyExposed);
-    assert_eq!(named(&wide), ["x == 10"]);
+    assert_eq!(wide.class, ExposureClass::Exposed);
     assert!(!packet_ready(&wide), "{:?}", wide.evidence);
     let other = run(
         "const-string-other",
@@ -206,12 +204,14 @@ fn an_input_off_both_constants_is_not_exposed_and_names_a_discriminator() -> Res
 }
 
 #[test]
-fn a_negative_ordering_constant_is_credited_where_only_the_new_code_passes() -> Result<(), String> {
+fn a_negative_ordering_constant_is_credited_where_one_version_passes() -> Result<(), String> {
     // Tightening `x > -2` to `x > -1` changes the answer at `-1` alone, from
-    // "a" to "b" (#22299). No literal reader names that input.
+    // "a" to "b" (#22299). No literal reader names that input. A test that
+    // still states "a" there fails on the changed line, so it notices the
+    // edit as well (#21049).
     for (arguments, expected, class) in [
         ("-1", "b", ExposureClass::Exposed),
-        ("-1", "a", ExposureClass::WeaklyExposed),
+        ("-1", "a", ExposureClass::Exposed),
         ("-2", "b", ExposureClass::WeaklyExposed),
         ("0", "a", ExposureClass::WeaklyExposed),
     ] {
