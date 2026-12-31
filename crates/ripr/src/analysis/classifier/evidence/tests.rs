@@ -106,6 +106,48 @@ fn the_forwarding_wrapper_reading_reads_only_wrapper_only_tests() -> Result<(), 
     Ok(())
 }
 
+/// #22021: a wrapper that passes one parameter twice doubles the composed
+/// text. A short chain is evaluated; a long one is reported as unknown before
+/// its text fills the memory (24 doublings write 16 million copies).
+#[test]
+fn a_chain_of_doubling_wrappers_stops_at_the_growth_limit() -> Result<(), String> {
+    let read = |hops: usize| -> Result<Option<StageState>, String> {
+        let mut source = "fn weight(n: u32) -> u32 {\n    3 * n\n}\n".to_string();
+        let mut callee = "weight".to_string();
+        for hop in 1..=hops {
+            source.push_str(&format!(
+                "pub fn h{hop}(n: u32) -> u32 {{\n    {callee}(n + n)\n}}\n"
+            ));
+            callee = format!("h{hop}");
+        }
+        source.push_str(&format!(
+            "#[test]\nfn stays() {{\n    assert_eq!({callee}(0), 0);\n}}\n"
+        ));
+        let path = PathBuf::from("src/lib.rs");
+        let facts = crate::analysis::syntax::ra::summarize_file_with_parser(&path, &source)?;
+        let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+            functions: facts.functions.clone(),
+            tests: facts.tests.clone(),
+            files: [(path, facts)].into_iter().collect(),
+            ..Default::default()
+        });
+        crate::analysis::facts::compose_fixture_source_roles(&mut index, std::path::Path::new(""));
+        let owner = index
+            .functions()
+            .iter()
+            .find(|function| function.name == "weight")
+            .ok_or("missing owner")?;
+        let test = index.tests().first().ok_or("missing test")?;
+        Ok(
+            super::forwarding_wrapper_invisibility(&index, owner, "2 * n", "3 * n", &[test], None)
+                .map(|evidence| evidence.state),
+        )
+    };
+    assert_eq!(read(4)?, Some(StageState::Weak));
+    assert_eq!(read(24)?, Some(StageState::Unknown));
+    Ok(())
+}
+
 /// #15034: only a sole, uniquely named, unheld free wrapper whose body
 /// forwards its own parameters in order is read as the owner.
 #[test]

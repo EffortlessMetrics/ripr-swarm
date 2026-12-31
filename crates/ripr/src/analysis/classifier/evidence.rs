@@ -5865,6 +5865,9 @@ fn forwarding_wrapper_invisibility(
         computed |= inlined_owner(&stand_in, link.wrapper, &link.arguments).is_some();
         (stand_in, before, after) =
             seen_from_wrapper(&stand_in, link.wrapper, &link.arguments, &before, &after)?;
+        if composition_outgrew_reader(owner, &stand_in) {
+            return Some(composition_too_long_to_read(outermost.wrapper));
+        }
     }
     if outermost.fixed {
         return (owner_separates
@@ -5909,6 +5912,9 @@ fn forwarding_wrapper_invisibility(
         &before,
         &after,
     )?;
+    if composition_outgrew_reader(owner, &stand_in) {
+        return Some(composition_too_long_to_read(outermost.wrapper));
+    }
     match crate::analysis::test_grip_evidence::change_is_invisible_through_wrapper(
         &stand_in,
         &before,
@@ -5946,6 +5952,30 @@ fn forwarding_wrapper_invisibility(
             ))
         }
     }
+}
+
+/// How many bytes the wrappers may add to the owner's body before the
+/// composition is left unread.
+const COMPOSITION_GROWTH_LIMIT: usize = 16 * 1024;
+
+/// #22021: whether the wrappers' arguments made the composed body too long to
+/// read. A wrapper that passes one parameter twice (`h1(n + n)`) doubles the
+/// text, so a chain of them grows it exponentially.
+fn composition_outgrew_reader(owner: &FunctionSummary, composed: &FunctionSummary) -> bool {
+    composed.body.len() > owner.body.len() + COMPOSITION_GROWTH_LIMIT
+}
+
+/// The reading for such a chain. The tests' inputs are not evaluated, so
+/// neither "the versions agree there" nor "they differ" is known.
+fn composition_too_long_to_read(outermost: &FunctionSummary) -> StageEvidence {
+    StageEvidence::new(
+        StageState::Unknown,
+        Confidence::Low,
+        format!(
+            "Every related test reaches the owner through `{}` and a chain of wrappers whose arguments are too long to evaluate; whether a test input reaches a difference is unknown",
+            outermost.name
+        ),
+    )
 }
 
 /// `callee`, its change and its baseline seen from the signature of
