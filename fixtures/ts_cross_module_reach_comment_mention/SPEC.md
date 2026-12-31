@@ -10,7 +10,7 @@ Issue: #18983
 from `"%2F"` to `""`. `src/b.ts` imports `decodeThing` and exports
 `normalize`, which bare-calls it and also names it in a line comment
 (``(see `decodeThing`)``) and a block comment. The only test imports
-`normalize` and asserts `expect(normalize("a%252Fb")).toBe("/ab")`; no test
+`normalize` and asserts `expect(normalize("ab")).toBe("/ab")`; no test
 calls `decodeThing` itself.
 
 ## When
@@ -28,5 +28,6 @@ through cross-module callers (`normalize`)".
 ## Must Not
 
 - Report `no_static_path` because a comment in the caller names the callee.
-- Report `exposed`, or start a repair, from reach that never calls the owner
-  itself.
+- Report `exposed`, or start a repair, from this reach alone: `"ab"` holds
+  nothing to replace, so the test passes on both versions. A test that tells
+  them apart is `ts_cross_module_caller_notices`.

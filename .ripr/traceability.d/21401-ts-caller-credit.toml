@@ -6,3 +6,6 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/caller_credit_tests.rs::a_caller_that_hides_the_edit_earns_nothing",
   "crates/ripr/src/analysis/language/typescript/tests/caller_credit_tests.rs::settings_another_file_can_change_earn_nothing",
 ]
+fixtures = [
+  "fixtures/ts_cross_module_caller_notices",
+]
