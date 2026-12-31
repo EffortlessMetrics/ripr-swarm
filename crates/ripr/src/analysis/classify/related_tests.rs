@@ -60,6 +60,7 @@ pub(in crate::analysis::classify) use module_helper::{
 pub(in crate::analysis) mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
+pub(in crate::analysis::classify) use parse_dispatch::ParseAssertionPrep;
 mod path_arg;
 mod root_rebinding;
 mod root_type_rival;
@@ -8742,7 +8743,11 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             if ty.is_empty() {
                 let head = name;
                 if test_module_rebinds_free_function(index, test, head) {
-                    return false;
+                    // #20447: `mod tests { use crate::test_util::version; .. }`,
+                    // where the import itself leads to the one function.
+                    return super::owner_pin::factory_receiver::called_function_builds(
+                        head, impl_type, test, index, true,
+                    );
                 }
                 // #18914: `use super::Name;` names this file's own tuple
                 // struct, which is the owner's type only when the owner's
@@ -8758,7 +8763,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                 // settled by the call's own binding in this test.
                 if free_fn_returns_type(index, head, impl_type)
                     || super::owner_pin::factory_receiver::called_function_builds(
-                        head, impl_type, test, index,
+                        head, impl_type, test, index, false,
                     )
                 {
                     return true;
@@ -11595,7 +11600,11 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
-fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+pub(super) fn test_module_rebinds_free_function(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+) -> bool {
     // #17874: the file root's own imports, which no inline `mod` holds.
     if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
         return true;
