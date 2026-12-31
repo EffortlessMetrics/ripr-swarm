@@ -157,6 +157,16 @@ fn an_audited_registry_crate_keeps_the_assertion_credited() -> Result<(), String
             "tracing = \"0.1\"",
             ("tracing", "0.1.44"),
         ),
+        (
+            "#[macro_use]\nextern crate cfg_if;",
+            "cfg-if = \"1\"",
+            ("cfg-if", "1.0.4"),
+        ),
+        (
+            "#[macro_use]\nextern crate bitflags;",
+            "bitflags = \"1\"",
+            ("bitflags", "1.3.2"),
+        ),
         // Only some of its macros, still none of them trusted.
         (
             "#[macro_use(bail, ensure)]\nextern crate anyhow;",

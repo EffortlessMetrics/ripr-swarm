@@ -146,6 +146,13 @@ const AUDITED_MACRO_USE_VERSIONS: &[(&str, &str, &[&str])] = &[
             "1.0.100", "1.0.101", "1.0.102", "1.0.103", "1.0.104", "1.0.105",
         ],
     ),
+    // One macro each, `bitflags!` with two hidden helpers.
+    ("bitflags", "bitflags", &["1.3.2"]),
+    (
+        "cfg_if",
+        "cfg-if",
+        &["0.1.10", "1.0.0", "1.0.1", "1.0.3", "1.0.4", "1.0.5"],
+    ),
     (
         "doc_comment",
         "doc-comment",
