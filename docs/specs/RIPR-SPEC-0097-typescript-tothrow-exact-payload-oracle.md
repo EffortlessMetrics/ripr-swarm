@@ -282,10 +282,19 @@ before it and passes after it. In both directions:
 - the callback may be a block that holds only the call, with or without
   `return`.
 
-Before such an edit the call went on past the guard. When a braced guard is
-followed by code with a call, a member or an index, that code may have thrown
-at the boundary too, so a bare `toThrow()`, a built-in class or a snapshot is
-not credited there. The message, or a class of the project, is. A limit moved
+On the version where the boundary input passes the guard, the code after it
+runs, and it may throw too (`return new Array(n - 101)`). In both directions and
+for both spellings of the guard, a bare `toThrow()`, a built-in class or a
+snapshot therefore counts only when that code is plain: `return`, `if` and
+declarations of one name over literals, parameters, names declared there and
+operators other than `in` and `instanceof`. Without a call or a `new` that
+code cannot throw a `RangeError`, so that class counts there; `Error`,
+`TypeError` and `ReferenceError` do not. The message, an inline snapshot that
+holds the class and the message, and a class of the project count anyway. Two
+rare cases stay credited: a helper after the guard that throws the same message,
+and arithmetic that mixes a number with a BigInt argument.
+
+A limit moved
 to another value stays uncredited: its new value threw before the edit as
 well.
 

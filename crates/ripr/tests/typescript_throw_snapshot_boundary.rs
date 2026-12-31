@@ -272,19 +272,6 @@ fn a_throw_check_at_an_input_that_starts_to_throw_closes_the_gap() -> Result<(),
         let row = starts(&guard, throws)?;
         assert_ne!(row["classification"], "exposed", "{guard}");
     }
-    // Before the edit the call at 0 went on to code that throws by itself.
-    let goes_on = format!("{BLOCK}\n  const slots = new Array(size - 1);");
-    for (assertion, class) in [
-        ("expect(() => chunk([], 0)).toThrow();", "weakly_exposed"),
-        (
-            "expect(() => chunk([], 0)).toThrow(Error);",
-            "weakly_exposed",
-        ),
-        ("expect(() => chunk([], 0)).toThrow('bad');", "exposed"),
-    ] {
-        let row = starts(&goes_on, assertion)?;
-        assert_eq!(row["classification"], class, "{assertion}");
-    }
     // A moved limit throws at the new value before the change as well.
     let moved = edited(
         &BLOCK.replace("size <= 0", "size >= 1"),
@@ -293,5 +280,75 @@ fn a_throw_check_at_an_input_that_starts_to_throw_closes_the_gap() -> Result<(),
         "vitest",
     )?;
     assert_ne!(moved["classification"], "exposed");
+    Ok(())
+}
+
+/// Where the boundary input passes the guard, the code after it may throw as
+/// well. Only a check that names this error then tells the versions apart.
+#[test]
+fn a_check_of_any_error_needs_plain_code_after_the_guard() -> Result<(), Box<dyn Error>> {
+    let read = |guard: &str, starts: bool, assertion: &str| {
+        let other = guard.replacen("<=", "<", 1);
+        if starts {
+            edited(&other, guard, assertion, "vitest")
+        } else {
+            edited(guard, &other, assertion, "vitest")
+        }
+    };
+    let any = [
+        "expect(() => chunk([], 0)).toThrow();",
+        "expect(() => { chunk([], 0); }).toThrow(Error);",
+    ];
+    for spelling in [BLOCK, INLINE] {
+        for starts in [true, false] {
+            for rest in [
+                "const slots = new Array(size - 1);",
+                "const { a } = arr;",
+                "const known = size in arr;",
+                "const known = arr instanceof size;",
+                "const first = arr[size].id;",
+                "const text = `${read(size)}`;",
+                "const other = LIMIT;",
+                "if (size < 3) { prepare(); }",
+            ] {
+                let guard = format!("{spelling}\n  {rest}");
+                for assertion in any {
+                    let row = read(&guard, starts, assertion)?;
+                    assert_ne!(row["classification"], "exposed", "{guard}: {assertion}");
+                }
+            }
+            let guard = format!("{spelling}\n  const slots = new Array(size - 1);");
+            for assertion in ["expect(() => chunk([], 0)).toThrow('bad');", PIN] {
+                let row = read(&guard, starts, assertion)?;
+                assert_eq!(row["classification"], "exposed", "{guard}: {assertion}");
+            }
+            // A read of a missing value throws a `TypeError`, a call may throw
+            // any class.
+            for (rest, class, counts) in [
+                ("const { a } = arr;", "RangeError", true),
+                ("const { a } = arr;", "TypeError", false),
+                ("const slots = new Array(size - 1);", "RangeError", false),
+            ] {
+                let guard = format!("{}\n  {rest}", spelling.replace("Error", class));
+                let row = read(
+                    &guard,
+                    starts,
+                    &format!("expect(() => chunk([], 0)).toThrow({class});"),
+                )?;
+                assert_eq!(
+                    row["classification"] == "exposed",
+                    counts,
+                    "{guard}: {class}"
+                );
+            }
+            let guard = format!(
+                "{spelling}\n  const half = size / 2;\n  if (half > 3 || !size) {{ return `${{half}}`; }}"
+            );
+            for assertion in any {
+                let row = read(&guard, starts, assertion)?;
+                assert_eq!(row["classification"], "exposed", "{guard}: {assertion}");
+            }
+        }
+    }
     Ok(())
 }
