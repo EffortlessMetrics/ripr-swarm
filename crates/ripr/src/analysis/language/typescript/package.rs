@@ -432,6 +432,17 @@ pub(crate) fn package_test_script(
         .and_then(|text| package_json_test_script_raw(&text))
 }
 
+/// Vitest dependency-backed verify routing reads raw `scripts.test` when this
+/// package's own script can take a file (#22346).
+pub(crate) fn vitest_verify_test_script(
+    workspace_root: &Path,
+    discovery: &PackageDiscovery,
+) -> Option<String> {
+    (discovery.framework_hint == Some(TsFramework::Vitest) && discovery.own_test_script_runs_file)
+        .then(|| package_test_script(workspace_root, discovery))
+        .flatten()
+}
+
 /// The limitations of a manifest that matched `framework_signals` distinct
 /// frameworks and did or did not resolve a package manager.
 fn resolution_limitations(

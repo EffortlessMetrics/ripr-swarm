@@ -2770,15 +2770,11 @@ impl TypeScriptAdapter {
                     let verify_discovery = verify_discovery.filter(|_| !runs_build);
                     let inferred_cmd = match verify_discovery {
                         Some(discovery) => best_test.as_ref().and_then(|(file, line)| {
-                            let test_script = (discovery.framework_hint
-                                == Some(TsFramework::Vitest)
-                                && discovery.own_test_script_runs_file)
-                                .then(|| package::package_test_script(&options.root, discovery))
-                                .flatten();
                             verify_command_for_test_file(
                                 discovery,
                                 file,
-                                test_script.as_deref(),
+                                package::vitest_verify_test_script(&options.root, discovery)
+                                    .as_deref(),
                                 || {
                                     node_test_lines
                                         .get(file)
