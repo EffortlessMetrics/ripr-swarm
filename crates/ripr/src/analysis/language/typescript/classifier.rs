@@ -172,6 +172,9 @@ pub(crate) struct CreditFacts<'a> {
     /// into the returned array.
     pub(crate) returned_array_pins: &'a PinFacts,
     pub(crate) old_line_text: Option<&'a str>,
+    /// New-side position of every added and removed line of the owner file;
+    /// empty when the caller does not hold the diff (#20895).
+    pub(crate) changed_lines: &'a [usize],
     /// The one field of a single-line returned object literal whose value
     /// changed, when the old line is known (RIPR-SPEC-0243 rule 17).
     pub(crate) changed_field: Option<&'a TypeScriptChangedField>,
@@ -315,6 +318,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         push_facts,
         returned_array_pins,
         old_line_text,
+        changed_lines,
         changed_field,
         changed_fields,
         unchanged_shorthand,
@@ -800,6 +804,33 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         // effect observers (mock call expectation, snapshot, whole-object
         // equality capturing persisted state). This decision keys ONLY on
         // `oracle_kind`, which the live extractor always populates.
+        // #20895: a local the test fills only from its own callbacks records
+        // whether, in what order and how often they ran. A statement that
+        // decides none of that is not witnessed by it, by `toEqual` either.
+        if !value_family
+            && !matches!(
+                assertion.oracle_kind,
+                OracleKind::MockExpectation | OracleKind::Snapshot
+            )
+            && assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|observed| {
+                    super::callback_written_local::change_cannot_reach_callback_record(
+                        observed,
+                        line_text,
+                        old_line_text,
+                        changed_lines,
+                        owner,
+                        candidate.test,
+                        alias_map,
+                        workspace_root,
+                    )
+                })
+        {
+            merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+            continue;
+        }
         if matches!(
             assertion.oracle_kind,
             OracleKind::MockExpectation | OracleKind::Snapshot | OracleKind::WholeObjectEquality
@@ -14957,6 +14988,7 @@ fn classify_resolved_owner_once(
                     push_facts: &push_facts,
                     returned_array_pins: &returned_array_pins,
                     old_line_text,
+                    changed_lines: &context.changed_lines,
                     changed_field: changed_field.as_ref(),
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
@@ -16701,6 +16733,7 @@ fn classify_resolved_owner_once(
                 push_facts: &push_facts,
                 returned_array_pins: &returned_array_pins,
                 old_line_text,
+                changed_lines: &context.changed_lines,
                 changed_field: changed_field.as_ref(),
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
@@ -23110,6 +23143,7 @@ fn ts_rule8_mocked_changed_callee(
                     push_facts,
                     returned_array_pins,
                     old_line_text,
+                    changed_lines: &[],
                     changed_field,
                     changed_fields,
                     unchanged_shorthand,
