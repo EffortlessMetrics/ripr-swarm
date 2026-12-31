@@ -9392,8 +9392,12 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
                 continue;
             }
             let rest = &source[idx + word.len()..];
-            // `import { spyOn } from "ubqtest"` calls nothing.
-            if word == "spyOn" && is_plain_import_specifier(rest) {
+            // `import { spyOn } from "ubqtest"` calls nothing, and neither does
+            // `import { mock } from "node:test"`: each use is read by itself.
+            // A `mock` of another module may be a helper that replaces a member.
+            if (word == "spyOn" && is_plain_import_specifier(rest))
+                || (word == "mock" && is_imported_from_node_test(rest))
+            {
                 continue;
             }
             if word == "mock" && mock_mention_replaces_nothing(source, idx, rest, local_mock) {
@@ -9511,6 +9515,14 @@ fn is_plain_import_specifier(rest: &str) -> bool {
         })
 }
 
+fn is_imported_from_node_test(rest: &str) -> bool {
+    is_plain_import_specifier(rest)
+        && rest.split_once('}').is_some_and(|(_, after)| {
+            let module = after.trim_start().trim_start_matches("from").trim_start();
+            module.starts_with("'node:test'") || module.starts_with("\"node:test\"")
+        })
+}
+
 /// Whether a file that names `ubqtest` uses ubq's `spyOn` or `stub` in a form
 /// that does not say which member it replaces (#21703): under another name
 /// (`spyOn as watch`), as a value, with type arguments, or with a key that is
@@ -9601,12 +9613,30 @@ fn declares_local_mock_binding(source: &str) -> bool {
     !imports_mock && !bare_member
 }
 
+/// Whether `rest`, the text after `mock`, calls node:test's fake timers
+/// (`t.mock.timers.tick(100)`, #23465). They stand in for the clock functions
+/// (`Date`, `setTimeout`) and for no member of a tested class.
+fn drives_the_fake_clock(rest: &str) -> bool {
+    rest.strip_prefix(".timers.").is_some_and(|call| {
+        ["enable", "tick", "runAll", "setTime", "reset"]
+            .iter()
+            .any(|name| {
+                call.strip_prefix(name)
+                    .is_some_and(|arguments| arguments.starts_with('('))
+            })
+    })
+}
+
 /// Whether the `mock` mention at `idx` (with `rest` after it) cannot replace
-/// a member: a mock-function state read (`fn.mock.calls`), or a non-call,
-/// non-member mention of the file's own local `mock` binding
+/// a member: a call of the fake clock ([`drives_the_fake_clock`]), a
+/// mock-function state read (`fn.mock.calls`), or a non-call, non-member
+/// mention of the file's own local `mock` binding
 /// ([`declares_local_mock_binding`]). A call (`mock(...)`) is scanned as
 /// before either way.
 fn mock_mention_replaces_nothing(source: &str, idx: usize, rest: &str, local_mock: bool) -> bool {
+    if drives_the_fake_clock(rest) {
+        return true;
+    }
     let member = source[..idx].ends_with('.');
     if member {
         return rest.strip_prefix('.').is_some_and(|after| {
