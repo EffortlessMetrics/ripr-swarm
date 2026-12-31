@@ -54,6 +54,12 @@ const SIGN: [&str; 2] = ["value < 0", "value <= 0"];
 const LOW: [&str; 2] = ["n < 5", "n <= 5"];
 const MUCH: [&str; 2] = ["n > 5", "n > 6"];
 
+/// `f(2)` is 4 before and after, and `f(3)` is 6 and 5.
+const DOUBLED: [&str; 2] = ["n * 2", "n + 2"];
+const SIMPLE: &str = "def f(n):\n    return @\n";
+const BESIDE: &str =
+    "def f(n):\n    return @\n\n\nclass Box:\n    def left(self):\n        return 1\n";
+
 const ROWS: &[Row] = &[
     (Alike, SHIFTED, BOUND, "assert f(5) == \"one\""),
     (Alike, SHIFTED, BOUND, "assert f(1) == \"0B\""),
@@ -142,6 +148,111 @@ const ROWS: &[Row] = &[
     (Apart, BOTH, HUNDRED, "assert f(100, flag=True) is False"),
     // The module's own `math`: `f(3)` compares 6.
     (Apart, OWN_MATH, ["n > 5", "n > 6"], "assert f(3) == 60"),
+    // A check that may hide the difference (#23177).
+    (Alike, SIMPLE, DOUBLED, "assert str(f(2)).strip() == '4'"),
+    (Alike, SIMPLE, DOUBLED, "assert str(f(2)).count('4') == 1"),
+    (Alike, SIMPLE, DOUBLED, "assert '{}'.format(f(2)) == '4'"),
+    (
+        Alike,
+        SIMPLE,
+        DOUBLED,
+        "assert {'a': f(3), 'b': 1}['b'] == 1",
+    ),
+    (
+        Alike,
+        SIMPLE,
+        DOUBLED,
+        "assert dict(a=f(3), b=1).get('b') == 1",
+    ),
+    (Alike, SIMPLE, DOUBLED, "assert [f(3), 1][1] == 1"),
+    (Alike, SIMPLE, DOUBLED, "assert len([f(3)]) == 1"),
+    (
+        Alike,
+        SIMPLE,
+        DOUBLED,
+        "assert sorted({'a': f(3)}.keys()) == ['a']",
+    ),
+    (Alike, SIMPLE, DOUBLED, "assert [f(n) for n in [2]] == [4]"),
+    (Alike, SIMPLE, DOUBLED, "assert {f(n) for n in (2,)} == {4}"),
+    (
+        Alike,
+        SIMPLE,
+        DOUBLED,
+        "assert {n: f(n) for n in (2,)} == {2: 4}",
+    ),
+    (Alike, SIMPLE, DOUBLED, "assert sum(f(n) for n in [2]) == 4"),
+    (
+        Alike,
+        SIMPLE,
+        DOUBLED,
+        "assert [f(n) for n in [2, 3] if n < 3] == [4]",
+    ),
+    (
+        Alike,
+        SIMPLE,
+        DOUBLED,
+        "xs = [2]\n    assert [f(n) for n in xs] == [4]",
+    ),
+    (
+        Alike,
+        SIMPLE,
+        DOUBLED,
+        "n = 3\n    assert [f(n) for n in [2]] == [4]",
+    ),
+    (Alike, BESIDE, DOUBLED, "assert str(f(2)) == '4'"),
+    (Alike, BESIDE, DOUBLED, "assert [f(2)] == [4]"),
+    (Apart, SIMPLE, DOUBLED, "assert str(f(3)).strip() == '6'"),
+    (Apart, SIMPLE, DOUBLED, "assert '{}'.format(f(3)) == '6'"),
+    (Apart, SIMPLE, DOUBLED, "assert {'a': f(3)}['a'] == 6"),
+    (
+        Apart,
+        SIMPLE,
+        DOUBLED,
+        "assert dict(a=f(3), b=1) == {'a': 6, 'b': 1}",
+    ),
+    (Apart, SIMPLE, DOUBLED, "assert [f(3), 1][0] == 6"),
+    (
+        Apart,
+        SIMPLE,
+        DOUBLED,
+        "assert [f(n) for n in (2, 3)] == [4, 6]",
+    ),
+    (
+        Apart,
+        SIMPLE,
+        DOUBLED,
+        "assert {f(n) for n in (2, 3)} == {4, 6}",
+    ),
+    (
+        Apart,
+        SIMPLE,
+        DOUBLED,
+        "assert {n: f(n) for n in (3,)} == {3: 6}",
+    ),
+    (
+        Apart,
+        SIMPLE,
+        DOUBLED,
+        "assert sum(f(n) for n in [2, 3]) == 10",
+    ),
+    (
+        Apart,
+        SIMPLE,
+        DOUBLED,
+        "n = 2\n    assert [f(n) for n in [3]] == [6]",
+    ),
+    (
+        Apart,
+        SIMPLE,
+        DOUBLED,
+        "xs = [2]\n    xs.append(3)\n    assert [f(n) for n in xs] == [4, 6]",
+    ),
+    (
+        Apart,
+        SIMPLE,
+        DOUBLED,
+        "def check():\n        assert f(3) == 6\n    check()\n    assert f(2) == 4",
+    ),
 ];
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
