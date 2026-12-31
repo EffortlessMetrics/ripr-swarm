@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript preview output no longer prescribes "add a test input" when owner reach is not established, even if infection is `no`. The semantic-inventory promotion corpus loader no longer requires a split `cases/` directory when every case lives in `corpus.json`. Git `status` parsing skips untracked non-UTF-8 neighbour config paths instead of failing a clean tree, and Vitest `describe` import aliases honour the empty `.each` table fence (#21214).

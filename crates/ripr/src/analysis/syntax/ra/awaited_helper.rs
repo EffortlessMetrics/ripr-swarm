@@ -25,25 +25,27 @@ use super::*;
 /// included (`tokio::spawn(check(..))`, `let f = check(..)`,
 /// `join!(check(..))`); and when an awaited call sits in a closure, an
 /// `async` block or a nested `fn`, which the test may never run.
+///
+/// The helper is read first and once: most helpers that reach this question
+/// hold a closure, and then no test that calls them needs a parse (#8629).
+/// Both halves are pure in their texts, so the run memo keeps them.
 pub(crate) fn awaited_wherever_named(test_text: &str, helper_text: &str, helper: &str) -> bool {
-    let (Some(test), Some(body)) = (
-        parse_clean_source_file(test_text),
-        parse_clean_source_file(helper_text),
-    ) else {
-        return false;
-    };
-    if body.tree().syntax().descendants().any(defers_code) {
-        return false;
-    }
-    let Some(function) = test
-        .tree()
-        .syntax()
-        .descendants()
-        .find(|node| ast::Fn::can_cast(node.kind()))
-    else {
-        return false;
-    };
-    every_mention_awaited(&function, helper)
+    use crate::analysis::syntax::run_memo::{Product, memoize, memoize_with};
+    let helper_defers = memoize(Product::HelperDefersCode, 0, helper_text, || {
+        parse_clean_source_file(helper_text)
+            .is_none_or(|parse| parse.tree().syntax().descendants().any(defers_code))
+    });
+    !helper_defers
+        && memoize_with(Product::AwaitedMentions, 0, helper, test_text, || {
+            parse_clean_source_file(test_text).is_some_and(|parse| {
+                parse
+                    .tree()
+                    .syntax()
+                    .descendants()
+                    .find(|node| ast::Fn::can_cast(node.kind()))
+                    .is_some_and(|function| every_mention_awaited(&function, helper))
+            })
+        })
 }
 
 /// Whether `helper`, an `async fn`, holds a closure or an `async` block,

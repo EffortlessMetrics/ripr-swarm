@@ -340,7 +340,7 @@ fn is_plain_literal(text: &str) -> bool {
     let integer = digits.chars().next().is_some_and(|c| c.is_ascii_digit())
         && digits
             .chars()
-            .all(|character| character.is_ascii_alphanumeric() || character == '_');
+            .all(|character| crate::analysis::is_name_letter(character) || character == '_');
     let quoted = text.len() >= 2
         && text.starts_with('"')
         && text.ends_with('"')
