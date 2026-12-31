@@ -3309,7 +3309,7 @@ suite('Extension Smoke', () => {
         ),
         tooltip
       );
-      assert.ok(tooltip.includes('Next safe action: Retry ripr.refreshDiagnostics'), tooltip);
+      assert.ok(tooltip.includes('Next safe action: Retry ripr: Refresh Full Analysis'), tooltip);
     } finally {
       await context.dispose();
     }

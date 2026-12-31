@@ -296,6 +296,12 @@ the failure, so a different failure re-renders. Blocked states keep their own
 recovery routes. A pull client is
 asked to re-pull only when the served recovery route changes.
 
+When `ripr.toml` cannot be loaded, the marker names the error: the parse
+location, the source-free reason and a known "did you mean" hint, bounded and
+without the path or any line of the file (#21100). `failure.message` in
+`ripr/analysisStatus` carries the same text. Another load error is another
+marker payload, so a client that holds the earlier one is sent the new one.
+
 When a snapshot is committed and an attempt then fails because the requested
 base does not resolve (`failure_kind` `base_unresolvable`), the retained
 findings answer an earlier base, so they are withdrawn from service (#15312).

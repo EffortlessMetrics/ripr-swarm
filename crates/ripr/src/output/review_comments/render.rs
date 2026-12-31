@@ -14,6 +14,7 @@ use crate::app::Mode;
 use crate::app::agent_brief::AgentBriefSelectedSeam;
 use crate::app::causal_projection::CausalDeltaArtifact;
 use crate::config::RiprConfig;
+use crate::domain::EvidenceState;
 use crate::output::agent_seam_packets;
 use crate::output::agent_seam_packets::missing_discriminator_records_for as missing_records_for;
 use crate::output::evidence_record::{
@@ -422,6 +423,22 @@ fn proposed_target_object(proposal_kind: &str, file: &str, owner: &str, provenan
     })
 }
 
+/// `boundary_read_from` of a card whose boundary was read against its diff.
+const BOUNDARY_READ_FROM_DIFF: &str = "diff";
+
+/// The verify command of a card whose boundary was read against its diff
+/// (#20561): `ripr check` against the reviewed base. `None` for every other
+/// card, whose verify command is `ripr agent verify`.
+pub(crate) fn diff_read_verify_command(card: &Value) -> Option<&str> {
+    if card.get("boundary_read_from").and_then(Value::as_str) != Some(BOUNDARY_READ_FROM_DIFF) {
+        return None;
+    }
+    card.pointer("/llm_guidance/verify_command")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|command| !command.is_empty())
+}
+
 /// The card's `gap_state`, decided once: the review card projects it and the
 /// slot ordering reads it, so the two cannot disagree.
 pub(super) fn review_recommendation_json(
@@ -476,6 +493,9 @@ pub(super) fn review_recommendation_json(
     // Derive gap_state for every card using the canonical decision from evidence_record.
     let gap_state = card_gap_state(entry, &missing);
 
+    let read_against_diff =
+        gap_state == EvidenceState::Actionable.as_str() && seam.boundary_read_against_diff();
+
     // receipt_command: only for actionable cards; reuses canonical_receipt_command_for.
     let receipt_command = canonical_receipt_command_for(entry, gap_state, &root_display);
 
@@ -525,9 +545,23 @@ pub(super) fn review_recommendation_json(
             "prompt": limitation_prompt(navigation_target.as_ref()),
             "command": portable_agent_brief_command(&root_display, seam_id, WORKFLOW_AGENT_BRIEF_ARTIFACT),
         })
+    } else if read_against_diff {
+        // #20561: `agent brief` and `agent verify` read this seam from the
+        // head source alone and would name another value than this card. Both
+        // places carry the check that reads the same diff instead.
+        let recheck = format!(
+            "ripr check --root {} --base {}",
+            shell_arg(&root_display),
+            shell_arg(base)
+        );
+        json!({
+            "prompt": llm_prompt(&recommended.file, nearest.map(|test| test.test_name.as_str()), missing_value.as_deref(), Some(&recheck)),
+            "command": recheck,
+            "verify_command": recheck,
+        })
     } else if gap_state == "actionable" {
         json!({
-            "prompt": llm_prompt(&recommended.file, nearest.map(|test| test.test_name.as_str()), missing_value.as_deref()),
+            "prompt": llm_prompt(&recommended.file, nearest.map(|test| test.test_name.as_str()), missing_value.as_deref(), None),
             "command": portable_agent_brief_command(&root_display, seam_id, WORKFLOW_AGENT_BRIEF_ARTIFACT),
             "analysis_outcome_command": portable_check_analysis_outcome_command_with_base(
                 &root_display,
@@ -638,6 +672,12 @@ pub(super) fn review_recommendation_json(
     // Project actionable-only fields.
     if let (Some(cmd), Some(object)) = (receipt_command, recommendation.as_object_mut()) {
         object.insert("receipt_command".to_string(), json!(cmd));
+    }
+    if read_against_diff && let Some(object) = recommendation.as_object_mut() {
+        object.insert(
+            "boundary_read_from".to_string(),
+            json!(BOUNDARY_READ_FROM_DIFF),
+        );
     }
     // The repair transaction's start (#3906), only past the fail-closed
     // repair-packet flip. The evidence record owns the decision; the card

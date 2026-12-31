@@ -67,6 +67,7 @@ pub(crate) use model::{
     test_harness_registration_canonical_identity,
 };
 use overrides::discover_workspace_crates;
+pub(crate) use overrides::workspace_member_package_dirs;
 
 #[cfg(feature = "lang-python")]
 pub(crate) use preview_excluded::is_probable_fixture_or_data_path;

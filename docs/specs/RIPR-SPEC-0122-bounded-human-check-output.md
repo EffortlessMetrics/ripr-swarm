@@ -794,15 +794,26 @@ tests first, #21212; not when ripr found no tests at all), naming
 #5471), where `<family>` is the finding's probe family. That command
 resolves the finding location to the gap in the same function and prints a
 compiling test stub, or a named refusal. When the finding line holds no seam
-of its own, `--at` stubs the nearest gap, so the printed `<line>` is that
-seam's own line rather than the finding line, and only when asking for that
+of its own, the resolver finds the nearest gap, which `ripr agent stub`
+refuses as `no_gap_at_line` unless `--nearest` is passed (#11978), so the
+printed `<line>` is that seam's own line rather than the finding line, and only when asking for that
 line resolves to the same seam with no substitution note; otherwise no route
 is printed. For `--kind return_value` only, a finding line with no
 return-value gap gets a direct stub for that line's return probe or a named
 refusal instead of substituting the nearest return-value gap (#8444 item 2).
+The MCP `stub_route` command is stricter: when the finding line resolves only
+to another line's gap (which the CLI refuses without `--nearest`), it names no
+command. A seam whose span contains the requested line is that line's own gap
+and is not refused; MCP names that seam's line. A command for another line on
+purpose (a changed constant's consumer) carries `stub_route.at_target`.
+A changed constant's command names the consumer's line and seam kind, the
+ones `check` prints; when `check` prints no command there, MCP names none.
+The `no_gap_at_line` refusal offers `--nearest` only when that rerun yields a
+stub; otherwise it names the weak test or the refusal and `ripr check`.
 A line that holds only the text of a command-line help setter (clap's `help`,
 `long_help`, `about` and the like) refuses as `help_text` (#22540): the text
-appears in the printed help, not in a value worth comparing.
+appears in the printed help, not in a value worth comparing. The file's code
+has to name `clap`; the same method name on another builder keeps its stub.
 A changed constant routed through a consuming function follows the
 same rule for the consumer's seam line (#8444). Side-effect, call-deletion,
 field-construction, and static-unknown families never get the block, because
@@ -1295,7 +1306,7 @@ compared with a single part of a longer `&&`/`||` condition, and a `true` or
 Direct JSON stub refusals distinguish an absent selector (`seam_not_found`)
 from a suffix naming several files or disjoint same-kind seams that tie
 (`selector_ambiguous`). Both remain decisions (exit 3), with the schema
-`0.4` refused envelope on stdout, human guidance on stderr, and no stub
+`0.5` refused envelope on stdout, human guidance on stderr, and no stub
 write. Unresolved identity/disclosure fields are explicitly null and warnings
 are empty. An exact path or a suggested seam ID can select one behavior;
 nested seams remain governed by the existing nesting rule (#7762).
@@ -1530,7 +1541,11 @@ check and for an exact comparison written in a form ripr grades relational); a p
 limitation keeps the generic wording, #10622; that Next step is emitted only
 when one related test both supplied an observed boundary value and holds a
 weak oracle, so a boundary input and a weak check that sit in different tests
-keep the generic wording, #10671), and sends the reader
+keep the generic wording, #10671; that test's weak row must be among the
+listed related-test rows, at most eight, so a supplying test that falls past
+that cap also keeps the generic wording even though it holds a weak oracle,
+because the step would speak of an assertion no output lists), and sends the
+reader
 to the Next step above and the `ripr check` rerun, carrying the refusal kind
 and missing list as typed fields rather than parsing the reason text (the
 shared `repair route not ready` label that `ripr repair`, `ripr continue` and

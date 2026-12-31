@@ -1,0 +1,10 @@
+# Registers the ripr.toml error in the paused-analysis marker (#21100) under
+# RIPR-SPEC-0127.
+[[extend]]
+id = "RIPR-SPEC-0127"
+tests = [
+  "crates/ripr/src/lsp/backend/delivery_selection_parity_tests/analysis_pending_tests.rs::a_configuration_failure_notice_names_the_error",
+]
+code = [
+  "crates/ripr/src/lsp/backend.rs",
+]

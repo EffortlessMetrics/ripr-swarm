@@ -3586,12 +3586,46 @@ mutant calibrates the rule; ripr reports only the static shape.
     Each collapser applies only to the bare owner call (`sorted(f(x))`, not
     `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
     case edit counts only when every literal on the line is returned text,
-    not a key, call argument or f-string field (`d['Key']` to `d['key']`),
-    and no `%` operator sits on the line (`'%s-a' % x` to `'%S-A' % x`
-    changes a format spec, #19496),
+    not a key or call argument (`d['Key']` to `d['key']`). A format string
+    that is the whole value (`"..." % args`, `"...".format(args)`, `f"..."`)
+    counts when only letters outside its fields change (#20313): `'%s has
+    items' % x` to `'%s has Items' % x`, not `'%s-a' % x` to `'%S-A' % x`
+    or `f'{k} a'` to `f'{K} a'`, whose case picks another conversion or name
+    (#19496). Any other line with a `%` operator is not a case edit,
     and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
+    A function owner whose changed line is one argument of its `return
+    <Class>(..)` builds an object, and a member of that object which cannot
+    read the argument shows nothing of the edit (#20390). An assertion earns
+    no credit when it reads the result, by call or by a local bound once to
+    it, only through such members (`user.label()`, `user.name` for a changed
+    `role=`). The class must be a top-level one of the owner's module with
+    no base and its own `__init__` that stores the argument as it is, a
+    `@dataclass` without `__post_init__`, or a pydantic `BaseModel` without
+    a validator when the new value is a literal of the declared type. A
+    method counts as reading the argument when it names the attribute, uses
+    a member that does, or passes `self` on. Both values must be names,
+    literals or `and`/`or`/`if` over them, so the edit cannot make the call
+    fail. A class from another module keeps its reading. The credit also
+    stays when any test of the run may notice the edit: it reads a member
+    that reads the argument, names a function that runs the owner, or uses
+    the owner's result in another way.
+    A builtin over one element of the result (`sum(f(x)[0])`, or two
+    constant subscripts for a deeper part) is coarse for an edit inside one
+    element of the returned display, comprehension or dict value (#20425),
+    when the subscripts reach exactly the part that changed: `len` when the
+    part keeps its element count or the subscripts stop above it, `sum` (at
+    most a numeric start) and `sorted` (with or without `reverse=`) when the
+    part's elements only change order, `min`, `max`, `set` and `frozenset`
+    when it keeps the same distinct elements. An index that picks another
+    element reads what did not change. The part's elements must run no code.
+    `sorted`, `min` and `max` keep the credit when an element or an
+    asserted argument holds a set or dict display, and a `sum` of three or
+    more keeps it when the call passes a float literal, whose rounding can
+    follow the order. Known gaps, still `exposed`: a changed value that the
+    builtin happens not to show (`min((a, b + 1))` when `a` is smaller), and
+    a top-level change of length read through an unchanged element.
     `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
     still counts repeats. A permutation counts only when every element runs
     no code of its own (no call, subscript, `await`, `yield`, `:=` or

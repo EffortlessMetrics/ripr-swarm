@@ -59,17 +59,24 @@ pub(super) fn repair_prompt(route: &GapRepairRoute, verify_command: &str) -> Str
     )
 }
 
+/// `recheck` is the command that verifies the test when it is not
+/// `ripr agent verify` (#20561).
 pub(super) fn llm_prompt(
     recommended_file: &str,
     near_test: Option<&str>,
     missing: Option<&str>,
+    recheck: Option<&str>,
 ) -> String {
     let target = missing.unwrap_or("the missing discriminator named by the seam packet");
     let near = near_test
         .map(|test| format!(" near {test}"))
         .unwrap_or_default();
+    let verify = recheck.map_or_else(
+        || LLM_PROMPT_VERIFY_SENTENCE.to_string(),
+        |command| format!("Verify with `{command}`."),
+    );
     format!(
-        "Write one focused Rust test for {target}. Place it in {recommended_file}{near}. Do not change production code. Preserve existing fixture style. {LLM_PROMPT_VERIFY_SENTENCE}"
+        "Write one focused Rust test for {target}. Place it in {recommended_file}{near}. Do not change production code. Preserve existing fixture style. {verify}"
     )
 }
 
