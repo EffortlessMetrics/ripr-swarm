@@ -1807,7 +1807,12 @@ of the same file from another argument or a constant. The function may only
 build the object, set its fields and return it, and the test may only bind the
 result and read its fields. The class has no base, hook, property of that name
 or computed use of the changed argument, and the argument is a name or a
-literal in both versions. Anything else keeps the credit.
+literal in both versions, or two expressions that call nothing and raise on the
+same inputs (#23283). Where `+`, `-` or `*` on one side only makes that depend on
+a number, every call of the test must pass one for that parameter. A
+`NamedTuple`, a `namedtuple` whose fields are written out and a
+`SimpleNamespace` keep each argument in the field of its name. Anything else
+keeps the credit.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or

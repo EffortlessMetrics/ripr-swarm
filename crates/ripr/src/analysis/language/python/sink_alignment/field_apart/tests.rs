@@ -162,3 +162,76 @@ fn an_assertion_on_fields_apart_reads_nothing_of_the_change() {
         );
     }
 }
+
+/// The fields left alone when `return R(old, 2)` becomes `return R(new, 2)`,
+/// and the parameters that must hold a number for that.
+fn computed(head: &str, old: &str, new: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let line = |value: &str| format!("    return R({value}, 2)");
+    let module = format!("{head}\n\n\ndef make(n):\n{}\n", line(new));
+    let at = module.lines().position(|text| text == line(new))? + 1;
+    let owner = extract_owners(Path::new("subject.py"), &module)
+        .into_iter()
+        .find(|owner| owner.name == "make")?;
+    let apart = FieldsApart::of(&module, &owner, at, Some(&line(old)))?;
+    Some((apart.fields.into_iter().collect(), apart.numeric))
+}
+
+const RECORD: &str =
+    "from dataclasses import dataclass\n\n\n@dataclass\nclass R:\n    a: int\n    b: int";
+
+#[test]
+fn a_computed_argument_leaves_the_other_fields_apart() {
+    let b = || vec!["b".to_string()];
+    let n = || vec!["n".to_string()];
+    for (old, new, numeric) in [
+        ("n", "n + 1", n()),
+        ("n - 1", "n", n()),
+        ("n * 2", "n * 3", vec![]),
+        ("n / 2", "n / 4", vec![]),
+        ("1 if n > 2 else 0", "1 if n > 3 else 0", vec![]),
+    ] {
+        assert_eq!(computed(RECORD, old, new), Some((b(), numeric)), "{new}");
+    }
+    for (old, new) in [
+        ("n", "n.pop()"),
+        ("n / 2", "n / 0"),
+        ("n[0]", "n[1]"),
+        ("n", "n + m"),
+        ("n", "n + [0]"),
+    ] {
+        assert_eq!(computed(RECORD, old, new), None, "{new}");
+    }
+}
+
+#[test]
+fn standard_records_keep_each_argument_in_its_field() {
+    let b = Some((vec!["b".to_string()], vec!["n".to_string()]));
+    for head in [
+        "from typing import NamedTuple\n\n\nclass R(NamedTuple):\n    a: int\n    b: int",
+        "import typing\n\n\nclass R(typing.NamedTuple):\n    a: int\n    b: int",
+        "from collections import namedtuple\n\nR = namedtuple(\"R\", \"a b\")",
+        "from collections import namedtuple\n\nR = namedtuple(\"R\", \"a, b\")",
+        "import collections\n\nR = collections.namedtuple(\"R\", [\"a\", \"b\"])",
+    ] {
+        assert_eq!(computed(head, "n", "n + 1"), b, "{head}");
+    }
+    for head in [
+        "from fakes import NamedTuple\n\n\nclass R(NamedTuple):\n    a: int\n    b: int",
+        "from fakes import namedtuple\n\nR = namedtuple(\"R\", \"a b\")",
+        "from collections import namedtuple\n\nR = namedtuple(\"R\", NAMES)",
+        "from collections import namedtuple\n\nR = namedtuple(\"R\", \"a b\")\nR = wrap(R)",
+    ] {
+        assert_eq!(computed(head, "n", "n + 1"), None, "{head}");
+    }
+
+    let namespace = "from types import SimpleNamespace\n\n\ndef make():\n    return SimpleNamespace(a=2, b=3)\n";
+    let edit = |module: &str| {
+        apart(
+            module,
+            "    return SimpleNamespace(a=2, b=3)",
+            "    return SimpleNamespace(a=1, b=3)",
+        )
+    };
+    assert_eq!(edit(namespace), Some(vec!["b".into()]));
+    assert_eq!(edit(&namespace.replace("types", "fakes")), None);
+}
