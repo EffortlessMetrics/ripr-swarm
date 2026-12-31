@@ -1,0 +1,7 @@
+# RIPR-SPEC-0201: the builtin-getattr gate of a name dispatch in a module with dynamic writes (#21643).
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_a_module_that_writes_other_names_dynamically_then_the_dispatch_edge_stays",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_a_dynamic_write_that_may_name_getattr_then_no_dispatch_edge",
+]

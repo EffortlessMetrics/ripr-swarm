@@ -1174,6 +1174,54 @@ fn given_getattr_rebound_by_the_module_or_a_parameter_then_no_dispatch_edge() ->
 }
 
 #[test]
+fn given_a_module_that_writes_other_names_dynamically_then_the_dispatch_edge_stays()
+-> Result<(), String> {
+    let base = dispatch_source(CALLED_DISPATCH);
+    for source in [
+        format!(
+            "{base}\n    def configure(self, **options):\n        for key, value in options.items():\n            setattr(self, key, value)\n"
+        ),
+        format!(
+            "{base}\n    def configure(self, **options):\n        self.__dict__.update(options)\n"
+        ),
+        format!(
+            "{base}\n    def configure(self, **options):\n        vars(self).update(options)\n"
+        ),
+        format!("{base}\n    def forget(self, name):\n        delattr(self, name)\n"),
+        format!(
+            "{base}\n    def describe(self, text):\n        return '{{text}}'.format(**locals())\n"
+        ),
+        format!("{base}\n\ndef lookup(name):\n    return globals()[name]\n"),
+        format!("import sys\n\n{base}\n\ndef loaded(name):\n    return name in sys.modules\n"),
+        format!("{base}\n\ndef fill(target):\n    setattr(target, 'limit', 3)\n"),
+    ] {
+        assert_related_through(&dispatched_finding(&source)?, "Parser.parse");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_dynamic_write_that_may_name_getattr_then_no_dispatch_edge() -> Result<(), String> {
+    let base = dispatch_source(CALLED_DISPATCH);
+    for source in [
+        format!(
+            "import builtins\n\n{base}\n\ndef install():\n    setattr(builtins, 'getattr', str)\n"
+        ),
+        format!("{base}\n\ndef install():\n    globals()['getattr'] = str\n"),
+        format!(
+            "import builtins\n\nNAMES = ['getattr']\n\n{base}\n\ndef install():\n    for name in NAMES:\n        setattr(builtins, name, str)\n"
+        ),
+        format!(
+            "import builtins\n\n{base}\n\ndef install():\n    builtins.__dict__.update(getattr=str)\n"
+        ),
+        format!("import builtins\n\n{base}\n\ndef install():\n    builtins.getattr = str\n"),
+    ] {
+        assert_unrelated(&dispatched_finding(&source)?);
+    }
+    Ok(())
+}
+
+#[test]
 fn given_a_class_that_answers_lookups_itself_then_no_dispatch_edge() -> Result<(), String> {
     let base = dispatch_source(CALLED_DISPATCH);
     let own = format!("{base}\n    def __getattribute__(self, name):\n        return str\n");
