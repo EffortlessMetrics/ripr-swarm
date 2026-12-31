@@ -1291,9 +1291,10 @@ fn stems_for_package(
 }
 
 fn mod_declaration_boundary_ok(text: &str, declaration_end: usize) -> bool {
-    !text[declaration_end..].chars().next().is_some_and(|next| {
-        crate::analysis::is_name_letter(next) || next == '_'
-    })
+    !text[declaration_end..]
+        .chars()
+        .next()
+        .is_some_and(|next| crate::analysis::is_name_letter(next) || next == '_')
 }
 
 fn group_stems_by_byte_len(stems: &BTreeSet<String>) -> BTreeMap<usize, BTreeSet<&str>> {
