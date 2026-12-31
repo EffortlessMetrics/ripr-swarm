@@ -1485,7 +1485,12 @@ pub(super) fn sort_related_tests_for_seam<'a>(
             )
         })
     });
-    let credited_views = ((refuse || claims_pin.is_some() || macro_held) && !related.is_empty())
+    let unreached = owner_fn.is_some()
+        && related
+            .iter()
+            .any(|(_, reason)| super::related_without_a_call(*reason));
+    let credited_views = ((refuse || claims_pin.is_some() || macro_held || unreached)
+        && !related.is_empty())
         .then(|| {
             let related_pairs: Vec<_> = related
                 .iter()

@@ -29,7 +29,7 @@ use crate::analysis::classify::call_identity::{
 };
 use crate::analysis::classify::related_tests::DependentPackageAdmission;
 use crate::analysis::facts::{
-    CallFact, FunctionContainer, FunctionSummary, OracleFact, RustIndex, TestFact,
+    CallFact, FileFactsView, FunctionContainer, FunctionSummary, OracleFact, RustIndex, TestFact,
 };
 use crate::domain::StaticLimitKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -257,6 +257,8 @@ struct ReachGraph<'a> {
     /// Call name to the indexes of the tests that call it, ascending; built
     /// on first use. See [`Self::tests_calling_any`].
     tests_by_call: OnceLock<HashMap<&'a str, Vec<usize>>>,
+    /// Names of functions in test code, filled on first use.
+    evidence_function_names: OnceLock<HashSet<&'a str>>,
     /// Built on first use; see [`Self::test_entered_names`].
     test_entered: OnceLock<HashSet<&'a str>>,
     /// Built on the first macro sweep; see [`Self::macro_invocations`].
@@ -612,6 +614,7 @@ impl<'a> ReachGraph<'a> {
             unique_macro_identifiers,
             tests_by_call: OnceLock::new(),
             test_entered: OnceLock::new(),
+            evidence_function_names: OnceLock::new(),
             name_graph: OnceLock::new(),
             macro_invocations: OnceLock::new(),
             macro_definitions,
@@ -1543,6 +1546,67 @@ pub(super) const IMPLICIT_DISPATCH_METHODS: &[&str] = &[
     "from_output",
 ];
 
+/// The `(name, is a method call)` of every call written in a masked test
+/// body, or `None` when the body holds a call this reading cannot name (a
+/// parenthesized or indexed callee) or the test takes parameters, which a
+/// fixture or generator may fill by running the owner. The first `fn` of the
+/// body is the test itself (a doctest's wrapper is not named after it).
+fn closed_calls(body: &str) -> Option<Vec<(&str, bool)>> {
+    let mut calls = Vec::new();
+    let mut signature_seen = false;
+    for (open, _) in body.match_indices('(') {
+        let before = body.get(..open).unwrap_or_default().trim_end();
+        if before.ends_with([')', ']']) {
+            return None;
+        }
+        // `name::<T>(..)`: step back over the generic arguments.
+        let before = match before.strip_suffix('>') {
+            Some(_) => before.get(..before.rfind("::<")?)?,
+            None => before,
+        };
+        let head = before.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+        let name = before.get(head.len()..).unwrap_or_default();
+        if name.is_empty()
+            || matches!(
+                name,
+                "if" | "in" | "for" | "let" | "match" | "while" | "return" | "else" | "move"
+            )
+        {
+            continue;
+        }
+        let head = head.trim_end();
+        if !signature_seen && head.ends_with("fn") {
+            signature_seen = true;
+            let rest = body.get(open + 1..).unwrap_or_default();
+            if !rest.trim_start().starts_with(')') {
+                return None;
+            }
+            continue;
+        }
+        calls.push((name, head.ends_with('.') && !head.ends_with("..")));
+    }
+    Some(calls)
+}
+
+/// Whether a line outside every function of `file` writes a name `wanted`
+/// accepts. A plain `use` renames nothing, so its calls still write the name.
+fn names_outside_functions(file: FileFactsView<'_>, wanted: &dyn Fn(&str) -> bool) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&file.data().source);
+    masked.lines().zip(1usize..).any(|(text, line)| {
+        if !identifier_runs(text).any(wanted) {
+            return false;
+        }
+        let item = text.trim_start();
+        if (item.starts_with("use ") || item.starts_with("pub use ")) && !item.contains(" as ") {
+            return false;
+        }
+        !file
+            .functions
+            .iter()
+            .any(|function| (function.start_line..=function.end_line).contains(&line))
+    })
+}
+
 /// The owner and the names the bounded reverse walk says reach it (#15026).
 pub(in crate::analysis) struct OwnerCallers<'a> {
     owner_name: String,
@@ -1596,6 +1660,9 @@ struct OwnerDispatch<'a> {
     /// The part of `path_untraced` no test can be told apart by: a chain past
     /// `MAX_TRANSITIVE_DEPTH`. Any test may run the owner.
     past_depth_bound: OnceLock<bool>,
+    /// Whether a name leading to the owner is written outside every function
+    /// (#12256); see [`OwnerReach::test_cannot_run_owner`].
+    named_outside_functions: OnceLock<bool>,
     /// The macro hops to the owner, built when `path_untraced` first leaves a
     /// test's reach open (#21005).
     macro_hops: OnceLock<macro_hop::MacroHops<'a>>,
@@ -2241,6 +2308,68 @@ impl OwnerReach<'_, '_> {
                             .any(|function| function.name == name))
             })
             || super::reach::invokes_opaque_macro(body)
+    }
+
+    /// Whether `test` provably cannot run `owner` (#12256): no assertion of
+    /// such a test observes it, whatever the assertion calls. A closed
+    /// reading that answers `false` for anything it cannot read, so it only
+    /// withholds credit: the test takes no parameters (no fixture), its body
+    /// writes no name leading to the owner and no macro ripr cannot read, no
+    /// item outside a function writes such a name (a `static` initializer, a
+    /// renamed re-export), and every call in the body is a constructor, an
+    /// indexed production function with no name path to the owner, or a
+    /// method no indexed function is named after while no trait method leads
+    /// to the owner.
+    pub(in crate::analysis) fn test_cannot_run_owner(
+        &self,
+        owner: &FunctionSummary,
+        test: &TestFact,
+    ) -> bool {
+        if self.name_walk_is_blind(owner) || super::reach::invokes_opaque_macro(&test.body) {
+            return false;
+        }
+        let body = crate::analysis::extract::mask_comments_and_strings(&test.body);
+        let Some(calls) = closed_calls(&body) else {
+            return false;
+        };
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        let leads_to_owner = |name: &str| {
+            name == self.owner_name || self.reaching.contains(name) || closure.contains(name)
+        };
+        if identifier_runs(&body).any(leads_to_owner) {
+            return false;
+        }
+        let test_code = self.graph.evidence_function_names.get_or_init(|| {
+            self.index
+                .functions()
+                .iter()
+                .filter(|function| function.source_role.is_evidence_role())
+                .map(|function| function.name.as_str())
+                .collect()
+        });
+        let every_call_is_elsewhere = calls.iter().all(|&(name, method)| {
+            if name.starts_with(char::is_uppercase) {
+                return true;
+            }
+            if test_code.contains(name) || self.graph.is_test_name(name) {
+                return false;
+            }
+            if self.graph.by_name.contains_key(name) {
+                return !self
+                    .graph
+                    .function_may_run_owner(name, &self.owner_name, closure);
+            }
+            method && !self.dispatch.trait_dispatch_reachable
+        });
+        every_call_is_elsewhere
+            && !*self.dispatch.named_outside_functions.get_or_init(|| {
+                self.index
+                    .files()
+                    .values()
+                    .any(|file| names_outside_functions(file, &leads_to_owner))
+            })
     }
 
     /// Whether `test` names a call path to the owner (#18943): it calls the
@@ -3326,6 +3455,7 @@ impl<'a> TransitiveReachIndex<'a> {
             // the name walk.
             path_untraced,
             past_depth_bound: OnceLock::new(),
+            named_outside_functions: OnceLock::new(),
             macro_hops: OnceLock::new(),
         }
     }

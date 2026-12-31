@@ -21342,6 +21342,120 @@ const UNCALLED_SIBLING_LIB: &str = "pub struct Size(pub u64);\n\
          }\n\
      }\n";
 
+/// #12256: `(oracle strength by test name, compact and full stage states)`
+/// for the return seam `expression` of a one-file workspace.
+fn call_free_case(
+    production: &str,
+    tests: &str,
+    expression: &str,
+) -> Result<(TestGripEvidence, TestGripEvidence), String> {
+    let source = format!("{production}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}\n}}\n");
+    let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), source.as_str())];
+    let index = index_from_files(&files)?;
+    let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+    let seam = seams
+        .iter()
+        .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains(expression))
+        .ok_or_else(|| format!("return seam `{expression}` present in {seams:?}"))?;
+    let context = CompactGripContext::new(&index);
+    Ok((
+        evidence_for_seam(seam, &index),
+        compact_evidence_for_seam(seam, &context),
+    ))
+}
+
+#[test]
+fn proximity_test_with_no_call_path_lends_no_oracle() -> Result<(), String> {
+    const OWNER: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+         pub fn mask(payload: &mut [u8]) { payload.reverse(); }";
+    const PINS: [(&str, &str); 3] = [
+        ("call free", "#[test] fn pins() { assert_eq!(0, 0); }"),
+        (
+            "local value",
+            "#[test] fn pins() { let mut p = *b\"ab\"; mask(&mut p); mask(&mut p); assert_eq!(&p, b\"ab\"); }",
+        ),
+        (
+            "other function",
+            "#[test] fn pins() { let mut p = [1u8]; mask(&mut p); assert_eq!(p.len(), 1); }",
+        ),
+    ];
+    for (label, tests) in PINS {
+        let (full, compact) = call_free_case(OWNER, tests, "| 256")?;
+        assert!(
+            !full.related_tests.is_empty()
+                && full
+                    .related_tests
+                    .iter()
+                    .all(|test| test.oracle_strength == OracleStrength::None),
+            "{label}: {:?}",
+            full.related_tests
+        );
+        for evidence in [&full, &compact] {
+            assert_ne!(evidence.observe.state, StageState::Yes, "{label}");
+            assert_ne!(evidence.discriminate.state, StageState::Yes, "{label}");
+        }
+        assert_eq!(full.observe.state, compact.observe.state, "{label}");
+        assert_eq!(full.discriminate.state, compact.discriminate.state, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn proximity_test_that_may_run_the_owner_keeps_its_oracle() -> Result<(), String> {
+    const FREE: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }";
+    // Each shape may run `read_word` without the relation seeing a call.
+    let cases: [(&str, String, &str); 7] = [
+        (
+            "test-module helper",
+            FREE.into(),
+            "fn helper() -> u32 { read_word(1) }\n\
+             #[test] fn pins() { helper(); assert_eq!(257, 257); }",
+        ),
+        (
+            "function value",
+            FREE.into(),
+            "#[test] fn pins() { let f = read_word; assert_eq!(f(1), 257); }",
+        ),
+        (
+            "test-local macro",
+            FREE.into(),
+            "macro_rules! run { () => { read_word(1) } }\n\
+             #[test] fn pins() { let _ = run!(); assert_eq!(257, 257); }",
+        ),
+        (
+            "static initializer",
+            format!("{FREE}\npub static WORD: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| read_word(1));"),
+            "#[test] fn pins() { assert_eq!(*WORD, 257); }",
+        ),
+        (
+            "renamed re-export",
+            format!("{FREE}\npub use self::read_word as word;"),
+            "#[test] fn pins() { assert_eq!(word(1), 257); }",
+        ),
+        (
+            "fixture parameter",
+            FREE.into(),
+            "#[rstest] fn pins(word: u32) { assert_eq!(word, 257); }",
+        ),
+        (
+            "parenthesized callee",
+            format!("{FREE}\npub struct Table {{ pub run: fn(u8) -> u32 }}"),
+            "#[test] fn pins() { let t = table(); assert_eq!((t.run)(1), 257); }",
+        ),
+    ];
+    for (label, production, tests) in cases {
+        let (full, _) = call_free_case(&production, tests, "| 256")?;
+        assert!(
+            full.related_tests
+                .iter()
+                .any(|test| test.oracle_strength != OracleStrength::None),
+            "{label}: {:?}",
+            full.related_tests
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn called_sibling_stays_strongly_gripped_beside_an_uncalled_one() -> Result<(), String> {
     let (evidence, class, compact_reach) = proximity_reach_case(

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Repo seam evidence: a test tied to a function only by file, module or assertion proximity, which provably cannot run it, no longer lends that function's seams an oracle (`ripr pilot`, `ripr check --format repo-exposure-json`). Before, `assert_eq!(0, 0)` or an assertion on a local value published a strong oracle on a function the test never calls (#12256). Seam fact caches advance to generation 1.255.

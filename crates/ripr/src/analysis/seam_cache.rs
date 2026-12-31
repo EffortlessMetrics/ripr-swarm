@@ -896,7 +896,9 @@ pub(crate) struct CachedSeamLimitInfo {
 /// 1.252 are claimed in flight.
 /// `1.254`: repair packets carry every target-file function name for suggested
 /// test uniquification (#19135).
-pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
+/// `1.255`: a proximity or assertion-affinity test that provably cannot run
+/// the seam's owner lends it no oracle (#12256).
+pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.255";
 /// `0.2` → `0.3`: same semantic transition as the outer cache (#3273 /
 /// #3286) — sharded entries derive from the same facts and cannot bypass
 /// the outer generation bump.
@@ -1172,7 +1174,8 @@ pub(crate) const CACHE_SCHEMA_VERSION: &str = "1.254";
 /// `0.250`: same tuple-element return evaluation as full `1.248` (#17430).
 /// `0.255`: same inline-module wrapper import as full `1.253` (#12886).
 /// `0.256`: same target-file function-name authority as full `1.254` (#19135).
-const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.256";
+/// `0.257`: same no-call-path oracle withholding as full `1.255` (#12256).
+const SHARDED_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION: &str = "0.257";
 
 /// Compact class-count cache used by repo badge rendering. It keys off
 /// the same workspace state as the full fact cache, but stores only

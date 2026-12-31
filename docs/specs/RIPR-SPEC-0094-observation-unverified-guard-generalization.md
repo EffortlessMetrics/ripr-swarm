@@ -794,6 +794,29 @@ decision (#12056, #12264). `let r = reduce(3); assert_eq!(r, ..)` lends the
 owner no oracle, while a local bound to the owner's own call keeps its credit.
 Proof: `proximity_assertion_on_a_local_bound_to_another_function_lends_no_oracle`.
 
+### Tests that cannot run the owner (#12256)
+
+The repo-seam grip view publishes no oracle from a related test tied to the
+owner only by proximity or assertion affinity when ripr can show the test
+cannot run it, whether its assertions call another function or none. This
+holds with or without another test that reaches the owner. The reading is
+closed, and anything it cannot read keeps the earlier credit: the test takes
+no parameters; its body writes no name leading to the owner and no macro ripr
+cannot read; no item outside a function writes such a name (a `static`
+initializer, a renamed re-export); the name walk can follow the owner; and
+every call in the body is a constructor, an indexed production function with
+no name path to the owner, or a method no indexed function is named after
+while no trait method leads to the owner. A test-module helper, a local
+closure, a function passed by value and a parenthesized callee therefore keep
+their oracle. When the withholding leaves every related test without an oracle
+and none is seen running a reachable owner, `observe` and `discriminate` read
+`unknown`, not `no`, so no new `reachable_unrevealed` claim follows.
+
+Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
+`proximity_test_that_may_run_the_owner_keeps_its_oracle`, and the honesty
+cases `rust_repo_exposure_call_free_proximity_lends_no_oracle` and
+`rust_repo_exposure_uncalled_sibling_not_promoted`.
+
 ## Owner-scoped tokens and self-computed expected values (#5830)
 
 A token confirms observation only when the shared word can name the same
