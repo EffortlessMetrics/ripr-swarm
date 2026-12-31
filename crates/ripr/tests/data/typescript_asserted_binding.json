@@ -1,0 +1,192 @@
+[
+ {
+  "name": "a helper that asserts",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nconst chk = (a: number, b: number) => expect(fee(a)).toBe(b);\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\nit(\"c\", () => {\n  chk(1, 4);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a helper that asserts, as a function",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nfunction chk(a: number, b: number) {\n  expect(fee(a)).toBe(b);\n}\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\nit(\"c\", () => {\n  chk(1, 4);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a wrapper read by a helper",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nconst go = (a: number) => fee(a);\nconst chk = (a: number, b: number) => expect(go(a)).toBe(b);\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\nit(\"c\", () => {\n  chk(1, 4);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a hook that checks",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nbeforeEach(() => {\n  if (fee(1) !== 4) throw new Error(\"fee\");\n});\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a mapped reference compared",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"c\", () => {\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n  if ([1].map(fee)[0] !== 4) throw new Error(\"fee\");\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a check that throws",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"c\", () => {\n  const first = fee(1);\n  if (first !== 4) throw new Error(\"fee\");\n  expect(fee(1)).toBe(first);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a caller of the owner",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nimport { total } from \"./total\";\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\nconst check = (a: number, b: number) => expect(total(a)).toBe(b);\nit(\"c\", () => {\n  check(1, 8);\n});\n",
+  "files": {
+   "src/total.ts": "import { fee } from \"./m\";\nexport const total = (a: number) => fee(a) * 2;\n"
+  },
+  "class": "exposed"
+ },
+ {
+  "name": "a check in another file",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\n",
+  "files": {
+   "src/n.test.ts": "import { expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nconst chk = (a: number, b: number) => expect(fee(a)).toBe(b);\nit(\"c\", () => {\n  chk(1, 4);\n});\n"
+  },
+  "class": "exposed"
+ },
+ {
+  "name": "a new object for each call",
+  "source": "export function fee(x: number): any {\n  return @@;\n}\n",
+  "old": "x * 2",
+  "new": "{ total: x * 2 }",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a new object by content",
+  "source": "export function fee(x: number): any {\n  return @@;\n}\n",
+  "old": "{ total: x * 2 }",
+  "new": "{ total: x * 3 }",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toEqual(first);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a member that is gone on one version",
+  "source": "export function fee(x: any): any {\n  return @@;\n}\n",
+  "old": "x.a?.b",
+  "new": "x.a.b",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"c\", () => {\n  fee({});\n  const first = fee({});\n  expect(fee({})).toBe(first);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "an argument out of range",
+  "source": "export function fee(x: number): any {\n  return @@;\n}\n",
+  "old": "x.toFixed(2)",
+  "new": "x.toFixed(200)",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "an expected side that calls the owner",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nimport assert from \"node:assert/strict\";\nit(\"c\", () => {\n  const v = fee(10);\n  {\n    const v = 5;\n    assert.strictEqual(v, fee(2));\n  }\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a guard over the owner before a written value",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"c\", () => {\n  const v = fee(1);\n  if (v !== 4) throw new Error(\"fee\");\n  for (const v of [2]) {\n    expect(v).toBe(2);\n  }\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a call of a value that is dropped",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"c\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a member that is gone before a written value",
+  "source": "export function fee(x: any): any {\n  return @@;\n}\n",
+  "old": "x.a?.b",
+  "new": "x.a.b",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"c\", () => {\n  const v = fee({} as any);\n  {\n    const v = 2;\n    expect(v).toBe(2);\n  }\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "the same call of a list",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"c\", () => {\n  const want = [1, 2].map(fee);\n  expect([1, 2].map(fee)).toEqual(want);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a value that is used in a mock",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nimport { vi } from \"vitest\";\nit(\"c\", () => {\n  const first = fee(1);\n  const send = vi.fn((n: number) => { if (n !== 4) throw new Error(\"n\"); });\n  send(first);\n  expect(fee(1)).toBe(first);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a holder that is checked in another test",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nconst WANT = fee(1);\nit(\"same\", () => {\n  expect(fee(1)).toBe(WANT);\n});\nit(\"c\", () => {\n  if (WANT !== 4) throw new Error(\"fee\");\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a result that is not a number",
+  "source": "export function fee(x: number): any {\n  return @@;\n}\n",
+  "old": "x * 2",
+  "new": "x * 3",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nimport assert from \"node:assert/strict\";\nit(\"c\", () => {\n  const first = fee(1);\n  assert.strictEqual(fee(1), first);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "two hops, one of them checked",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"c\", () => {\n  const a = fee(1);\n  const want = a;\n  if (a !== 4) throw new Error(\"fee\");\n  expect(fee(1)).toBe(want);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "rows that a helper checks",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nconst cases = [1, 2].map((x) => [x, fee(x)]);\nif (cases[0][1] !== 4) throw new Error(\"fee\");\nit.each(cases)(\"c %i\", (x, want) => {\n  expect(fee(x)).toBe(want);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a weak check beside it",
+  "source": "export function fee(x: number): number {\n  return @@;\n}\n",
+  "old": "x + 3",
+  "new": "x + 4",
+  "test": "import { beforeEach, expect, it } from \"vitest\";\nimport { fee } from \"./m\";\nit(\"same\", () => {\n  fee(2);\n  const first = fee(1);\n  expect(fee(1)).toBe(first);\n});\nit(\"defined\", () => {\n  expect(fee(3)).toBeDefined();\n});\n",
+  "class": "weakly_exposed"
+ }
+]

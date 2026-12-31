@@ -61,8 +61,8 @@ fn simple_identifier(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
         .next()
-        .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'$')
-        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+        .is_some_and(|b| (b.is_ascii_alphabetic() || !b.is_ascii()) || b == b'_' || b == b'$')
+        && bytes.all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_' || b == b'$')
 }
 
 /// Read only integer operations on the known input. Bound every intermediate

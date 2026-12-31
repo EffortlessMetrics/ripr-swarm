@@ -3,7 +3,7 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/assertion_form_parity_assert_msg/input",
-  "summary": {"changed_rust_files":2,"probes":3,"findings":3,"exposed":0,"weakly_exposed":3,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":2}]},
+  "summary": {"changed_rust_files":2,"probes":3,"findings":3,"exposed":1,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":2}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:a39173abbffe77fe8468c5cbfaeb4f7f7cc66e368e537816942160141261b934","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":2,"changed_line_count":15,"candidate_line_count":3,"probe_count":3,"finding_count":3},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -23,9 +23,9 @@
         "normalized_discriminator": "amount==discount_threshold"
 
       },
-      "classification": "weakly_exposed",
-      "severity": "warning",
-      "confidence": 0.92,
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
       "probe": {
         "id": "probe:src_lib.rs:predicate:c80557eb",
         "family": "predicate",
@@ -39,21 +39,21 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: amount - 10"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"high","summary":"Only relational oracle found; it may not discriminate the changed value exactly"}
+        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
         {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"high"}
+        {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach discounted_total: boundary_matches_expected", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: amount - 10", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Only relational oracle found; it may not discriminate the changed value exactly", "local flow reaches returned value: amount - 10 (line 3)", "related test tests/pricing.rs:4 boundary_matches_expected uses weak relational check oracle: assert!(actual == expected, \"actual={actual:?}\");", "source function argument value amount = 100 at line 5", "source function argument value amount == discount_threshold at line 5", "source function argument value discount_threshold = 100 at line 5", "source assertion argument value \"actual={actual:?}\" at line 7"],
+      "evidence_path": ["reach yes: Related tests appear to reach discounted_total: boundary_matches_expected", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: amount - 10", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator yes: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: amount - 10 (line 3)", "related test tests/pricing.rs:4 boundary_matches_expected uses strong exact value oracle: assert!(actual == expected, \"actual={actual:?}\");", "source function argument value amount = 100 at line 5", "source function argument value amount == discount_threshold at line 5", "source function argument value discount_threshold = 100 at line 5", "source assertion argument value \"actual={actual:?}\" at line 7"],
       "flow_sinks": [
         {"kind":"return_value","text":"amount - 10","line":3}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: amount - 10", "Detected related test input at the changed boundary", "Only relational oracle found; it may not discriminate the changed value exactly", "Related tests appear to reach discounted_total: boundary_matches_expected"],
-      "missing": ["No strong discriminator was detected"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: amount - 10", "Detected related test input at the changed boundary", "Related tests appear to reach discounted_total: boundary_matches_expected", "Strong oracle found: exact value or pattern assertion"],
+      "missing": [],
       "assertion_texts": {
         "5": "let actual = discounted_total(100, 100);",
         "7": "assert!(actual == expected, \"actual={actual:?}\");"
@@ -116,20 +116,18 @@
           "name": "boundary_matches_expected",
           "file": "tests/pricing.rs",
           "line": 4,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
           "oracle": "assert!(actual == expected, \"actual={actual:?}\");",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "weak_assertion",
-          "why": "assertion too weak to tell the old behavior from the new"
+          "relation_confidence": "high"
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "relational_check",
-      "oracle_strength": "weak",
-      "recommended_next_step": "A related test already reaches the boundary input, but ripr grades its assertion as a weak check; write it as an exact-value assertion ripr can credit, for example assert_eq!(result, expected), so the old and changed behavior differ.",
-      "suggested_next_action": "A related test already reaches the boundary input, but ripr grades its assertion as a weak check; write it as an exact-value assertion ripr can credit, for example assert_eq!(result, expected), so the old and changed behavior differ.",
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
       "language": "rust",
       "source_currentness": "candidate_current"
     },

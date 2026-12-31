@@ -1491,6 +1491,18 @@ fn unreadable_repository_message(root: &Path, output: &std::process::Output) -> 
     )
 }
 
+/// When `.git` is present but Git treats the tree as having no repository.
+fn present_git_marker_unreadable_message(root: &Path, output: &std::process::Output) -> String {
+    let reason = git_reason_line(&output.stderr)
+        .unwrap_or_else(|| "Git could not read the repository".to_string());
+    format!(
+        "A `.git` repository marker is present but Git cannot read the repository at `{}` \
+         (the analysis did not run): {reason}. Inspect `.git` (for example `HEAD`, \
+         configuration, and ref storage), restore the repository metadata, then re-run.",
+        crate::terminal_text::terminal_safe(root.display().to_string())
+    )
+}
+
 fn unreadable_repository_message_with_ref_repair(
     root: &Path,
     output: &std::process::Output,
@@ -1529,6 +1541,20 @@ fn unreadable_repository_message_with_ref_repair(
          {repair}",
         crate::terminal_text::terminal_safe(root.display().to_string())
     ))
+}
+
+/// Whether a failed work-tree probe should name unreadable marker metadata
+/// rather than the plain outside-repository message (#22108).
+fn stderr_supports_damaged_git_marker_message(stderr: &[u8]) -> bool {
+    let Some(reason) = git_reason_line(stderr) else {
+        return true;
+    };
+    if !git_reason_means_no_repository(&reason) {
+        return true;
+    }
+    // Invalid or non-repo gitfiles keep the work-tree refusal; corrupt
+    // metadata at a present marker uses Git's parent-walk discovery line.
+    reason.contains("(or any of the parent directories)")
 }
 
 /// Whether Git's reason line says "no repository here" rather than "a damaged
@@ -1579,6 +1605,15 @@ fn probe_git_root(root: &Path, git_timeout: Option<Duration>) -> GitRootProbe {
             }
             if !inside && let Some(message) = unreadable_repository_message(root, &output) {
                 return GitRootProbe::Unreadable(message);
+            }
+            if !inside
+                && !output.status.success()
+                && outside_git::enclosing_git_marker_present(root)
+                && stderr_supports_damaged_git_marker_message(&output.stderr)
+            {
+                return GitRootProbe::Unreadable(present_git_marker_unreadable_message(
+                    root, &output,
+                ));
             }
             classify_git_root_probe(Ok(inside))
         }

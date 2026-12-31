@@ -92,6 +92,7 @@ fn module_shadow_exempts_only_the_owners_nearest_module() -> Result<(), String> 
 }
 
 mod glob_prelude_macros;
+mod issue_21935_std_rooted_scope;
 mod nested_json_pass_through;
 mod rebound_integer_memo;
 mod shared_macro_scan;
@@ -1305,7 +1306,10 @@ fn an_inline_constructor_types_the_receiver_like_a_binding() {
 fn only_plain_pub_use_statements_can_export_to_another_crate() {
     let source = "pub use fastscore::score;\npub(crate) use other::score;\nuse private::score;\n// pub use commented::score;\npub  use  spaced::*;\nfn republish() {}\n";
     assert_eq!(
-        public_use_statements(source),
+        public_use_ranges(source)
+            .into_iter()
+            .map(|range| &source[range])
+            .collect::<Vec<_>>(),
         ["use fastscore::score", "use  spaced::*"]
     );
     let lib = "pub mod a;\npub use self::a::score;\n";
@@ -1527,7 +1531,7 @@ fn single_walk_library_may_export_other(index: &RustIndex, owner_root: &Path, na
         .collect();
     index.files().iter().any(|(path, facts)| {
         target_root(path, index, &src_dirs).as_deref() == Some(owner_root)
-            && public_use_statements(&facts.source)
+            && relative_reexport::library_public_uses(&facts.source, path == owner_root, || false)
                 .iter()
                 .any(|statement| {
                     (contains_as_whole_word(statement, name) || statement.contains('*'))
@@ -1573,10 +1577,10 @@ fn library_export_summary_answers_match_the_single_walk_on_a_multi_file_library(
             &[("score", false), ("rebate", false), ("LIMIT", true)],
         ),
         (
-            // No `crate`/`self`/`super` root: not provably local, fails closed.
+            // The module declared beside the re-export is its first segment.
             "re-export through a bare module path",
             "pub use m::score;\n",
-            &[("score", true), ("rebate", false), ("LIMIT", true)],
+            &[("score", false), ("rebate", false), ("LIMIT", true)],
         ),
         (
             "re-export of a foreign item",
@@ -8141,6 +8145,51 @@ fn a_macro_binding_refusal_points_at_its_site() {
             &index
         ),
         None
+    );
+}
+
+/// #8629: the search for a definition the parser never indexed reads every
+/// source. Its answer is kept per function and call kind, and one function's
+/// answer is not another's.
+#[test]
+fn unindexed_rivals_are_searched_once_per_function_and_call_kind() {
+    let index = index(&[
+        (
+            LIB,
+            "pub fn weight() -> i32 { 1 }\npub fn height() -> i32 { 2 }\n",
+        ),
+        (
+            "src/made.rs",
+            "macro_rules! make { () => { fn weight(&self) -> i32 { 3 } fn height() -> i32 { 4 } } }\n",
+        ),
+    ]);
+    let (weight, height) = (owner(&index, "weight"), owner(&index, "height"));
+    for _ in 0..3 {
+        assert!(!other_definition_competes(
+            weight,
+            &index,
+            CallKind::Bare,
+            None
+        ));
+        assert!(other_definition_competes(
+            weight,
+            &index,
+            CallKind::Method,
+            None
+        ));
+        assert!(other_definition_competes(
+            height,
+            &index,
+            CallKind::Bare,
+            None
+        ));
+    }
+    assert_eq!(
+        index
+            .call_identity_memos
+            .repeated_scan_reads
+            .load(std::sync::atomic::Ordering::Relaxed),
+        3
     );
 }
 

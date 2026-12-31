@@ -8,8 +8,8 @@
 use std::path::Path;
 
 use crate::config::{
-    JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, PYTHON_PROJECT_MARKERS,
-    PYTHON_SOURCE_DIR_MARKERS, RiprConfig, TYPESCRIPT_PROJECT_MARKERS,
+    JAVASCRIPT_LED_MANIFESTS, JAVASCRIPT_LED_SOURCE_DIRS, NESTED_PYTHON_PACKAGE_MARKERS,
+    PYTHON_PROJECT_MARKERS, PYTHON_SOURCE_DIR_MARKERS, RiprConfig, TYPESCRIPT_PROJECT_MARKERS,
     TYPESCRIPT_SOURCE_DIR_MARKERS, languages_enabled_is_explicit,
 };
 
@@ -26,9 +26,10 @@ pub(super) fn not_enabled_reason(
     }
     match language {
         "python" => Some(format!(
-            "ripr turns Python on by itself when the root has {}, or Python source at the root or under {}. It found none of these.",
+            "ripr turns Python on by itself when the root has {}, Python source at the root or under {}, or a Python package ({}) up to three folders down, outside test, example and docs folders. It found none of these.",
             one_of(PYTHON_PROJECT_MARKERS, ""),
             one_of(PYTHON_SOURCE_DIR_MARKERS, "/"),
+            one_of(NESTED_PYTHON_PACKAGE_MARKERS, ""),
         )),
         "typescript" | "javascript" => {
             // Beside a Rust crate, detection reads package source only at the

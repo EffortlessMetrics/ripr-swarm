@@ -45,7 +45,7 @@ Evidence
 Weakness
   - No exact error variant discriminator was detected
 Next step
-  - Assert the exact error variant or payload instead of only is_err()
+  - Assert the exact error the change returns: its variant and any values it carries
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_adversarial_shared_error_variant_proximity/input --diff <cwd>/fixtures/rust_adversarial_shared_error_variant_proximity/diff.patch --mode fast probe:src_lib.rs:error_path:25576e80

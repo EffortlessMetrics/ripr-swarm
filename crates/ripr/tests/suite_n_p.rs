@@ -10,6 +10,8 @@
 
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;
+#[path = "namesake_method_delegation.rs"]
+mod namesake_method_delegation;
 #[path = "native_host_compiled_out_items.rs"]
 mod native_host_compiled_out_items;
 #[path = "native_host_test_gate.rs"]
@@ -22,12 +24,16 @@ mod nested_cargo_root_repair_start;
 mod nested_root_outside_changes;
 #[path = "nested_workspace_package_identity.rs"]
 mod nested_workspace_package_identity;
+#[path = "neutral_state_operand_pin.rs"]
+mod neutral_state_operand_pin;
 #[path = "new_test_proposal_attempt.rs"]
 mod new_test_proposal_attempt;
 #[path = "next_action_conformance.rs"]
 mod next_action_conformance;
 #[path = "no_rust_diff_reads_no_rust.rs"]
 mod no_rust_diff_reads_no_rust;
+#[path = "no_tests_message_gating_21966.rs"]
+mod no_tests_message_gating_21966;
 #[path = "non_ascii_called_path_check.rs"]
 mod non_ascii_called_path_check;
 #[path = "non_ascii_identifier_check.rs"]
@@ -140,6 +146,8 @@ mod predicate_owner_value_masked;
 mod predicate_record_field_masked;
 #[path = "preview_language_diff_reads_no_rust.rs"]
 mod preview_language_diff_reads_no_rust;
+#[path = "printed_error_message.rs"]
+mod printed_error_message;
 #[path = "private_inherent_receiver.rs"]
 mod private_inherent_receiver;
 #[path = "probe_read_trace.rs"]
@@ -160,3 +168,5 @@ mod provider_contract_git_tree_identity;
 mod proximity_oracle_credit;
 #[path = "pub_api_method_entry_reach.rs"]
 mod pub_api_method_entry_reach;
+#[path = "push_line_expression_parse.rs"]
+mod push_line_expression_parse;
