@@ -132,11 +132,10 @@ pub(in super::super) fn equal_answers(
         .find(|call| call.shown.is_some())
         .or(apart.first())
     {
-        return Some(call.evidence(
-            owner,
-            &format!("{same} with the old line and with the new one{shown}"),
-            observed_values,
-        ));
+        // `assert sorted(f(3)) == [1, 3]` may be the only check (#23593).
+        let alike = (!observed_values.is_empty())
+            .then(|| format!("{same} with the old line and with the new one{shown}"));
+        return Some(call.evidence(owner, alike.as_deref(), observed_values));
     }
     let (reason, infection) = if idle {
         (
@@ -209,7 +208,7 @@ fn answers_alike<'t>(
         module.foreign_writes.may_rebind(name, &owner.file)
             || calls.clone().any(|(test, _)| may_replace(test, name))
     };
-    if reader.seen.is_empty() || reader.read.iter().any(replaced) {
+    if reader.seen.is_empty() && reader.apart.is_empty() || reader.read.iter().any(replaced) {
         return None;
     }
     Some(Alike {

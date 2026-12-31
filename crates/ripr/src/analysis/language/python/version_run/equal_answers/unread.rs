@@ -154,11 +154,12 @@ impl ApartCall {
         Self { shown: shown() }
     }
 
-    /// `alike` says how the calls end that the exact checks read.
+    /// `alike` says how the calls end that the exact checks read, if there are
+    /// any beside this one.
     pub(super) fn evidence(
         &self,
         owner: &PythonOwner,
-        alike: &str,
+        alike: Option<&str>,
         observed_values: Vec<ValueFact>,
     ) -> PythonTermEvidence {
         let (discriminator, told) = match &self.shown {
@@ -179,7 +180,10 @@ impl ApartCall {
         PythonTermEvidence {
             discriminator,
             observed_values,
-            reason: format!("every call an exact check reads {alike}; {told}"),
+            reason: match alike {
+                Some(alike) => format!("every call an exact check reads {alike}; {told}"),
+                None => told.clone(),
+            },
             infection: format!("Related tests run the changed line, but {told}."),
         }
     }

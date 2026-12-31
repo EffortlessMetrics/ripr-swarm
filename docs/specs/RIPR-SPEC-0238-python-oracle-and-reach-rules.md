@@ -3996,7 +3996,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     tell them apart (#23542): the result is thrown away, bound to a name that nothing
     else in the test spells, or read by one `assert` (or a `unittest` check such as
     `assertGreater`) that ripr runs with both answers and that holds with each, as
-    `assert f(5) > 3` does for 10 and 15. The message then names that call and the
+    `assert f(5) > 3` does for 10 and 15. That may be the test's only check, as in
+    `sorted(f(3)) == [1, 3]` for `[3, 1]` and `[1, 3]` (#23593). The message then names that call and the
     exact check to add. The same holds for a comparison of a computed value
     (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
     changed default. The message names one call with its value, and asks for a

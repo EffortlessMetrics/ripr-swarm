@@ -309,6 +309,71 @@ fn two_answers_that_no_check_tells_apart_earn_no_credit() -> Result<(), String> 
     Ok(())
 }
 
+/// The one check of the test takes another shape of the value, in which both
+/// answers are the same (#23593).
+#[test]
+fn a_check_that_drops_what_the_edit_changes_earns_no_credit() -> Result<(), String> {
+    let list = ("[n, 1]", "[1, n]");
+    let dict = ("{\"a\": 1, \"b\": n}", "{\"a\": 1, \"b\": n + 1}");
+    let sources = [
+        "def f(n):\n    out = EDIT\n    return out\n",
+        "def f(n):\n    o = []\n    o.append(EDIT)\n    return o[0]\n",
+        "def f(n):\n    if n > 0:\n        out = EDIT\n    else:\n        out = None\n    return out\n",
+    ];
+    for (wanted, checks) in [
+        (
+            ExposureClass::WeaklyExposed,
+            vec![
+                (list, "assert sorted(f(3)) == [1, 3]"),
+                (list, "assert len(f(3)) == 2"),
+                (dict, "assert f(3)[\"a\"] == 1"),
+                (list, "assert set(f(3)) == {1, 3}"),
+                (list, "assert sum(f(3)) == 4"),
+                (dict, "assert list(f(3)) == [\"a\", \"b\"]"),
+                (dict, "assert set(f(3)) == {\"a\", \"b\"}"),
+            ],
+        ),
+        (
+            ExposureClass::Exposed,
+            vec![
+                (list, "assert f(3) == [1, 3]"),
+                (list, "assert f(3)[0] == 1"),
+                (dict, "assert f(3)[\"b\"] == 4"),
+                (dict, "assert f(3) == {\"a\": 1, \"b\": 4}"),
+                // The items differ.
+                (("[n, 1]", "[n, 2]"), "assert set(f(3)) == {2, 3}"),
+                (("[n, 1]", "[n, 2]"), "assert sorted(f(3)) == [2, 3]"),
+                (("[n, 1]", "[n, 2]"), "assert sum(f(3)) == 5"),
+                (("{\"a\": n}", "{\"b\": n}"), "assert list(f(3)) == [\"b\"]"),
+            ],
+        ),
+    ] {
+        let rows: Vec<_> = sources
+            .iter()
+            .flat_map(|source| {
+                checks
+                    .iter()
+                    .map(move |((old, new), check)| (*source, *old, *new, *check))
+            })
+            .collect();
+        assert_eq!(other_than(wanted, &rows)?, Vec::<String>::new());
+    }
+    let finding = finding(
+        sources.first().ok_or("a source")?,
+        list.0,
+        list.1,
+        &test_of("assert len(f(3)) == 2"),
+    )?;
+    let missing = finding.missing.join(" ");
+    assert!(
+        missing.contains(
+            "`f(3)` returns `[3, 1]` with the old line and `[1, 3]` with the new one, and the test passes with both"
+        ) && missing.contains("Assert that `f(3) == [1, 3]`."),
+        "{missing}"
+    );
+    Ok(())
+}
+
 /// The test's own `print` may check what it gets.
 #[test]
 fn a_print_of_the_test_file_keeps_the_credit() -> Result<(), String> {

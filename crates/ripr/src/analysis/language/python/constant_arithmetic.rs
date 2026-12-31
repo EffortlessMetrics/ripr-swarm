@@ -317,7 +317,7 @@ pub(super) fn changed_expression_is_equivalent(
 }
 
 /// Builtins a test body may call without the call reaching the owner.
-const INERT_BUILTINS: [&str; 20] = [
+const INERT_BUILTINS: [&str; 22] = [
     "abs",
     "all",
     "any",
@@ -336,7 +336,9 @@ const INERT_BUILTINS: [&str; 20] = [
     "repr",
     "round",
     "set",
+    "sorted",
     "str",
+    "sum",
     "tuple",
 ];
 
