@@ -2839,6 +2839,19 @@ fn assertion_calls_stand_in(unit: &AlignmentUnit<'_>, owner: &PythonOwner) -> bo
             oracle_operand_calls(&unit.text, name) && function_scope_stand_in(test, name, owner)
         })
         || module_stand_in_takes_the_calls(test, owner)
+        || another_object_has_the_module_name(test, owner)
+}
+
+/// Whether the file's imports of the owner's module hold another object by the
+/// time the test runs (#23225). An import in the test itself, or of the
+/// owner's name from elsewhere, may still reach it.
+fn another_object_has_the_module_name(test: &PythonTest, owner: &PythonOwner) -> bool {
+    test.constant_rebinding.lost_modules.contains(&owner.file)
+        && !test.body_text.contains("import")
+        && !test.imports.iter().any(|import| {
+            import.imported == owner.name
+                && !import_source_module_matches_owner(import, owner, &test.file)
+        })
 }
 
 /// Whether every call of the owner this test makes runs a stand-in its module

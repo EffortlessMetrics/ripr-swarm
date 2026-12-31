@@ -4971,10 +4971,30 @@ test that is not closed keeps its reading, and the same tests without the
 module-level replacement keep `exposed`.
 
 Known limits, kept as the existing reading: a stand-in whose docstring or
-body names itself, a module that lists the name in `__all__`, and a
-replacement under `if True:` still read `exposed`. A fixture that a plugin
+body names itself, and a module that lists the name in `__all__`, still read
+`exposed`. A fixture that a plugin
 installs around every test, or an autouse fixture a test module imports by
 name, is not read and gets the stand-in reading.
+
+## Imported Module Name Taken Again Amendment (#23225)
+
+A test that calls the changed function through an import (`from pkg import
+core`, then `core.limit(10)`) credits it only while the imported name still
+holds the changed module, or an object of it, when the file has run. The name
+is taken by a later assignment, `for`, `with`, `case`, `class`, `def` or
+walrus, also inside a block, by an import from another module inside a block,
+by `global core` in a function, by a write such as `globals()["core"] = ..`,
+and by a star import of a workspace module that binds it. In
+`pkg/__init__.py` the same statements take the name from the submodule, since
+`from pkg import core` returns what the package holds. Bindings are followed
+through at most four files.
+
+The credit stays when the import of the changed module comes last, when the new
+value is made from the name itself (`core = importlib.reload(core)`), when a
+star import leads to no workspace module that binds the name, when the test
+itself holds an import, and when another import of the file brings the changed
+function. When every import of the changed module has lost its name, no
+assertion of the file is aligned with the change.
 
 ## Missing branch input guidance (#10705)
 

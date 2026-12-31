@@ -1,0 +1,11 @@
+# An imported module name that another object has taken credits no test (#23225).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_module_name_taken.rs::a_name_another_object_has_taken_credits_no_test",
+  "crates/ripr/tests/python_module_name_taken.rs::a_name_that_still_holds_the_module_keeps_its_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/module_name_taken.rs",
+  "crates/ripr/src/analysis/language/python/sink_alignment.rs",
+]

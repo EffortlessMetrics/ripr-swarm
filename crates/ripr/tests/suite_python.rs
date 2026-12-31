@@ -64,6 +64,8 @@ mod python_installed_package_path_rival;
 mod python_length_repair_loop;
 #[path = "python_missing_branch_input.rs"]
 mod python_missing_branch_input;
+#[path = "python_module_name_taken.rs"]
+mod python_module_name_taken;
 #[path = "python_moved_bound.rs"]
 mod python_moved_bound;
 #[path = "python_multiline_def_boundary.rs"]

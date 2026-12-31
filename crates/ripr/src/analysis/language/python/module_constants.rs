@@ -956,6 +956,11 @@ pub(super) struct PythonTestRebinding {
     /// captures no output (same pass).
     #[serde(skip)]
     pub(super) quiet_imports: Arc<Vec<String>>,
+    /// Changed files that no import of this test's file reaches any more:
+    /// another object has taken the imported name (`module_name_taken`, #23225).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) lost_modules: Arc<Vec<PathBuf>>,
     /// Every name the test's file spells outside its test functions and
     /// import statements: module scope, class bodies, `setUp`, helpers
     /// (#16973 review). `None` when not read, which reads as unknown. Shared
@@ -1107,6 +1112,7 @@ pub(super) fn python_test_rebinding(
         reads_output_of: Arc::default(),
         capturing_helpers: Arc::default(),
         quiet_imports: Arc::default(),
+        lost_modules: Arc::default(),
         outside_test_names: None,
         names_outside_read_helpers: None,
         import_parts: Arc::default(),

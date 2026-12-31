@@ -480,6 +480,7 @@ test = [
   { name = "python_installed_package_path_rival", path = "tests/python_installed_package_path_rival.rs", test = false },
   { name = "python_length_repair_loop", path = "tests/python_length_repair_loop.rs", test = false },
   { name = "python_missing_branch_input", path = "tests/python_missing_branch_input.rs", test = false },
+  { name = "python_module_name_taken", path = "tests/python_module_name_taken.rs", test = false },
   { name = "python_moved_bound", path = "tests/python_moved_bound.rs", test = false },
   { name = "python_multiline_def_boundary", path = "tests/python_multiline_def_boundary.rs", test = false },
   { name = "python_multiline_separator", path = "tests/python_multiline_separator.rs", test = false },

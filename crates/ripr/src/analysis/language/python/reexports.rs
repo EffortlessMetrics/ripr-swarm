@@ -1078,6 +1078,14 @@ pub(super) fn literal_export_statements(body: &[Stmt]) -> Option<(Vec<&Stmt>, Ve
     Some((statements, names))
 }
 
+/// The names of a literal `__all__`.
+pub(super) fn literal_all_names(body: &[Stmt]) -> Option<Vec<String>> {
+    match all_declaration_of(body) {
+        AllDeclaration::Names(names) => Some(names),
+        AllDeclaration::Absent | AllDeclaration::Unresolved => None,
+    }
+}
+
 fn all_declaration_of(body: &[Stmt]) -> AllDeclaration {
     let mut declaration = AllDeclaration::Absent;
     for stmt in body {
