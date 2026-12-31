@@ -748,4 +748,6 @@ mod class_tests;
 #[cfg(test)]
 mod form_tests;
 #[cfg(test)]
+mod module_tests;
+#[cfg(test)]
 mod tests;

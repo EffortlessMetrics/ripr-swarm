@@ -239,6 +239,8 @@ struct RebindingModuleLists {
     #[serde(default)]
     import_parts: Arc<Vec<String>>,
     rewritten_names: Arc<Vec<String>>,
+    #[serde(default)]
+    deaf_functions: Arc<Vec<String>>,
 }
 
 /// The file's distinct value helpers and, per test, the indexes of the ones it
@@ -354,6 +356,7 @@ impl StoredFacts {
                 ),
                 import_parts: std::mem::take(&mut rebinding.import_parts),
                 rewritten_names: std::mem::take(&mut rebinding.rewritten_names),
+                deaf_functions: std::mem::take(&mut rebinding.deaf_functions),
             }
         }));
         let test_value_helpers = ValueHelperTable::intern(
@@ -482,6 +485,7 @@ impl StoredFacts {
                 names_outside_read_helpers,
                 import_parts,
                 rewritten_names,
+                deaf_functions,
             } = lists;
             rebinding.module_names = module_names;
             rebinding.module_bound = module_bound;
@@ -496,6 +500,7 @@ impl StoredFacts {
             rebinding.names_outside_read_helpers = names_outside_read_helpers;
             rebinding.import_parts = import_parts;
             rebinding.rewritten_names = rewritten_names;
+            rebinding.deaf_functions = deaf_functions;
             test.value_helpers = value_helpers;
             test.imports = imports;
             test.constant_rebinding = rebinding;

@@ -4,7 +4,8 @@
 //!
 //! - a `Mock`, `MagicMock` or `AsyncMock` that answers with a set
 //!   `return_value`, a list of answers or a raised built-in exception;
-//! - a `lambda` or a local function that names none of its parameters;
+//! - a `lambda` or a function of the test or the top of its file that names none
+//!   of its parameters;
 //! - a `SimpleNamespace` holding one of these, written out or by its name in the
 //!   test;
 //! - an instance of a plain class of the test or its file whose method names none of
@@ -72,10 +73,18 @@ impl StandIns<'_> {
     /// The same for the object the test calls `local`. `given` are the places
     /// that hand it, or what holds it, to the owner.
     fn local_ignores(&self, local: &str, path: &[&str], given: &[Expr]) -> bool {
-        if self.parameters.iter().any(|parameter| parameter == local)
-            || count_bindings(self.body, local) != 1
-        {
+        if self.parameters.iter().any(|parameter| parameter == local) {
             return false;
+        }
+        match count_bindings(self.body, local) {
+            0 => {
+                let functions = &self.test.constant_rebinding.deaf_functions;
+                return self.same_shape
+                    && path.is_empty()
+                    && functions.iter().any(|name| name == local);
+            }
+            1 => {}
+            _ => return false,
         }
         let mut ignores = false;
         visit_statements(self.body, &mut |statement| match statement {
@@ -95,21 +104,8 @@ impl StandIns<'_> {
                     };
                 }
             }
-            Stmt::FunctionDef(function) if function.name.as_str() == local => {
-                ignores = self.same_shape
-                    && path.is_empty()
-                    && function.decorator_list.is_empty()
-                    && names_none_of(&all_argument_names(&function.args), |visit| {
-                        visit_every_expr(&function.body, visit);
-                    });
-            }
-            Stmt::AsyncFunctionDef(function) if function.name.as_str() == local => {
-                ignores = self.same_shape
-                    && path.is_empty()
-                    && function.decorator_list.is_empty()
-                    && names_none_of(&all_argument_names(&function.args), |visit| {
-                        visit_every_expr(&function.body, visit);
-                    });
+            statement if defined_name(statement) == Some(local) => {
+                ignores = self.same_shape && path.is_empty() && is_deaf_function(statement);
             }
             _ => {}
         });
@@ -129,13 +125,7 @@ impl StandIns<'_> {
                 given.push(value.clone());
                 self.local_ignores(local.id.as_str(), path, &given)
             }
-            Expr::Lambda(lambda) => {
-                self.same_shape
-                    && path.is_empty()
-                    && names_none_of(&all_argument_names(&lambda.args), |visit| {
-                        walk_expr(&lambda.body, &mut |expr| visit(expr));
-                    })
-            }
+            Expr::Lambda(_) => self.same_shape && path.is_empty() && is_deaf_lambda(value),
             Expr::Call(call) if is_mock_class(self.test, &call.func) => {
                 // `Mock(Client)`: the class it copies the attributes of.
                 call.args.len() <= 1
@@ -392,6 +382,69 @@ fn all_argument_names(args: &ast::Arguments) -> Vec<String> {
     names
 }
 
+/// The functions and lambdas `statements` bind that name none of their
+/// parameters. `replaced` is asked whether something else may be behind the
+/// name; a text that spells it (`setattr(module, "fake", ..)`) counts too.
+pub(in crate::analysis::language::python) fn deaf_module_functions(
+    statements: &[Stmt],
+    replaced: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    let mut names: Vec<String> = statements
+        .iter()
+        .filter_map(|statement| match assignment(statement) {
+            Some((Expr::Name(target), value @ Expr::Lambda(_))) => {
+                is_deaf_lambda(value).then(|| target.id.to_string())
+            }
+            _ => is_deaf_function(statement)
+                .then(|| defined_name(statement).map(str::to_string))
+                .flatten(),
+        })
+        .filter(|name| !replaced(name))
+        .collect();
+    if !names.is_empty() {
+        visit_exprs_in_statements(statements, &mut |expr| {
+            if let Expr::Constant(constant) = expr
+                && let Constant::Str(text) = &constant.value
+            {
+                names.retain(|name| text.rsplit('.').next() != Some(name.as_str()));
+            }
+        });
+    }
+    names
+}
+
+/// The name a function definition binds.
+fn defined_name(statement: &Stmt) -> Option<&str> {
+    match statement {
+        Stmt::FunctionDef(function) => Some(function.name.as_str()),
+        Stmt::AsyncFunctionDef(function) => Some(function.name.as_str()),
+        _ => None,
+    }
+}
+
+/// Whether `statement` defines a function without a decorator that names none
+/// of its parameters.
+fn is_deaf_function(statement: &Stmt) -> bool {
+    let (decorators, args, body) = match statement {
+        Stmt::FunctionDef(function) => (&function.decorator_list, &function.args, &function.body),
+        Stmt::AsyncFunctionDef(function) => {
+            (&function.decorator_list, &function.args, &function.body)
+        }
+        _ => return false,
+    };
+    decorators.is_empty()
+        && names_none_of(&all_argument_names(args), |visit| {
+            visit_every_expr(body, visit);
+        })
+}
+
+fn is_deaf_lambda(value: &Expr) -> bool {
+    matches!(value, Expr::Lambda(lambda)
+    if names_none_of(&all_argument_names(&lambda.args), |visit| {
+        walk_expr(&lambda.body, &mut |expr| visit(expr));
+    }))
+}
+
 /// Visits every expression in the body of a stand-in, also those a shared walk
 /// leaves out: the annotations of an inner function, the class of an `except`
 /// and the values in a `case`.
@@ -466,7 +519,11 @@ pub(in crate::analysis::language::python) fn names_none_of(
         if let Expr::Name(name) = expr {
             let name = name.id.as_str();
             named |= parameters.iter().any(|parameter| parameter == name)
-                || matches!(name, "locals" | "vars" | "eval" | "exec");
+                // `sys._getframe()` and `inspect.currentframe()` show them too.
+                || matches!(
+                    name,
+                    "locals" | "vars" | "eval" | "exec" | "sys" | "inspect"
+                );
         }
     });
     !named

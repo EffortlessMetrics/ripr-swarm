@@ -254,8 +254,6 @@ fn deaf_methods(
             };
             let mut parameters = argument_names(args);
             parameters.retain(|parameter| Some(parameter.as_str()) != instance);
-            // `sys._getframe()` and `inspect.currentframe()` show the arguments.
-            parameters.extend(["sys".to_string(), "inspect".to_string()]);
             members.get(name.as_str()) == Some(&1)
                 && names_none_of(&parameters, |visit| {
                     visit_every_expr(body, visit);

@@ -1833,13 +1833,15 @@ the owner (`c = c or DEFAULT`, `if c is None: c = DEFAULT`) leaves what the test
 passes in place (#23350). Both versions raise on the same inputs:
 `n["a"]` made `n["b"]` keeps the credit, and `n + 1` or `-n` needs a number from every
 call of the test. In every related test, each call of the owner must get,
-written out in that test:
+written out in that test or, where it says so, in its file:
 
 - a `Mock`, `MagicMock` or `AsyncMock` of `unittest.mock` whose called function
   has no `side_effect` but a list of answers, a built-in exception or one of the
   functions below;
-- a `lambda` or local function that names none of its parameters, when both
-  versions pass as many arguments under the same names;
+- a `lambda` or a function without a decorator that names none of its
+  parameters, when both versions pass as many arguments under the same names. It
+  stands in the test or at the top of its file, where nothing may bind its name
+  again (#23368);
 - an object of a class that the test or its file defines, under the same
   condition, when the called method names no parameter but `self`; or
 - a `SimpleNamespace` that holds one of these, written out or by its name.
