@@ -298,10 +298,24 @@ fn repo_sarif_names_each_diff_first_language() -> Result<(), String> {
     let typescript = Fixture::new("sarif-ts")?;
     typescript.write("package.json", "{\"name\":\"fx\",\"version\":\"0.0.0\"}\n")?;
     typescript.write("src/pricing.ts", TS_SOURCE)?;
-    for (fx, category, language) in [
-        (&python, "python_diff_first", "Python"),
-        (&typescript, "typescript_diff_first", "TypeScript"),
+    for (fx, category, language, is_read) in [
+        (
+            &python,
+            "python_diff_first",
+            "Python",
+            cfg!(feature = "lang-python"),
+        ),
+        (
+            &typescript,
+            "typescript_diff_first",
+            "TypeScript",
+            cfg!(feature = "lang-typescript"),
+        ),
     ] {
+        // The Rust-only build has no preview language to name (#20634).
+        if !is_read {
+            continue;
+        }
         for format in ["repo-sarif", "repo-sarif-compact"] {
             let (run, notifications) = sarif_run(fx, format)?;
             assert_eq!(run["results"], Value::Array(Vec::new()), "{format}: {run}");

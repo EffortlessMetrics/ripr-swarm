@@ -32041,13 +32041,16 @@ fn check_ignored_build_output_is_not_unstaged_source() -> Result<(), String> {
         "build output must not turn off the last-commit run:\n{stdout}"
     );
 
-    // A root file whose name starts like an output directory is source.
-    write("dist-tools.py", "VALUE = 1\n")?;
-    let listed = ignored()?;
-    assert_eq!(listed, serde_json::json!(["dist-tools.py"]));
-    let bare = run_ripr(&["check", "--root", &root_str]);
-    let stdout = String::from_utf8_lossy(&bare.stdout);
-    assert!(!stdout.contains("base: HEAD~1"), "{stdout}");
+    // A root file whose name starts like an output directory is source, in a
+    // build that reads its language (#20634).
+    if cfg!(feature = "lang-python") {
+        write("dist-tools.py", "VALUE = 1\n")?;
+        let listed = ignored()?;
+        assert_eq!(listed, serde_json::json!(["dist-tools.py"]));
+        let bare = run_ripr(&["check", "--root", &root_str]);
+        let stdout = String::from_utf8_lossy(&bare.stdout);
+        assert!(!stdout.contains("base: HEAD~1"), "{stdout}");
+    }
 
     ignore_remove_dir_all(&root);
     Ok(())
