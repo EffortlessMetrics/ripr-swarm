@@ -11,6 +11,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, RustIndex};
 use crate::domain::{ExposureClass, Finding, Probe, StaticLimitKind, StopReason};
 
+mod binding_only_library;
 mod provider_metadata;
 
 /// Returns `true` when the owner function carries an FFI or language-binding
@@ -124,8 +125,8 @@ fn split_top_level_args(args: &str) -> Vec<&str> {
 /// Resolve the probe's owner function from the index and check for FFI attrs.
 /// Returns `Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved)` when
 /// the probe owner is FFI/binding-exposed and the finding class is an
-/// unrevealed gap; `None` otherwise. Pure-Rust owners (no FFI attrs) return
-/// `None` unconditionally.
+/// unrevealed gap; `None` otherwise. An owner without a marker counts when its
+/// library can only be called from another language (`binding_only_library`).
 pub(super) fn cross_language_limit_kind(
     probe: &crate::domain::Probe,
     index: &RustIndex,
@@ -149,7 +150,9 @@ pub(super) fn cross_language_limit_kind(
         .functions()
         .iter()
         .find(|function| &function.id == owner_id)?;
-    if owner_has_ffi_attr(owner_fn) {
+    let exposed =
+        owner_has_ffi_attr(owner_fn) || binding_only_library::holds(&owner_fn.file, index);
+    if exposed {
         Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved)
     } else {
         None
@@ -314,11 +317,31 @@ impl<'a> PropertyMacroMentionIndex<'a> {
         // Probe paths are constructed from the selected analysis root, unlike
         // the root-relative witness keys. Strip that exact prefix first so a
         // decoy indexed path beginning with the same root text cannot win.
-        let relative = probe_file
+        self.known_package(self.indexed_path(probe_file)?)
+    }
+
+    /// The path of a probe's file as the index spells it.
+    pub(super) fn indexed_path<'p>(
+        &self,
+        probe_file: &'p std::path::Path,
+    ) -> Option<&'p std::path::Path> {
+        probe_file
             .strip_prefix(self.selected_root)
             .ok()
-            .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())?;
-        self.known_package(relative)
+            .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())
+    }
+
+    /// Whether the owner's file and an indexed file have one known manifest in
+    /// common. An unknown package, or the manifestless directory fallback,
+    /// answers `false`.
+    pub(super) fn same_known_package(
+        &self,
+        owner_file: &std::path::Path,
+        indexed_file: &std::path::Path,
+    ) -> bool {
+        self.owner_package(owner_file)
+            .filter(|package| !package.starts_with("directory:"))
+            .is_some_and(|package| self.known_package(indexed_file) == Some(package))
     }
 
     /// The tests that start a built program and are in every test build.
@@ -668,9 +691,9 @@ fn only_credited_local_macros_supply_an_oracle(finding: &Finding) -> bool {
         }
         let macro_call = oracle.split_once('!').is_some_and(|(name, rest)| {
             !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+                && name.chars().all(|c| {
+                    crate::analysis::name_letter::is_settled_name_letter(c) || c == '_' || c == ':'
+                })
                 && rest.trim_start().starts_with(['(', '[', '{'])
         });
         if !(macro_call
@@ -991,10 +1014,11 @@ fn first_executed_in_masked(masked: &str) -> Option<String> {
                 // enough.
                 after_macro_rules = u8::from(masked[..index].trim_end().ends_with("macro_rules"));
             }
-            c if c.is_ascii_alphanumeric() || c == b'_' => {
+            c if (c.is_ascii_alphanumeric() || !c.is_ascii()) || c == b'_' => {
                 let start = index;
                 while index + 1 < bytes.len()
-                    && (bytes[index + 1].is_ascii_alphanumeric() || bytes[index + 1] == b'_')
+                    && ((bytes[index + 1].is_ascii_alphanumeric() || !bytes[index + 1].is_ascii())
+                        || bytes[index + 1] == b'_')
                 {
                     index += 1;
                 }
@@ -1165,7 +1189,7 @@ fn macro_arguments_call(masked: &str, after_bang: usize, owner_name: &str) -> bo
             .trim_end()
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ':' | '.'));
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ':' | '.'));
         let after = &arguments[start + owner_name.len()..];
         !qualified_or_ident && after.trim_start().starts_with('(')
     })
@@ -1184,7 +1208,7 @@ fn macro_input_ranges(text: &str) -> Option<Vec<std::ops::Range<usize>>> {
         let invoked = before
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             && after.starts_with(['(', '[', '{']);
         if !invoked {
             continue;
@@ -1222,7 +1246,7 @@ fn macro_name_before_bang(line: &str, bang: usize) -> Option<String> {
     }
     let mut start = end;
     for (idx, ch) in prefix.char_indices().rev() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == ':' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':' {
             start = idx;
         } else {
             break;
@@ -1251,13 +1275,13 @@ fn assertion_macro_import_aliases(source: &str) -> Vec<String> {
         let boundary = rest[..found]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
         let after = &rest[found + 4..];
         let end = after.find(';').unwrap_or(after.len());
         if boundary {
             let statement = &after[..end];
             let words: Vec<&str> = statement
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .filter(|word| !word.is_empty())
                 .collect();
             for pair in words.windows(3) {

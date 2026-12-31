@@ -14,8 +14,9 @@
 //! against each. It engages only when static evidence can read everything it
 //! needs: a message-only change of one single-argument literal `raise`, and
 //! for EVERY strong error-variant assertion of every strong related test a
-//! literal pattern made of literal characters (`.` is read as the regex
-//! wildcard). Any regex syntax, non-literal pattern, unreadable message,
+//! pattern written as a literal or as `re.escape("...")` whose syntax
+//! `pattern.rs` reads (#17973, #20809). Other regex syntax (alternatives,
+//! counted groups, look-around), a computed pattern, an unreadable message, a
 //! `str(exc.value) == ...` comparison or other assertion shape fails open and
 //! keeps the existing verdict.
 //!
@@ -67,6 +68,9 @@
 //! `raise Exc(\n    "message"\n)` when the changed line is the lone string
 //! literal between the opening `raise Exc(` and the closing `)`, or the
 //! lone message followed by that `)` on the same line.
+//!
+//! A `raise` with several arguments is read by `several_arguments.rs`
+//! (#22772): the other arguments are unknown text around the message.
 
 use super::admission::nested_blocks;
 use super::assertion_selection::PythonAssertionFocus;
@@ -83,16 +87,20 @@ use super::related_tests::{
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Parse, Tok, lexer::lex};
 use crate::domain::{OracleKind, OracleStrength};
+use pattern::Pattern;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
+
+pub(super) mod silent_argument;
 
 pub(super) mod argument_raise;
 pub(super) mod local_read;
 pub(super) mod membership;
 pub(super) mod other_raise;
 mod owner_run;
+mod several_arguments;
 
 /// Why a message-only change to a `raise` is not discriminated.
 pub(super) struct MessagePinGap {
@@ -125,8 +133,15 @@ pub(super) fn python_message_pin_gap(
     focus: &PythonAssertionFocus,
 ) -> Option<MessagePinGap> {
     let old_line_text = old_line_text?;
+    let lone = changed_message(line_text, old_line_text, owner, owner_source, line);
+    let argument = if lone.is_none() {
+        several_arguments::argument_message(line_text, old_line_text, owner_source, line)
+    } else {
+        None
+    };
+    let argument_raise_line = argument.as_ref().map(|argument| argument.raise_line);
     let (new_exception, old_message, new_message) =
-        changed_message(line_text, old_line_text, owner, owner_source, line)?;
+        lone.or_else(|| argument.map(|read| (read.exception, read.old, read.new)))?;
     if old_message == new_message {
         return None;
     }
@@ -232,7 +247,22 @@ pub(super) fn python_message_pin_gap(
                 return None;
             }
             let pattern = literal_message_pattern(&assertion.text)?;
-            if !pattern_is_literal(&pattern) {
+            if !pattern_is_read(&pattern) {
+                return None;
+            }
+            // With several arguments or a pattern in regex syntax no reader of
+            // the caught exception (`local_read.rs`) says whether a later
+            // line checks the message.
+            if (argument_raise_line.is_some() || !pattern_is_literal(&pattern))
+                && several_arguments::reads_caught_exception(&candidate.test.body_text)
+            {
+                return None;
+            }
+            // With several arguments no reader of the caught exception
+            // (`local_read.rs`) says whether a later line checks the message.
+            if argument_raise_line.is_some()
+                && several_arguments::reads_caught_exception(&candidate.test.body_text)
+            {
                 return None;
             }
             let readings = (
@@ -246,8 +276,9 @@ pub(super) fn python_message_pin_gap(
             // non-discriminating pattern.
             if matches!(readings.0, PatternReading::Matches)
                 && !matches!(readings.1, PatternReading::Matches)
-                && let Some(raise_line) =
+                && let Some(raise_line) = argument_raise_line.or_else(|| {
                     changed_raise_start(line_text, old_line_text, owner, owner_source, line)
+                })
                 && *same_message_sibling.get_or_insert_with(|| {
                     owner_has_same_message_sibling(
                         owner,
@@ -302,13 +333,28 @@ pub(super) fn python_message_pin_gap(
     if both.is_empty() && neither.is_empty() && other_class.is_empty() && unreached.is_empty() {
         return None;
     }
+    let around = |message: &str| {
+        if argument_raise_line.is_some() {
+            shown_message(message.trim_matches(HOLE))
+        } else {
+            shown_message(message)
+        }
+    };
     let interpolated = old_message.contains(HOLE) || new_message.contains(HOLE);
-    let old_message = shown_message(&old_message);
-    let new_message = shown_message(&new_message);
-    let text = if interpolated {
+    let old_message = around(&old_message);
+    let new_message = around(&new_message);
+    let text = if argument_raise_line.is_some() {
+        " outside the other arguments"
+    } else if interpolated {
         " outside their interpolated values"
     } else {
         ""
+    };
+    // Another argument may hold the text such a pattern finds.
+    let observes = if argument_raise_line.is_some() {
+        "does not read the changed text"
+    } else {
+        "observes a different raise"
     };
     let names = |patterns: &[String]| {
         patterns
@@ -324,7 +370,7 @@ pub(super) fn python_message_pin_gap(
             names(&both)
         )),
         (true, false) => Some(format!(
-            "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it observes a different raise",
+            "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it {observes}",
             names(&neither)
         )),
         (false, false) => Some(format!(
@@ -638,7 +684,7 @@ fn owner_bound_to_local(owner: &PythonOwner, body_text: &str) -> bool {
             && !target.is_empty()
             && target
                 .chars()
-                .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+                .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
     })
 }
 
@@ -928,7 +974,7 @@ fn test_side_may_translate(
 /// (`run(x)`, `run (x)`). Strings and comments are not skipped, so a stray
 /// match only fails open.
 fn calls_bare_name(text: &str, name: &str) -> bool {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices(name).any(|(index, _)| {
         let before = text.get(..index).unwrap_or("");
         let boundary = before
@@ -946,7 +992,7 @@ fn calls_bare_name(text: &str, name: &str) -> bool {
 /// `assert*` / `fail*` methods, whitespace allowed around the dot and before
 /// the parenthesis (`self . run (x)`).
 fn self_method_call(text: &str) -> bool {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices("self").any(|(index, _)| {
         let before_ok = text
             .get(..index)
@@ -1612,7 +1658,7 @@ fn multiline_raise_opening(line: &str) -> Option<String> {
 
 /// How many times `text` mentions `name` as a whole identifier.
 fn mentions(text: &str, name: &str) -> usize {
-    let is_identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_identifier = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name)
         .filter(|(index, _)| {
             let before = text[..*index].chars().next_back();
@@ -1824,13 +1870,43 @@ pub(super) fn literal_message_pattern(assertion_text: &str) -> Option<String> {
         "assertRaisesRegex" => call.args.get(1).or_else(|| keyword("expected_regex"))?,
         _ => return None,
     };
+    // `re.escape("...")` is the pattern of its text.
+    let (pattern, escaped) = match pattern {
+        Expr::Call(call)
+            if call.keywords.is_empty()
+                && super::expr_full_name(&call.func).as_deref() == Some("re.escape") =>
+        {
+            let [text] = call.args.as_slice() else {
+                return None;
+            };
+            (text, true)
+        }
+        pattern => (pattern, false),
+    };
     let Expr::Constant(constant) = pattern else {
         return None;
     };
     let ast::Constant::Str(text) = &constant.value else {
         return None;
     };
-    Some(text.clone())
+    Some(if escaped {
+        escaped_pattern(text)
+    } else {
+        text.clone()
+    })
+}
+
+/// A pattern that finds exactly `text`, with only its regex characters
+/// escaped.
+fn escaped_pattern(text: &str) -> String {
+    let mut pattern = String::new();
+    for ch in text.chars() {
+        if r"\.^$*+?{}[]|()".contains(ch) {
+            pattern.push('\\');
+        }
+        pattern.push(ch);
+    }
+    pattern
 }
 
 /// Whether `re.search(pattern, message)` holds for a pattern made only of
@@ -1867,53 +1943,22 @@ enum PatternReading {
 }
 
 fn pattern_reading(pattern: &str, message: &str) -> PatternReading {
-    if message.split(HOLE).any(|run| pattern_matches(pattern, run)) {
-        return PatternReading::Matches;
-    }
-    if !pattern_is_literal(pattern) {
+    let Some(pattern) = Pattern::read(pattern) else {
         return PatternReading::Unknown;
-    }
-    let pattern: Vec<char> = pattern.chars().collect();
+    };
     let message: Vec<char> = message.chars().collect();
-    if may_match_text(&pattern, &message) {
+    if pattern.matches(&message) {
+        PatternReading::Matches
+    } else if pattern.may_match_text(&message) {
         PatternReading::Unknown
     } else {
         PatternReading::MissesText
     }
 }
 
-/// Whether some choice of values lets `re.search(pattern, message)` match at
-/// a position that covers at least one literal character of `message`. A
-/// [`HOLE`] stands for any text, including none.
-fn may_match_text(pattern: &[char], message: &[char]) -> bool {
-    let (length, width) = (message.len(), pattern.len());
-    let mut seen = vec![false; (length + 1) * (width + 1) * 2];
-    let mut pending: Vec<(usize, usize, bool)> = (0..=length).map(|at| (at, 0, false)).collect();
-    while let Some((at, read, touched)) = pending.pop() {
-        if read == width {
-            if touched {
-                return true;
-            }
-            continue;
-        }
-        let slot = (at * (width + 1) + read) * 2 + usize::from(touched);
-        if at == length || seen.get(slot).copied().unwrap_or(true) {
-            continue;
-        }
-        if let Some(entry) = seen.get_mut(slot) {
-            *entry = true;
-        }
-        let (Some(&actual), Some(&expected)) = (message.get(at), pattern.get(read)) else {
-            continue;
-        };
-        if actual == HOLE {
-            pending.push((at, read + 1, touched));
-            pending.push((at + 1, read, touched));
-        } else if (expected == '.' && actual != '\n') || expected == actual {
-            pending.push((at + 1, read + 1, true));
-        }
-    }
-    false
+/// Whether [`pattern_reading`] can read a pattern (`pattern.rs`).
+fn pattern_is_read(pattern: &str) -> bool {
+    Pattern::read(pattern).is_some()
 }
 
 /// Whether a pattern is made only of literal characters and the `.`
@@ -1926,6 +1971,8 @@ fn pattern_is_literal(pattern: &str) -> bool {
         )
     })
 }
+
+mod pattern;
 
 #[cfg(test)]
 mod tests;

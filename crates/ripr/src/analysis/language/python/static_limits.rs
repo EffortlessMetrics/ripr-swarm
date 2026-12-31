@@ -10,6 +10,7 @@ use super::callee_patch::callee_only_patch;
 use super::caplog_text::{PythonLogEvidence, substitute_caplog_aliases};
 use super::cli_subcommand::CliSubcommand;
 use super::collection_config::{COLLECT_IGNORE, UNEVALUATED_CONFTEST};
+use super::conditional_defs::ConditionalDefinition;
 use super::effect_alignment::ChangedEffect;
 use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
@@ -52,11 +53,16 @@ pub(super) struct PythonStaticLimit {
 /// their own diagnosis so the detailed report can recommend checking discovery.
 /// The conftest ignore controls (`COLLECT_IGNORE`, `UNEVALUATED_CONFTEST`) keep
 /// their own wording at the call site and never reach this function.
-fn collection_control_missing(test: &str, control: &str) -> Option<String> {
+fn collection_control_missing(
+    test: &str,
+    control: &str,
+    verify_detail: Option<&str>,
+) -> Option<String> {
     control
         .strip_prefix("pytest.collection(")?
         .strip_suffix(')')?;
     let (cause, next) = PYTHON_PYTEST_COLLECTION_LIMIT;
+    let next = verify_detail.unwrap_or(next);
     let detail = format!("The collection control `{control}` applies to `{test}`. {next}");
     Some(format!("{cause} {detail}"))
 }
@@ -153,10 +159,16 @@ pub(super) fn module_object_rebind_limit(
 
 /// Whether `decorator` hands the owner back and the tests of the owner can be
 /// seen (#21932). A function that a table also hands out (`run("price", 3)`)
-/// may be tested in a way no related test shows, so its limit stays unless a
-/// related test has a strong oracle for the change.
+/// may be tested in a way no related test shows, and so may a Celery task
+/// (`price.delay(3)`, #18099), so its limit stays unless a related test calls
+/// it and has a strong oracle for the change.
+///
+/// A line that is one string of a list handed to a call, such as a field name
+/// in Django's `update_fields=[...]`, keeps the limit too: whether the string
+/// matters is decided inside that call, and no assertion spells it.
 fn runs_as_written(
     decorator: &str,
+    line: &str,
     owner: &PythonOwner,
     focus: &PythonAssertionFocus,
     related_candidates: &[PythonRelatedCandidate<'_>],
@@ -164,9 +176,25 @@ fn runs_as_written(
     owner.returned_by_decorators.iter().any(|returning| {
         returning.name == decorator
             && (!returning.stores
-                || related_candidates
-                    .iter()
-                    .any(|candidate| selected_assertion_is_strong(candidate.test, focus)))
+                || !is_lone_string_item(line)
+                    && related_candidates.iter().any(|candidate| {
+                        candidate.relation.uses_oracle()
+                            && selected_assertion_is_strong(candidate.test, focus)
+                    }))
+    })
+}
+
+/// Whether a line holds one string item of a list or a call and nothing else
+/// (`'user_count',`).
+pub(super) fn is_lone_string_item(line: &str) -> bool {
+    let item = line.trim();
+    let Some(item) = item.strip_suffix(',') else {
+        return false;
+    };
+    ['"', '\''].into_iter().any(|quote| {
+        item.strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+            .is_some_and(|text| !text.contains(quote))
     })
 }
 
@@ -248,7 +276,7 @@ pub(super) fn static_limit_for_focused_change(
     if let Some(decorator) = owner.decorators.iter().find(|decorator| {
         !is_transparent_owner_decorator_for_owner(decorator, owner)
             && !is_forwarding_decorator(decorator, owner, owner_source)
-            && !runs_as_written(decorator, owner, focus, related_candidates)
+            && !runs_as_written(decorator, trimmed, owner, focus, related_candidates)
             && !is_template_registration_decorator(decorator, owner, owner_source)
             && reached_subcommand_decorator.as_ref() != Some(*decorator)
             && (!read_property || decorator.as_str() != "property")
@@ -264,9 +292,26 @@ pub(super) fn static_limit_for_focused_change(
                 // A validator or request guard is not tested by calling the
                 // undecorated function; the cause selects its own next step
                 // on every surface (#18099).
-                match super::decorator_guidance::decorator_guidance(decorator, owner) {
-                    Some((cause, _)) => format!("{limit} {cause}"),
-                    None => limit,
+                if decorator.as_str() == "property" && !read_property {
+                    if let Some(receiver) = super::property_read::unresolved_property_receiver_label(
+                        owner,
+                        related_candidates,
+                    ) {
+                        format!(
+                            "{limit} ripr cannot tell which class `{receiver}` is. {}",
+                            crate::domain::PYTHON_PROPERTY_LIMIT.0
+                        )
+                    } else {
+                        match super::decorator_guidance::decorator_guidance(decorator, owner) {
+                            Some((cause, _)) => format!("{limit} {cause}"),
+                            None => limit,
+                        }
+                    }
+                } else {
+                    match super::decorator_guidance::decorator_guidance(decorator, owner) {
+                        Some((cause, _)) => format!("{limit} {cause}"),
+                        None => limit,
+                    }
                 }
             },
         });
@@ -280,6 +325,7 @@ pub(super) fn static_limit_for_focused_change(
                 candidate.relation,
                 PythonRelationKind::ApiClientRouteCall
                     | PythonRelationKind::ApiClientRouteUnidentifiedApp
+                    | PythonRelationKind::DjangoViewRequest
             )
         })
     {
@@ -312,6 +358,28 @@ pub(super) fn static_limit_for_focused_change(
             ),
             missing: format!(
                 "Static limit `missing_import_graph`: related test `{}` calls the route of `{}` through a request client whose application the Python preview adapter does not resolve (a fixture it cannot read, a factory-built app, an app defined in the test or a router included elsewhere); it does not build an import graph through them. Build the client over the application the route is registered on, or inspect which application the test exercises.",
+                candidate.test.qualified_name, owner.qualified_name
+            ),
+        });
+    }
+    // A Django test client request runs the view (#22527), but what the
+    // response shows of the change is not read, so neither a gap nor a credit
+    // is claimed.
+    if !related_candidates
+        .iter()
+        .any(|candidate| candidate.relation.uses_oracle())
+        && let Some(candidate) = related_candidates
+            .iter()
+            .find(|candidate| candidate.relation == PythonRelationKind::DjangoViewRequest)
+    {
+        return Some(PythonStaticLimit {
+            kind: StaticLimitKind::MissingImportGraph,
+            evidence: format!(
+                "static_limit missing_import_graph: `{}` requests the URL of `{}`, and the response is not compared with the change",
+                candidate.test.qualified_name, owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `missing_import_graph`: related test `{}` requests a URL that leads to `{}` through Django's test client; the Python preview adapter does not read what the response shows of the changed line. Check that a request in this test reaches the changed line and that an assertion on the response, or on what the view stored, would fail if the line were wrong.",
                 candidate.test.qualified_name, owner.qualified_name
             ),
         });
@@ -394,7 +462,10 @@ pub(super) fn static_limit_for_focused_change(
                     }
                 )
             } else {
-                collection_control_missing(&test.qualified_name, decorator).unwrap_or_else(|| {
+                let verify_detail =
+                    super::test_activation::activation_control_verify_detail(test, decorator);
+                collection_control_missing(&test.qualified_name, decorator, verify_detail)
+                    .unwrap_or_else(|| {
                     format!(
                         "Static limit `test_activation_unresolved`: related test `{}` uses `{decorator}`; static evidence does not establish that its body runs and an assertion failure fails verification. Add an independent active test or inspect the activation condition.",
                         test.qualified_name
@@ -2408,7 +2479,7 @@ fn owner_called_inside_lambda(body_text: &str, owner: &PythonOwner) -> bool {
 /// oracle observes the owner (it then reads `weakly_exposed`); otherwise the
 /// limit stands.
 pub(super) fn integer_literal_swap(old: &str, new: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let indent = |text: &str| text.len() - text.trim_start().len();
     // Re-indenting moves the statement under or out of a block, which changes
     // which inputs reach it.
@@ -2585,6 +2656,75 @@ pub(super) fn cross_module_reach_limit(
     {
         return None;
     }
+    let shown = named_callers(helper_callers)?;
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::MissingImportGraph,
+        evidence: format!(
+            "static_limit missing_import_graph: related tests reach `{}` only through callers in other modules ({shown})",
+            owner.name
+        ),
+        missing: format!(
+            "Static limit `missing_import_graph`: related tests reach `{}` only through functions of other modules that import it ({shown}); the Python preview adapter does not evaluate values across the module boundary, so it does not grade this edit as a gap.",
+            owner.name
+        ),
+    })
+}
+
+/// A related test reaches `owner` only by calling one of its callers, none
+/// calls it, and ripr does not evaluate what that caller does with the result
+/// (#21313). On real pull requests such lines were mostly caught by the
+/// project's tests, so the edit is not graded as a gap: the finding names the
+/// caller and says ripr cannot tell, in the words the other languages use.
+///
+/// A test beside it that relates by name only says nothing about the reach.
+/// Tests that never run, or that all replace the owner with a stand-in, keep
+/// their own findings. A set reached only from other modules is
+/// [`cross_module_reach_limit`].
+pub(super) fn reached_through_caller_limit(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    helper_callers: &[HelperOwnerCallCandidate<'_>],
+) -> Option<PythonStaticLimit> {
+    let shown = named_callers(helper_callers)?;
+    // A route handler or another module's caller alone keeps its own finding.
+    let some_caller_test_runs = related_candidates.iter().any(|candidate| {
+        candidate.relation == PythonRelationKind::HelperOwnerCall
+            && super::test_activation::never_runs(candidate.test).is_none()
+    });
+    if !some_caller_test_runs {
+        return None;
+    }
+    let running = helper_callers
+        .iter()
+        .find(|helper| super::test_activation::never_runs(helper.candidate.test).is_none())?;
+    if super::callee_patch::owner_patched_by_every_test(owner, related_candidates) {
+        return None;
+    }
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: related tests reach `{}` only through its callers ({shown})",
+            owner.name
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `{}` directly in a test with an exact-value assertion.",
+            owner.name,
+            running
+                .candidate
+                .test
+                .file
+                .display()
+                .to_string()
+                .replace('\\', "/"),
+            running.caller,
+            owner.name
+        ),
+    })
+}
+
+/// The callers the related tests call, at most three by name; `None` when
+/// there is none.
+fn named_callers(helper_callers: &[HelperOwnerCallCandidate<'_>]) -> Option<String> {
     let mut callers: Vec<&str> = helper_callers
         .iter()
         .map(|helper| helper.caller.as_str())
@@ -2597,23 +2737,11 @@ pub(super) fn cross_module_reach_limit(
         .map(|caller| format!("`{caller}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    let more = callers.len().saturating_sub(3);
-    let shown = if more == 0 {
-        shown
-    } else {
-        format!("{shown} and {more} more")
-    };
-    Some(PythonStaticLimit {
-        kind: StaticLimitKind::MissingImportGraph,
-        evidence: format!(
-            "static_limit missing_import_graph: related tests reach `{}` only through callers in other modules ({shown})",
-            owner.name
-        ),
-        missing: format!(
-            "Static limit `missing_import_graph`: related tests reach `{}` only through functions of other modules that import it ({shown}); the Python preview adapter does not evaluate values across the module boundary, so it does not grade this edit as a gap.",
-            owner.name
-        ),
-    })
+    match callers.len().saturating_sub(3) {
+        _ if callers.is_empty() => None,
+        0 => Some(shown),
+        more => Some(format!("{shown} and {more} more")),
+    }
 }
 
 /// Whether `limit` is the caller-walk `python_transitive_reach_unresolved`
@@ -2676,14 +2804,20 @@ pub(super) fn opaque_decorated_caller_limit(
             let mut matched = false;
             let mut crossed: Option<&PythonOwner> = None;
             for (name, earlier) in &frontier {
-                if enclosing_function_shadows_bare_name(caller, name, owners) {
+                let calls = caller.module_callees.iter().any(|callee| callee == name);
+                let calls_opaquely = caller.opaque_callees.iter().any(|callee| callee == name);
+                // The shadow check looks through every owner, so it runs only
+                // for a caller that names the function (#11738).
+                if !(calls || calls_opaquely)
+                    || enclosing_function_shadows_bare_name(caller, name, owners)
+                {
                     continue;
                 }
-                if caller.module_callees.iter().any(|callee| callee == name) {
+                if calls {
                     matched = true;
                     crossed = crossed.or(*earlier);
                 }
-                if caller.opaque_callees.iter().any(|callee| callee == name) {
+                if calls_opaquely {
                     matched = true;
                     crossed = crossed.or(Some(earlier.unwrap_or(caller)));
                 }
@@ -2793,6 +2927,49 @@ pub(super) fn caller_chain_cut_limit(
     })
 }
 
+/// An owner no test relates to, while a test file uses something whose code
+/// leads to it (#21456, `caller_reach.rs`). Which calls run is not followed, so
+/// the edit is read as unresolved, and no relation, oracle or credit follows.
+pub(super) fn caller_reach_limit(
+    owner: &PythonOwner,
+    reach: &super::caller_reach::CallerReach,
+) -> PythonStaticLimit {
+    let test = super::source_utils::normalized_path(&reach.test_file);
+    PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: `{test}` uses `{}`, whose code leads to `{}`",
+            reach.caller, owner.qualified_name
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{test}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change.",
+            owner.qualified_name, reach.caller
+        ),
+    }
+}
+
+/// A definition a module-level `if` or `try` binds, where ripr cannot show it
+/// is the one that runs (#20409). No test evidence is graded against it.
+pub(super) fn conditional_definition_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    let reason = match &owner.conditional {
+        ConditionalDefinition::Unestablished { name } => format!(
+            "which definition of `{name}` runs is not established (another binding, a runtime condition or a rebind can replace it)"
+        ),
+        ConditionalDefinition::MayBeMissing { name } => format!(
+            "`{name}` is defined only when its module-level `if` or `try` runs that far, and no test that would credit the edit is shown to fail when `{name}` is missing"
+        ),
+        _ => return None,
+    };
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::UnsupportedSyntax,
+        evidence: format!("static_limit unsupported_syntax: {reason}"),
+        missing: format!(
+            "Static limit `unsupported_syntax`: the changed line is in `{}`, and {reason}, so ripr does not grade a test against this edit.",
+            owner.qualified_name
+        ),
+    })
+}
+
 /// Heuristic-only relations that cannot honestly grade a gap (#9421, #9423).
 ///
 /// - A dunder method owner whose related tests all relate only through
@@ -2835,10 +3012,15 @@ pub(super) fn heuristic_only_relation_limit(
             .join(" "),
         });
     }
+    // A test that may not run (`skipif`, `xfail`) says nothing about how the
+    // tests that do run reach the dunder (#21980).
+    let mut running = related_candidates
+        .iter()
+        .filter(|candidate| super::test_activation::activation_control(candidate.test).is_none())
+        .peekable();
     if let Some(class) = dunder_method_class(owner)
-        && related_candidates
-            .iter()
-            .all(|candidate| candidate.relation == PythonRelationKind::DunderProtocol)
+        && running.peek().is_some()
+        && running.all(|candidate| candidate.relation == PythonRelationKind::DunderProtocol)
     {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::DynamicDispatch,

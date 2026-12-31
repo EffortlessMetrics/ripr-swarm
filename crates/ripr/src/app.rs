@@ -20,7 +20,9 @@ pub(crate) mod kani_import;
 mod navigation;
 pub(crate) mod pr_causal_delta;
 pub mod pr_evidence;
+pub(crate) mod printed_names;
 mod progress;
+pub(crate) use progress::WorkspaceIndexReadyBoundary;
 pub(crate) mod verbose_trace;
 pub use pr_evidence::reject_pr_evidence_error_packet;
 pub(crate) mod feedback;
@@ -32,6 +34,7 @@ pub use provider_receipt_projection::{
     ProductionProviderBindings, ProductionRiprAnalysisDisposition, ProductionRiprAnalysisResult,
     project_production_ripr_analysis_receipt,
 };
+pub(crate) mod ambiguous_revision;
 pub(crate) mod python_repair_binding;
 pub(crate) mod python_repair_verification;
 pub(crate) mod receipt;
@@ -68,6 +71,7 @@ pub fn qualify_legacy_ripr_plus_receipt(
 }
 pub(crate) mod focused_run;
 mod selector;
+pub(crate) use selector::selector_matches_location;
 pub(crate) mod temp_diff;
 pub(crate) mod test_stub;
 pub(crate) mod timeout_refusal;

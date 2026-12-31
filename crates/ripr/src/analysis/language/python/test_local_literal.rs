@@ -33,7 +33,7 @@ pub(super) fn test_local_is_empty_display(
     name: &str,
     call_start: usize,
 ) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let empty = |text: &str| {
         let compact: String = text.split_whitespace().collect();
         matches!(compact.as_str(), "[]" | "()" | "{}" | "set()").then_some(compact)
@@ -416,7 +416,7 @@ fn plain_sequence(test: &PythonTest, iter: &Expr) -> Option<Vec<String>> {
                 }
                 text.chars()
                     .map(|ch| {
-                        (ch.is_ascii_alphanumeric() || ch == ' ' || ch == '_')
+                        (crate::analysis::is_name_letter(ch) || ch == ' ' || ch == '_')
                             .then(|| format!("'{ch}'"))
                     })
                     .collect()

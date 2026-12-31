@@ -1,0 +1,37 @@
+[[extend]]
+id = "RIPR-SPEC-0171"
+tests = [
+  "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::an_unindexed_caller_keeps_reach_undecided",
+  "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::an_omitted_caller_does_not_establish_reach_for_a_smoke_test",
+  "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::an_indexed_assertion_macro_takes_precedence_over_selection_uncertainty",
+  "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::a_lexical_fixed_point_does_not_complete_an_over_budget_selection",
+  "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::complete_scope_can_still_rule_out_a_truly_uncalled_chain",
+  "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::omitted_files_can_hold_the_first_caller_or_an_intermediate_one",
+]
+# On the same subject, Draft indexes three of five Rust files for the
+# tracing edit and all five for the edit in its dependency.
+fixtures = [
+  "fixtures/rust-verdict-corpus/cases/atuin-otel-traces-suffix-not.json",
+  "fixtures/rust-verdict-corpus/cases/atuin-ai-history-output-capability.json",
+]
+code = [
+  "crates/ripr/src/analysis/classify/context.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0114"
+tests = [
+  "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::a_stopped_search_without_a_neighbor_abstains",
+  "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::a_roomy_search_keeps_the_source_witness_without_credit",
+  "crates/ripr/src/analysis/language/rust/tests/narrowed_chain.rs::a_stopped_search_keeps_the_proc_macro_explanation",
+  "crates/ripr/src/output/next_step/tests.rs::a_partial_search_keeps_its_rerun_advice",
+]
+code = [
+  "crates/ripr/src/analysis/classifier.rs",
+  "crates/ripr/src/analysis/language/rust/dependent_scope.rs",
+  "crates/ripr/src/output/next_step.rs",
+  "crates/ripr/src/output/human.rs",
+  "crates/ripr/src/output/human/sections.rs",
+  "crates/ripr/src/output/human/triage.rs",
+]

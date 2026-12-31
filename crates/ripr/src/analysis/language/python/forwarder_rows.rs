@@ -13,6 +13,9 @@
 //!     assert got == "few"
 //! ```
 //!
+//! A literal the forwarder adds (`return fee(amount, 3)`) is an input of the
+//! parameter it goes to (#22645).
+//!
 //! The reading is closed. The test body holds only statements that certainly
 //! run, and every mention of the forwarder is a call whose result is compared
 //! with a literal, directly or by way of a local of the same block, or a call
@@ -29,14 +32,14 @@ use super::owner_result_field::dedent;
 use super::owner_substitution::body_replaces_owner;
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, contains_call_name, cross_module_owner_binding,
-    helper_owner_is_unique_top_level_function, owner_module_callees,
+    helper_owner_is_unique_top_level_function, module_bindings_enumerated, owner_module_callees,
 };
 use super::static_limits::test_has_mocked_module;
 use super::test_activation::activation_control;
 use super::{PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::domain::OracleStrength;
 use rustpython_parser::ast::{self, CmpOp, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, parse};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The function a test calls in the changed function's place.
@@ -63,7 +66,8 @@ impl PythonForwarder<'_> {
 /// are read as calls of `owner`.
 ///
 /// Both functions are the one definition of their name in their file, which
-/// nothing there rebinds, and an import between them is exact
+/// nothing there rebinds, every binding of both files is known (a star import
+/// may replace either name), and an import between them is exact
 /// ([`cross_module_owner_binding`]). A test that patches anything, stores
 /// into either function, or runs under a fixture or setup hook that may patch
 /// is not read. A stand-in that an imported helper, a base class or
@@ -74,20 +78,23 @@ pub(super) fn imported_forwarder_candidates<'a>(
     all_tests: &'a [PythonTest],
     focus: &PythonAssertionFocus,
 ) -> Vec<PythonRelatedCandidate<'a>> {
-    if !helper_owner_is_unique_top_level_function(owner, owners) {
+    if !module_bindings_enumerated(owner)
+        || !helper_owner_is_unique_top_level_function(owner, owners)
+    {
         return Vec::new();
     }
     let hands_on = |caller: &PythonOwner| {
-        caller.term_facts.forwards_to().is_some_and(|call| {
-            let binding = if caller.file == owner.file {
-                Some(owner.name.as_str())
-            } else {
-                cross_module_owner_binding(caller, owner, owners)
-            };
-            binding == Some(call.callee.as_str())
-                && parameters_forwarded(caller, owner, call.positional)
-                && helper_owner_is_unique_top_level_function(caller, owners)
-        })
+        module_bindings_enumerated(caller)
+            && caller.term_facts.forwards_to().is_some_and(|call| {
+                let binding = if caller.file == owner.file {
+                    Some(owner.name.as_str())
+                } else {
+                    cross_module_owner_binding(caller, owner, owners)
+                };
+                binding == Some(call.callee.as_str())
+                    && parameters_forwarded(caller, owner, call.positional)
+                    && helper_owner_is_unique_top_level_function(caller, owners)
+            })
     };
     let mut found = Vec::new();
     for forwarder in owners.iter().filter(|caller| hands_on(caller)) {
@@ -190,8 +197,12 @@ fn runs_as_written(test: &PythonTest, owner: &PythonOwner, forwarder: &PythonOwn
 /// parameter may have a name of its own (`run(n)` returning `fee(n)`), but
 /// not the name of another owner parameter. One passed by keyword must have the
 /// owner's name: `fee(n=n)` leaves `size` at its default when `fee` takes
-/// `**extras`.
+/// `**extras`. A literal it adds goes to one of those other parameters
+/// ([`fixed_arguments`]).
 fn parameters_forwarded(caller: &PythonOwner, owner: &PythonOwner, positional: usize) -> bool {
+    let Some(fixed) = fixed_arguments(caller, owner) else {
+        return false;
+    };
     caller.parameters.len() <= owner.parameters.len()
         && caller
             .parameters
@@ -214,19 +225,61 @@ fn parameters_forwarded(caller: &PythonOwner, owner: &PythonOwner, positional: u
         // An owner parameter the forwarder does not pass takes its default.
         && owner.parameters[caller.parameters.len()..]
             .iter()
-            .all(|parameter| parameter.default.is_some())
+            .enumerate()
+            .all(|(index, parameter)| {
+                parameter.default.is_some()
+                    || fixed
+                        .iter()
+                        .any(|(at, _)| *at == caller.parameters.len() + index)
+            })
 }
 
-/// The owner under the parameter names `forwarder` gives it, or `None` when
-/// they are the owner's own.
+/// The literals `caller` adds to the parameters it hands on (`fee(size, 3)`),
+/// each with the index of the owner parameter it goes to (#22645). `None` when
+/// one has no parameter of its own: the call then raises.
+pub(super) fn fixed_arguments<'c>(
+    caller: &'c PythonOwner,
+    owner: &PythonOwner,
+) -> Option<Vec<(usize, &'c str)>> {
+    let mut found: Vec<(usize, &str)> = Vec::new();
+    for argument in &caller.term_facts.forwards_to()?.fixed {
+        let at = match &argument.name {
+            Some(name) => owner
+                .parameters
+                .iter()
+                .position(|parameter| parameter.name == *name)?,
+            None => argument.at,
+        };
+        let parameter = owner.parameters.get(at)?;
+        if at < caller.parameters.len()
+            || parameter.positional_only
+            || (parameter.keyword_only && argument.name.is_none())
+            || found.iter().any(|(known, _)| *known == at)
+        {
+            return None;
+        }
+        found.push((at, argument.value.as_str()));
+    }
+    Some(found)
+}
+
+/// The owner as a call of `forwarder` binds it: under the parameter names
+/// `forwarder` gives it, and with the literals it adds as defaults. `None`
+/// when both are the owner's own.
 pub(super) fn owner_named_as(owner: &PythonOwner, forwarder: &PythonOwner) -> Option<PythonOwner> {
     let pairs = || forwarder.parameters.iter().zip(&owner.parameters);
-    if pairs().all(|(forwarded, received)| forwarded.name == received.name) {
+    let fixed = fixed_arguments(forwarder, owner).unwrap_or_default();
+    if fixed.is_empty() && pairs().all(|(forwarded, received)| forwarded.name == received.name) {
         return None;
     }
     let mut named = owner.clone();
     for (parameter, forwarded) in named.parameters.iter_mut().zip(&forwarder.parameters) {
         parameter.name.clone_from(&forwarded.name);
+    }
+    for (at, value) in fixed {
+        if let Some(parameter) = named.parameters.get_mut(at) {
+            parameter.default = Some(value.to_string());
+        }
     }
     Some(named)
 }

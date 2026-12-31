@@ -33,6 +33,10 @@
 //! Hypothesis input ([`settle_parametrized_names`], #15310): each generated
 //! case then calls the owner with that row's value, as a literal call would.
 //!
+//! `assert f(x) is want` pins the result the way `is True` does when `want` is
+//! such an argname and every recorded case gives it `True` or `False`
+//! ([`pin_parametrized_bool_identity`], #21441); it needs no `bool` owner.
+//!
 //! A `bool` operand may also be a call of a known-bool builtin (`isinstance`,
 //! `callable`, `hasattr`, `issubclass`, while no binding shadows it) or of a
 //! string predicate method (`startswith`, `isdigit`, ..) on a `str` or `bytes`
@@ -59,6 +63,8 @@ pub(super) use method::{
 };
 
 use super::import_source_module_matches_owner;
+use super::module_constants::walk_expr;
+use super::module_value::assertion_expression;
 use super::parametrize::PythonParametrizeCases;
 use super::related_tests::related_test_relation;
 use super::sink_alignment::{binds_by_walrus, pattern_binds_name};
@@ -164,21 +170,82 @@ pub(super) fn settle_parametrized_names(
     takes_value: impl Fn(&str) -> bool,
 ) {
     let mut unbound_cases: Option<Option<PythonParametrizeCases>> = None;
+    let mut unbound = || {
+        unbound_cases
+            .get_or_insert_with(|| {
+                cases.and_then(|cases| cases.clone().excluding_body_bindings(body))
+            })
+            .clone()
+    };
     for assertion in assertions {
+        if cases.is_some()
+            && let Some(expected) = identity_expected_name(assertion)
+        {
+            let pinned = takes_value(&expected)
+                && !may_walrus_bind(function_text, &expected)
+                && unbound().is_some_and(|unbound| binds_only_bools(&unbound, &expected));
+            if pinned {
+                pin_parametrized_bool_identity(assertion);
+            }
+            continue;
+        }
         let Some(call) = assertion.bare_bool_call.as_mut() else {
             continue;
         };
         if call.name_arguments.is_empty() {
             continue;
         }
-        let unbound = unbound_cases.get_or_insert_with(|| {
-            cases.and_then(|cases| cases.clone().excluding_body_bindings(body))
-        });
+        let unbound = unbound();
         call.names_settled = unbound.as_ref().is_some_and(|unbound| {
             call.name_arguments.iter().all(|name| {
                 unbound.binds(name) && takes_value(name) && !may_walrus_bind(function_text, name)
             })
         });
+    }
+}
+
+/// The name `want` of `assert f(..) is want` (#21441): one `is` between a call
+/// that does not read the name and the name itself, in either order.
+fn identity_expected_name(assertion: &PythonAssertion) -> Option<String> {
+    if assertion.oracle_kind != OracleKind::RelationalCheck || !assertion.gate_text.contains(" is ")
+    {
+        return None;
+    }
+    let Expr::Compare(compare) = assertion_expression(assertion)? else {
+        return None;
+    };
+    let ([ast::CmpOp::Is], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+    else {
+        return None;
+    };
+    let ((Expr::Call(call), Expr::Name(expected)) | (Expr::Name(expected), Expr::Call(call))) =
+        (compare.left.as_ref(), right)
+    else {
+        return None;
+    };
+    let mut reads_expected = false;
+    walk_expr(&Expr::Call(call.clone()), &mut |expr| {
+        reads_expected |= matches!(expr, Expr::Name(name) if name.id == expected.id)
+            || matches!(expr, Expr::Lambda(_));
+    });
+    (!reads_expected).then(|| expected.id.to_string())
+}
+
+fn binds_only_bools(cases: &PythonParametrizeCases, name: &str) -> bool {
+    cases.binds(name)
+        && cases.cases.iter().all(|case| {
+            case.get(name)
+                .is_some_and(|value| matches!(value.trim(), "True" | "False"))
+        })
+}
+
+/// `True` and `False` are singletons, so `is` against one of them in every
+/// recorded case accepts exactly one result per case, as `is True` does.
+fn pin_parametrized_bool_identity(assertion: &mut PythonAssertion) {
+    assertion.oracle_kind = OracleKind::ExactValue;
+    assertion.oracle_strength = OracleStrength::Strong;
+    if assertion.oracle_shape == PythonOracleShape::BoundaryAssertion {
+        assertion.oracle_shape = PythonOracleShape::ExactAssertion;
     }
 }
 

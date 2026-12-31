@@ -111,6 +111,170 @@ pub(super) fn helpers_read_whole(
     )
 }
 
+/// The plain functions of a test file that nothing in it can run (#22204):
+/// one `def` at module level without a decorator, whose name the file spells
+/// nowhere else, not even in a comment or a string, and which neither pytest
+/// nor unittest collects or calls by its name. Such a body passes no input to
+/// the code under test from this file. Another file may still import and call
+/// it; the caller asks for that (`reads_its_helpers_whole`).
+///
+/// A `python_functions` setting that may collect the name reads the body
+/// again (`collection_config`), as does a caller outside the file
+/// (`read_again_when_named_elsewhere`).
+pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<String> {
+    let mut dead = BTreeSet::new();
+    // A file that finds its own names at run time may call any of them.
+    const DYNAMIC: [&str; 17] = [
+        "__globals__",
+        "run_path",
+        "run_module",
+        "globals(",
+        "locals(",
+        "vars(",
+        "dir(",
+        "exec(",
+        "eval(",
+        "sys.modules",
+        "inspect",
+        "import *",
+        "__import__",
+        "import_module",
+        "__dict__",
+        "f_globals",
+        ".module",
+    ];
+    if DYNAMIC.iter().any(|needle| source.contains(needle))
+        || file_rebinds_dynamically(source, body)
+    {
+        return dead;
+    }
+    // Names pytest or unittest runs without a call in the file.
+    let run_by_name = |name: &str| {
+        let lower = name.to_ascii_lowercase();
+        ["test", "pytest_", "setup", "teardown", "load_tests", "__"]
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+    };
+    let candidates: Vec<&str> = body
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::FunctionDef(function) => Some((&function.name, &function.decorator_list)),
+            Stmt::AsyncFunctionDef(function) => Some((&function.name, &function.decorator_list)),
+            _ => None,
+        })
+        .filter(|(name, decorators)| decorators.is_empty() && !run_by_name(name.as_str()))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if candidates.is_empty() {
+        return dead;
+    }
+    let mut spelled: std::collections::BTreeMap<&str, usize> =
+        candidates.into_iter().map(|name| (name, 0)).collect();
+    for word in source.split(|ch: char| !word_char(ch)) {
+        if let Some(times) = spelled.get_mut(word) {
+            *times += 1;
+        }
+    }
+    dead.extend(
+        spelled
+            .into_iter()
+            .filter(|(_, times)| *times == 1)
+            .map(|(name, _)| name.to_string()),
+    );
+    dead
+}
+
+/// Reads the functions of a test file again when something outside it may run
+/// one (#22204). One pass over the sources, and only when some file left a
+/// function out. A function is read again when:
+///
+/// - another file of the run spells the test file's name: `from
+///   tests.test_core import spare as test_again` runs `spare` from a file that
+///   may hold no test of its own, which `reads_its_helpers_whole` does not see;
+/// - the file's name is not one word (`test_core-v2.py`), which the word scan
+///   cannot find in an `importlib` or `runpy` string;
+/// - any file of the run reaches test modules without naming them
+///   (`item.module`, `session.items`, `runpy`);
+/// - `unread` holds: a file of the run was refused or could not be read, and
+///   may be the caller.
+///
+/// Not seen: a caller in a file the run never lists (a doctest `.txt` file, a
+/// directory the walk skips, an installed plugin).
+pub(super) fn read_again_when_named_elsewhere<S: std::hash::BuildHasher>(
+    tests: &mut [super::PythonTest],
+    sources: &std::collections::HashMap<std::path::PathBuf, String, S>,
+    unread: bool,
+) {
+    /// Which other files spell a stem: none, one, or more than one.
+    enum Named<'a> {
+        Nowhere,
+        In(&'a Path),
+        InSeveral,
+    }
+    const REACHES_MODULES: [&str; 5] = [
+        ".module",
+        "session.items",
+        "run_path",
+        "run_module",
+        "__globals__",
+    ];
+    let mut stems: std::collections::BTreeMap<&str, Named<'_>> = std::collections::BTreeMap::new();
+    for test in tests.iter() {
+        if test.constant_rebinding.leaves_unrun_functions_out()
+            && let Some(stem) = test.file.file_stem().and_then(|stem| stem.to_str())
+        {
+            let _ = stems.entry(stem).or_insert(Named::Nowhere);
+        }
+    }
+    if stems.is_empty() {
+        return;
+    }
+    let mut all = unread;
+    if !all {
+        'sources: for (file, source) in sources {
+            if REACHES_MODULES.iter().any(|needle| source.contains(needle)) {
+                all = true;
+                break 'sources;
+            }
+            for word in source.split(|ch: char| !word_char(ch)) {
+                if let Some(named) = stems.get_mut(word) {
+                    match named {
+                        Named::Nowhere => *named = Named::In(file.as_path()),
+                        Named::In(first) if *first != file.as_path() => *named = Named::InSeveral,
+                        Named::In(_) | Named::InSeveral => {}
+                    }
+                }
+            }
+        }
+    }
+    let named_elsewhere = |file: &Path| {
+        let Some(stem) = file.file_stem().and_then(|stem| stem.to_str()) else {
+            return true;
+        };
+        if !stem.chars().all(word_char) {
+            return true;
+        }
+        match stems.get(stem) {
+            Some(Named::InSeveral) => true,
+            Some(Named::In(namer)) => *namer != file,
+            Some(Named::Nowhere) | None => false,
+        }
+    };
+    let mut again: Vec<usize> = Vec::new();
+    for (index, test) in tests.iter().enumerate() {
+        if test.constant_rebinding.leaves_unrun_functions_out()
+            && (all || named_elsewhere(&test.file))
+        {
+            again.push(index);
+        }
+    }
+    for index in again {
+        if let Some(test) = tests.get_mut(index) {
+            test.constant_rebinding.read_unrun_functions_again();
+        }
+    }
+}
+
 struct Pass {
     source: String,
     /// Whether the code written into a test may itself call a helper.
@@ -605,7 +769,7 @@ fn on_one_line(text: &str) -> Option<Cow<'_, str>> {
 }
 
 fn word_char(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
+    ch == '_' || crate::analysis::is_name_letter(ch)
 }
 
 /// Whether `expr`, itself included, holds an expression that `matches`.

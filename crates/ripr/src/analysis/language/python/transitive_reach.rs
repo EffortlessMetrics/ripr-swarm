@@ -119,6 +119,18 @@ pub(super) fn apply_python_no_static_path_limit(
         .extend(limitation_detail_lines(&witness, &owner.name, route));
 }
 
+/// Whether [`apply_python_no_static_path_limit`] names a path through the
+/// owner's class or the function around it. Its value-reference route says
+/// less than `caller_reach.rs`, which names the test's file too (#21456).
+pub(super) fn has_named_reach_witness(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    tests: &[PythonTest],
+) -> bool {
+    find_python_transitive_witness(owner, owners, tests).is_some()
+        || find_enclosing_factory_witness(owner, owners, tests).is_some()
+}
+
 /// How a witness test may lead to the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WitnessRoute {
@@ -155,12 +167,15 @@ fn find_enclosing_factory_witness(
     tests: &[PythonTest],
 ) -> Option<PythonTransitiveWitness> {
     let mut inner = owner;
+    let mut best: Option<PythonTransitiveWitness> = None;
     for _ in 0..MAX_ENCLOSING_FUNCTIONS {
         if inner.owner_kind != Some(OwnerKind::Function) || inner.nested_called_by_parent {
-            return None;
+            break;
         }
-        let (parent_path, _) = inner.qualified_name.rsplit_once('.')?;
-        let parent = owners.iter().find(|candidate| {
+        let Some((parent_path, _)) = inner.qualified_name.rsplit_once('.') else {
+            break;
+        };
+        let Some(parent) = owners.iter().find(|candidate| {
             candidate.file == inner.file
                 && candidate.qualified_name == parent_path
                 && matches!(
@@ -169,13 +184,16 @@ fn find_enclosing_factory_witness(
                 )
                 && candidate.start_line < inner.start_line
                 && inner.end_line <= candidate.end_line
-        })?;
+        }) else {
+            break;
+        };
         if let Some(witness) = enclosing_function_witness(parent, owners, tests) {
-            return Some(witness);
+            // Climbing outward: keep the outermost witness (#17437 cachetools depth).
+            best = Some(witness);
         }
         inner = parent;
     }
-    None
+    best
 }
 
 /// Whether a relation says the test runs the owner, for the enclosing-factory
@@ -190,6 +208,14 @@ fn relation_calls_the_owner(relation: PythonRelationKind) -> bool {
             | PythonRelationKind::FixtureName
             | PythonRelationKind::ActivationLimited
     )
+}
+
+/// Like [`relation_calls_the_owner`], but inline factory-return relations
+/// (#21866) still link the nested owner they return; they must not pick the
+/// enclosing-factory limitation entry (`cached(store)(f)` names `cached`, not
+/// the middle `decorator` factory).
+fn enclosing_factory_relation_calls_the_owner(relation: PythonRelationKind) -> bool {
+    relation_calls_the_owner(relation) && relation != PythonRelationKind::InlineFactoryReturn
 }
 
 /// The first test (by file, line and name) that reaches `parent`, an
@@ -207,7 +233,8 @@ fn enclosing_function_witness(
         .iter()
         .filter(|test| {
             super::test_activation::never_runs(test).is_none()
-                && related_test_relation(test, parent).is_some_and(relation_calls_the_owner)
+                && related_test_relation(test, parent)
+                    .is_some_and(enclosing_factory_relation_calls_the_owner)
                 // A method name alone does not identify the class
                 // (`other.escape(...)`): the test must also import it.
                 && class.is_none_or(|class| !owner_class_locals(test, parent, class).is_empty())
@@ -229,7 +256,7 @@ fn enclosing_function_witness(
         helper_owner_call_candidates(parent, owners, tests)
             .into_iter()
             .filter(|found| {
-                relation_calls_the_owner(found.candidate.relation)
+                enclosing_factory_relation_calls_the_owner(found.candidate.relation)
                     && super::test_activation::never_runs(found.candidate.test).is_none()
             })
             .map(|found| PythonTransitiveWitness {
@@ -334,9 +361,7 @@ fn find_value_reference_witness(
     owners: &[PythonOwner],
     tests: &[PythonTest],
 ) -> Option<(String, PythonTransitiveWitness)> {
-    if !owner.class_facts.literal_setattr_callback
-        && !super::related_tests::helper_owner_is_unique_top_level_function(owner, owners)
-    {
+    if !owner.class_facts.literal_setattr_callback && !value_name_is_the_owner(owner, owners) {
         return None;
     }
     let mut referrers: Vec<&PythonOwner> = owners
@@ -355,12 +380,22 @@ fn find_value_reference_witness(
     for referrer in referrers {
         let witness = direct_reach_witness(referrer, tests)
             .or_else(|| caller_reach_witness(referrer, owners, tests))
-            .or_else(|| find_python_transitive_witness(referrer, owners, tests));
+            .or_else(|| find_python_transitive_witness(referrer, owners, tests))
+            .or_else(|| entry_method_reach_witness(referrer, owners, tests));
         if let Some(witness) = witness {
             return Some((referrer.qualified_name.clone(), witness));
         }
     }
     None
+}
+
+/// Whether a loaded value of the owner's name can only be the owner. Here a
+/// module whose bindings cannot be enumerated (a star import, a dynamic
+/// writer) is refused: no call of the name shows which object is held, unlike
+/// the caller relation, which follows such a module for reach (#21238).
+fn value_name_is_the_owner(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
+    super::related_tests::module_bindings_enumerated(owner)
+        && super::related_tests::helper_owner_is_unique_top_level_function(owner, owners)
 }
 
 fn direct_reach_witness(
@@ -394,6 +429,29 @@ fn caller_reach_witness(
             entry_symbol: found.caller,
             other_test_count: 0,
         })
+}
+
+/// A test that reaches the referring method through a function that calls
+/// another method of its class (#21667): `parse` runs `Parser().run(..)`, and
+/// `run` reaches the referrer through `self.` calls.
+fn entry_method_reach_witness(
+    referrer: &PythonOwner,
+    owners: &[PythonOwner],
+    tests: &[PythonTest],
+) -> Option<PythonTransitiveWitness> {
+    owner_class_name(referrer)?;
+    if !method_reaches_owner_from_another_method(referrer, owners) {
+        return None;
+    }
+    let mut methods = same_class_methods(referrer, owners);
+    methods.sort_by(|left, right| left.name.cmp(&right.name));
+    let graph = method_graph(&methods);
+    methods
+        .iter()
+        .filter(|method| {
+            method.name != referrer.name && reaches_owner(&method.name, &referrer.name, &graph)
+        })
+        .find_map(|method| caller_reach_witness(method, owners, tests))
 }
 
 fn find_python_transitive_witness(
@@ -528,10 +586,20 @@ fn same_class_methods<'a>(
         .collect()
 }
 
-fn method_graph<'a>(methods: &'a [&'a PythonOwner]) -> HashMap<&'a str, &'a [String]> {
+/// The methods each method calls on its receiver, and those it hands on as a
+/// value (`loads(text, hook=self._revive)`, `super().__init__(self._check)`),
+/// which something else may call (#21718). Read only to name a limitation.
+fn method_graph<'a>(methods: &[&'a PythonOwner]) -> HashMap<&'a str, Vec<&'a str>> {
     methods
         .iter()
-        .map(|method| (method.name.as_str(), method.same_class_callees.as_slice()))
+        .map(|method| {
+            let called = method.same_class_callees.iter().map(String::as_str);
+            let handed_on = method
+                .value_refs
+                .iter()
+                .filter_map(|name| name.strip_prefix(super::module_callees::RECEIVER_VALUE_PREFIX));
+            (method.name.as_str(), called.chain(handed_on).collect())
+        })
         .collect()
 }
 
@@ -543,7 +611,7 @@ fn method_reaches_owner_from_another_method(owner: &PythonOwner, owners: &[Pytho
         .any(|method| method.name != owner.name && reaches_owner(&method.name, &owner.name, &graph))
 }
 
-fn reaches_owner(start: &str, owner: &str, graph: &HashMap<&str, &[String]>) -> bool {
+fn reaches_owner(start: &str, owner: &str, graph: &HashMap<&str, Vec<&str>>) -> bool {
     if start == owner || start.is_empty() || owner.is_empty() {
         return false;
     }
@@ -558,15 +626,15 @@ fn reaches_owner(start: &str, owner: &str, graph: &HashMap<&str, &[String]>) -> 
         let Some(callees) = graph.get(current) else {
             continue;
         };
-        for callee in *callees {
+        for &callee in callees {
             if callee == owner {
                 return true;
             }
-            if !seen.insert(callee.as_str()) {
+            if !seen.insert(callee) {
                 continue;
             }
-            if graph.contains_key(callee.as_str()) {
-                queue.push_back((callee.as_str(), depth + 1));
+            if graph.contains_key(callee) {
+                queue.push_back((callee, depth + 1));
             }
         }
     }

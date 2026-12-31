@@ -3,9 +3,9 @@
 
 use super::PythonOwner;
 use super::source_utils::SourceText;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use rustpython_parser::ast::{self, ExprContext, Fold, Ranged};
 use rustpython_parser::text_size::TextRange;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
 
 /// One module's native token stream, lexed once and replayed for every
@@ -145,7 +145,10 @@ pub(super) fn prefix_line_ends(
             // Python normalizes identifiers with NFKC. Refuse unreadable
             // spellings instead of confusing a distinct spelling with a name.
             Tok::Name { name }
-                if !source.get(start..usize::from(range.end()))?.is_ascii()
+                if !source
+                    .get(start..usize::from(range.end()))?
+                    .chars()
+                    .all(crate::analysis::folds_to_itself)
                     || matches!(name.as_str(), "exit" | "quit" | "_exit") =>
             {
                 return None;

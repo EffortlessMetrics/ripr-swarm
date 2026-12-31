@@ -192,6 +192,55 @@ fn a_body_glob_shadows_the_module_rival_import() {
     );
 }
 
+/// #22064: a body-local glob of the owner's dependency shadows a file-root
+/// rival `fn`, so the production owner keeps its relation.
+#[test]
+fn a_body_glob_shadows_a_file_root_rival_function() {
+    let prod =
+        "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn eq_boundary() {\n    use discount_lib::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "eq_boundary"),
+        Some(false),
+        "a body glob of the dependency beats a file-root rival function"
+    );
+}
+
+#[test]
+fn a_body_glob_does_not_override_a_file_root_rival_from_a_nested_test_module() {
+    let prod =
+        "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\nmod tests {\n    use super::*;\n\n    #[test]\n    fn nested() {\n        assert_eq!(discounted_total(100, 100), 90);\n    }\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "nested"),
+        Some(true),
+        "#20795: `use super::*` reaches the file-root rival without a body glob override"
+    );
+}
+
+#[test]
+fn a_body_glob_over_an_unrelated_module_is_not_settled_here() {
+    let prod = "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n\npub mod unrelated {\n    pub fn other() {}\n}\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn wrong_module() {\n    use discount_lib::unrelated::*;\n    assert_eq!(discounted_total(100, 100), 777);\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "wrong_module"),
+        Some(false),
+        "this reading cannot tell what a glob of another crate brings in"
+    );
+}
+
+#[test]
+fn two_body_globs_leave_a_file_root_rival_unsettled() {
+    let prod =
+        "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn ambiguous() {\n    use discount_lib::*;\n    use other_dep::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "ambiguous"),
+        Some(false),
+        "either glob may supply the name, so the test is not set aside"
+    );
+}
+
 /// #14744 review: a `#[cfg(..)]` on a rival import decides whether it
 /// binds. A definitely-disabled one binds nothing and an unevaluable one
 /// is not settled, so either way a genuine production call keeps its
@@ -247,7 +296,9 @@ fn a_cfg_decides_whether_a_rival_import_binds() {
 
 fn withheld_local_rival(prod: &str, test_source: &str, test_name: &str) -> Option<bool> {
     let files = [("src/lib.rs", prod), ("tests/boundary.rs", test_source)];
-    let idx = index(&files);
+    let mut idx = index(&files);
+    // The tests name the owner's crate `discount_lib`, as its manifest would.
+    idx.package_names.insert("discount_lib".to_string());
     let owner = idx
         .functions()
         .iter()
@@ -3969,5 +4020,67 @@ fn the_spelled_call_guard_reads_a_test_file_once() {
     assert!(
         matches!((&first, &second), (Some(first), Some(second)) if std::sync::Arc::ptr_eq(first, second)),
         "the second call must reuse the first reading"
+    );
+}
+
+/// #8629: a pair whose test file defines no free function with the owner's
+/// name is answered before a memo key is built, and every pair gets the
+/// answer the full reading gives.
+#[test]
+fn a_test_file_without_a_rival_is_answered_before_the_key_is_built() {
+    let prod =
+        "pub fn score() -> i32 { 1 }\npub fn r#total() -> i32 { 2 }\npub fn plain() -> i32 { 3 }\n";
+    // `score`: a rival in a module, called through it. `total`: a rival at
+    // the file root under a raw name. `plain`: no rival; a method and an
+    // associated function of that name are not free functions.
+    let rivals = "mod local { pub fn score() -> i32 { 0 } }\nfn total() -> i32 { 0 }\nstruct S;\nimpl S { fn plain(&self) -> i32 { 0 } }\ntrait T { fn plain(); }\n\n#[test]\nfn through_module() { assert_eq!(local::score(), 0); }\n\n#[test]\nfn bare_total() { assert_eq!(total(), 0); }\n\n#[test]\nfn calls_plain() { assert_eq!(modules::plain(), 3); }\n";
+    let none =
+        "#[test]\nfn far() { assert_eq!(modules::score(), 1); assert_eq!(modules::total(), 2); }\n";
+    let index = index(&[
+        ("src/lib.rs", prod),
+        ("tests/rivals.rs", rivals),
+        ("tests/none.rs", none),
+    ]);
+    let owners: Vec<&FunctionSummary> = index
+        .functions()
+        .iter()
+        .filter(|function| function.file == Path::new("src/lib.rs"))
+        .collect();
+    assert_eq!(owners.len(), 3);
+    let tests: Vec<&TestSummary> = index.tests().iter().collect();
+    assert_eq!(tests.len(), 4);
+    let mut withheld = Vec::new();
+    let mut keyed = Vec::new();
+    for owner in &owners {
+        for test in &tests {
+            let before = local_rival_keyed_asks();
+            let answer = test_calls_only_through_local_rival_module(&index, owner, test);
+            assert_eq!(
+                answer,
+                local_rival_module_reading(&index, owner, test),
+                "{} / {}",
+                owner.name,
+                test.name
+            );
+            if local_rival_keyed_asks() > before {
+                keyed.push((owner.name.as_str(), test.name.as_str()));
+            }
+            if answer {
+                withheld.push((owner.name.as_str(), test.name.as_str()));
+            }
+        }
+    }
+    assert_eq!(
+        withheld,
+        [("score", "through_module"), ("r#total", "bare_total")]
+    );
+    // Only the file that defines a rival of that owner builds keys: three
+    // tests for `score`, three for `total`, none for `plain` or `none.rs`.
+    assert_eq!(keyed.len(), 6, "{keyed:?}");
+    assert!(
+        keyed
+            .iter()
+            .all(|(owner, test)| *owner != "plain" && *test != "far"),
+        "{keyed:?}"
     );
 }

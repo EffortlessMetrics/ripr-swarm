@@ -33,9 +33,9 @@ use super::bounded_read::{CappedWorkspaceSources, read_source_capped};
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::source_facts::parse_module_result;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
+use crate::analysis::language::python::rustpython_substrate::lexer::lex;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Parse, Tok};
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::lexer::lex;
-use rustpython_parser::{Mode, Tok};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -239,7 +239,7 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
     let mut printed = false;
     let mut reads = BTreeSet::new();
     let mut callees = BTreeSet::new();
-    visit_exprs_in_statements(body, &mut |outer| {
+    let mut joined_str = |outer: &Expr| {
         let Expr::JoinedStr(joined) = outer else {
             return;
         };
@@ -260,9 +260,46 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
                 _ => {}
             });
         }
+    };
+    visit_exprs_in_statements(body, &mut joined_str);
+    // Parameter annotations and `type` aliases are not statement headers that
+    // `visit_exprs_in_statements` walks; read their f-strings here only.
+    visit_statements(body, &mut |statement| {
+        let args = match statement {
+            Stmt::FunctionDef(def) => Some(&def.args),
+            Stmt::AsyncFunctionDef(def) => Some(&def.args),
+            _ => None,
+        };
+        if let Some(args) = args {
+            let plain = args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs);
+            for arg in plain {
+                if let Some(annotation) = arg.def.annotation.as_deref() {
+                    walk_expr(annotation, &mut joined_str);
+                }
+            }
+        }
+        if let Stmt::TypeAlias(alias) = statement {
+            walk_expr(&alias.value, &mut joined_str);
+        }
     });
     let hidden = !printed && (binding == Binding::Value || reads.is_subset(&callees));
     hidden.then_some(reads.len())
+}
+
+/// Lexer payloads keep escapes; decode a parsed ordinary literal's text.
+fn decoded_string_payload(source: &str, range: std::ops::Range<usize>) -> Option<String> {
+    let literal = source.get(range)?;
+    let parsed = Expr::parse(literal, "<string-spelling>").ok()?;
+    if let Expr::Constant(constant) = parsed
+        && let Constant::Str(decoded) = constant.value
+    {
+        return Some(decoded);
+    }
+    None
 }
 
 /// Whether every token of `source` that spells `name` is its one binding or a
@@ -272,10 +309,10 @@ fn interpolated_uses(body: &[Stmt], name: &str, binding: Binding) -> Option<usiz
 fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolated: usize) -> bool {
     let mut tokens = Vec::new();
     for token in lex(source, Mode::Module) {
-        let Ok((token, _)) = token else {
+        let Ok((token, range)) = token else {
             return false;
         };
-        tokens.push(token);
+        tokens.push((token, range.start().to_usize()..range.end().to_usize()));
     }
     let mut depth = 0usize;
     let mut bindings = 0usize;
@@ -291,18 +328,29 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
     let mut def_header = None;
     let mut lambda_headers = Vec::new();
     // Adjacent strings are one string, so `'_' 'old'` or `'_' f'old'` spells
-    // the name where neither part does.
+    // the name where neither part does. Substrings inside a longer joined word
+    // (`'user_'` `'older'`) do not.
     let mut adjacent = String::new();
     let mut spelled_apart = 0usize;
-    for (at, token) in tokens.iter().enumerate() {
+    for (at, (token, token_range)) in tokens.iter().enumerate() {
         match token {
             Tok::String { value, kind, .. } => {
-                if !kind.is_any_fstring() && spells(value, name) {
+                let text = if !kind.is_any_fstring()
+                    && !kind.is_any_bytes()
+                    && value.contains('\\')
+                    && !kind.is_raw()
+                {
+                    decoded_string_payload(source, token_range.clone())
+                        .unwrap_or_else(|| value.to_owned())
+                } else {
+                    value.to_owned()
+                };
+                if !kind.is_any_fstring() && spells(&text, name) {
                     return false;
                 }
-                adjacent.push_str(value);
-                spelled_apart += value.matches(name).count();
-                if adjacent.matches(name).count() > spelled_apart {
+                spelled_apart += times_spelled(&text, name);
+                adjacent.push_str(&text);
+                if times_spelled(&adjacent, name) > spelled_apart {
                     return false;
                 }
             }
@@ -329,7 +377,8 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
             }
             // `from m import *` may bind the new name too.
             Tok::Import
-                if spelled_in_statement || matches!(tokens.get(at + 1), Some(Tok::Star)) =>
+                if spelled_in_statement
+                    || matches!(tokens.get(at + 1).map(|(tok, _)| tok), Some(Tok::Star)) =>
             {
                 return false;
             }
@@ -342,8 +391,8 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
                 spelled_in_f_strings += times_spelled(value, name);
             }
             Tok::Name { name: found } => {
-                let previous = at.checked_sub(1).map(|before| &tokens[before]);
-                let next = tokens.get(at + 1);
+                let previous = at.checked_sub(1).map(|before| &tokens[before].0);
+                let next = tokens.get(at + 1).map(|(tok, _)| tok);
                 let member = matches!(previous, Some(Tok::Dot));
                 if !found.is_ascii()
                     || NAME_READERS.contains(&found.as_str())
@@ -409,12 +458,13 @@ fn uses_hide_the_spelling(source: &str, name: &str, binding: Binding, interpolat
 
 /// Whether the call whose arguments start `tokens` passes a plain string as
 /// its second argument.
-fn reads_a_literal_attribute(tokens: &[Tok]) -> bool {
-    let Some((Tok::Lpar, arguments)) = tokens.split_first() else {
+fn reads_a_literal_attribute(tokens: &[(Tok, std::ops::Range<usize>)]) -> bool {
+    let Some((Tok::Lpar, _)) = tokens.first() else {
         return false;
     };
+    let arguments = &tokens[1..];
     let mut depth = 0usize;
-    for (at, token) in arguments.iter().enumerate() {
+    for (at, (token, _)) in arguments.iter().enumerate() {
         match token {
             Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
             Tok::Rpar | Tok::Rsqb | Tok::Rbrace if depth == 0 => return false,
@@ -422,7 +472,7 @@ fn reads_a_literal_attribute(tokens: &[Tok]) -> bool {
             Tok::Comma if depth == 0 => {
                 return matches!(
                     arguments.get(at + 1..at + 3),
-                    Some([Tok::String { kind, .. }, Tok::Comma | Tok::Rpar])
+                    Some([(Tok::String { kind, .. }, _), (Tok::Comma | Tok::Rpar, _)])
                         if !kind.is_any_fstring()
                 );
             }

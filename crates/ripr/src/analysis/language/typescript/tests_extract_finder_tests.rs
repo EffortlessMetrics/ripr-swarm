@@ -16,11 +16,11 @@ fn shadowed_undefined_skip_option_is_not_a_partial_extraction_gap() {
     let tests = extract_tests(file, source);
     assert!(
         tests.is_empty(),
-        "extractor withholds the shadowed skip: {tests:?}"
+        "shadowed undefined does not register: {tests:?}"
     );
     assert!(
         detect_partial_test_extraction(file, source, &tests).is_none(),
-        "withheld shadowed-undefined skip is not a dropped active test"
+        "withheld shadowed registration is not a dropped active test"
     );
 }
 
@@ -45,11 +45,11 @@ fn nested_describe_callback_shadow_is_not_a_partial_extraction_gap() {
     let tests = extract_tests(file, source);
     assert!(
         tests.is_empty(),
-        "nested-scope shadow withholds the test: {tests:?}"
+        "nested-scope shadow does not register: {tests:?}"
     );
     assert!(
         detect_partial_test_extraction(file, source, &tests).is_none(),
-        "nested-scope shadow is not a dropped active test"
+        "withheld nested shadow registration is not a dropped active test"
     );
 }
 
@@ -141,6 +141,30 @@ fn vitest_it_for_registration_is_indexed() {
     let tests = extract_tests(file, source);
     assert_eq!(tests.len(), 1, "it.for is indexed: {tests:?}");
     assert!(detect_partial_test_extraction(file, source, &tests).is_none());
+}
+
+#[test]
+fn vitest_describe_import_alias_empty_each_is_not_a_dropped_registration() {
+    let file = Path::new("tests/alias-suite.test.ts");
+    let source = "import { describe as cases, it as vIt } from 'vitest';\ncases.each([])('unused', () => { vIt('never', () => {}); });\n";
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    assert!(
+        detect_partial_test_extraction(file, source, &tests).is_none(),
+        "an empty aliased describe.each must not read as dropped registration"
+    );
+}
+
+#[test]
+fn vitest_describe_import_alias_shadowed_by_local_does_not_use_empty_each_fence() {
+    let file = Path::new("tests/shadow-alias-suite.test.ts");
+    let source = "import { describe as cases, it as vIt } from 'vitest';\n{ const cases = { each: (_rows: unknown[]) => (_title: string, fn: () => void) => fn() }; cases.each([])('unused', () => { vIt('inner', () => {}); }); }\n";
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    assert!(
+        detect_partial_test_extraction(file, source, &tests).is_some(),
+        "a shadowed alias must fall through to ordinary disclosure, not the empty-table fence"
+    );
 }
 
 #[test]

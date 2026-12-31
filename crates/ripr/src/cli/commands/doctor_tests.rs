@@ -3168,7 +3168,9 @@ fn linker_temp_redirect_advisory_names_the_missing_dir_and_repair() -> Result<()
     .map_err(|err| format!("write spaced config: {err}"))?;
     let spaced = linker_temp_redirect_advisory(&spaced_root);
     // Compute the rooted-repair expectations before the tree is removed.
-    let rooted_target = output::path::human_path(&root.join("target"));
+    // The runner's own temp path can need quotes, as `RUNNER~1` does.
+    let rooted_target =
+        crate::agent::loop_commands::shell_arg(&output::path::human_path(&root.join("target")));
     let spaced_target = crate::agent::loop_commands::shell_arg(&output::path::human_path(
         &spaced_root.join("target"),
     ));
@@ -3425,22 +3427,35 @@ fn linker_temp_advisory_resolves_inherited_paths_from_the_workspace() -> Result<
     let advisory = |tmp: PathBuf| {
         linker_temp_redirect_advisory_with_env(&root, |name| (name == "TMP").then(|| tmp.clone()))
     };
-    let selecting = [
+    // Windows drops `missing/..` from the text without looking for `missing`,
+    // so there the last spelling names the workspace target too.
+    let through_missing = "missing/../target";
+    let mut selecting = vec![
         "target",
         "./target",
         "target/",
         "target/.",
         "child/../target",
-    ]
-    .map(|spelling| (spelling, advisory(PathBuf::from(spelling))));
-    let elsewhere = [
+    ];
+    let mut elsewhere = vec![
         PathBuf::from("other"),
         PathBuf::from("child/../other"),
-        PathBuf::from("missing/../target"),
         PathBuf::from(""),
         cwd.join("target"),
-    ]
-    .map(|path| (path.clone(), advisory(path)));
+    ];
+    if cfg!(windows) {
+        selecting.push(through_missing);
+    } else {
+        elsewhere.push(PathBuf::from(through_missing));
+    }
+    let selecting = selecting
+        .into_iter()
+        .map(|spelling| (spelling, advisory(PathBuf::from(spelling))))
+        .collect::<Vec<_>>();
+    let elsewhere = elsewhere
+        .into_iter()
+        .map(|path| (path.clone(), advisory(path)))
+        .collect::<Vec<_>>();
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
 
     for (spelling, text) in selecting {
