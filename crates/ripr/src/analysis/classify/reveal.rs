@@ -6510,6 +6510,8 @@ fn analyze_related_assertions(
                     // arithmetic that collapses both versions to one.
                     // A boolean test of the value (`.is_positive()`) is
                     // capped the same way, by the fold and not by spelling.
+                    // #20831, #20956: a changed returned value and a
+                    // changed arm are held to it too.
                     // #20712: any family, when both sides read one value
                     // the owner built.
                     || (return_admission.asserted_operand_collapses_change)(test, assertion);

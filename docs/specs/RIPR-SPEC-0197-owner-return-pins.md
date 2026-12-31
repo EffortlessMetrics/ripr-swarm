@@ -7943,7 +7943,7 @@ branches and keep `exposed`.
 
 When the owner does not return one integer or `bool`, the evaluation above runs
 its body on the call's arguments, once per version. It reads immutable `let`s,
-`if` statements that return, and a tail expression. The parameters have to be
+`if` statements that return, a `match` on literals, and a tail expression. The parameters have to be
 integers, `bool`, `&str` or `String`. The values it holds are string and
 character literals, `vec![..]`, `Some`, `None`, `Ok`, `Err`, and a constant or
 unit variant spelled with a path.
@@ -7957,8 +7957,8 @@ or `vec!` gets no answer; an import from the standard library is not its own.
 
 A body or an operand that is not read keeps its credit. These still read
 `exposed` although the assertion passes on both versions: a comparison with a
-named constant (`n >= LIMIT`), a `match` or `format!` tail, a method owner,
-`map_or`, and `u8::try_from(..).is_ok()`.
+named constant (`n >= LIMIT`), a `format!` tail or one that matches on more than
+literals, a method owner, `map_or`, and `u8::try_from(..).is_ok()`.
 
 The tests are `crates/ripr/tests/equal_branch_projection_20307.rs`.
 
@@ -7985,6 +7985,66 @@ read of the local hides the change and another shows it, as in
 `r.abs() + r`, the credit stays.
 
 The tests for both parts are `crates/ripr/tests/part_read_21523.rs`.
+
+### A returned text another input also gives (#20831)
+
+`if n == 0 { return "0s"; }` changed to `return "0sec";` read `exposed` beside
+`assert_eq!(f(3), "0sec")`, because the assertion and the changed line share
+the text. `f(3)` returns `"0sec"` from the tail on both versions.
+
+For a changed returned value the evaluation above also refuses an assertion
+when each compared operand is read and has one value on both versions. Several
+calls of the owner are read together. An operand that is not read (a named
+constant as the input, a loop variable, a tail with an unread call) keeps its
+credit, and so does an assertion whose call takes the changed exit.
+
+This reading is asked of a finding that is otherwise `exposed`, and it needs
+all of these:
+
+- At least one assertion of the related tests calls the owner, and every such
+  assertion has one value on both versions. An assertion on the owner that is
+  not read keeps the credit, since it may notice the change.
+- The related tests do nothing else with what the owner returns. A test that
+  checks it by hand keeps the credit: `if f(0) != "0sec" { panic!(..) }`, a
+  `match` or `let .. else` on it, `f(0).unwrap();`.
+- No test in these files runs the owner by another way: a helper that calls it,
+  another function that uses its result, a renaming import, or a value that
+  holds the function. Such a test may notice the change.
+- No test in another file does so either, and no test of these files does it
+  through another file. The other files are searched for the owner's name and
+  the names of its callers. A parameter, an earlier `let` or a field of that name
+  is not the owner, and a private function of another file is not a caller. More
+  than 64 such files, or one that does not parse, keep the credit.
+- Some other input gives the owner two values. The versions are run on up to
+  512 inputs made from the numbers and texts that the code and its tests spell.
+  A rewrite such as `2 * n` for `n * 2` has none, so the test that pins its
+  value keeps `exposed`.
+
+The body may also end in a `match` whose patterns are literals, `|` and `_`.
+
+The tests are `crates/ripr/tests/string_exit_other_input_20831.rs`.
+
+### Other forms of a returned value both versions agree on (#20956)
+
+`format!("v{}", n * 2)` changed to `format!("v{}", n + 2)` returns `"v4"` for 2
+on both versions, so `assert_eq!(label(2), "v4")` reads `weakly_exposed`. The
+evaluation above also reads:
+
+- `format!` with `{}` and `{name}` placeholders;
+- a tuple struct or a variant with fields, by its path and its fields;
+- a changed `match` arm, and an owner that returns a plain number;
+- `f64` and `f32` values: casts, `+ - * /`, comparisons and exact rounding;
+- `sum()` and `product()` of integers that are not negative, and `map`,
+  `filter`, `any`, `all` and `collect` over a slice, an array or a vector, with
+  a closure of one name;
+- `rev`, `skip`, `take`, `first` and `last` of those, and the `trim` methods of
+  ASCII text.
+
+A width, a precision or `{:?}` in `format!`, and arithmetic between two float
+literals without a type, are not read, so the finding keeps its credit. A method
+and a function with a `&mut` parameter are not read either.
+
+The tests are `crates/ripr/tests/returned_form_same_value_20956.rs`.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 

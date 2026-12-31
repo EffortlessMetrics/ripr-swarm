@@ -29,6 +29,10 @@ use crate::analysis::classify::{
     threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
     use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
+use crate::analysis::classify::{
+    chain_forwards_owner_result, holds_other_names, reads_code_outside_the_index,
+    workspace_has_uncapitalised_non_plain_drop, workspace_has_visible_non_plain_drop,
+};
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
 };
@@ -50,6 +54,136 @@ const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a 
 
 mod noticing_row;
 mod reach_only_chain;
+
+/// The owner's whole old text, when the diff shows it.
+fn old_owner_text(context: &ProbeContext<'_>) -> Option<String> {
+    let owner = context.owner_fn?;
+    let Some(old_line) = &context.owner_sole_change else {
+        return context
+            .owner_old_body
+            .clone()
+            .filter(|_| context.owner_suffix_unchanged);
+    };
+    let at = context.probe.location.line.checked_sub(owner.start_line)?;
+    let mut lines: Vec<&str> = owner.body.lines().collect();
+    *lines.get_mut(at)? = old_line;
+    Some(lines.join("\n"))
+}
+
+/// The changed text of the owner on both versions.
+fn probe_change<'a>(
+    context: &'a ProbeContext<'_>,
+    old_owner: Option<&'a str>,
+    tests_agree: bool,
+) -> Option<(&'a str, &'a str)> {
+    // #20956: a probe may hold part of the changed line (an arm, a write), so
+    // the question about the tests is asked of the whole owner on both versions.
+    if tests_agree
+        && let Some(whole) = old_owner.zip(context.owner_fn.map(|owner| owner.body.as_str()))
+    {
+        return Some(whole);
+    }
+    let before = context.probe.before.as_deref()?;
+    Some((before, context.probe.expression.as_str()))
+}
+
+/// #20831: whether the related tests have one value on both versions of a
+/// change that another input tells apart, so that none of them observes it.
+/// The other kinds of change are not asked about.
+pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bool {
+    let Some(owner) = context.owner_fn.filter(|_| {
+        matches!(
+            context.probe.family,
+            ProbeFamily::ReturnValue | ProbeFamily::MatchArm
+        )
+    }) else {
+        return false;
+    };
+    let forwarders: Vec<&FunctionSummary> = context
+        .helper_chain
+        .as_ref()
+        .filter(|chain| chain_forwards_owner_result(&owner.name, chain))
+        .map(|chain| chain.hops.iter().map(|hop| &hop.caller).collect())
+        .unwrap_or_default();
+    let tests: Vec<&TestSummary> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| *test)
+        .collect();
+    let files: BTreeSet<&PathBuf> = tests
+        .iter()
+        .map(|test| &test.file)
+        .chain([&owner.file])
+        .collect();
+    let sources: Vec<&str> = files
+        .into_iter()
+        .filter_map(|file| Some(context.index.files().get(file)?.data().source.as_ref()))
+        .collect();
+    let old_owner = old_owner_text(context);
+    // A name the owner's body declares may hide a parameter or a constant.
+    if [Some(owner.body.as_str()), old_owner.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(holds_other_names)
+    {
+        return false;
+    }
+    let agree = crate::analysis::test_grip_evidence::tests_agree_on_the_change(
+        owner,
+        &forwarders,
+        probe_change(context, old_owner.as_deref(), true),
+        &tests,
+        &sources,
+        crate::analysis::test_grip_evidence::OperandFiles {
+            helper_ignores_argument: &|_| false,
+            rebind_a_read_name: &|_| false,
+            returned_value_change: true,
+            old_owner: old_owner.as_deref(),
+        },
+    );
+    agree
+        && !owner_value_runs_drop_code(owner, old_owner.as_deref(), context.index)
+        // A test the index does not hold may tell the versions apart.
+        && !context
+            .index
+            .files()
+            .iter()
+            .any(|(path, file)| {
+                reads_code_outside_the_index(path, &file.data().source, context.index)
+            })
+        && !another_file_may_run(owner, context)
+}
+
+/// Whether a test that is not among the related ones may run `owner` through a
+/// function that calls it, or an example of the documentation may.
+fn another_file_may_run(owner: &FunctionSummary, context: &ProbeContext<'_>) -> bool {
+    let read: BTreeSet<&PathBuf> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| &test.file)
+        .chain([&owner.file])
+        .collect();
+    let tests: Vec<&TestSummary> = context
+        .related_tests
+        .iter()
+        .map(|(test, _)| *test)
+        .collect();
+    crate::analysis::test_grip_evidence::an_unread_example_runs(owner, &tests, context.index)
+        || crate::analysis::test_grip_evidence::runs_from_another_file(owner, &read, context.index)
+}
+
+/// Whether a value either version builds may run a destructor of the workspace,
+/// which can panic on one version while the asserted part is equal.
+fn owner_value_runs_drop_code(
+    owner: &FunctionSummary,
+    old_owner: Option<&str>,
+    index: &RustIndex,
+) -> bool {
+    let texts = format!("{}\n{}", owner.body, old_owner.unwrap_or_default());
+    workspace_has_visible_non_plain_drop(index)
+        && (workspace_has_uncapitalised_non_plain_drop(index)
+            || crate::analysis::test_grip_evidence::names_non_plain_drop_type(owner, &texts, index))
+}
 mod side_flip;
 mod tuple_match;
 mod wrapper_operand;
@@ -2993,6 +3127,7 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
+        let old_owner = old_owner_text(context);
         // Another changed line of the owner may be the one a test notices.
         let returned_parts = context
             .owner_fn
@@ -3253,14 +3388,10 @@ impl ClassifiedProbeEvidence {
                     ) {
                         return true;
                     }
-                    if !matches!(context.probe.family, ProbeFamily::Predicate) {
+                    if !context.tests_agree && context.probe.family != ProbeFamily::Predicate {
                         return false;
                     }
-                    let change = context
-                        .probe
-                        .before
-                        .as_deref()
-                        .map(|before| (before, context.probe.expression.as_str()));
+                    let change = probe_change(context, old_owner.as_deref(), context.tests_agree);
                     // The test's file, the owner's and each wrapper's hold the
                     // text the reading evaluates.
                     let rebind_a_read_name = |returned_values: bool| {
@@ -3278,6 +3409,12 @@ impl ClassifiedProbeEvidence {
                                 })
                             })
                     };
+                    let files = crate::analysis::test_grip_evidence::OperandFiles {
+                        helper_ignores_argument: &|_| false,
+                        rebind_a_read_name: &rebind_a_read_name,
+                        returned_value_change: context.tests_agree,
+                        old_owner: old_owner.as_deref(),
+                    };
                     change.is_some_and(|(before, after)| {
                         crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
                             owner,
@@ -3285,7 +3422,7 @@ impl ClassifiedProbeEvidence {
                             after,
                             test,
                             &assertion.text,
-                            &rebind_a_read_name,
+                            files,
                         )
                     }) || context.helper_chain.as_ref().is_some_and(|chain| {
                         wrapper_operand::wrapper_result_is_masked(
@@ -3297,7 +3434,7 @@ impl ClassifiedProbeEvidence {
                                 helper_ignores_argument: &|name| {
                                     helper_ignores_argument(test, name)
                                 },
-                                rebind_a_read_name: &rebind_a_read_name,
+                                ..files
                             },
                         )
                     }) || context.index.files().get(&test.file).is_some_and(|facts| {
