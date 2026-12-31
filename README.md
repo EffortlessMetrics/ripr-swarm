@@ -160,9 +160,9 @@ your agent write the test. `ripr first-pr` composes existing PR evidence rather 
 running analysis. See the [command guide](docs/COMMAND_HIERARCHY.md) for the
 complete paths, including the read-only [MCP analysis session](docs/interop/mcp.md).
 
-Using a coding agent? `ripr init --agents claude|codex|cursor|all` adds a short
-find-gap, write-test, verify loop with an explicit done and stop rule to your
-agent's instruction file. On its own it does not create `ripr.toml`; plain
+Using a coding agent? `ripr init --agents claude|codex|cursor|all` adds
+short steps to your agent's instruction file: look at ripr's list once, break the
+changed lines in a copy, and test what no test notices. On its own it does not create `ripr.toml`; plain
 `ripr init` does that (see the
 [agent quickstart](docs/AGENT_QUICKSTART.md)).
 Or run `ripr check`, then run the follow-up commands it

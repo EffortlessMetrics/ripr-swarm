@@ -793,7 +793,9 @@ establishes the repair route (the same fail-closed flip the pilot's offered
 repair start uses); otherwise the key stays absent rather than inventing a
 route. `--at --kind` first selects a shape, then reuses its exact classified
 gap entry when available for the same placement and divergence guard as
-`--seam-id`. An unavailable entry cannot establish a repair route. The `0.2`
+`--seam-id`. An unavailable entry cannot establish a repair route. An
+additive `next_repair.uncommitted_files` names the changed files the start
+refuses until they are committed (#20912); it is absent when there is none. The `0.2`
 field set is unchanged; refused envelopes keep it.
 
 Schema `0.2` replaces `0.1` for all ready and refused stub documents (#7762).
@@ -12447,8 +12449,11 @@ Field contract:
   headline-eligible recommendations or strengthen their evidence;
   `summary.unchanged_tests` still records that tests changed. A record with
   `reason: "suppressed_by_policy"` was matched by `--suppression-policy` (or a
-  suppression recorded in `--check-output`) and its `message` names the entry;
-  `gate evaluate` reads such records as non-blocking. Seam records carry the
+  suppression recorded in `--check-output`) and its `message` names the entry,
+  with the policy entry's owner and reason, and its `class` keeps the grip
+  class;
+  `gate evaluate` reads such records as non-blocking and repeats the message as
+  the decision's `gate_reason` (#21201). Seam records carry the
   optional `canonical_gap_id` when the seam has one, so a suppressed gap that
   moved still matches its baseline entry instead of reading as resolved.
   On the gap-ledger route, `unavailable_typescript_package_root` withholds
@@ -21277,6 +21282,8 @@ information location points to the exact oracle source line only when the
 producer supplied a matching assertion fact; otherwise it points to the
 producer's test target. The human-facing related-information message uses the
 explicit `Fix site:` role so clients do not confuse it with the changed code.
+When a static limit means there is no repair step, the message and the hover
+name the test as a `Related test`; the witness still carries `fix_site`.
 
 Diagnostic shape:
 
