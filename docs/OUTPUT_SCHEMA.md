@@ -13744,6 +13744,10 @@ Field contract:
   fallback, disclosed as `legacy_path_line_class`, because no divergence can be
   shown (same as `ripr baseline diff`). Only two differing canonical ids refuse
   the join.
+- `decisions[].moved_from_gap_id` - optional and additive. The gap id of the
+  baseline entry that covers this gap when its function moved here from another
+  file. The entry keeps its id, and `ripr baseline diff` and `ripr baseline
+  update` join it through this field.
 - `decisions[].evidence` - static evidence and optional calibration confidence
   effects used for the candidate.
 - `decisions[].repair_route` - uniform failure-time route object, present on
