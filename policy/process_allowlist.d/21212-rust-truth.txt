@@ -1,0 +1,6 @@
+evals/rust-truth/src/proc.rs|Command::new|3|evals|#21212: the one spawn owner of the rust-truth instrument. Ends the child's own process group with `kill` after a deadline or when a test leaves descendants; the second site is the unit test that proves it. Tier 2 evals workspace only; ripr never starts it.
+evals/rust-truth/src/product.rs|Command::new|1|evals|#21212: builds the argv of one prepared test executable; runs through proc::run with a deadline and output files.
+evals/rust-truth/src/product.rs|use std::process::Command|1|evals|#21212: imports the argv builder above.
+evals/rust-truth/src/session.rs|Command::new|19|evals|#21212: argv of git, cargo, rustc, cargo-mutants and llvm-tools in a disposable clone; each runs through proc::run with a deadline. No shell and no network of its own.
+evals/rust-truth/src/session.rs|use std::process::Command|1|evals|#21212: imports the argv builder above.
+evals/rust-truth/tests/end_to_end.rs|Command::new|11|evals|#21212: runs the built instrument, git and chmod on a small crate in a temporary directory; no network.

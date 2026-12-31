@@ -1,0 +1,14 @@
+[package]
+name = "rust-truth"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Runs wrong versions of a Rust diff against its own tests and scores RIPR findings against what the tests did."
+
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+[lints]
+workspace = true
