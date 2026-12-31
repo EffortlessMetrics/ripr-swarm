@@ -7,12 +7,12 @@
 use super::super::PythonOwner;
 use super::{
     OwnerKey, calls_owner_through_local_import, cross_module_attribute_binding,
-    cross_module_owner_binding, owner_key, top_level_function,
+    cross_module_owner_binding, named_once_at_top_level, owner_key, top_level_function,
 };
 use crate::domain::OwnerKind;
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -35,47 +35,51 @@ thread_local! {
         const { Cell::new(0) };
 }
 
+/// A file and a name in it, both borrowed from the owners.
+type FileName<'o> = (&'o Path, &'o str);
+
 /// Workspace caller facts indexed once per owner slice.
 pub(crate) struct PythonCallerFactsIndex<'o> {
     owners: &'o [PythonOwner],
     owner_key_to_position: HashMap<OwnerKey, usize>,
-    unique_top_level: Vec<bool>,
     /// Cross-module caller positions resolved lazily per callee owner position.
     cross_module_lazy: RefCell<Vec<Option<Vec<usize>>>>,
     /// Callers in `file` whose bare or alias callees name a callee.
-    same_file_callers_by_bare_name: HashMap<(PathBuf, String), Vec<usize>>,
-    top_level_name_count: HashMap<(PathBuf, String), usize>,
-    /// Function owners in a file keyed by `qualified_name`.
-    function_by_qualified_name: HashMap<(PathBuf, String), usize>,
-    /// Any parsed owner in a file keyed by `qualified_name` (nested defs).
-    owner_by_qualified_name: HashMap<(PathBuf, String), usize>,
+    same_file_callers_by_bare_name: HashMap<FileName<'o>, Vec<usize>>,
+    top_level_name_count: HashMap<FileName<'o>, usize>,
+    /// The first function owner of a file with each `qualified_name`: a name
+    /// defined twice resolves to the definition a scan of the owners meets
+    /// first.
+    function_by_qualified_name: HashMap<FileName<'o>, usize>,
+    /// Every `qualified_name` an owner of a file has.
+    qualified_names: HashSet<FileName<'o>>,
 }
 
 impl<'o> PythonCallerFactsIndex<'o> {
     pub(super) fn build(owners: &'o [PythonOwner]) -> Self {
-        let mut unique_top_level = vec![false; owners.len()];
-        let mut top_level_name_count: HashMap<(PathBuf, String), usize> = HashMap::new();
-        let mut same_file_callers_by_bare_name: HashMap<(PathBuf, String), Vec<usize>> =
-            HashMap::new();
+        let mut top_level_name_count: HashMap<FileName<'o>, usize> = HashMap::new();
+        let mut same_file_callers_by_bare_name: HashMap<FileName<'o>, Vec<usize>> = HashMap::new();
         let mut owner_key_to_position = HashMap::new();
         let mut function_by_qualified_name = HashMap::new();
-        let mut owner_by_qualified_name = HashMap::new();
+        let mut qualified_names = HashSet::new();
 
         for (position, owner) in owners.iter().enumerate() {
             #[cfg(test)]
             INDEX_BUILD_OWNER_TOUCHES.with(|touches| touches.set(touches.get() + 1));
-            owner_key_to_position.insert(owner_key(owner), position);
-            if owner.owner_kind.is_some() && !owner.is_module_owner() {
-                owner_by_qualified_name
-                    .insert((owner.file.clone(), owner.qualified_name.clone()), position);
-            }
-            if owner.owner_kind == Some(OwnerKind::Function) && !owner.is_module_owner() {
+            let file = owner.file.as_path();
+            owner_key_to_position
+                .entry(owner_key(owner))
+                .or_insert(position);
+            qualified_names.insert((file, owner.qualified_name.as_str()));
+            if owner.owner_kind == Some(OwnerKind::Function) {
                 function_by_qualified_name
-                    .insert((owner.file.clone(), owner.qualified_name.clone()), position);
+                    .entry((file, owner.qualified_name.as_str()))
+                    .or_insert(position);
             }
             if top_level_function(owner) {
-                let key = (owner.file.clone(), owner.name.clone());
-                *top_level_name_count.entry(key).or_default() += 1;
+                *top_level_name_count
+                    .entry((file, owner.name.as_str()))
+                    .or_default() += 1;
             }
             if !owner.is_module_owner() && owner.owner_kind.is_some() {
                 for callee in owner
@@ -84,51 +88,40 @@ impl<'o> PythonCallerFactsIndex<'o> {
                     .chain(owner.alias_callees.iter())
                 {
                     same_file_callers_by_bare_name
-                        .entry((owner.file.clone(), callee.clone()))
+                        .entry((file, callee.as_str()))
                         .or_default()
                         .push(position);
                 }
             }
         }
 
-        for (position, owner) in owners.iter().enumerate() {
-            unique_top_level[position] = super::helper_owner_is_unique_top_level_function_cached(
-                owner,
-                owners,
-                Some(&top_level_name_count),
-            );
-        }
-
         for callers in same_file_callers_by_bare_name.values_mut() {
-            callers.sort_unstable();
             callers.dedup();
         }
 
         Self {
             owners,
             owner_key_to_position,
-            unique_top_level,
-            cross_module_lazy: RefCell::new((0..owners.len()).map(|_| None).collect()),
+            cross_module_lazy: RefCell::new(vec![None; owners.len()]),
             same_file_callers_by_bare_name,
             top_level_name_count,
             function_by_qualified_name,
-            owner_by_qualified_name,
+            qualified_names,
         }
     }
 
-    pub(super) fn function_in_file<'a>(
-        &'a self,
+    pub(super) fn function_in_file(
+        &self,
         file: &Path,
         qualified_name: &str,
-    ) -> Option<&'a PythonOwner> {
+    ) -> Option<&'o PythonOwner> {
         self.function_by_qualified_name
-            .get(&(file.to_path_buf(), qualified_name.to_string()))
+            .get(&(file, qualified_name))
             .and_then(|position| self.owners.get(*position))
     }
 
     pub(super) fn qualified_name_defined_in_file(&self, file: &Path, qualified_name: &str) -> bool {
-        self.owner_by_qualified_name
-            .contains_key(&(file.to_path_buf(), qualified_name.to_string()))
+        self.qualified_names.contains(&(file, qualified_name))
     }
 
     pub(super) fn owner_position(&self, owner: &PythonOwner) -> Option<usize> {
@@ -136,20 +129,25 @@ impl<'o> PythonCallerFactsIndex<'o> {
     }
 
     pub(super) fn is_unique_top_level(&self, owner: &PythonOwner) -> bool {
-        self.owner_position(owner)
-            .is_some_and(|position| self.unique_top_level[position])
+        named_once_at_top_level(owner, || {
+            self.top_level_binding_count(&owner.file, &owner.name)
+        })
     }
 
-    pub(super) fn same_file_callers(&self, file: &Path, bare_name: &str) -> &[usize] {
+    pub(super) fn same_file_callers<'a>(
+        &'a self,
+        file: &'a Path,
+        bare_name: &'a str,
+    ) -> &'a [usize] {
         self.same_file_callers_by_bare_name
-            .get(&(file.to_path_buf(), bare_name.to_string()))
+            .get(&(file, bare_name))
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
 
     pub(super) fn top_level_binding_count(&self, file: &Path, name: &str) -> usize {
         self.top_level_name_count
-            .get(&(file.to_path_buf(), name.to_string()))
+            .get(&(file, name))
             .copied()
             .unwrap_or(0)
     }
@@ -159,7 +157,7 @@ impl<'o> PythonCallerFactsIndex<'o> {
         if cache[owner_pos].is_none() {
             let owner = &self.owners[owner_pos];
             let mut row = Vec::new();
-            if self.unique_top_level[owner_pos] {
+            if self.is_unique_top_level(owner) {
                 for (caller_pos, caller) in self.owners.iter().enumerate() {
                     #[cfg(test)]
                     CROSS_MODULE_RESOLVE_OWNER_SCANS.with(|scans| scans.set(scans.get() + 1));
@@ -167,8 +165,6 @@ impl<'o> PythonCallerFactsIndex<'o> {
                         row.push(caller_pos);
                     }
                 }
-                row.sort_unstable();
-                row.dedup();
             }
             cache[owner_pos] = Some(row);
         }

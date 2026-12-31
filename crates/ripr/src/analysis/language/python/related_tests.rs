@@ -1204,20 +1204,11 @@ pub(super) fn unfollowed_method_caller<'o>(
 /// needs every path to the owner enumerated must not treat the walk as
 /// complete (review of #19080).
 pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
-    let owned = PythonCallerFactsIndex::build(owners);
-    helper_caller_walk_incomplete_indexed(owner, owners, &owned)
-}
-
-fn helper_caller_walk_incomplete_indexed(
-    owner: &PythonOwner,
-    owners: &[PythonOwner],
-    caller_facts: &PythonCallerFactsIndex<'_>,
-) -> bool {
-    if !caller_facts.is_unique_top_level(owner) {
+    if !helper_owner_is_unique_top_level_function(owner, owners) {
         let chain = receiver_attribute_caller_chain(owner, owners);
         return chain.cut || chain.rebound_unfollowed;
     }
-    let chain = module_function_caller_chain(owner, owners, CallScope::Textual, Some(caller_facts));
+    let chain = module_function_caller_chain(owner, owners, CallScope::Textual, None);
     chain.cut || chain.rebound_unfollowed
 }
 
@@ -1787,41 +1778,25 @@ pub(super) fn helper_owner_is_unique_top_level_function(
     owner: &PythonOwner,
     owners: &[PythonOwner],
 ) -> bool {
-    helper_owner_is_unique_top_level_function_cached(owner, owners, None)
-}
-
-pub(super) fn helper_owner_is_unique_top_level_function_cached(
-    owner: &PythonOwner,
-    owners: &[PythonOwner],
-    top_level_name_count: Option<&HashMap<(PathBuf, String), usize>>,
-) -> bool {
-    if !top_level_function(owner) {
-        return false;
-    }
-    // A star import or a later module-level binding may replace the
-    // definition, so a route that calls the name need not reach this function.
-    if module_shows_rebound(owner, &owner.name)
-        || owner
-            .class_facts
-            .module_rebound_names
-            .iter()
-            .any(|name| name == "*")
-    {
-        return false;
-    }
-    let count = match top_level_name_count {
-        Some(counts) => counts
-            .get(&(owner.file.clone(), owner.name.clone()))
-            .copied()
-            .unwrap_or(0),
-        None => owners
+    named_once_at_top_level(owner, || {
+        owners
             .iter()
             .filter(|other| {
                 other.file == owner.file && other.name == owner.name && top_level_function(other)
             })
-            .count(),
-    };
-    count == 1
+            .count()
+    })
+}
+
+/// [`helper_owner_is_unique_top_level_function`], with the number of top-level
+/// functions of that name in the owner's file counted by `count`.
+pub(super) fn named_once_at_top_level(owner: &PythonOwner, count: impl FnOnce() -> usize) -> bool {
+    top_level_function(owner)
+        // A later module-level binding (`is_adult = lambda ...`) replaces the
+        // definition, so a route that calls the name runs the replacement,
+        // not this function (#14150).
+        && !module_shows_rebound(owner, &owner.name)
+        && count() == 1
 }
 
 /// The local name a function of another module binds the owner to, when that

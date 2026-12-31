@@ -377,3 +377,56 @@ fn below_cap_cross_module_verdict_matches_indexed_facts() -> Result<(), String> 
     );
     Ok(())
 }
+
+/// A star import is no evidence that a function's name was replaced, so the
+/// index answers as the scan of the owners does.
+#[test]
+fn a_star_import_keeps_a_function_followable() -> Result<(), String> {
+    let source = "from tools import *\n\n\ndef helper(x):\n    return x\n\n\ndef wrapper(x):\n    return helper(x)\n";
+    let owners = extract_owners(Path::new("m.py"), source);
+    let helper = owners
+        .iter()
+        .find(|owner| owner.name == "helper")
+        .ok_or("helper owner missing")?;
+    assert!(
+        !super::module_bindings_enumerated(helper),
+        "the star import must leave the module's bindings open"
+    );
+    let facts = PythonCallerFactsIndex::build(&owners);
+    assert!(helper_owner_is_unique_top_level_function(helper, &owners));
+    assert!(facts.is_unique_top_level(helper));
+    let tests = extract_tests(
+        Path::new("tests/test_m.py"),
+        "from m import wrapper\n\n\ndef test_wrapper():\n    assert wrapper(1) == 1\n",
+    );
+    let mut memo = RelatedCandidateMemo::default();
+    assert_eq!(memo.helper_candidates(helper, &owners, &tests).len(), 1);
+    Ok(())
+}
+
+/// A name defined twice resolves to its first definition, with the index and
+/// without it.
+#[test]
+fn a_function_defined_twice_resolves_to_its_first_definition() -> Result<(), String> {
+    let source = "def outer(helper):\n    def inner(x):\n        return helper(x)\n    return inner\n\n\ndef outer(x):\n    return x\n";
+    let owners = extract_owners(Path::new("m.py"), source);
+    let inner = owners
+        .iter()
+        .find(|owner| owner.name == "inner")
+        .ok_or("inner owner missing")?;
+    assert_eq!(
+        owners
+            .iter()
+            .filter(|owner| owner.qualified_name == "outer")
+            .count(),
+        2
+    );
+    let facts = PythonCallerFactsIndex::build(&owners);
+    let scanned = super::enclosing_function_shadows_bare_name(inner, "helper", &owners, None);
+    assert!(scanned, "the first `outer` binds `helper`");
+    assert_eq!(
+        super::enclosing_function_shadows_bare_name(inner, "helper", &owners, Some(&facts)),
+        scanned
+    );
+    Ok(())
+}
