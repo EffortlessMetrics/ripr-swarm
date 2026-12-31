@@ -32,23 +32,23 @@ fn class_of(source: &str, value: (&str, &str), check: &str) -> Result<ExposureCl
 }
 
 const FORMS: [&str; 5] = [
-    "def f(n):\n    if n:\n        return EDIT\n    return []\n",
-    "def f(n):\n    if n: return EDIT\n    return []\n",
-    "def f(n):\n    while n: return EDIT\n    return []\n",
-    "def f(n):\n    if not n: return []\n    else: return EDIT\n",
-    "def f(n):\n    if n in ({':': 1}, ':', 3): return EDIT\n    return []\n",
+    "def f(num):\n    if num:\n        return EDIT\n    return []\n",
+    "def f(num):\n    if num: return EDIT\n    return []\n",
+    "def f(num):\n    while num: return EDIT\n    return []\n",
+    "def f(num):\n    if not num: return []\n    else: return EDIT\n",
+    "def f(num):\n    if num in ({':': 1}, ':', 3): return EDIT\n    return []\n",
 ];
 
 #[test]
 fn an_edit_the_check_cannot_see_earns_no_credit_on_any_line() -> Result<(), String> {
     for (value, check) in [
-        (("[n, 1]", "[1, n]"), "sorted(f(3)) == [1, 3]"),
-        (("[n, 1]", "[1, n]"), "set(f(3)) == {1, 3}"),
-        (("[1, n]", "(1, n)"), "list(f(3)) == [1, 3]"),
+        (("[num, 1]", "[1, num]"), "sorted(f(3)) == [1, 3]"),
+        (("[num, 1]", "[1, num]"), "set(f(3)) == {1, 3}"),
+        (("[1, num]", "(1, num)"), "list(f(3)) == [1, 3]"),
         (("'Ab'", "'ab'"), "f(3).lower() == 'ab'"),
         (("' ab'", "'ab'"), "f(3).strip() == 'ab'"),
         (("{'a': 1, 'b': 2}", "{'a': 1, 'b': 3}"), "f(3)['a'] == 1"),
-        (("(n, 4)", "(n, 5)"), "f(3)[0] == 3"),
+        (("(num, 4)", "(num, 5)"), "f(3)[0] == 3"),
     ] {
         for form in FORMS {
             let class = class_of(form, value, check)?;
@@ -61,12 +61,12 @@ fn an_edit_the_check_cannot_see_earns_no_credit_on_any_line() -> Result<(), Stri
 #[test]
 fn an_edit_the_check_sees_keeps_its_credit_on_any_line() -> Result<(), String> {
     for (value, check) in [
-        (("[n, 1]", "[1, n]"), "f(3) == [3, 1]"),
-        (("[1, n]", "(1, n)"), "f(3) == [1, 3]"),
+        (("[num, 1]", "[1, num]"), "f(3) == [3, 1]"),
+        (("[1, num]", "(1, num)"), "f(3) == [1, 3]"),
         (("'Ab'", "'ab'"), "f(3) == 'Ab'"),
         (("{'a': 1, 'b': 2}", "{'a': 1, 'b': 3}"), "f(3)['b'] == 2"),
-        (("(n, 4)", "(n, 5)"), "f(3)[1] == 4"),
-        (("n + 2", "n * 2"), "f(3) == 5"),
+        (("(num, 4)", "(num, 5)"), "f(3)[1] == 4"),
+        (("num + 2", "num * 2"), "f(3) == 5"),
     ] {
         for form in FORMS {
             let class = class_of(form, value, check)?;
@@ -79,10 +79,10 @@ fn an_edit_the_check_sees_keeps_its_credit_on_any_line() -> Result<(), String> {
 /// `case 1: return 'one'` is not run for the input `2`.
 #[test]
 fn an_arm_beside_its_case_is_read_like_one_below_it() -> Result<(), String> {
-    let below = "def f(n):\n    match n:\n        case 1:\n            return EDIT\n        case _:\n            return 'x'\n";
+    let below = "def f(num):\n    match num:\n        case 1:\n            return EDIT\n        case _:\n            return 'x'\n";
     let beside =
-        "def f(n):\n    match n:\n        case 1: return EDIT\n        case _: return 'x'\n";
-    let later = "def f(n):\n    match n:\n        case 2: return 'x'\n        case 1 | 2: return EDIT\n    return ''\n";
+        "def f(num):\n    match num:\n        case 1: return EDIT\n        case _: return 'x'\n";
+    let later = "def f(num):\n    match num:\n        case 2: return 'x'\n        case 1 | 2: return EDIT\n    return ''\n";
     let edit = ("'one'", "'uno'");
     for source in [below, beside, later] {
         let missed = class_of(source, edit, "f(2) == 'x'")?;
@@ -91,8 +91,7 @@ fn an_arm_beside_its_case_is_read_like_one_below_it() -> Result<(), String> {
         assert_eq!(caught, ExposureClass::Exposed, "{source}");
     }
     // The pattern changed too, so the input `2` does show the edit.
-    let pattern =
-        "def f(n):\n    match n:\n        case EDIT: return 'one'\n        case _: return 'x'\n";
+    let pattern = "def f(num):\n    match num:\n        case EDIT: return 'one'\n        case _: return 'x'\n";
     let caught = class_of(pattern, ("2", "1"), "f(2) == 'one'")?;
     assert_eq!(caught, ExposureClass::Exposed);
     Ok(())
