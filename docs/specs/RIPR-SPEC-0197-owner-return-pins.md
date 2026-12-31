@@ -107,9 +107,26 @@ The refusal names the import and export location. It retains the existing
 analyzer-limit classification because the imported macro's behavior is not
 expanded. It supplies no functional or protection evidence.
 
+The same import is no ambiguity for a name that the selected local library
+cannot hand over (#23184). ripr reads every `.rs` file in the library's
+directory for that, whether or not the run indexes it. The import keeps its
+refusal when one of them exports a macro of that name, when the crate root
+imports it, in private too, or when a module whose items a glob carries to the
+root imports it with a visibility. It also keeps it for such an import by glob whose path does
+not lead, step by step from the importing module, to modules or enums that the
+package declares without a `cfg` (`std`, `core` and `alloc` excepted); for a
+macro called where an item stands, unless ripr reads its body in the package
+or it is a macro of the standard library or one of the registry macros
+`bitflags!`, `cfg_if!`, `lazy_static!` and `pin_project!` (`pin-project-lite`);
+and for a package that exports a procedural macro, holds a `#[path]` or an
+unread `include!`, or does not parse. What a foreign derive, attribute or
+macro called inside a function writes is not read
+(`macros_of_a_workspace_crate_leave_the_assertion_alone`,
+`a_crate_that_may_hand_over_the_assertion_keeps_the_doubt`).
+
 This witness enters the existing retained field-blocking rank and per-test
 query, so an earlier foreign glob cannot mask it. Withheld or incomplete scans
-remain blocking; a missing export witness never clears another ambiguity.
+remain blocking; a missing export witness clears no ambiguity by itself.
 The unchanged standard-alias, non-assertion proc-macro and glob-only field
 contracts remain. This bounded refusal does not establish that other external
 macro imports are safe: registry/git sources, conditional/generated exports,
