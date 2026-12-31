@@ -16,10 +16,10 @@ use super::owners_tests::{decorator_names, test_imports};
 use super::related_tests::{import_source_module_matches_owner, test_body_binds_local};
 use super::source_utils::{SourceText, text_for_range};
 use super::{PythonFixtureDef, PythonFramework, PythonImport, PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt, UnaryOp};
 use rustpython_parser::text_size::TextRange;
-use rustpython_parser::{Mode, parse};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 

@@ -29,8 +29,10 @@
 
 use super::module_parse::parse_module_shared;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
+use crate::analysis::language::python::rustpython_substrate::{
+    Mode, Parse, StringKind, Tok, lexer::lex, parse,
+};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::{Mode, Parse, StringKind, Tok, lexer::lex, parse};
 use std::collections::BTreeSet;
 use std::path::Path;
 

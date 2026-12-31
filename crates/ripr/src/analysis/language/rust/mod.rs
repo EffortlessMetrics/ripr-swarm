@@ -23,6 +23,7 @@ mod dependent_scope;
 pub(crate) mod oracles;
 mod partial_scope_narrow;
 mod partial_test_tier;
+pub(in crate::analysis) use partial_test_tier::is_test_support_path;
 mod probe_shape;
 mod probe_tasks;
 pub(crate) mod probes;
@@ -31,7 +32,10 @@ mod proof_harness;
 mod repo;
 mod trait_value_tests;
 
-pub(crate) use probe_shape::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
+pub(crate) use probe_shape::{
+    producer_gap_names_seam_shape, rust_check_gap_file_agnostic_key, rust_check_gap_location,
+    rust_gap_id_for_seam_shape, rust_gap_qualified_owner_for_function,
+};
 pub(crate) use probes::{
     changed_let_binding, mask_rust_char_literals, mask_rust_comments,
     mask_rust_comments_and_strings,
@@ -3856,6 +3860,7 @@ impl RustAdapter {
             // whole diff, so it does not claim so (no rendering credit).
             &DiffCoverage::default(),
             &|| None,
+            &[],
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
@@ -3878,8 +3883,10 @@ impl RustAdapter {
         single_file_patch: bool,
         diff_coverage: &DiffCoverage,
         // Every file of the diff, those the run sets aside included, or `None`
-        // when some Rust code in it is unread. Read for a changed constant only.
+        // when some Rust code in it is unread. Read to know where a
+        // test's imports led before.
         every_changed_file: &dyn Fn() -> Option<Vec<ChangedFile>>,
+        deleted_paths: &[PathBuf],
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
@@ -4791,7 +4798,12 @@ impl RustAdapter {
                 ))
                 .with_changed_consts(
                     classify::ChangedConsts::from_changed_files(&analyzable_changed_files)
-                        .with_old_build(&options.root, every_changed_file),
+                        .with_old_build(
+                            &options.root,
+                            every_changed_file,
+                            deleted_paths,
+                            &diff_coverage.renames,
+                        ),
                 )
                 // #14852: every changed file, generated ones included, since
                 // a removed binding anywhere may have rebound `vec`.

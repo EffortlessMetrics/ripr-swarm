@@ -5159,6 +5159,8 @@ fn analyze_related_assertions(
             .map(|(qualifier, variant)| (qualifier.as_str(), variant.as_str())),
         removed_variant_exit_payload: removed_variant_exit_payload.as_deref(),
         removed_variant_selected: false,
+        owner_is_free_function: return_admission.owner_is_free_function,
+        resolve_expected_operand: None,
     };
     let confirm_required = needs_token_confirmation(&probe.family);
     let predicate_family = matches!(probe.family, ProbeFamily::Predicate);
@@ -5870,6 +5872,9 @@ fn analyze_related_assertions(
                             && standard_equality(test, assertion)
                     },
                 ),
+                resolve_expected_operand: Some(&|operand| {
+                    (return_admission.expected_operand_value)(test, operand)
+                }),
                 ..match_context
             };
             let (matched, mut has_token_match) = assertion_matches_probe_detail_with_literals(
@@ -7473,6 +7478,12 @@ struct RevealMatchContext<'a> {
     /// #12110: the current assertion is an exact pin of the removed variant
     /// on an owner call whose input selects the changed arm.
     removed_variant_selected: bool,
+    /// #17998 / #21945: whether the probe owner is a module-level free
+    /// function. Method owners refuse token confirmation from their own name
+    /// on the asserted `.owner(` call.
+    owner_is_free_function: bool,
+    /// Resolves a name in the expected operand to its bound initializer text.
+    resolve_expected_operand: Option<&'a method_owner_name::ExpectedOperandResolver<'a>>,
 }
 
 /// The field a `field_construction` expression assigns: the identifier
@@ -7660,6 +7671,7 @@ mod bound_wrapped_operand;
 mod collection_view;
 mod helper_literal_argument;
 mod local_namesake;
+mod method_owner_name;
 mod opaque_ranges;
 mod twin_resolve;
 mod use_tree;
@@ -8768,6 +8780,7 @@ fn assertion_matches_probe_detail_with_literals(
         removed_variant_exit: _,
         removed_variant_exit_payload: _,
         removed_variant_selected,
+        ..
     } = *context;
     // #4748: use the same operand boundary as extraction, including token and
     // exact-variant matching. A genuine error oracle cannot borrow its changed
@@ -8795,11 +8808,19 @@ fn assertion_matches_probe_detail_with_literals(
     });
     let assertion = compared_assertion.as_ref().unwrap_or(assertion);
     let assertion_floats = std::cell::OnceCell::new();
-    // #20336: the owner's own name as the head of the asserted owner call
-    // names the function under test, not the changed expression's same-named
-    // method (`max` calling `.max()`).
-    let names_probe_token = |text: &str, token: &str, floats| {
+    // #20336, #21945: the owner's own name as the head of the asserted owner
+    // call names the function under test, not the changed expression's
+    // same-named method (`max` calling `.max()`, `capacity` calling
+    // `.capacity()` on a field).
+    let names_probe_token = |text: &str, token: &str, floats: &std::cell::OnceCell<_>| {
         names_token(text, token, floats, changed_floats)
+            && (owner_callee != Some(token)
+                || context.owner_is_free_function
+                || method_owner_name::method_owner_name_confirms_probe(
+                    text,
+                    token,
+                    context.resolve_expected_operand,
+                ))
             && (owner_callee != Some(token)
                 || owner_recurses
                 || owner_call_name::names_owner_outside_its_calls(text, token))
@@ -9165,6 +9186,8 @@ fn assertion_matches_probe_detail(
             removed_variant_exit: None,
             removed_variant_exit_payload: None,
             removed_variant_selected: false,
+            owner_is_free_function: false,
+            resolve_expected_operand: None,
         },
         assertion,
         assertion_count,
@@ -10264,7 +10287,9 @@ pub(in crate::analysis) fn contains_as_whole_word(text: &str, token: &str) -> bo
 /// delimiter (`assert_eq![..]`, `assert_eq!{..}`, #19539). `None` for any
 /// other statement shape, including a macro under another path, whose
 /// operands this reading cannot tell from its diagnostic.
-fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
+pub(in crate::analysis::classify) fn return_confirmation_operands(
+    assertion_text: &str,
+) -> Option<String> {
     const MACROS: &[&str] = &[
         "assert",
         "assert_eq",

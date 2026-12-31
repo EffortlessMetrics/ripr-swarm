@@ -63,9 +63,9 @@ use super::source_facts::parse_module_result;
 use super::test_activation::{DeclarationSite, collection_control, collection_control_with_detail};
 use super::{PythonFramework, PythonTest};
 use crate::analysis::committed_source::{committed_text_at, is_file_at};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 

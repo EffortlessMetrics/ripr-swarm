@@ -74,7 +74,7 @@ class QualificationResultTests(unittest.TestCase):
             (EVIDENCE, "Schema producer sweep of PR evidence"),
             (PACKED, "Required Rust tests (concurrent native partitions)"),
             (PACKED, "Upload partition 2 results"),
-            (PACKED, "Perl adapter library tests (lang-perl)"),
+            (EVIDENCE, "Perl adapter library tests (lang-perl)"),
             (VERIFY, "Check the shards are a complete, disjoint, green cover"),
             ("vscode extension e2e / vscode", "Run xvfb-run -a npm run test:e2e"),
             ("Ripr Docs Gate", "Doc/spec gates (full precommit table)"),

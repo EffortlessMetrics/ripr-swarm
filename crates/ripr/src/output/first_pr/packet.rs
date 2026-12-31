@@ -16,7 +16,7 @@ use crate::output::first_run_ledger;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub(super) fn render_start_here_packet(root: &Path, options: &FirstPrOptions) -> Value {
     let gap_path = resolve_path(root, &options.gap_ledger);
@@ -258,26 +258,32 @@ pub(super) fn render_start_here_packet_with_selection(
         ),
     ]);
 
+    let recorded = |path: &str| path_in_root(root, path);
     let mut inputs = json!({
-        "gap_ledger": options.gap_ledger,
+        "gap_ledger": recorded(&options.gap_ledger),
         "base": options.base,
         "head": options.head,
-        "first_action": options.first_action,
-        "review_comments": options.review_comments,
-        "agent_packet": options.agent_packet,
-        "gate_decision": options.gate_decision,
-        "receipts_dir": options.receipts_dir
+        "first_action": recorded(&options.first_action),
+        "review_comments": recorded(&options.review_comments),
+        "agent_packet": recorded(&options.agent_packet),
+        "gate_decision": recorded(&options.gate_decision),
+        "receipts_dir": recorded(&options.receipts_dir)
     });
     if let Some(check_output) = options.check_output.as_deref()
         && let Some(inputs) = inputs.as_object_mut()
     {
         inputs.insert(
             "check_output".to_string(),
-            Value::String(check_output.to_string()),
+            Value::String(recorded(check_output)),
         );
     }
 
     let mut selected = selection.to_json();
+    for pointer in ["/source_artifact", "/artifact/path"] {
+        if let Some(Value::String(path)) = selected.pointer_mut(pointer) {
+            *path = recorded(path);
+        }
+    }
     // The repo-exposure report, gap ledger and PR repair cards form one Rust
     // recovery chain. Keep the primary recovery route, but disclose every
     // later missing input in dependency order now (#3905) instead of making
@@ -291,7 +297,7 @@ pub(super) fn render_start_here_packet_with_selection(
         Some("gap_ledger") => &["review_comments"],
         _ => &[],
     };
-    if !chain.is_empty() && !uses_check_output_gap_ledger(root) {
+    if !chain.is_empty() && !uses_check_output_gap_ledger(root, options) {
         let also_missing = chain
             .iter()
             .filter_map(|id| {
@@ -333,7 +339,7 @@ pub(super) fn render_start_here_packet_with_selection(
         "artifacts": artifacts,
         "authority": {
             "status": "advisory",
-            "gate_decision": options.gate_decision,
+            "gate_decision": recorded(&options.gate_decision),
             "boundary": "Pass/fail authority remains with explicit gate-decision artifacts when configured; this first-run packet does not gate."
         },
         "warnings": warnings,
@@ -511,6 +517,37 @@ pub(super) fn materialize_check_output_gap_ledger(
     Ok(Some(digest))
 }
 
+/// `path` as the packet records it: relative to the root when it lies inside
+/// (#22585). The printed next command passes absolute paths, and the editor
+/// refuses a packet that names one. A path outside the root keeps its spelling,
+/// and so does one with a `..`, which may leave the root again.
+fn path_in_root(root: &Path, path: &str) -> String {
+    let typed = Path::new(path);
+    if !typed.is_absolute() {
+        return path.to_string();
+    }
+    let below = |root: &Path| {
+        if cfg!(windows) {
+            return crate::output::path::strip_windows_root_prefix_text(
+                &root.to_string_lossy(),
+                path,
+            )
+            .map(|text| text.replace('\\', "/"));
+        }
+        let relative = typed.strip_prefix(root).ok()?;
+        let plain = relative.components().next().is_some()
+            && relative
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)));
+        plain
+            .then(|| relative.to_str().map(str::to_string))
+            .flatten()
+    };
+    below(root)
+        .or_else(|| below(&root.canonicalize().ok()?))
+        .unwrap_or_else(|| path.to_string())
+}
+
 fn artifact_status(
     root: &Path,
     id: &str,
@@ -527,7 +564,7 @@ fn artifact_status(
     json!({
         "id": id,
         "label": label,
-        "path": path,
+        "path": path_in_root(root, path),
         "status": status,
         "regeneration_command": regeneration_command
     })

@@ -10,8 +10,8 @@
 //! string stays an edit and a call spelled inside a string is not a call.
 
 use super::PythonOwner;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use crate::domain::OwnerKind;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
 
 /// The keyword argument the new line adds to one call, when removing it gives
