@@ -2213,6 +2213,9 @@ fn collect_related_tests<'a>(
             && !owner_is_out_of_reach
             && if owner_name_lc.len() < 2 {
                 test_name.contains(&owner_name_lc)
+            } else if owner_name_lc.len() < 4 {
+                // `newest` does not name `new`.
+                test_name_has_word(&test_name, &owner_name_lc)
             } else {
                 test_name_starts_word(&test_name, &owner_name_lc)
             };

@@ -118,7 +118,7 @@
           "oracle_strength": "none",
           "oracle_kind": "unknown",
           "oracle": "assert!(slot.try_claim(7));",
-          "relation_reason": "same_test_file",
+          "relation_reason": "owner_named_test",
           "relation_confidence": "medium",
           "miss": "assertion_not_observing",
           "why": "asserts, but not on the changed value"
