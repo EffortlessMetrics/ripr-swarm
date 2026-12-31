@@ -293,7 +293,9 @@ one changed raise only (#12952); the general class-only table row stays weak.
    If this INI reading also reveals a collection setting such as
    `testpaths` or `python_functions` that excludes the test, withhold
    shape credit. A nearer pytest config, even an empty `pytest.ini`,
-   prevents a parent path setting from excluding the test.
+   prevents a parent path setting from excluding the test. Among
+   revealed sections in the same directory, the first matching file
+   supplies the selectors, so a matching `tox.ini` wins over `setup.cfg`.
    A source package initializer must also have a known
    UTF-8 interpretation before its contents can count as inert.
    Possible setup effects also withhold this credit. The test directory

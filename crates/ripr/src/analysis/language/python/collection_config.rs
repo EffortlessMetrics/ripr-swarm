@@ -156,14 +156,7 @@ pub(super) fn apply_collection_config(
         test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
         // An alternate INI reading may only withhold wildcard credit. Keep
         // warning_may_fail unchanged for identity swaps (#20843).
-        if test.constant_rebinding.plain_wildcard_scope
-            && chain.iter().any(|(dir, rules)| {
-                // An empty nearer pytest.ini still stops parent selectors.
-                // A hidden section in tox.ini can precede the known config.
-                let may_select = nearest_config.is_none_or(|(nearest, _)| dir.starts_with(nearest));
-                rules.may_block_wildcard(test, dir, may_select)
-            })
-        {
+        if test.constant_rebinding.plain_wildcard_scope && may_block_wildcard(chain, test) {
             test.constant_rebinding.plain_wildcard_scope = false;
         }
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
@@ -658,6 +651,40 @@ fn read_source(root: &Path, relative: &Path) -> Source {
     }
 }
 
+/// Extra INI information for wildcard admission only. The first matching
+/// section supplies the selectors. Warning filters remain conservative on
+/// the whole chain, as in the ordinary reading.
+#[derive(Default)]
+struct WildcardIni {
+    first: Option<IniRules>,
+    warning_filter: bool,
+}
+
+fn may_block_wildcard(chain: &[(PathBuf, Arc<DirRules>)], test: &PythonTest) -> bool {
+    if chain.iter().any(|(_, rules)| {
+        rules.wildcard_rules.warning_filter
+            || rules
+                .configs
+                .iter()
+                .any(|rule| rule.wildcard_warning_filter)
+    }) {
+        return true;
+    }
+    // A section hidden by its comment in tox.ini or setup.cfg can be
+    // nearer than the ordinary reading. An empty pytest.ini also wins.
+    chain
+        .iter()
+        .find(|(_, rules)| rules.has_inifile || rules.wildcard_rules.first.is_some())
+        .is_some_and(|(dir, rules)| {
+            rules.wildcard_rules.first.as_ref().is_some_and(|rule| {
+                rule.test_exclusion(test).is_some()
+                    || rule
+                        .file_exclusion(&relative_to(test.collected_file(), dir))
+                        .is_some()
+            })
+        })
+}
+
 /// The collection rules one directory contributes.
 #[derive(Default)]
 struct DirRules {
@@ -666,7 +693,7 @@ struct DirRules {
     /// Whether pytest would read an inifile in this directory, including an
     /// empty `pytest.ini` that sets no options (#21908 review).
     has_inifile: bool,
-    wildcard_rules: Vec<IniRules>,
+    wildcard_rules: WildcardIni,
 }
 
 impl DirRules {
@@ -687,22 +714,9 @@ impl DirRules {
 
     fn is_empty(&self) -> bool {
         !self.has_inifile
-            && self.wildcard_rules.is_empty()
+            && self.wildcard_rules.first.is_none()
             && self.configs.is_empty()
             && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
-    }
-
-    fn may_block_wildcard(&self, test: &PythonTest, dir: &Path, may_select: bool) -> bool {
-        self.configs.iter().any(|rule| rule.wildcard_warning_filter)
-            || self.wildcard_rules.iter().any(|rule| {
-                rule.warning_may_fail()
-                    || rule.wildcard_warning_filter
-                    || (may_select
-                        && (rule.test_exclusion(test).is_some()
-                            || rule
-                                .file_exclusion(&relative_to(test.collected_file(), dir))
-                                .is_some()))
-            })
     }
 
     fn warning_may_fail(&self) -> bool {
@@ -1082,7 +1096,7 @@ fn inifile_matches_by_presence(name: &str) -> bool {
 /// and splits lines at more separators than Rust does. A selector such as
 /// testpaths can then exclude the test, even if no warning filter is set.
 /// Reuse the collection rules only to withhold a wildcard reading (#21970).
-fn hidden_wildcard_rules(format: ConfigFormat, text: &str) -> Vec<IniRules> {
+fn hidden_wildcard_rule(format: ConfigFormat, text: &str) -> Option<IniRules> {
     // `lines` already consumes LF and CRLF. Include the other boundaries
     // recognized by Python's `str.splitlines`, including a bare CR.
     const EXTRA: [char; 9] = [
@@ -1093,14 +1107,14 @@ fn hidden_wildcard_rules(format: ConfigFormat, text: &str) -> Vec<IniRules> {
             .lines()
             .any(|line| line.starts_with(char::is_whitespace) && !line.starts_with([' ', '\t']))
     {
-        return vec![IniRules::unevaluated()];
+        return Some(IniRules::unevaluated());
     }
     if !text.lines().any(|line| {
         line.contains(EXTRA)
             || line.contains('\x1f')
             || (line.starts_with('[') && line.contains(['#', ';']))
     }) {
-        return Vec::new();
+        return None;
     }
     let mut normalized = String::with_capacity(text.len());
     for line in text.lines().flat_map(|line| line.split(EXTRA)) {
@@ -1122,13 +1136,19 @@ fn hidden_wildcard_rules(format: ConfigFormat, text: &str) -> Vec<IniRules> {
         );
         normalized.push('\n');
     }
-    format.rules(&normalized)
+    format.rules(&normalized).into_iter().next()
 }
 
-fn directory_inifile(root: &Path, dir: &Path) -> (bool, Vec<IniRules>, Vec<IniRules>) {
-    let mut wildcard_rules = Vec::new();
+fn directory_inifile(root: &Path, dir: &Path) -> (bool, Vec<IniRules>, WildcardIni) {
+    let mut wildcard_rules = WildcardIni::default();
     let selected = select_directory_inifile_with(root, dir, |format, text| {
-        wildcard_rules.extend(hidden_wildcard_rules(format, text));
+        if let Some(rule) = hidden_wildcard_rule(format, text) {
+            // An unsupported selector alone cannot hide a warning action.
+            wildcard_rules.warning_filter |= rule.wildcard_warning_filter
+                || (rule.warning_may_fail()
+                    && (text.contains("filterwarnings") || text.contains("addopts")));
+            wildcard_rules.first.get_or_insert(rule);
+        }
     });
     let (has_inifile, configs) = match selected {
         ConfigCandidate::Absent => (false, Vec::new()),

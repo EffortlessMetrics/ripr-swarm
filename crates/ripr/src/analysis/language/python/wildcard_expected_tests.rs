@@ -764,9 +764,35 @@ fn wildcard_shape_needs_a_test_that_pytest_selects() -> Result<(), String> {
     }
     assert_eq!(classify(&[("pytest.ini", selected)])?.class, Exposed);
     // The nearer empty file ends the search for path selectors (#21908).
+    for nearer in [
+        ("tests/pytest.ini", ""),
+        (
+            "tests/tox.ini",
+            "[pytest] # [local]\npython_functions = test_\n",
+        ),
+        (
+            "tests/setup.cfg",
+            "[tool:pytest] # [local]\npython_functions = test_\n",
+        ),
+    ] {
+        assert_eq!(
+            classify(&[("pytest.ini", excluded), nearer])?.class,
+            Exposed,
+            "{nearer:?}"
+        );
+    }
+    let ignored = "[tool:pytest] # [local]\ntestpaths = unit\n";
     assert_eq!(
-        classify(&[("pytest.ini", excluded), ("tests/pytest.ini", "")])?.class,
+        classify(&[("tox.ini", selected), ("setup.cfg", ignored)])?.class,
         Exposed
+    );
+    assert_eq!(
+        classify(&[
+            ("tox.ini", excluded),
+            ("setup.cfg", "[tool:pytest] # [local]\ntestpaths = tests\n"),
+        ])?
+        .class,
+        WeaklyExposed
     );
     Ok(())
 }
