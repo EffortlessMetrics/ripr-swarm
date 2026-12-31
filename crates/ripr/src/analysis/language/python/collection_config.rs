@@ -55,6 +55,7 @@
 //! and plugins. Those are named limits of this pass, not claims that the
 //! tests run.
 
+mod off_options;
 mod selection;
 
 mod addopts;
@@ -213,6 +214,7 @@ pub(super) fn apply_collection_config(
                         .filter_map(|(_, rules)| rules.conftest.as_ref())
                         .flat_map(|conftest| conftest.added_marks.iter().map(String::as_str))
                         .collect(),
+                    passed_options: passed_options(chain),
                 };
                 chain.iter().find_map(|(dir, rules)| {
                     rules.selection_exclusion(test, &relative_to(&collected, dir), marks, &facts)
@@ -248,6 +250,28 @@ pub(super) fn apply_collection_config(
             }
         }
     }
+}
+
+/// The long options `addopts` gives on `chain`, or `None` when a conftest or
+/// a section that is not read whole may set others.
+fn passed_options(chain: &[(PathBuf, Arc<DirRules>)]) -> Option<Vec<&str>> {
+    let mut passed = Vec::new();
+    for (_, rules) in chain {
+        if rules
+            .conftest
+            .as_ref()
+            .is_some_and(|conftest| conftest.may_set_options)
+        {
+            return None;
+        }
+        for config in &rules.configs {
+            if config.unevaluated {
+                return None;
+            }
+            passed.extend(config.given_options.names()?);
+        }
+    }
+    Some(passed)
 }
 
 /// The nearest directory on `chain` (closest to the test file first) that
@@ -790,7 +814,7 @@ impl DirRules {
         facts: &ChainFacts<'_>,
     ) -> Option<&'static str> {
         if let Some(hook) = self.conftest.as_ref().and_then(|c| c.modify_items.as_ref())
-            && hook.affects(test, relative, marks)
+            && hook.affects(test, relative, marks, facts)
         {
             return Some(selection::MODIFY_ITEMS);
         }
@@ -838,6 +862,8 @@ struct ConftestRules {
     modify_items: Option<ModifyItems>,
     /// Mark names the conftest spells while calling `add_marker`.
     added_marks: Vec<String>,
+    /// The conftest may set a pytest option at run time.
+    may_set_options: bool,
 }
 
 /// Names whose presence in a statement this pass does not evaluate marks the
@@ -869,6 +895,7 @@ impl ConftestRules {
             && self.ignore_glob.is_empty()
             && self.modify_items.is_none()
             && self.added_marks.is_empty()
+            && !self.may_set_options
     }
 
     fn parse(source: &str) -> Self {
@@ -876,6 +903,7 @@ impl ConftestRules {
             modify_items: ModifyItems::parse(source),
             added_marks: selection::conftest_added_marks(source),
             may_set_runxfail: runxfail_option::may_be_set(source),
+            may_set_options: off_options::may_set_options(source),
             ..Self::default()
         };
         if !source.contains(collection_item_filter::HOOK)
@@ -1500,6 +1528,8 @@ struct IniRules {
     runxfail: bool,
     /// The fixture registry can be changed by a configured pytest plugin.
     configures_plugins: bool,
+    /// The options `addopts` gives.
+    given_options: off_options::GivenOptions,
 }
 
 impl IniRules {
@@ -1570,7 +1600,10 @@ impl IniRules {
                 }
                 "addopts" => {
                     match words {
-                        Some(words) => rules.scan_addopts(&words),
+                        Some(words) => {
+                            rules.given_options.read(&words);
+                            rules.scan_addopts(&words);
+                        }
                         None => {
                             rules.unknown_import_path = true;
                             rules.unevaluated = true;
