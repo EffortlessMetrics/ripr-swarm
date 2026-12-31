@@ -98,17 +98,25 @@ fn constructing_the_outer_class_reaches_the_nested_methods() -> Result<(), Strin
     )
 }
 
-/// A conditional skip limits the finding only while no other test runs the
-/// nested method.
+/// A conditional skip is the named limit only while no other test runs the
+/// nested method. Beside a running one, the limit is that both reach the method
+/// through its caller (#21313).
 #[test]
 fn a_conditionally_skipped_test_does_not_limit_a_running_one() -> Result<(), String> {
     let skipped = "@unittest.skipIf(DEBUG, 'slow')\ndef test_other():\n    assert Spec('2').parts == [('eq', '2')]\n";
     let alone = format!("import unittest\nfrom src.spec import Spec\n\n{skipped}");
     let (class, evidence) = read(SPEC_PY, &alone, PARSE)?;
     assert_eq!(class, ExposureClass::StaticUnknown, "{evidence:#?}");
+    let through_caller = |evidence: &[String]| {
+        evidence
+            .iter()
+            .any(|line| line.contains("python_transitive_reach_unresolved"))
+    };
+    assert!(!through_caller(&evidence), "{evidence:#?}");
     let beside = format!("import unittest\n{CONSTRUCTS}\n\n{skipped}");
     let (class, evidence) = read(SPEC_PY, &beside, PARSE)?;
-    assert_eq!(class, ExposureClass::WeaklyExposed, "{evidence:#?}");
+    assert_eq!(class, ExposureClass::StaticUnknown, "{evidence:#?}");
+    assert!(through_caller(&evidence), "{evidence:#?}");
     Ok(())
 }
 

@@ -60,7 +60,7 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     }
     let masked = mask_comments_and_strings(assertion_text);
     let name = owner.name.as_str();
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let number_scope = std::cell::OnceCell::new();
     let number_only = std::cell::OnceCell::new();
     let mut calls = 0usize;
@@ -127,7 +127,7 @@ fn assertion_calls_bind_other_type(
 ) -> bool {
     let masked = mask_comments_and_strings(&assertion.text);
     let name = owner.name.as_str();
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut calls = 0usize;
     for (at, _) in masked.match_indices(name) {
         if masked[..at].chars().next_back().is_some_and(is_word)
@@ -367,7 +367,7 @@ impl SoleLets {
             *declared.entry(name.text().to_string()).or_default() += 1;
         }
         let masked_body = mask_comments_and_strings(&test.body);
-        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+        let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
         // The start of the first whole-word mention of each word.
         let mut first_mention = std::collections::BTreeMap::<&str, usize>::new();
         let bytes = masked_body.as_bytes();
@@ -553,7 +553,7 @@ fn reads_only_numbers(lets: &SoleLets, text: &str, name: &str, result_locals: bo
     {
         return false;
     }
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let bytes = text.as_bytes();
     let mut start = 0;
     while start < bytes.len() {
