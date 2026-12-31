@@ -30,6 +30,7 @@ pub(crate) mod probes;
 mod program_tests;
 mod proof_harness;
 mod repo;
+mod returned_comparison;
 mod trait_value_tests;
 
 pub(crate) use probe_shape::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
@@ -5419,6 +5420,7 @@ impl RustAdapter {
             }
         }
 
+        returned_comparison::read_value_as_its_comparison(&mut findings);
         crate::analysis::witness::retain_finding_projections(&findings);
 
         // #11116: a file whose probe classification panicked is incomplete

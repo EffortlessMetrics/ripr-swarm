@@ -1,0 +1,9 @@
+# A returned comparison and its value read alike (#23575), RIPR-SPEC-0186.
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/returned_comparison_one_answer.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/rust/returned_comparison.rs",
+]

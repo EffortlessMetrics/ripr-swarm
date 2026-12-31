@@ -108,6 +108,8 @@ mod return_value_repair_start;
 mod returned_closure_pin;
 #[path = "returned_comparison_boundary.rs"]
 mod returned_comparison_boundary;
+#[path = "returned_comparison_one_answer.rs"]
+mod returned_comparison_one_answer;
 #[path = "returned_element_field_pin.rs"]
 mod returned_element_field_pin;
 #[path = "returned_render_buffer.rs"]

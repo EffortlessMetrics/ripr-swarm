@@ -120,6 +120,11 @@ never reassigned or lent `&mut`: the pin can observe only that call. Only a
 `!=` counts as a comparison operator, so a macro tail such as
 `write!(f, "{:{<3}F", self.0)` keeps its return-value reading.
 Compound (`&&`/`||`) returns keep the RIPR-SPEC-0197 short-circuit reading.
+When the right side of a returned comparison is a parameter or a field, the
+value alone has no local sink and stops at `propagation_unknown`. It then takes
+the reading of the `predicate` finding for the same owner, position and edit if
+that finding is `exposed` (#23575). A weaker comparison hands over nothing, and
+two comparisons with one text at one position are left as they are.
 
 Pairing also retains the individual call's definition identity. A test that
 discards `a::gate(10)`, asserts `a::gate(11)` and asserts `b::gate(10)` does

@@ -571,6 +571,7 @@ test = [
   { name = "return_value_repair_start", path = "tests/return_value_repair_start.rs", test = false },
   { name = "returned_closure_pin", path = "tests/returned_closure_pin.rs", test = false },
   { name = "returned_comparison_boundary", path = "tests/returned_comparison_boundary.rs", test = false },
+  { name = "returned_comparison_one_answer", path = "tests/returned_comparison_one_answer.rs", test = false },
   { name = "returned_element_field_pin", path = "tests/returned_element_field_pin.rs", test = false },
   { name = "returned_render_buffer", path = "tests/returned_render_buffer.rs", test = false },
   { name = "review_test_changes", path = "tests/review_test_changes.rs", test = false },
