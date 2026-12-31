@@ -17307,9 +17307,11 @@ fn classify_resolved_owner_once(
         && let Some(comparison) = &boundary_on_local
     {
         evidence.push(comparison.evidence_line());
-        evidence.extend(super::local_boundary_operand::readable_checks_line(
-            &ts_readable_exact_checks(owner, related_candidates, alias_map, workspace_root),
-        ));
+        if comparison.is_computed_local() {
+            evidence.extend(super::local_boundary_operand::readable_checks_line(
+                &ts_readable_exact_checks(owner, related_candidates, alias_map, workspace_root),
+            ));
+        }
     }
     // Select metadata after identifying the callback assertion. All other
     // findings keep the strongest eligible assertion across candidates
