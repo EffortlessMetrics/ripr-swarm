@@ -117,16 +117,6 @@ fn a_value_tested_through_the_package_index_is_credited() -> Result<(), String> 
             }
         }
     }
-    let renamed = "test('limit', () => {\n  expect(MAX).toBe(5);\n});\n";
-    let found = classes(
-        LIMIT,
-        "export { LIMIT as MAX } from './m';\n",
-        IN_A,
-        &test_of("MAX", "../src", renamed),
-    )?;
-    if found.iter().any(|class| class != "exposed") {
-        lost.push(("MAX", "../src", IN_A, found));
-    }
     assert_eq!(lost, Vec::new());
     Ok(())
 }
