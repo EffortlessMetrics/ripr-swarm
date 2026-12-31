@@ -148,12 +148,11 @@ fn class_used_elsewhere(
         .split('.')
         .next()
         .unwrap_or(owner.class_path.as_str());
-    let attribute = format!(".{}", owner.name);
     sources.iter().any(|(path, source)| {
         let collects = is_test_file(path) && tests.iter().any(|test| test.file == *path);
         path != &owner.file
             && !collects
-            && (mentions_word(source, class) || spells_attribute(source, &attribute))
+            && (mentions_word(source, class) || mentions_word(source, &owner.name))
             && runs_the_class(path, source, class, &owner.name)
     })
 }
@@ -239,17 +238,6 @@ fn only_names(statement: &Stmt) -> bool {
         }
         _ => false,
     }
-}
-
-/// Whether `source` holds `.<name>` not followed by another identifier
-/// character.
-fn spells_attribute(source: &str, attribute: &str) -> bool {
-    source.match_indices(attribute).any(|(at, found)| {
-        !source
-            .get(at + found.len()..)
-            .and_then(|rest| rest.chars().next())
-            .is_some_and(|next| next.is_alphanumeric() || next == '_')
-    })
 }
 
 /// Whether the file uses the owner in a way no walk follows. A file that does
