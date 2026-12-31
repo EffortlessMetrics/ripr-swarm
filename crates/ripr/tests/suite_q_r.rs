@@ -158,3 +158,5 @@ mod rust_trait_default_override_receivers;
 mod rust_trait_default_test_double_override;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;
+#[path = "rust_use_capture_list.rs"]
+mod rust_use_capture_list;
