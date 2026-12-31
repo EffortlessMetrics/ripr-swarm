@@ -1047,7 +1047,10 @@ an optional `after_editing_tests` refresh; a
 `seam_not_found` or `seam_ambiguous` refusal also carries `stub_route`, the
 `ripr agent stub --at FILE:LINE --kind FAMILY` command the shared stub resolver
 names, guidance that does not make the item repair-ready, omitted when the
-resolver names no route or the path would need shell quoting) — no attempt
+resolver names no route, the path would need shell quoting, or the finding line
+only has another line's nearest gap; a route for another line on purpose, such
+as a changed constant's consumer, adds `stub_route.at_target` with
+`requested_line` and `nearest_line`) — no attempt
 is created and no field is guessed, and `next` adds no verdict the shared gate
 did not produce. For an eligible committed TypeScript-family preview finding
 or Python gap, `run_cli_repair` advises the separate gap-bound CLI before
