@@ -11,38 +11,46 @@
 //! ```
 //!
 //! The related-test graph knows this test for `width`. A change in `_padding`
-//! is then behind an entry that a test runs, so "no test references it" is not
-//! the whole answer. The object may come from a fixture, a helper method or a
+//! is then behind an entry that a test runs, so ripr cannot tell whether the
+//! test would notice it, as with any caller (`caller_reach.rs`). The object may come from a fixture, a helper method or a
 //! class attribute; the file that writes it must import the owner's class.
 
 use super::{
-    PythonTransitiveWitness, import_provenanced_class_locals, reaches_owner,
-    relation_calls_the_owner,
+    has_named_reach_witness, import_provenanced_class_locals, method_graph,
+    method_reaches_owner_from_another_method, owner_class_name, reaches_owner,
+    relation_calls_the_owner, same_class_methods,
 };
+use crate::analysis::language::python::caller_reach::CallerReach;
 use crate::analysis::language::python::related_tests::{
     import_source_module_matches_owner, owner_class_locals, related_test_relation,
 };
 use crate::analysis::language::python::{PythonOwner, PythonTest};
-use std::collections::HashMap;
 
-/// The first test, by file and line, that is related to one of `methods` whose
-/// calls through `self` lead to `owner`.
-pub(super) fn related_entry_witness(
+/// The first test, by file and line, that is related to a method of the owner's
+/// class whose calls through `self` lead to `owner`. A test that builds the
+/// object itself keeps the witness of the bounded route.
+pub(in super::super) fn related_entry_reach(
     owner: &PythonOwner,
-    class: &str,
-    methods: &[&PythonOwner],
-    graph: &HashMap<&str, Vec<&str>>,
+    owners: &[PythonOwner],
     tests: &[PythonTest],
-) -> Option<PythonTransitiveWitness> {
+) -> Option<CallerReach> {
+    let class = owner_class_name(owner)?;
+    if !method_reaches_owner_from_another_method(owner, owners)
+        || has_named_reach_witness(owner, owners, tests)
+    {
+        return None;
+    }
+    let methods = same_class_methods(owner, owners);
+    let graph = method_graph(&methods);
     let mut entries: Vec<&PythonOwner> = methods
         .iter()
         .copied()
         .filter(|method| {
-            method.name != owner.name && reaches_owner(&method.name, &owner.name, graph)
+            method.name != owner.name && reaches_owner(&method.name, &owner.name, &graph)
         })
         .collect();
     entries.sort_by(|left, right| left.name.cmp(&right.name));
-    let mut found: Vec<(&PythonTest, &str)> = tests
+    tests
         .iter()
         .filter_map(|test| {
             let entry = entries.iter().find(|entry| {
@@ -51,18 +59,15 @@ pub(super) fn related_entry_witness(
             })?;
             (brings_the_class(test, owner, class)
                 && super::super::test_activation::never_runs(test).is_none())
-            .then_some((test, entry.name.as_str()))
+            .then_some((test, entry))
         })
-        .collect();
-    found.sort_by_key(|(test, _)| (&test.file, test.line, &test.name));
-    let (first, entry) = found.first()?;
-    Some(PythonTransitiveWitness {
-        test_name: first.name.clone(),
-        test_file: first.file.clone(),
-        test_line: first.line,
-        entry_symbol: entry.to_string(),
-        other_test_count: found.len() - 1,
-    })
+        .min_by(|(left, _), (right, _)| {
+            (&left.file, left.line, &left.name).cmp(&(&right.file, right.line, &right.name))
+        })
+        .map(|(test, entry)| CallerReach {
+            caller: entry.qualified_name.clone(),
+            test_file: test.file.clone(),
+        })
 }
 
 /// Whether the file of the test, or of a fixture it asks for, imports the class

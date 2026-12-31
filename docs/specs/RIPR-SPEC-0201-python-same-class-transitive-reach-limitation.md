@@ -156,7 +156,9 @@ A test that does not build the object itself counts too (#23565): it is related
 to a method of the class whose `self` calls lead to the owner, it calls that
 method, and its file, or the file of a fixture it asks for, imports the class
 from the owner's module. The object may come from a fixture, a helper method or
-a class attribute. The witness names that method as the entry.
+a class attribute. Where the caller chain of #21456 finds no test, such a
+finding is `static_unknown` and says which test file uses which method; it gives
+no credit. A chain that #21456 finds goes first.
 
 ### When found
 

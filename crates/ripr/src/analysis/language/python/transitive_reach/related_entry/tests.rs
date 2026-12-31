@@ -5,7 +5,7 @@ use crate::domain::{ExposureClass, StaticLimitKind};
 const SOURCE: &str = "class C:\n    def __init__(self, g):\n        self.g = g\n\n    def go(self, n):\n        return self._in(n)\n\n    def other(self, n):\n        return n\n\n    def _in(self, n):\n        return self.g + n  # changed\n";
 const IMPORTS: &str = "import pytest\nfrom pkg.m import C\n\n\n";
 
-/// Whether the change in `_in` names `test_a` and the method it calls.
+/// Whether the change in `_in` names the test file and the method it uses.
 fn names_the_entry(what: &str, tests: &str) -> Result<bool, String> {
     let finding = classify_owner(
         SOURCE,
@@ -14,12 +14,17 @@ fn names_the_entry(what: &str, tests: &str) -> Result<bool, String> {
         "tests/test_m.py",
         "        return self.g + n  # changed",
     )?;
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{what}");
     assert!(finding.related_tests.is_empty(), "{what}");
     let named = finding
-        .evidence
+        .missing
         .iter()
-        .any(|line| line.contains("`test_a` (tests/test_m.py:") && line.contains("calls `go`"));
+        .any(|line| line.contains("`tests/test_m.py` uses `C.go`, whose code leads to it"));
+    let class = if named {
+        ExposureClass::StaticUnknown
+    } else {
+        ExposureClass::NoStaticPath
+    };
+    assert_eq!(finding.class, class, "{what}");
     assert_eq!(
         finding.static_limit_kind == Some(StaticLimitKind::PythonTransitiveReachUnresolved),
         named,

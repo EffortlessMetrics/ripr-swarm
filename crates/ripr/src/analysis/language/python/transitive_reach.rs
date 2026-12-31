@@ -511,7 +511,7 @@ fn find_python_transitive_witness(
         }
     }
     if witnesses.is_empty() {
-        return related_entry::related_entry_witness(owner, class, &methods, &graph, tests);
+        return None;
     }
     witnesses.sort();
     let other_test_count = witnesses.len() - 1;
@@ -724,7 +724,7 @@ fn limitation_detail_lines(
     ]
 }
 
-mod related_entry;
+pub(super) mod related_entry;
 
 #[cfg(test)]
 mod tests;
