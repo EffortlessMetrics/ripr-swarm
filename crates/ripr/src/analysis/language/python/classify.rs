@@ -4434,14 +4434,46 @@ fn classify_change_for_owner_inner<'a>(
     // collection, so it may already catch a return-value edit. Same handling
     // as the boundary case: the verdict stays, the repair is withheld and the
     // assertion is disclosed.
-    let uncredited_membership_assertion = (uncredited_boundary_assertion.is_none()
+    // A test whose calls all skip the changed line checks nothing there, so
+    // the input that reaches the line is what is missing (#21981).
+    let mut uncredited_membership_assertion = None;
+    let mut membership_arm_gap = None;
+    if uncredited_boundary_assertion.is_none()
         && static_limit.is_none()
         && matches!(class, ExposureClass::WeaklyExposed)
-        && matches!(family, ProbeFamily::ReturnValue))
-    .then(|| {
-        super::uncredited_membership::uncredited_membership_assertion(owner, &related_candidates)
-    })
-    .flatten();
+        && matches!(family, ProbeFamily::ReturnValue)
+    {
+        for (candidate, assertion) in super::uncredited_membership::uncredited_membership_assertions(
+            owner,
+            &related_candidates,
+        ) {
+            let gap = owner_source.and_then(|source| {
+                guard_activation::one_test_guarded_arm_gap(owner, source, line, candidate, &focus)
+            });
+            if gap.is_none() {
+                uncredited_membership_assertion = Some((candidate.test.name.clone(), assertion));
+                membership_arm_gap = None;
+                break;
+            }
+            membership_arm_gap = membership_arm_gap.or(gap);
+        }
+    }
+    if let Some(gap) = &membership_arm_gap {
+        missing.clear();
+        // No input is named where none runs the line (#20142).
+        let advice = if gap.no_input_runs {
+            String::new()
+        } else {
+            format!(
+                " Add a test input that satisfies `{}` and assert the exact result.",
+                gap.discriminator
+            )
+        };
+        missing.push(format!(
+            "No related test call runs the changed line in `{}`: {}.{advice}",
+            owner.name, gap.reason
+        ));
+    }
     let repair_withheld_by_existing_assertion =
         uncredited_boundary_assertion.is_some() || uncredited_membership_assertion.is_some();
     if let Some((test_name, assertion)) = &uncredited_membership_assertion {
@@ -4499,6 +4531,18 @@ fn classify_change_for_owner_inner<'a>(
                 ));
             }
             facts
+        } else if let Some(gap) = &membership_arm_gap {
+            Some(gap)
+                .filter(|gap| !gap.no_input_runs)
+                .map(|gap| {
+                    MissingDiscriminatorFact::equality_spelled(
+                        gap.discriminator.clone(),
+                        gap.reason.clone(),
+                        flow_sink.clone(),
+                    )
+                })
+                .into_iter()
+                .collect()
         } else if let Some(reading) = module_read {
             vec![MissingDiscriminatorFact {
                 value: format!("{} == {}", reading.call, reading.new),

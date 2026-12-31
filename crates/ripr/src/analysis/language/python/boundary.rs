@@ -2230,7 +2230,10 @@ pub(super) fn python_comprehension_filter(line_text: &str) -> Option<Comprehensi
 /// an exact oracle on an input far from `a == b` (`is_large(500) == True`)
 /// returns the same value before and after a `>=` -> `>` change.
 pub(super) fn python_return_comparison(line_text: &str) -> Option<&str> {
-    let expression = line_text.trim().strip_prefix("return ")?.trim();
+    let expression = super::truthiness_swap::strip_trailing_comment(line_text)
+        .trim()
+        .strip_prefix("return ")?
+        .trim();
     let [(start, len)] = relational_operators(expression)[..] else {
         return None;
     };

@@ -3160,8 +3160,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     that body, before any `yield`, calls `pytest.skip(...)`,
     `self.skipTest(...)` or `pytest.importorskip(...)` of a module that is
     not always present. The finding is `static_unknown` with
-    `test_activation_unresolved`. A skip under an `if`, in a `try` or in a helper
-    the setup code calls, a hook inherited from a base class, and a fixture
+    `test_activation_unresolved`. The call may be a statement or the value of an
+    assignment, an annotated assignment, a `:=` or a `return`. It may also sit
+    in a `with` whose managers all come from a closed list that lets an
+    exception out (`contextlib.nullcontext`, `open`,
+    `tempfile.TemporaryDirectory`, ...), or in a `try` whose `finally` does not
+    return and whose handlers name only builtin exceptions a skip is not
+    (`except ValueError`); with a handler, the skip must be the first statement
+    of the `try`, and neither the file nor the setup body may bind `open` or
+    that exception's name (#21610). In an annotated assignment, a `:=`, a `with` or
+    a `try`, `importorskip` counts for nothing, since the module may be installed,
+    and `pytest`, `unittest` or the manager's module must be imported once at the
+    top of the file. A skip under an `if`, under `contextlib.suppress`,
+    `pytest.raises` or another manager, before a handler that may catch it, in a
+    `finally`, or in a helper the setup code calls, a hook inherited from a base class, and a fixture
     the test does not run under control nothing. A test inherited from a mixin
     in another module is read under the module that collects it: the setup
     code of the module that writes the body does not run for it.
@@ -3679,6 +3691,17 @@ mutant calibrates the rule; ripr reports only the static shape.
     receiver to the class and not assert the method on a foreign receiver),
     and the class and method names are not identity tokens of the nested
     function itself.
+    A test that uses the nested function's name as the module's own function,
+    class or object (`lib.app()` beside a nested `app`) is no test of it
+    (#21882). The relation stays when the module's name may run the nested
+    function: `app = make()`, a function that calls the factory, an object
+    the module fills with its result, or a binding that cannot be followed
+    (a relative or star import, `getattr`, `globals`). It also stays when
+    that name reads a value or class in which the enclosing definition may
+    leave the nested function (`CACHE['x'] = app`, `global INNER`, a
+    registering decorator, a base class), and when the test binds the name
+    itself, looks a name up at run time or uses another name that may lead
+    there.
 32. **An assertion helper called as a module attribute reads like an
     imported helper only when the module binding is provably stable**
     (#13629). A call statement `module.helper(args)` substitutes `helper`'s
@@ -3919,7 +3942,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     types, the missing line of a `weakly_exposed` finding names the types only
     one side has and asks for a test whose input raises one (#20890). Which
     exception an input raises is not modeled, so it also says the finding may
-    stay after that test. The class does not change.
+    stay after that test. A type that both sides catch is left out, by
+    Python's built-in hierarchy and older names (`KeyError` beside
+    `LookupError`, `IOError` beside `OSError`); when no type is left, the line
+    says that the edit may change nothing (#21981). The class does not change.
 
 35. **A literal environment fallback depends on a known key state** (#13723).
     For a single changed string default returned by `os.environ.get`, a test
