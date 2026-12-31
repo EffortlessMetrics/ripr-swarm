@@ -10434,8 +10434,12 @@ fn extern_crate_holds_trusting(module: &SyntaxNode, krate: &str, trusted: &[&str
                     return false;
                 }
                 // `derive`, the std derives and `test` are prelude macros an
-                // import can rebind, which voids the allowlist below.
-                if PRELUDE_MACROS.contains(&unraw(binding)) {
+                // import can rebind, which voids the allowlist below. A
+                // `test` ripr reads emits the function alone, like the
+                // built-in one (#23339).
+                let read_test =
+                    unraw(binding) == "test" && imported_test::imported_test_path(module).is_some();
+                if PRELUDE_MACROS.contains(&unraw(binding)) && !read_test {
                     return false;
                 }
             }
