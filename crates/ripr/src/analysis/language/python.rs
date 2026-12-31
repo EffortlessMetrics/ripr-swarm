@@ -1997,11 +1997,13 @@ impl PythonAdapter {
             WorkspaceFileSelection::new(walk_limits.max_workspace_files, |file: &Path| {
                 changed_walk_paths.contains(&normalized_path(file))
             });
+        let mut walk_stats = super::first_test::PythonWorkspaceWalkStats::default();
         visit_workspace_with_handwritten(
             &options.root,
             &options.root,
             &python_config.handwritten_files,
             &python_config.excluded_file_patterns,
+            &mut walk_stats,
             &mut |file| selection.push(file),
         );
         let (mut workspace_files, mut refused_files) = selection.finish();
@@ -2018,6 +2020,7 @@ impl PythonAdapter {
                 &options.root,
                 &python_config.handwritten_files,
                 &python_config.excluded_file_patterns,
+                &mut walk_stats,
                 &mut |file| discovered.push(file),
             );
             reach = workspace_reach::admit_by_reach(
@@ -3653,8 +3656,11 @@ impl PythonAdapter {
             && workspace_read.io_failures.is_empty()
             && parse_failure_paths.is_empty()
             && !workspace_files.iter().any(|file| is_test_file(file))
-            && !super::first_test::sources_may_hold_tests(
+            && super::first_test::python_workspace_admits_no_tests_message(
+                &walk_stats,
+                &python_config.excluded_file_patterns,
                 workspace_read.sources.values().map(String::as_str),
+                &options.root,
             )
         {
             super::first_test::ask_for_first_test(

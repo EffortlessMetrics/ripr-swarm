@@ -40,7 +40,7 @@ pub(super) struct FoldScope<'a> {
 
 /// The integer that the constant `name` holds which `owner` reads: one that
 /// its own module declares, as any other may be imported from elsewhere.
-pub(super) fn constant_of_owner(
+pub(in crate::analysis) fn constant_of_owner(
     index: &RustIndex,
     owner: &FunctionSummary,
     name: &str,

@@ -155,7 +155,7 @@ pub(crate) fn default_check_output(
         retry
     });
     let git_timeout = input.git_timeout;
-    let mut output = super::check_with_progress_core(input, config, scope, None)
+    let mut output = super::check_with_progress_core(input, config, scope, None, false)
         .map_err(|error| error.to_string())?;
     if let Some(retry) = rescope_input
         && super::diff_source::last_commit_fallback_applies(&output, root, git_timeout)
@@ -164,7 +164,7 @@ pub(crate) fn default_check_output(
         // the shown output; this caller shows none of check's stderr, so
         // they are dropped either way.
         let (retried, _disclosures) = crate::analysis::capture_disclosures(|| {
-            super::check_with_progress_core(retry, config, scope, None)
+            super::check_with_progress_core(retry, config, scope, None, false)
         });
         if let Ok(retried) = retried
             && retried

@@ -3688,7 +3688,7 @@ fn finding_hover_renders_related_tests_and_oracle_text() -> Result<(), String> {
             assert!(
                 markup
                     .value
-                    .contains("\u{2014} strong exact value oracle: assert_eq!(total, expected)")
+                    .contains("\u{2014} strong exact value oracle: `assert_eq!(total, expected)`")
             );
             Ok(())
         }
@@ -19617,7 +19617,7 @@ fn finding_hover_response_includes_evidence_details() -> Result<(), String> {
             assert!(
                 markup
                     .value
-                    .contains("strong exact value oracle: assert_eq!(total, expected)")
+                    .contains("strong exact value oracle: `assert_eq!(total, expected)`")
             );
             assert!(markup.value.contains("Add an exact boundary assertion."));
             Ok(())
@@ -20238,7 +20238,16 @@ fn preview_finding_hover_shows_boundary_before_evidence() -> Result<(), String> 
 fn typescript_preview_finding_hover_shows_actionability_before_evidence() -> Result<(), String> {
     use super::hover::finding_hover_response;
 
-    let finding = sample_typescript_preview_actionability_finding();
+    let mut finding = sample_typescript_preview_actionability_finding();
+    // The producer adds this summary for scripts; its route is work on ripr
+    // itself (#20306).
+    finding.missing.push(
+        "TypeScript preview actionability `unknown` / `missing_context`: no command. Repair route: add extraction before packet projection"
+            .to_string(),
+    );
+    finding
+        .missing
+        .push("No boundary input was found".to_string());
     let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
     let hover = finding_hover_response(&finding, &diagnostic);
 
@@ -20265,6 +20274,7 @@ fn typescript_preview_finding_hover_shows_actionability_before_evidence() -> Res
                 "Language: typescript",
                 "Status: preview",
                 "Action: advisory only",
+                "## Weakness\n- No boundary input was found",
                 "Repair instructions for an AI agent: not ready \u{2014} verify command and receipt command are not inferred for TypeScript preview",
             ] {
                 assert!(
@@ -20278,6 +20288,7 @@ fn typescript_preview_finding_hover_shows_actionability_before_evidence() -> Res
             for absent in [
                 "State: unknown",
                 "Category: missing_context",
+                "TypeScript preview actionability",
                 "Repair route:",
                 "Missing fields:",
                 "Evidence needed:",
@@ -36536,7 +36547,7 @@ fn hover_keeps_oracle_kind_on_a_matched_row_that_still_misses() -> Result<(), St
     assert_eq!(
         row("observes_score")?,
         "- `src/lib.rs:8` `observes_score` \u{2014} weak relational check oracle: \
-         assert!(matches!(value, _)); misses: assertion too weak to tell the old \
+         `assert!(matches!(value, _))`; misses: assertion too weak to tell the old \
          behavior from the new"
     );
     assert_eq!(
@@ -36554,7 +36565,7 @@ fn hover_keeps_oracle_kind_on_a_matched_row_that_still_misses() -> Result<(), St
     assert_eq!(
         row("observer_unconfirmed")?,
         "- `src/lib.rs:40` `observer_unconfirmed` \u{2014} weak relational check oracle: \
-         assert!(matches!(value, _)); unconfirmed: ripr could not confirm that this \
+         `assert!(matches!(value, _))`; unconfirmed: ripr could not confirm that this \
          assertion observes the changed behavior"
     );
     Ok(())
@@ -36618,7 +36629,7 @@ fn finding_hover_oracle_wording_distinguishes_ungraded_assertions() -> Result<()
         assert_eq!(
             row,
             format!(
-                "- `tests/pricing.rs:12` `selected_observer` — {expected}: assert_eq!(total, expected)"
+                "- `tests/pricing.rs:12` `selected_observer` — {expected}: `assert_eq!(total, expected)`"
             )
         );
     }

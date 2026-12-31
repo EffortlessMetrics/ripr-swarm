@@ -191,6 +191,30 @@ a registered test with the same runner evidence. A quoted pattern such as
 `'a|b'` remains an argument to a single runner; an unquoted pipeline or
 command separator prevents the package-script file fallback (#17146).
 
+For a pnpm workspace whose root runs Vitest, a member's own test is run from the
+root as `pnpm exec vitest run <path from the root>` (#17529). All of this must
+hold:
+
+- `pnpm-workspace.yaml` lists the member in a block list of `packages`
+  patterns, and no `!` pattern excludes it;
+- the root installs Vitest, directly or through a catalog, its `test` script is
+  Vitest alone, and it has no `pretest`, no `jest` entry and no other package
+  manager. No root script runs Vitest with `--config`, `--root` or `--dir`;
+- the root has at most one `vitest.config.*` (or, without one, one
+  `vite.config.*`), and no `vitest.workspace` or `vitest.projects` file;
+- the member names no test runner in its dependencies or scripts, and has no
+  lockfile. It has no Jest config, and a Vitest or Vite config of its own only
+  when the root config names `projects`;
+- the test file imports `vitest`, or loads no runner module while the root
+  config or the member's own sets `globals: true`.
+
+The command names one file, so a run whose config leaves it out finds no test
+files and exits 1. A root config ripr cannot read (`projects`, a spread, a
+shared base) therefore keeps the command. A config that is read and leaves the
+file out, or any that mentions `passWithNoTests`, withholds it. Focused and
+self-skipping tests are read as in a single package. The npm rule below is
+narrower.
+
 For a private npm workspace with a package lock, an explicit member can use
 the root Vitest runner for its own changes (#17529). The root must declare
 Vitest and run `vitest` or `vitest run` directly, with no `pretest`, `posttest`
