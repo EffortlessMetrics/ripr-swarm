@@ -283,11 +283,21 @@ fn type_argument_length(text: &str) -> Option<usize> {
     None
 }
 
-/// The first `(a, b).N` or `[a, b][N]` literal projection in `text`: the byte
-/// range it spans and the one element it keeps.
+/// The first literal projection in `text`: the byte range it spans and the
+/// text that stands for its value. `(a, b).N` and `[a, b][N]` keep one
+/// element, through any parentheses around the literal (`((a, b,)).0`) and
+/// an integer suffix on the index (`[a, b][1usize]`). `S { f: a, g: b }.f`
+/// keeps the named field (#23363). `[a, b].len()` and `.is_empty()` read no
+/// element at all, so the count stands for the literal.
 fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     for (open, ch) in masked.char_indices() {
+        if ch == '{' {
+            if let Some(found) = record_field_projection(text, &masked, open) {
+                return Some(found);
+            }
+            continue;
+        }
         if !matches!(ch, '(' | '[') {
             continue;
         }
@@ -310,6 +320,16 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         };
         let rest = &masked[close + 1..];
         let trimmed = rest.trim_start();
+        let start = if macro_array {
+            before.len() - "vec!".len()
+        } else {
+            open
+        };
+        if ch == '[' {
+            if let Some((count, used)) = literal_length(text, &masked, open, close) {
+                return Some((start, used, count));
+            }
+        }
         let (index, used) = if ch == '(' {
             let Some(field) = trimmed.strip_prefix('.') else {
                 continue;
@@ -324,7 +344,10 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
             let Some(stop) = inner.find(']') else {
                 continue;
             };
-            (inner[..stop].trim(), masked.len() - inner.len() + stop + 1)
+            (
+                unsuffixed_index(inner[..stop].trim()),
+                masked.len() - inner.len() + stop + 1,
+            )
         };
         let Ok(index) = index.parse::<usize>() else {
             continue;
@@ -332,14 +355,118 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         let Some(element) = literal_element(&text[open..=close], index) else {
             continue;
         };
-        let start = if macro_array {
-            before.len() - "vec!".len()
-        } else {
-            open
-        };
         return Some((start, used, element));
     }
     None
+}
+
+/// An index literal without its integer type suffix: `1usize` is `1`.
+fn unsuffixed_index(index: &str) -> &str {
+    let digits = index.len() - index.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    match &index[digits..] {
+        "usize" | "u8" | "u16" | "u32" | "u64" | "u128" | "isize" | "i8" | "i16" | "i32"
+        | "i64" | "i128" => &index[..digits],
+        _ => index,
+    }
+}
+
+/// #23363: the element count of the array literal at `open..=close` when
+/// `.len()` or `.is_empty()` is called on it, and the byte offset after that
+/// call. The call reads how many elements there are, never one of them, so
+/// `[Error::Empty].len()` compares `1`. `None` for a repeat (`[x; n]`).
+fn literal_length(text: &str, masked: &str, open: usize, close: usize) -> Option<(String, usize)> {
+    let after = masked[close + 1..]
+        .trim_start()
+        .strip_prefix('.')?
+        .trim_start();
+    let (rest, is_empty) = match after.strip_prefix("len") {
+        Some(rest) => (rest, false),
+        None => (after.strip_prefix("is_empty")?, true),
+    };
+    let rest = rest
+        .trim_start()
+        .strip_prefix('(')?
+        .trim_start()
+        .strip_prefix(')')?;
+    let count = literal_elements(&text[open..=close])?.len();
+    let value = if is_empty {
+        (count == 0).to_string()
+    } else {
+        count.to_string()
+    };
+    Some((value, masked.len() - rest.len()))
+}
+
+/// #23363: the `Path { f: a, g: b }.f` projection whose brace opens at
+/// `open`: the byte range from the path to the field name, and the one field
+/// value it keeps. The parser reads the literal, so a block (`else { b }.n`)
+/// or a match body is never one. `None` when the field is not written out
+/// (a `..base` supplies it), or when `.f(` calls a method.
+fn record_field_projection(
+    text: &str,
+    masked: &str,
+    open: usize,
+) -> Option<(usize, usize, String)> {
+    use ra_ap_syntax::{AstNode, ast};
+
+    let before = masked[..open].trim_end();
+    if !before.ends_with(continues_identifier) {
+        return None;
+    }
+    // The struct path: names joined by `::`.
+    let mut start = before.len();
+    loop {
+        let name = before[..start].trim_end_matches(continues_identifier).len();
+        if name == start {
+            return None;
+        }
+        start = name;
+        match before[..start].trim_end().strip_suffix("::") {
+            Some(parent) if parent.trim_end().ends_with(continues_identifier) => {
+                start = parent.trim_end().len();
+            }
+            Some(_) => return None,
+            None => break,
+        }
+    }
+    if before[..start].trim_end().ends_with(|c: char| {
+        continues_identifier(c) || matches!(c, '.' | ')' | ']' | '}' | '>' | '!')
+    }) {
+        return None;
+    }
+    let close = closing_bracket(masked, open)?;
+    let field = masked[close + 1..]
+        .trim_start()
+        .strip_prefix('.')?
+        .trim_start();
+    let length = field.len() - field.trim_start_matches(continues_identifier).len();
+    let (name, after) = field.split_at(length);
+    if name.is_empty() || after.trim_start().starts_with(['(', ':']) {
+        return None;
+    }
+    let literal = &text[start..=close];
+    if literal.contains("#[") {
+        return None;
+    }
+    let source = format!("fn f() {{ let _ = {literal}; }}");
+    let parse = crate::analysis::syntax::parse_clean_source_file(&source)?;
+    let value = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::LetStmt::cast)?
+        .initializer()?;
+    let ast::Expr::RecordExpr(record) = value else {
+        return None;
+    };
+    let mut fields = record.record_expr_field_list()?.fields();
+    let value = fields.find_map(|field| {
+        (field.field_name()?.text() == name).then(|| match field.expr() {
+            Some(expr) => expr.syntax().text().to_string(),
+            None => name.to_string(),
+        })
+    })?;
+    Some((start, masked.len() - after.len(), value))
 }
 
 /// The byte offset of the bracket that closes the one at `open`.
@@ -364,6 +491,12 @@ fn closing_bracket(masked: &str, open: usize) -> Option<usize> {
 /// so a generic comma or a comparison cannot move an element. `None` when the
 /// text does not parse as one, repeats (`[x; n]`) or carries an attribute.
 fn literal_element(literal: &str, index: usize) -> Option<String> {
+    literal_elements(literal)?.into_iter().nth(index)
+}
+
+/// Every element of the tuple or array `literal`, read through any
+/// parentheses that only group it (`((a, b,))`).
+fn literal_elements(literal: &str) -> Option<Vec<String>> {
     use ra_ap_syntax::{AstNode, SyntaxKind, ast};
 
     if literal.contains("#[") {
@@ -377,19 +510,23 @@ fn literal_element(literal: &str, index: usize) -> Option<String> {
         .descendants()
         .find_map(ast::LetStmt::cast)?
         .initializer()?;
-    let element = match value {
-        ast::Expr::TupleExpr(tuple) => tuple.fields().nth(index),
+    let mut value = value;
+    while let ast::Expr::ParenExpr(paren) = value {
+        value = paren.expr()?;
+    }
+    let text = |element: ast::Expr| element.syntax().text().to_string();
+    match value {
+        ast::Expr::TupleExpr(tuple) => Some(tuple.fields().map(text).collect()),
         ast::Expr::ArrayExpr(array)
             if !array
                 .syntax()
                 .children_with_tokens()
                 .any(|child| child.kind() == SyntaxKind::SEMICOLON) =>
         {
-            array.exprs().nth(index)
+            Some(array.exprs().map(text).collect())
         }
         _ => None,
-    }?;
-    Some(element.syntax().text().to_string())
+    }
 }
 
 /// #7063: whether some spelling of the error variant `variant_path`

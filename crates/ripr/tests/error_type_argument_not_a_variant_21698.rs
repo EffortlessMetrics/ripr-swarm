@@ -158,3 +158,48 @@ fn an_assertion_that_only_names_the_error_type_is_not_exposed() -> Result<(), St
     }
     Ok(())
 }
+
+/// #23363: a literal behind grouping parentheses, a struct literal read for
+/// another field, and an array literal read only for its length still name
+/// the error without comparing it.
+#[test]
+fn a_discarded_field_or_counted_element_is_not_exposed() -> Result<(), String> {
+    let plain = readings(r#"assert_eq!(level("abc"), Ok(3));"#)?;
+    for assertion in [
+        r#"assert_eq!(level("abc").unwrap(), ((3, Error::Empty,)).0);"#,
+        r#"assert_eq!(level("abc").unwrap(), (((3, Error::Empty))).0);"#,
+        "struct P { n: u64, _e: Error }\n    assert_eq!(level(\"abc\").unwrap(), P { n: 3, _e: Error::Empty }.n);",
+        "struct P { n: u64, _e: Error }\n    let n = 3;\n    assert_eq!(level(\"abc\").unwrap(), P { _e: Error::Empty, n }.n);",
+        "mod m { pub struct P { pub n: u64, pub _e: demo::Error } }\n    assert_eq!(level(\"abc\").unwrap(), m::P { n: 3, _e: Error::Empty }.n);",
+        r#"assert_eq!(level("abc").unwrap(), [Error::Empty].len() as u64 + 2);"#,
+        r#"assert_eq!(level("abc").unwrap(), vec![Error::Empty, Error::Bad].len() as u64 + 1);"#,
+        r#"assert_eq!(level("abc").unwrap(), [3, (4, Error::Empty).0][0usize]);"#,
+    ] {
+        assert_eq!(readings(assertion)?, plain, "`{assertion}`");
+    }
+    Ok(())
+}
+
+/// #23363 controls: the same spellings keep their credit when the element,
+/// field or index they keep is the changed variant.
+#[test]
+fn a_kept_field_or_element_keeps_its_credit() -> Result<(), String> {
+    for assertion in [
+        r#"assert_eq!(level("").unwrap_err(), ((3, Error::Empty,)).1);"#,
+        r#"assert_eq!(level("").unwrap_err(), (((3, Error::Empty))).1);"#,
+        "struct P { _n: u64, e: Error }\n    assert_eq!(level(\"\").unwrap_err(), P { _n: 3, e: Error::Empty }.e);",
+        "mod m { pub struct P { pub _n: u64, pub e: demo::Error } }\n    assert_eq!(level(\"\").unwrap_err(), m::P { e: Error::Empty, _n: 3 }.e);",
+        // A block or a match body is not a struct literal.
+        "struct P { _n: u64, e: Error }\n    assert_eq!(level(\"\").unwrap_err(), match 1 { _ => P { _n: 3, e: Error::Empty } }.e);",
+        r#"assert_eq!(level(""), [Err(Error::Empty), Ok(3)][0usize]);"#,
+        r#"assert_eq!(level("").unwrap_err(), [Error::Empty][0usize]);"#,
+        // The counted literal picks the index of the kept element.
+        r#"assert_eq!(level("").unwrap_err(), [Error::Bad, Error::Empty][[0u8].len()]);"#,
+        "assert_eq!([level(\"\")].len(), 1);\n    assert_eq!(level(\"\"), Err(Error::Empty));",
+    ] {
+        for (family, class) in readings(assertion)? {
+            assert_eq!(class, "exposed", "`{assertion}` {family}");
+        }
+    }
+    Ok(())
+}
