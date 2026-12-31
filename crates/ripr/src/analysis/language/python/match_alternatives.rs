@@ -9,6 +9,7 @@ use super::boundary::{
     unrebound_constants,
 };
 use super::module_constants::visit_statements;
+use super::module_parse::parse_module_shared;
 use super::module_value::with_line_replaced;
 use super::related_tests::{
     PythonRelatedCandidate, owner_class_locals, owner_method_bound_locals, owner_module_callees,
@@ -166,7 +167,8 @@ enum CaseLocation {
 }
 
 fn case_at(owner: &PythonOwner, source: &str, at: CaseLocation) -> Option<Case> {
-    let Mod::Module(module) = parse_module_result(&owner.file, source).ok()? else {
+    let module = parse_module_shared(&owner.file, source).ok()?;
+    let Mod::Module(module) = module.as_ref() else {
         return None;
     };
     let text = SourceText::new(source);

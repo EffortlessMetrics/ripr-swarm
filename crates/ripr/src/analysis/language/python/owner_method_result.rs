@@ -38,6 +38,7 @@
 
 use super::bool_oracle::count_bindings;
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
+use super::module_parse::parse_module_shared;
 use super::owner_result_field::dedent;
 use super::related_tests::{
     owner_class_locals, owner_method_bound_locals, owner_module_function_locals,
@@ -101,8 +102,10 @@ pub(super) fn constructs_own_class(
 /// no credit through the owner's result. Fails closed when the owner or the
 /// line cannot be found in `source`.
 pub(super) fn changed_line_feeds_return(source: &str, owner: &PythonOwner, line: usize) -> bool {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<owner-return-flow>"), source)
-    else {
+    let Ok(module) = parse_module_shared(Path::new("<owner-return-flow>"), source) else {
+        return false;
+    };
+    let Mod::Module(module) = module.as_ref() else {
         return false;
     };
     let line_starts: Vec<usize> = std::iter::once(0)
@@ -153,8 +156,8 @@ pub(super) fn with_owner_body<T>(
     owner: &PythonOwner,
     read: impl FnOnce(&[Stmt]) -> T,
 ) -> Option<T> {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<owner-return-flow>"), source)
-    else {
+    let module = parse_module_shared(Path::new("<owner-return-flow>"), source).ok()?;
+    let Mod::Module(module) = module.as_ref() else {
         return None;
     };
     let line_starts: Vec<usize> = std::iter::once(0)

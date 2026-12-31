@@ -28,6 +28,7 @@ use super::{
 use crate::analysis::language::python::admission::nested_blocks;
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
 use crate::analysis::language::python::module_constants::{visit_exprs_in_statements, walk_expr};
+use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::related_tests::PythonRelatedCandidate;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{SourceText, line_for_range_start};
@@ -158,7 +159,8 @@ fn owner_literal_raises(
     line: usize,
 ) -> Option<OwnerRaises> {
     let source = owner_source?;
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
+    let module = parse_module_shared(Path::new("<module>"), source).ok()?;
+    let Mod::Module(module) = module.as_ref() else {
         return None;
     };
     let text = SourceText::new(source);

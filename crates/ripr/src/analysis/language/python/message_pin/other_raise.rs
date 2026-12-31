@@ -33,6 +33,7 @@
 //! may not translate it. Anything else keeps the reading it had.
 
 use super::super::guard_activation;
+use super::super::module_parse::parse_module_shared;
 use super::*;
 use rustpython_parser::ast::Ranged;
 
@@ -201,10 +202,11 @@ fn str_is_message(owner: &PythonOwner, source: &str, exception: &str) -> bool {
 }
 
 fn module_facts(source: &str) -> Option<ModuleBindingFacts> {
-    match parse_module_result(Path::new("<module>"), source) {
-        Ok(Mod::Module(module)) => Some(ModuleBindingFacts::of(source, &module.body)),
-        _ => None,
-    }
+    let module = parse_module_shared(Path::new("<module>"), source).ok()?;
+    let Mod::Module(module) = module.as_ref() else {
+        return None;
+    };
+    Some(ModuleBindingFacts::of(source, &module.body))
 }
 
 /// Whether the exception is compared after its `with` block, as in
@@ -256,7 +258,8 @@ fn old_message(
 
 /// Every `raise Exc(...)` of the owner's own body.
 fn owner_raises(source: &str, owner: &PythonOwner) -> Option<Vec<OwnerRaise>> {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
+    let module = parse_module_shared(Path::new("<module>"), source).ok()?;
+    let Mod::Module(module) = module.as_ref() else {
         return None;
     };
     let text = SourceText::new(source);
