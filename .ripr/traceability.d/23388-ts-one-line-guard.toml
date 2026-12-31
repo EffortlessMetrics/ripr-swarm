@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/one_line_if_body/tests.rs::a_braced_if_on_one_line_is_laid_out_over_several",
+  "crates/ripr/src/analysis/language/typescript/one_line_if_body/tests.rs::any_other_line_is_left_as_it_is",
+  "crates/ripr/tests/typescript_one_line_method.rs::a_guard_on_one_line_reads_like_the_same_guard_over_several_lines",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/one_line_if_body.rs",
+]

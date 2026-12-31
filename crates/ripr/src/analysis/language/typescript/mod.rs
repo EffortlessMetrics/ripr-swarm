@@ -271,6 +271,7 @@ mod omitted_default_flow;
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
 mod one_line_guard_throw;
+mod one_line_if_body;
 #[cfg(test)]
 mod owners_import_sharing_tests;
 mod prototype_write_guard;
