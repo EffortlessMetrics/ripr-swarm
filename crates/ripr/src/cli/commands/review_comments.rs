@@ -637,6 +637,20 @@ fn review_comments_with_admission(
     // `started` is observed immediately before admission, making the run's
     // full budget the remaining budget at this point.
     let revision_budget = Some(Duration::from_millis(options.timeout_ms));
+    // #21186: Git reads a name that is both a tag and a branch as the tag. The
+    // names are looked at before the receipt pins their commits (#18667).
+    let ambiguous_name_warnings = [("--base", &options.base), ("--head", &options.head)]
+        .into_iter()
+        .filter(|_| options.gap_ledger.is_none())
+        .filter_map(|(flag, revision)| {
+            crate::app::ambiguous_revision::ambiguous_name_warning(
+                &input.root,
+                flag,
+                revision,
+                Duration::from_millis(options.timeout_ms),
+            )
+        })
+        .collect::<Vec<_>>();
     let mut receipt = ReviewCommentsReceiptRun::new(
         &input.root,
         &options.base,
@@ -867,6 +881,9 @@ fn review_comments_with_admission(
             }
         }
     })?;
+    for warning in &ambiguous_name_warnings {
+        eprintln!("ripr: warning: {warning}");
+    }
     // #19023: the diff is the committed range, but owners, tests and evidence
     // are read from the files on disk. When those are not the head commit the
     // run goes on, and every surface says the guidance is not bound to it.
@@ -1183,6 +1200,7 @@ fn review_comments_with_admission(
         record_review_comments_error(&mut receipt, &receipt_path, "route_construction", error)
     })?;
     selection.warnings.extend(worktree_head_warning);
+    selection.warnings.extend(ambiguous_name_warnings);
     if !scoped_inventory.absent_changed_files.is_empty() {
         let listed = scoped_inventory
             .absent_changed_files

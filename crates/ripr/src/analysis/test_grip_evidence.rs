@@ -72,8 +72,15 @@ pub(in crate::analysis) use value_contradiction::FoldHelpers;
 pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
 
+pub(in crate::analysis) use value_contradiction::NeutralStateOperand;
+
 pub(in crate::analysis) use value_contradiction::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name, tests_agree_on_the_change,
+};
+
+pub(in crate::analysis) use value_contradiction::{
+    UnseenCondition, call_that_separates_the_edit, condition_agrees_at_every_call,
+    condition_edit_separates_at,
 };
 
 pub(crate) use related_tests::CompactGripContext;
@@ -85,10 +92,6 @@ use related_tests::{
 };
 
 pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
-
-pub(in crate::analysis) use value_contradiction::{
-    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
-};
 
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,

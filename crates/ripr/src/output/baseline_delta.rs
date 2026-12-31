@@ -581,6 +581,20 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     });
                 }
                 MatchResult::None => {
+                    // #21195: a failed gate run judged nothing, and that is
+                    // the reason whatever build made either side and whatever
+                    // recorded the entry.
+                    if current.current_gate_status.as_deref() == Some(GATE_STATUS_CONFIG_ERROR) {
+                        warnings.push(format!(
+                            "baseline entry {} is absent from current evidence but not evaluated: {FAILED_GATE_RUN_REASON}",
+                            baseline_record.identity.sort_key()
+                        ));
+                        items.push(not_evaluated_item(
+                            baseline_record,
+                            FAILED_GATE_RUN_REASON.to_string(),
+                        ));
+                        continue;
+                    }
                     // #21852: an entry recorded from a whole-repository check
                     // is judged by one, and by nothing else.
                     match check_absence(
@@ -1979,6 +1993,9 @@ fn comparable_path(path: &str) -> String {
     }
     rest.to_string()
 }
+
+/// Why no absent entry can be judged against a `config_error` decision (#21195).
+const FAILED_GATE_RUN_REASON: &str = "the current gate run did not complete (status `config_error`), so it evaluated no gaps; fix the configuration error that run reported, rerun `ripr gate evaluate` (or `ripr gate check`), then compare with the new decision";
 
 /// Whether a baseline entry absent from current evidence may be read as
 /// resolved (issue #9301 F2). Returns `Some(reason)` when it may not.

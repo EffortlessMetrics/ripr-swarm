@@ -1725,7 +1725,7 @@
               "description": "Whether the withheld seam itself matches an added diff line. Absent in older reports."
             },
             "class": {
-              "description": "Grip class (ungripped, weakly_gripped, ...) of a seam withheld as a static limitation (#13892) or switched off by severity settings (`severity_off`, #21216); the message names it in exposure words.",
+              "description": "Grip class (ungripped, weakly_gripped, ...) of a seam withheld as a static limitation (#13892), switched off by severity settings (`severity_off`, #21216) or suppressed by policy (`suppressed_by_policy`, #21201); for the first two the message names it in exposure words.",
               "type": "string",
               "minLength": 1
             },

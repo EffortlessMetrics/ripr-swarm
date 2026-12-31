@@ -86,6 +86,9 @@ mod unseen_glob_twin;
 mod unseen_member;
 mod unseen_rebinding;
 mod value_collapse;
+
+pub(super) mod constant_body;
+mod owner_change;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -212,11 +215,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// arithmetic subset, when both are and it is called by its bare name. It
     /// lets a pinned literal that neither version returns withhold the credit.
     closed_owner: Option<super::owner_value::ClosedChange>,
-    /// #8361: the edit only drops or adds whole guard operands of the bool
-    /// owner's `&&` / `||` tail. A pinned call whose literal arguments leave
-    /// every such operand at its chain's identity value runs both versions
-    /// to the same result, so it withholds the credit.
-    guard_operands: Option<short_circuit::GuardOperandChange>,
+    /// What the change says about the result whatever a test passes: guard
+    /// operands (#8361), a constant body (#21004), an operand neutral at zero
+    /// (#20727).
+    guard_operands: Option<owner_change::OwnerChange>,
     /// #20124: the changed tail is the owner's only exit and one float
     /// literal in both versions, so a pinned float equal to neither returned
     /// value fails on both versions.
@@ -759,8 +761,8 @@ struct PathCallMemo {
     /// Per (owner file, owner start line, owner name, path prefix, test
     /// file, test line): the verdict.
     verdicts: BTreeMap<(PathBuf, usize, String, String, PathBuf, usize), bool>,
-    /// Per (file, name, line): the pure item-nesting facts (#6974).
-    nesting: BTreeMap<(PathBuf, String, usize), Option<ItemNesting>>,
+    /// Per (file, name, line, allow_impl): the pure item-nesting facts (#6974).
+    nesting: BTreeMap<(PathBuf, String, usize, bool), Option<ItemNesting>>,
     /// Per (owner crate root, owner name, own invocation): whether the crate
     /// may hold an item of the name ripr cannot see.
     hidden: BTreeMap<(PathBuf, String, Option<u32>), bool>,
@@ -1212,8 +1214,22 @@ impl OwnerPinSyntax {
             return false;
         }
         let (Some(owner_scope), Some(test_scope)) = (
-            indexed_item_nesting(index, &owner.file, &owner.name, owner.start_line, true),
-            self.item_nesting(index, &test.file, &test.name, test.start_line),
+            self.item_nesting(
+                index,
+                &owner.file,
+                &owner.name,
+                owner.start_line,
+                Some(&test.file),
+                true,
+            ),
+            self.item_nesting(
+                index,
+                &test.file,
+                &test.name,
+                test.start_line,
+                Some(&test.file),
+                false,
+            ),
         ) else {
             return false;
         };
@@ -1246,34 +1262,45 @@ impl OwnerPinSyntax {
         file: &Path,
         name: &str,
         line: usize,
+        context_test: Option<&Path>,
+        allow_impl: bool,
     ) -> Option<ItemNesting> {
-        let key = (file.to_path_buf(), name.to_string(), line);
-        if let Some(known) = self.path_memo.borrow().nesting.get(&key) {
-            return known.clone();
-        }
-        let mut nesting = indexed_item_nesting(index, file, name, line, false);
-        // #17464: a gate every default `cargo test` build satisfies (the
-        // `cfg(not(feature = "x"))` twin when nothing may enable `x`, or
-        // `cfg(feature = "x")` when the package enables it by default, #20462)
+        let key = (file.to_path_buf(), name.to_string(), line, allow_impl);
+        let raw = if let Some(known) = self.path_memo.borrow().nesting.get(&key) {
+            known.clone()
+        } else {
+            let nesting = indexed_item_nesting(index, file, name, line, allow_impl);
+            self.path_memo
+                .borrow_mut()
+                .nesting
+                .insert(key, nesting.clone());
+            nesting
+        };
+        let mut nesting = raw?;
+        // #17464 / #20462: a gate every default `cargo test` build satisfies
         // compiles the function in, so no complementary item replaces it.
-        if let Some(found) = nesting.as_mut().filter(|found| found.cfg_gated)
-            && index.files().get(file).is_some_and(|facts| {
+        // #21894: read the provider's features from the test crate's dependency
+        // edge when they differ, not only the provider's own defaults.
+        if nesting.cfg_gated {
+            let defaults = match context_test {
+                Some(test_file) => index
+                    .member_crates
+                    .library_features_for_test_consumer(test_file, file),
+                None => index.member_crates.default_test_features(file),
+            };
+            if index.files().get(file).is_some_and(|facts| {
                 crate::analysis::diff::function_gates_hold_by_default(
                     &facts.source,
                     name,
                     line,
                     index.member_crates.features_possibly_enabled(file).as_ref(),
-                    index.member_crates.default_test_features(file).as_ref(),
+                    defaults.as_ref(),
                 )
-            })
-        {
-            found.cfg_gated = false;
+            }) {
+                nesting.cfg_gated = false;
+            }
         }
-        self.path_memo
-            .borrow_mut()
-            .nesting
-            .insert(key, nesting.clone());
-        nesting
+        Some(nesting)
     }
 
     /// #7082: whether a `cfg` may drop `file` as a whole, kept per file: a
@@ -7593,6 +7620,47 @@ impl OwnerReturnPin {
         self.returns_bool && matches!(self.path, ReturnPathGate::Any)
     }
 
+    /// #21004: whether the owner's whole new body is one constant and the old
+    /// body is not another one. A literal the body and an assertion share
+    /// (`"xyzzy"`) then says only that the new version passes, so just the
+    /// pin on the owner's own call can show that the test notices.
+    pub(in crate::analysis) fn constant_body_needs_the_pin(&self) -> bool {
+        self.constant_body()
+            .is_some_and(|body| !body.old_is_another_constant())
+    }
+
+    fn constant_body(&self) -> Option<&constant_body::ConstantBody> {
+        self.guard_operands.as_ref()?.constant_body.as_ref()
+    }
+
+    /// #21004: `edited` answers whether this diff edits a test or a test
+    /// helper it calls. Such a test keeps its pin on a constant new body.
+    pub(in crate::analysis) fn keeping_edited_tests<'a>(
+        mut self,
+        tests: impl IntoIterator<Item = &'a TestSummary>,
+        edited: &dyn Fn(&TestSummary) -> bool,
+    ) -> Self {
+        if let Some(change) = self.guard_operands.as_mut()
+            && change.constant_body.is_some()
+        {
+            change.edited_tests = tests
+                .into_iter()
+                .filter(|test| edited(test))
+                .map(|test| (test.file.clone(), test.start_line))
+                .collect();
+        }
+        self
+    }
+
+    /// #21004: a function the diff adds has no old body that may have returned
+    /// its constant too, so a test of it did not pass before the change.
+    pub(in crate::analysis) fn of_added_owner(mut self, added: bool) -> Self {
+        if added && let Some(change) = self.guard_operands.as_mut() {
+            change.constant_body = None;
+        }
+        self
+    }
+
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
@@ -8443,7 +8511,30 @@ impl OwnerReturnPin {
             root_glob_trait: SyncMemo::default(),
             identity,
             closed_owner,
-            guard_operands,
+            guard_operands: Some(owner_change::OwnerChange {
+                guards: guard_operands,
+                returned_type: declared_return_type(&owner.body),
+                constant_body: constant_body::ConstantBody::read(
+                    &owner.body,
+                    probe.before.as_deref(),
+                    owner.start_line..=owner.end_line,
+                    owner_file_changed_lines,
+                ),
+                edited_tests: BTreeSet::new(),
+                // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
+                // from the receiver's state may be zero at a pinned call.
+                neutral_operand: probe
+                    .before
+                    .as_deref()
+                    .filter(|_| probe.family == ProbeFamily::ReturnValue)
+                    .and_then(|before| {
+                        crate::analysis::test_grip_evidence::NeutralStateOperand::read(
+                            owner,
+                            before,
+                            &probe.expression,
+                        )
+                    }),
+            }),
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
@@ -9693,6 +9784,7 @@ impl OwnerReturnPin {
         // source, not the file that holds the comment.
         let doctest = index.doctest_source(test);
         let condition;
+        let side_operand;
         let matches_operands: [String; 2];
         let expect_operands: [String; 2];
         let pointer_call;
@@ -10251,6 +10343,19 @@ impl OwnerReturnPin {
                                 )) =>
                         {
                             let bound_whole = |at: usize| {
+                                // #20742: `let r = owner(..);` compared as
+                                // `r.unwrap_err()` reads the bare call's error,
+                                // as `let e = owner(..).unwrap_err();` does. The
+                                // name still has no use but these two.
+                                if matches!(self.path, ReturnPathGate::ErrVariant { .. })
+                                    && let Some(named) = unwrapped_err_call(operands[at])
+                                {
+                                    let initializer =
+                                        bound_owner_initializer(test, named, &self.name)?;
+                                    return self
+                                        .awaited_call_shape(poll_context, initializer, &self.name)
+                                        .map(|call| (call, true, None));
+                                }
                                 let initializer =
                                     bound_owner_initializer(test, operands[at], &self.name)?;
                                 // Each reading carries the call text its shape
@@ -10497,10 +10602,69 @@ impl OwnerReturnPin {
             } else {
                 return false;
             }
+        } else if !is_guard
+            && let Some(operand) = self.guard_operands.as_ref().and_then(|change| {
+                change.constant_body.as_ref()?.failing_side_check(
+                    &assertion.text,
+                    change.returned_type.as_deref(),
+                    index,
+                )
+            })
+        {
+            side_operand = operand;
+            let Some(call) = self.awaited_call_shape(poll_context, &side_operand, &self.name)
+            else {
+                return false;
+            };
+            // #21084: `assert!(owner(..).is_some())` fails for every input when
+            // the whole new body is `None`.
+            (call, "true", Some(side_operand.as_str()))
         } else {
             return false;
         };
         if self.const_read_call_is_unconfirmed(call_text, expected) {
+            return false;
+        }
+        // A test this diff edits was written against the new body and may well
+        // have failed before, so only an unedited one is held to have passed.
+        let edited = self.guard_operands.as_ref().is_some_and(|change| {
+            change
+                .edited_tests
+                .contains(&(test.file.clone(), test.start_line))
+        });
+        if self.constant_body().is_some_and(|body| {
+            // `let expected = ""; assert_eq!(expected, owner(..))`.
+            let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
+                match bindings.as_slice() {
+                    [binding] => binding.trim().strip_prefix('='),
+                    _ => None,
+                }
+            });
+            !edited
+                && body.hides_change(
+                    call_text,
+                    unwrapped,
+                    bound.unwrap_or(expected),
+                    self.pointer_return_change.as_ref(),
+                )
+        }) {
+            return false;
+        }
+        let neutral_operand = self
+            .guard_operands
+            .as_ref()
+            .and_then(|change| change.neutral_operand.as_ref());
+        if neutral_operand.is_some_and(|operand| {
+            !operand.pin_excludes_zero(call_text, expected, unwrapped)
+                && !operand.receiver_excludes_zero(call_text, &|name| match receiver_let_bindings(
+                    test, name,
+                )?
+                .as_slice()
+                {
+                    [binding] => Some(binding.trim().strip_prefix('=')?.trim().to_string()),
+                    _ => None,
+                })
+        }) {
             return false;
         }
         if !syntax.admits(test, assertion, index) {
@@ -10999,7 +11163,10 @@ impl OwnerReturnPin {
                 let guard_site = call_text
                     .or_else(|| derived_call.get())
                     .unwrap_or(assertion.text.as_str());
-                if let Some(guards) = &self.guard_operands
+                if let Some(guards) = self
+                    .guard_operands
+                    .as_ref()
+                    .and_then(|change| change.guards.as_ref())
                     && guards.pinned_call_agrees(
                         test,
                         // A substituted pin reads its call in the test's own
@@ -11097,7 +11264,14 @@ impl OwnerReturnPin {
             // the bare name then reaches instead.
             (PinCall::Bare, CallShape::Bare) => {
                 !syntax
-                    .item_nesting(index, &self.owner_file, &self.name, self.owner_start_line)
+                    .item_nesting(
+                        index,
+                        &self.owner_file,
+                        &self.name,
+                        self.owner_start_line,
+                        Some(&test.file),
+                        false,
+                    )
                     .is_none_or(|owner| owner.cfg_gated)
                     && !syntax.file_cfg_gated(index, &self.owner_file)
                     // #6544: among same-named rivals, the asserted bare call
@@ -11240,14 +11414,16 @@ impl OwnerReturnPin {
             (PinCall::Associated { type_name }, CallShape::Associated(named)) => {
                 helper.is_none()
                     && named == type_name
-                    && indexed_item_nesting(
-                        index,
-                        &self.owner_file,
-                        &self.name,
-                        self.owner_start_line,
-                        true,
-                    )
-                    .is_some_and(|owner| !owner.cfg_gated)
+                    && syntax
+                        .item_nesting(
+                            index,
+                            &self.owner_file,
+                            &self.name,
+                            self.owner_start_line,
+                            Some(&test.file),
+                            true,
+                        )
+                        .is_some_and(|owner| !owner.cfg_gated)
                     && !syntax.file_cfg_gated(index, &self.owner_file)
                     && !bound_by_macro(&masked_body, type_name)
                     && !body_rebinds_type(&masked_body, type_name)
@@ -11319,7 +11495,14 @@ impl OwnerReturnPin {
         }
         // Only file-level imports reach a test at the file's top level.
         if syntax
-            .item_nesting(index, &test.file, &test.name, test.start_line)
+            .item_nesting(
+                index,
+                &test.file,
+                &test.name,
+                test.start_line,
+                Some(&test.file),
+                false,
+            )
             .is_none_or(|nesting| !nesting.modules.is_empty())
         {
             return false;
@@ -11658,7 +11841,14 @@ impl FreeOwnerBinding<'_> {
                 let Some(ItemNesting {
                     modules: mut module,
                     ..
-                }) = syntax.item_nesting(index, &test.file, &test.name, test.start_line)
+                }) = syntax.item_nesting(
+                    index,
+                    &test.file,
+                    &test.name,
+                    test.start_line,
+                    Some(&test.file),
+                    false,
+                )
                 else {
                     return false;
                 };
@@ -11708,7 +11898,14 @@ impl FreeOwnerBinding<'_> {
             )
         });
         syntax
-            .item_nesting(index, self.owner_file, self.name, self.owner_start_line)
+            .item_nesting(
+                index,
+                self.owner_file,
+                self.name,
+                self.owner_start_line,
+                Some(&test.file),
+                false,
+            )
             .is_some_and(|owner| !owner.cfg_gated && owner.modules == module)
             && !syntax.file_cfg_gated(index, self.owner_file)
             && !syntax.crate_may_hide_name(
@@ -11801,7 +11998,14 @@ impl FreeOwnerBinding<'_> {
         local_helper: bool,
     ) -> bool {
         let Some(owner_inline) = syntax
-            .item_nesting(index, self.owner_file, self.name, self.owner_start_line)
+            .item_nesting(
+                index,
+                self.owner_file,
+                self.name,
+                self.owner_start_line,
+                Some(&test.file),
+                false,
+            )
             .map(|nesting| nesting.modules)
         else {
             return false;
@@ -12611,7 +12815,14 @@ pub(in crate::analysis) fn integration_test_relative_import_delivers_entry(
     }
     let syntax = OwnerPinSyntax::default();
     let Some(owner_inline) = syntax
-        .item_nesting(index, &entry.file, &entry.name, entry.start_line)
+        .item_nesting(
+            index,
+            &entry.file,
+            &entry.name,
+            entry.start_line,
+            Some(&test.file),
+            false,
+        )
         .map(|nesting| nesting.modules)
     else {
         return false;
@@ -16578,8 +16789,22 @@ pub(in crate::analysis::classify) fn projected_collection_has_value_equality(
         return false;
     };
     let (Some(owner_scope), Some(test_scope)) = (
-        syntax.item_nesting(index, &owner.file, &owner.name, owner.start_line),
-        syntax.item_nesting(index, &test.file, &test.name, test.start_line),
+        syntax.item_nesting(
+            index,
+            &owner.file,
+            &owner.name,
+            owner.start_line,
+            Some(&test.file),
+            false,
+        ),
+        syntax.item_nesting(
+            index,
+            &test.file,
+            &test.name,
+            test.start_line,
+            Some(&test.file),
+            false,
+        ),
     ) else {
         return false;
     };
@@ -18761,7 +18986,14 @@ fn free_call_reaches_definition(
     let masked_body = mask_comments_and_strings(&test.body);
     (test_build_helper
         || (!syntax
-            .item_nesting(index, &owner.file, &owner.name, owner.start_line)
+            .item_nesting(
+                index,
+                &owner.file,
+                &owner.name,
+                owner.start_line,
+                Some(&test.file),
+                false,
+            )
             .is_none_or(|owner| owner.cfg_gated)
             && !syntax.file_cfg_gated(index, &owner.file)))
         && !test_body_shadows_owner(test, &owner.name)
@@ -18870,8 +19102,14 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
     {
         return false;
     }
-    let Some(nesting) = syntax.item_nesting(index, &helper.file, &helper.name, helper.start_line)
-    else {
+    let Some(nesting) = syntax.item_nesting(
+        index,
+        &helper.file,
+        &helper.name,
+        helper.start_line,
+        Some(&caller.file),
+        false,
+    ) else {
         return false;
     };
     let binding = FreeOwnerBinding {
@@ -18926,7 +19164,7 @@ fn unique_same_file_integer_helper<'a>(
     // decides which `name` the call reaches.
     let nesting = |file: &std::path::Path, item: &str, line: usize| {
         syntax
-            .item_nesting(index, file, item, line)
+            .item_nesting(index, file, item, line, Some(&test.file), false)
             .map(|nesting| nesting.modules)
     };
     if nesting(&helper.file, name, helper.start_line)

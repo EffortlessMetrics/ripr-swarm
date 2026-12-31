@@ -245,3 +245,28 @@ fn ui() {
     let _ = std::fs::remove_dir_all(&root);
     Ok(())
 }
+
+/// Every integration test file is a possible runner. The files of one package
+/// share its manifest, so more of them read it no more often (#8629).
+#[test]
+fn a_package_manifest_is_read_once_for_all_its_integration_tests() -> Result<(), String> {
+    let reads = |files: usize| -> Result<usize, String> {
+        let names: Vec<String> = (0..files).map(|at| format!("tests/t{at}.rs")).collect();
+        let mut sources = vec![("Cargo.toml", MANIFEST), ("src/lib.rs", LIB)];
+        sources.extend(
+            names
+                .iter()
+                .map(|name| (name.as_str(), "#[test]\nfn t() {\n    assert!(true);\n}\n")),
+        );
+        let (root, paths) = write_temp(&format!("manifest-{files}"), &sources)?;
+        let mut index = build_index(&root, &paths)?;
+        let before = crate::analysis::trybuild_fixtures::manifest_reads();
+        register_trybuild_pass_tests(&mut index, &root)?;
+        let reads = crate::analysis::trybuild_fixtures::manifest_reads() - before;
+        let _ = std::fs::remove_dir_all(&root);
+        Ok(reads)
+    };
+    assert_eq!(reads(1)?, 1);
+    assert_eq!(reads(6)?, 1, "six files, one manifest");
+    Ok(())
+}

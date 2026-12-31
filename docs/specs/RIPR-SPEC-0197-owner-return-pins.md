@@ -3038,6 +3038,14 @@ inside a closure, nested `fn` or async block, whose `return` leaves only
 that body; a second guard or assertion after a guard's `return`; and a
 guard in a file that binds the value name `Err`.
 
+For a changed condition no return pin is needed (#21408): there a plain
+`assert!(owner(..) == v)` or its guard twin, also over a `let` bound from
+that call, is graded as `assert_eq!(owner(..), v)`, under the same macro
+admission and rule 5. It is graded so only when a call of that test is read and
+answers the old and the new condition differently. Where the condition is not
+read (`x > 0.5`, `i.abs() > 2`), the check keeps the grade of a comparison. New
+code has no old version to compare with and is graded as that assertion.
+
 ### Literal `matches!` pins
 
 `assert!(matches!(owner(..), Ok(5)))` fails exactly when
@@ -6660,6 +6668,19 @@ fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
 
+#### A bare `bool` result (#21148)
+
+An owner that returns `bool` without a wrapping constructor is folded at each
+asserted input the same way as a wrapped boolean payload (#16400): only when
+every parameter declares one shared integer width, which every intermediate
+of the comparison must fit. `n % 10 == 0` changed to `n % 5 == 0` with
+`for (input, want) in [(9, false), (10, true)] { assert_eq!(f(input), want); }`
+passes on both versions and reads `weakly_exposed`; so do `for input in
+[11, 6]`, `assert!(f(11) == false)` and `||` changed to `&&` tested at inputs
+where both agree. One row at which the versions differ (`f(15)`) keeps
+`exposed`. Parameters of two widths, a `bool` parameter, or no parameter
+leave the result unread as before.
+
 #### A returned struct or array literal (#20262)
 
 The same reading also covers an owner whose tail is a struct or array literal
@@ -7302,6 +7323,63 @@ Returned comparisons retain the same unresolved boundary reason as predicates.
 An admitted exact boundary input still supplies the discriminator. The adaptor
 element-run reader (`sequence_runs`) is unchanged.
 
+### A body that is one constant (#21004)
+
+`fn count(s: &str) -> usize { 0 }` returns 0 for every input, so
+`assert_eq!(count("b"), 0)` holds on the new version whatever the old one
+returned. When the whole new body is one constant and the test expects that
+constant, the pin is credited as `exposed` only if ripr reads that the old
+version returns something else there:
+
+- the old body is a different constant (`10` to `20`),
+- the old body builds the other side of the `Option` or `Result`, with no `?`
+  or `return` inside, a macro's arguments included (`Err(..)` to `Ok(())`), or
+- one line changed, and both versions are evaluated at the test's literal
+  arguments and differ (`x + 1` to `0` at 4). An old body that only
+  wraps an argument, or takes the length of one that is a text, is read too:
+  `Some(s.len())` gave `Some(3)` for `n("abc")`.
+
+A constant is an integer, float, `bool`, `char` or string literal, `None`, `()`,
+an empty `String`, a list of constants, or one of these inside `Some`, `Ok` or `Err`.
+`Default::default()` is read through the declared return type, and
+`usize::default()` through its own path (#21207). The default of a type ripr
+does not know, such as `Config` or `HashMap`, equals another spelling of a
+default (`Config::default()`, `HashMap::new()`) and is never read as different
+from a constant.
+`"x".into()`, `.to_string()`, `.to_owned()`, `String::from` and
+`Cow::Borrowed` keep the text they are given. An expected value ripr does not
+read as a constant keeps its earlier reading, except a local that the test
+binds once to one.
+
+A function that the diff adds has no old body, so a test of it keeps its
+credit.
+
+This holds an existing test to have passed before the change. A test that the
+same diff adds or edits may well have failed before, so it keeps its credit. So
+does a test that calls a test helper the diff edits: a function of a test
+module in the test's own file, or one in a directory below its `tests/`
+(`tests/common/mod.rs`).
+
+The tests are `crates/ripr/tests/constant_body_pin.rs`.
+
+The constant also decides a side check of the owner's own call (#21084).
+`assert!(find("a").is_some())` fails for every input when the whole new body is
+`None`, so an unconditional assertion of that form is credited as `exposed`.
+The checks are `is_some`, `is_none`, `is_ok` and `is_err`, and `is_empty` on a
+returned `String`, `&str`, `Cow`, `Vec` or slice, each plain or negated and
+alone in the `assert!`. When the constant makes the check hold, or a workspace
+trait or a workspace type named like the std one has a method of that name,
+nothing is credited.
+
+A whole body that is `true` or `false` is the returned value, so
+`assert!(owner(..))` against `false` and `assert!(!owner(..))` against `true`
+are credited by the same rule, and by the pin rules for a returned `bool`. When
+no plain `mod` declaration leads to the owner's file, or a macro may declare a
+module in its place, the test may run another function and propagation stays
+unknown.
+
+The tests are `crates/ripr/tests/constant_side_check.rs`.
+
 ### A deleted early return that gives the remaining tail's value (#14936)
 
 Deleting `if x == 0 { return Vec::new(); }` from a function whose remaining
@@ -7433,6 +7511,36 @@ helper whose parameter or return type differs from the owner's return type, an
 `assert!(inc(weight(4)) == 13)`, a helper in a parent module reached through a
 glob and a helper another module imports by name all keep `weakly_exposed`.
 The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
+
+### An operator that is neutral at a zero state local (#20727)
+
+`idx * 64` and `idx / 64` agree when `idx` is 0. ripr compares the two
+versions at a test's literal inputs, but it cannot read a local that the owner
+binds from `self` (`let (idx, block) = self.blocks.iter().enumerate()...`). An
+exact pin there passes on both versions when the state gives 0, so it is not
+credited as `exposed`.
+
+This applies when the whole change is one operator, both operators agree at a
+zero operand, and that operand is such a local: the left operand of `*`, `/`
+and `%`, the right operand of `+` and `-`, and either operand of `<<` and `>>`.
+An operand that is zero when the local is zero counts too: a product with the
+local as a factor (`max - idx * 64`), or the local behind a cast. Any other
+operand keeps its earlier reading, including a literal, a parameter
+and a local the owner binds without `self`.
+
+The pin keeps its credit when the test shows that the local is not zero:
+
+- the changed expression is the whole returned value (or the payload of a
+  returned `Some` or `Ok`), and at zero it would be another number than the
+  test expects: `idx * 64` pinned to 192, or `100 + idx` pinned to 105. A
+  parameter is read as the number the method call passes for it, unless the
+  body can give its name another value: `x + n` pinned to 13 by `b.off(10)`,
+  which a zero would make 10; or
+- the local is a plain copy of a field (`let idx = self.idx;`, or
+  `let St { idx, .. } = self;`), and the test calls the method on a struct
+  literal that gives the field a non-zero number.
+
+The tests are `crates/ripr/tests/neutral_state_operand_pin.rs`.
 
 ### The operand reads a wrapper's result (#20202)
 

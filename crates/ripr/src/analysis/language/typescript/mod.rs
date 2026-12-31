@@ -166,12 +166,14 @@ mod passed_closure_guard;
 mod pending_promise_guard;
 mod push_argument_guard;
 mod react_hook_edit;
+mod returned_array_effect;
 mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
 mod skipped_calls;
 mod spy_test_file_names;
 mod strictness_edit;
+mod strictness_pair;
 mod tap;
 mod then_handler_rejected;
 mod unseen_write;
@@ -315,6 +317,7 @@ mod loop_scale_guard;
 mod module_siblings;
 mod parse;
 mod paths;
+mod plain_blanks;
 mod probe_shape;
 mod pure_reads;
 mod rebound_export_names;
@@ -323,6 +326,7 @@ mod reindented_lines;
 mod rejection_equality_tests;
 mod related_tests;
 mod relation_index;
+mod render_hook_result;
 mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
@@ -333,6 +337,7 @@ mod response_body_guard;
 mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
+mod returned_method_guard;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rewritten_owner;
@@ -377,6 +382,7 @@ mod typeof_kind_tests;
 mod unread_components;
 mod unused_default_guard;
 mod version_run;
+mod wait_for;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -1045,6 +1051,9 @@ impl TypeScriptAdapter {
         let mut node_test_lines = std::collections::HashMap::new();
         let workspace_vitest = WorkspaceVitest::discover(&options.root);
         let mut vitest_lines = std::collections::HashMap::new();
+        // #17529: the root of a pnpm workspace may run its members' tests.
+        let pnpm_root_vitest = package::PnpmRootVitest::discover(&options.root);
+        let mut runner_imports = std::collections::HashMap::new();
         // Test files whose source names `node:test` (#20823).
         let mut files_naming_node_test = std::collections::HashSet::new();
         // Test files that import `test` from `ubqtest` (#21703).
@@ -1085,6 +1094,10 @@ impl TypeScriptAdapter {
         let source_cache = workspace_read.sources;
         let workspace_test_loads = workspace_test_loads::WorkspaceTestLoads::build(&source_cache);
         let consumed_sources = workspace_read.consumed;
+        // The diff spells a line as its file does (#22792).
+        let plain_changes =
+            plain_blanks::changed_files_with_plain_blanks(changed_files, &source_cache);
+        let changed_files = plain_changes.as_deref().unwrap_or(changed_files);
         // #17556: a file named like a test (`src/scripts/test.js`) that a
         // readable Jest config excludes is production code, so its edits are
         // probed.
@@ -1587,13 +1600,20 @@ impl TypeScriptAdapter {
                 if !registrations.is_empty() {
                     node_test_lines.insert(relative.clone(), registrations);
                 }
+                if pnpm_root_vitest.is_some() {
+                    runner_imports.insert(relative.clone(), package::TestRunnerImport::of(&tests));
+                }
                 if workspace_vitest.is_some() {
                     let lines = direct_vitest_lines(source, &tests);
                     if !lines.is_empty() {
                         vitest_lines.insert(relative.clone(), lines);
                     }
                 }
-                all_tests.extend(tests);
+                // #21818: `tsd` and Vitest type tests are compiled, never run,
+                // so no change to what the code does can fail one.
+                if !runner_test_exclude::is_type_test_file(relative) {
+                    all_tests.extend(tests);
+                }
             } else {
                 // #10071/#10044: owners came out of the same single parse as
                 // the parse check; the process-lifetime cache lets an LSP
@@ -1721,6 +1741,10 @@ impl TypeScriptAdapter {
             alias_map_ref,
             Some(&options.root),
         );
+
+        // An asserted `result.current` of a Testing Library `renderHook` reads
+        // as the hook call it holds (RIPR-SPEC-0243 rule 30, #21694).
+        render_hook_result::apply(&options.root, &source_cache, &mut all_tests);
 
         // #18359: a test that loads modules by a computed path may reach any
         // module under its directory, so an owner one of them imports reads
@@ -2628,6 +2652,7 @@ impl TypeScriptAdapter {
                                 .iter()
                                 .map(|changed| changed.path.clone())
                                 .collect();
+                            context.handwritten_files.clone_from(handwritten);
                             context
                         });
                         // #22501: only the verified split/join may retain this
@@ -2726,16 +2751,27 @@ impl TypeScriptAdapter {
                     };
                     // #17529: the root can collect a workspace member's own
                     // tests. Never override a sibling refusal or nested route.
-                    let workspace_route = workspace_vitest.as_ref().and_then(|workspace| {
-                        let (file, line) = best_test.as_ref()?;
-                        let local = test_package.as_ref()?;
-                        if local.package_root != pkg_discovery.package_root {
-                            return None;
-                        }
-                        workspace.route(local, file, &options.root, || {
-                            vitest_lines
-                                .get(file)
-                                .is_some_and(|lines| lines.contains(line))
+                    let member_test = best_test
+                        .as_ref()
+                        .zip(test_package.as_ref())
+                        .filter(|(_, local)| local.package_root == pkg_discovery.package_root);
+                    let workspace_route = member_test.and_then(|((file, line), local)| {
+                        let npm = workspace_vitest.as_ref().and_then(|workspace| {
+                            workspace.route(local, file, &options.root, || {
+                                vitest_lines
+                                    .get(file)
+                                    .is_some_and(|lines| lines.contains(line))
+                            })
+                        });
+                        npm.or_else(|| {
+                            pnpm_root_vitest
+                                .as_ref()?
+                                .route(local, file, &options.root, || {
+                                    runner_imports
+                                        .get(file)
+                                        .copied()
+                                        .unwrap_or(package::TestRunnerImport::Other)
+                                })
                         })
                     });
                     let verify_discovery = workspace_route.or(verify_discovery.as_ref());
@@ -3385,12 +3421,16 @@ impl TypeScriptAdapter {
         }
         // A project without tests has none to inspect: ask for a first one.
         if all_tests.is_empty()
-            && workspace_walk_complete
             && read_limits.is_empty()
             && read_failures.is_empty()
             && parse_limits.is_empty()
             && !workspace_files.iter().any(|file| is_test_file(file))
-            && !super::first_test::sources_may_hold_tests(source_cache.values().map(String::as_str))
+            && super::first_test::typescript_workspace_admits_no_tests_message(
+                workspace_walk_complete,
+                excluded_file_patterns,
+                source_cache.values().map(String::as_str),
+                &options.root,
+            )
         {
             super::first_test::ask_for_first_test(
                 &mut findings,
@@ -3656,6 +3696,19 @@ impl ConditionalGapKind {
     }
 }
 
+/// The most characters of a condition a limitation detail quotes. Each `if` is
+/// cut on its own, but a test under many nested ones joins them all (#22854).
+const SHOWN_CONDITION_CHARS: usize = 320;
+
+/// `condition`, or its start and `...` when it is longer than the bound, so the
+/// place that follows it in the detail is kept.
+fn shown_condition(condition: &str) -> std::borrow::Cow<'_, str> {
+    match condition.char_indices().nth(SHOWN_CONDITION_CHARS) {
+        Some((end, _)) => format!("{}...", condition[..end].trim_end()).into(),
+        None => condition.into(),
+    }
+}
+
 fn conditional_gap_summary(
     gaps: &[&TypeScriptConditionalCreditGap],
     kind: ConditionalGapKind,
@@ -3682,7 +3735,7 @@ fn conditional_gap_summary(
                 .with_detail(format!(
                     "{}: `{}` at {}",
                     kind.name(),
-                    gap.condition,
+                    shown_condition(&gap.condition),
                     limitation.sample_source
                 ))?,
             ))

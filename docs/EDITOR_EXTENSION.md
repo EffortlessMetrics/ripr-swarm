@@ -227,8 +227,9 @@ separate supply-chain boundary.
   `["lsp", "--stdio"]`.
 - `ripr.server.autoDownload`: automatically download a matching server when
   needed. Defaults to `true`.
-- `ripr.server.version`: pinned server version. Empty means match the extension
-  version.
+- `ripr.server.version`: pinned server version, in full, such as `0.11.0`. Empty
+  means match the extension version. Any other value (`latest`, `0.11`) starts no
+  managed server; ripr names the setting and says how to fix it.
 - `ripr.server.downloadBaseUrl`: the `https://` address of the folder that
   holds the ripr release files, for an internal mirror. Give the folder, not
   the manifest file. Empty uses GitHub Releases. A value that is not a plain
@@ -475,7 +476,9 @@ authority.
 When a current repair is available, the command offers the same actions exposed
 on the diagnostic: copy the first repair packet, copy the gap repair packet,
 open the best related test, copy the verify command, copy the receipt command,
-or copy a static-limit note. For an enabled repair start it runs the before
+or copy a static-limit note. On a TypeScript/JavaScript or Python finding that
+is ready for repair, it copies the repair instructions for an AI agent instead.
+For an enabled repair start it runs the before
 phase instead of only copying the command. When the server lists the start (or the repair
 packet) disabled, the command shows the server's reason instead. For example,
 while the production change is uncommitted it names the commit step to run
@@ -856,8 +859,8 @@ ID: `gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:subtotal=
 **Fix instruction:** test location found — open the related test and check what it asserts
 
 ## Related Tests
-- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: assert_eq!(discounted_total(10_001), 9_501); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
-- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: assert_eq!(discounted_total(9_999), 9_999); misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:9` `above_threshold_is_discounted` — strong exact value oracle: `assert_eq!(discounted_total(10_001), 9_501)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
+- `tests/pricing.rs:4` `below_threshold_is_unchanged` — strong exact value oracle: `assert_eq!(discounted_total(9_999), 9_999)`; misses: no test input reaches `subtotal == DISCOUNT_THRESHOLD`
 
 ## Weakness
 - Missing check value: subtotal == DISCOUNT_THRESHOLD
