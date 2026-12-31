@@ -52,6 +52,22 @@ const DISPATCHES: [&str; 9] = [
     "getattr", "eval", "exec", "globals", "locals", "vars", "map", "filter", "type",
 ];
 
+/// Builtins that change nothing in an object they are given.
+const READERS: [&str; 12] = [
+    "bool",
+    "format",
+    "hash",
+    "id",
+    "int",
+    "isinstance",
+    "len",
+    "list",
+    "print",
+    "repr",
+    "str",
+    "type",
+];
+
 /// Whether all that `assertion` reads was returned by the method `owner` is
 /// named for, run on an object of another class of `owner`'s file.
 pub(super) fn reads_only_a_stranger(
@@ -573,14 +589,9 @@ impl Reads<'_> {
 
     fn every_use_is_a_strangers(&self, body: &[Stmt]) -> bool {
         let mut all = true;
+        visit_statements(body, &mut |statement| all &= !self.names_a_part(statement));
         visit_exprs_in_statements(body, &mut |expr| {
-            // `other.inner = inner` hands the object a value as well.
-            if let Expr::Attribute(attribute) = expr
-                && matches!(attribute.ctx, ExprContext::Store)
-                && self.is_stranger(&attribute.value)
-            {
-                all = false;
-            }
+            all &= !self.may_be_handed_more(expr);
             if let Expr::Attribute(attribute) = expr
                 && attribute.attr.as_str() == self.method
             {
@@ -588,6 +599,62 @@ impl Reads<'_> {
             }
         });
         all
+    }
+
+    /// Whether `expr` may put a value into another class's object that the test
+    /// did not build from literals: `other.inner = inner`, `other.add(inner)`,
+    /// `other.kids.append(make())` and `fill(other)`. What the object then runs
+    /// on it may be the changed method, also under a second name.
+    fn may_be_handed_more(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Attribute(ast::ExprAttribute { ctx, .. })
+            | Expr::Subscript(ast::ExprSubscript { ctx, .. }) => {
+                matches!(ctx, ExprContext::Store) && self.is_part_of_stranger(expr)
+            }
+            Expr::Call(call) => {
+                if self.is_part_of_stranger(&call.func) {
+                    return !self.given_nothing_unread(call);
+                }
+                let callee = plain_dotted_name(&call.func).unwrap_or_default();
+                let only_reads = READERS.contains(&callee.as_str())
+                    || callee.starts_with("self.assert")
+                    || self.classes.contains(&callee);
+                !only_reads
+                    && call
+                        .args
+                        .iter()
+                        .chain(call.keywords.iter().map(|keyword| &keyword.value))
+                        .any(|value| self.is_part_of_stranger(value))
+            }
+            _ => false,
+        }
+    }
+
+    /// `other`, `other.kids`, `other.kids[0]`: not what a call returns.
+    fn is_part_of_stranger(&self, expr: &Expr) -> bool {
+        match expr {
+            // `FileError.kids`: every object of the class shares it.
+            Expr::Attribute(attribute) => {
+                self.is_part_of_stranger(&attribute.value)
+                    || plain_dotted_name(&attribute.value)
+                        .is_some_and(|class| self.classes.contains(&class))
+            }
+            Expr::Subscript(subscript) => self.is_part_of_stranger(&subscript.value),
+            Expr::Starred(starred) => self.is_part_of_stranger(&starred.value),
+            other => self.is_stranger(other),
+        }
+    }
+
+    /// `kids = other.kids`: a second name, under which it may grow.
+    fn names_a_part(&self, statement: &Stmt) -> bool {
+        let value = match statement {
+            Stmt::Assign(assign) => assign.value.as_ref(),
+            Stmt::AnnAssign(ast::StmtAnnAssign {
+                value: Some(value), ..
+            }) => value.as_ref(),
+            _ => return false,
+        };
+        !self.is_stranger(value) && self.is_part_of_stranger(value)
     }
 
     /// Whether the expression reads a stranger's result, or `None` when it

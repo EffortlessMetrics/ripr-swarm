@@ -287,6 +287,58 @@ fn a_value_the_changed_method_may_have_made_keeps_its_credit() -> Result<(), Str
     Ok(())
 }
 
+/// `error.add(inner)`: the list that starts empty may hold an object of the
+/// changed class, and `kid.show()` runs the changed method on it.
+#[test]
+fn a_value_handed_to_the_object_later_keeps_its_credit() -> Result<(), String> {
+    let class_of_later = |handed: &str| {
+        let test = body(&[
+            "error = FileError('q')",
+            handed,
+            "message = error.format_message()",
+            "assert message == 'q'",
+        ]);
+        class_of("from m import FileError", &test)
+    };
+    for handed in [
+        "error.add(inner)",
+        "error.kids.append(make())",
+        "error.kids[0] = inner",
+        "error.kids += [inner]",
+        "error.kids[0].kids.append(inner)",
+        "error.add(*inner)",
+        "error.add(kid=inner)",
+        "fill(error)",
+        "fill(error.kids)",
+        "fill(target=error)",
+        "fill(*[1], *error.kids)",
+        "setattr(error, 'kids', [inner])",
+        "kids = error.kids",
+        "add = error.add",
+        "FileError.kids.append(inner)",
+        "FileError.kids = [inner]",
+    ] {
+        assert_eq!(class_of_later(handed)?, ExposureClass::Exposed, "{handed}");
+    }
+    // Literals hold no such object, and a check of the object hands it nothing.
+    for handed in [
+        "error.add('a')",
+        "error.kids.append(FileError('b'))",
+        "error.kids.append(str(3))",
+        "assert isinstance(error, Exception)",
+        "assert len(error.kids) == 0",
+        "print(error)",
+        "fill(inner)",
+    ] {
+        assert_eq!(
+            class_of_later(handed)?,
+            ExposureClass::WeaklyExposed,
+            "{handed}"
+        );
+    }
+    Ok(())
+}
+
 /// `from click import FileError`, where `click/exceptions.py` defines it.
 #[test]
 fn a_class_that_the_package_hands_on_is_the_same_class() -> Result<(), String> {
