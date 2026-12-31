@@ -323,6 +323,7 @@ mod prototype_methods_tests;
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
 mod vitest_config_selection;
+mod void_owner_write;
 mod workspace_test_loads;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]

@@ -468,11 +468,11 @@ fn another_module_may_call(
 /// specifier states.
 #[derive(Default)]
 pub(super) struct ModuleLoads {
-    specifiers: BTreeSet<String>,
-    opaque: bool,
+    pub(super) specifiers: BTreeSet<String>,
+    pub(super) opaque: bool,
 }
 
-fn module_loads(file: &Path, source: &str) -> Option<ModuleLoads> {
+pub(super) fn module_loads(file: &Path, source: &str) -> Option<ModuleLoads> {
     let glob = source.contains("import.meta.glob") || source.contains("require.context");
     parse_on_worker(file, source, move |file, text, allocator| {
         let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
@@ -603,18 +603,24 @@ fn may_be_owner_module(
         ImportSourceResolution::OwnerModule => true,
         ImportSourceResolution::OtherModule => false,
         ImportSourceResolution::Unresolved => {
-            relative || !is_external_package(importer, specifier, reach)
+            relative
+                || !is_external_package(importer, specifier, reach.alias_map, reach.workspace_root)
         }
     }
 }
 
 /// A Node builtin, or a dependency a `package.json` at or above `importer`
 /// takes from a registry, that no `paths` key claims.
-fn is_external_package(importer: &Path, specifier: &str, reach: WorkspaceReach<'_>) -> bool {
-    let Some(root) = reach.workspace_root else {
+pub(super) fn is_external_package(
+    importer: &Path,
+    specifier: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let Some(root) = workspace_root else {
         return false;
     };
-    if let Some(map) = reach.alias_map {
+    if let Some(map) = alias_map {
         let claimed = match importer_alias_map(map, root, importer) {
             ImporterAliasMap::Root => map.paths_key_matches(specifier),
             ImporterAliasMap::Nested(nested) => nested.paths_key_matches(specifier),
