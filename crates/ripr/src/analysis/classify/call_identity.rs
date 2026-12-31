@@ -89,7 +89,7 @@ type TestKey = (PathBuf, usize, String);
 
 /// Macro-rebound answers by module-edge reading and requested name set.
 type MacroReboundMemo = crate::analysis::sync_memo::SyncMemo<
-    BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
+    BTreeMap<(bool, Vec<String>), Arc<std::sync::OnceLock<Arc<super::activation::ReboundSites>>>>,
 >;
 
 /// One identity per owner and purpose per run, built on first ask. Keyed by
@@ -114,6 +114,7 @@ pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u6
 /// module that holds the other type (#19948).
 type SiblingForwardKey = (String, Vec<String>);
 
+mod free_fn_files;
 mod loaded_test_file;
 mod local_macro_items;
 mod rename_spellings;
@@ -124,6 +125,34 @@ pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 pub(in crate::analysis) use test_file_type::qualified_calls_bind_test_file_type;
 
+/// File, first line, last line, name and call kind of a function whose
+/// unindexed rivals are asked for.
+pub(super) type UnindexedRivalKey = (
+    std::path::PathBuf,
+    usize,
+    usize,
+    String,
+    super::owner_pin::CallKind,
+);
+
+/// Test file, first line and name of a test, the imported name and what is
+/// asked about it.
+type TestModuleImportKey = (std::path::PathBuf, usize, String, String, TestModuleImport);
+
+/// The index's storage identity, the slots of an owner and a test in it,
+/// whether a formatting dispatch already bound the call, and whether the index
+/// spans the workspace.
+pub(super) type OwnerRelationKey = ((usize, usize, u64), usize, usize, bool, bool);
+
+/// A question about the `use` items of the modules around a test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TestModuleImport {
+    /// Whether one may rebind a free function of the name.
+    RebindsFreeFunction,
+    /// Whether one names the file root's tuple struct of the name.
+    ParentTupleStruct,
+}
+
 /// `(bare name, enum name, test file)`.
 type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 
@@ -133,6 +162,19 @@ type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 /// span and whether it uses a rebound integer type name.
 pub(super) type ReboundIntegerUseByOwner =
     BTreeMap<(PathBuf, usize, usize), Vec<(crate::analysis::rust_index::SourceText, bool)>>;
+
+/// #21901: the macro names the workspace defines, read once per
+/// index. See `owner_pin::single_exit_unwrap::macro_made_name`.
+#[derive(Debug, Default)]
+pub(super) struct MacroDefinitions {
+    /// Every name a `macro_rules!` defines.
+    pub(super) defined: BTreeSet<String>,
+    /// Some macro may define macros `defined` does not list.
+    pub(super) defines_macros: bool,
+    /// Some file holds `#[macro_use] extern crate`, other than of the
+    /// standard crates.
+    pub(super) macro_use_crate: bool,
+}
 
 /// Every producer that classifies probes rebuilds its [`RustIndex`] per
 /// analysis run (the CLI diff pass, an MCP refresh, an LSP analysis), so a
@@ -168,8 +210,9 @@ pub(crate) struct CallIdentityMemos {
     identities: Mutex<SharedIdentities>,
     /// #19134: whether any indexed file rebinds a prelude derive name (or a
     /// `std`/`core`/`alloc` root), and whether any holds a glob import rooted
-    /// outside those roots and the crate itself. One workspace pass per index.
-    entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool)>,
+    /// outside those roots and the workspace; then the names that
+    /// `workspace_glob_roots` gives. One workspace pass per index.
+    entry_prelude_macro_shape: std::sync::OnceLock<(bool, bool, BTreeSet<String>)>,
     /// #22068: what the reading of untouched parts asks of the workspace.
     pub(super) part_read_workspace:
         std::sync::OnceLock<super::untouched_part_read::PartReadWorkspace>,
@@ -278,6 +321,8 @@ pub(crate) struct CallIdentityMemos {
     /// #5334: every name some `type NAME` item (alias or associated type)
     /// declares, read once per index for the sole-std-`FromStr` reading.
     type_alias_names: std::sync::OnceLock<std::collections::BTreeSet<String>>,
+    /// #21901: see [`MacroDefinitions`].
+    macro_definitions: std::sync::OnceLock<MacroDefinitions>,
     /// #11613: see [`super::owner_pin::names_after_type_or_as`].
     pub(super) names_after_type_or_as: std::sync::OnceLock<std::collections::BTreeSet<String>>,
     /// Per-key boolean answers that are pure functions of the index sources
@@ -311,6 +356,19 @@ pub(crate) struct CallIdentityMemos {
     /// `cargo test` runs compiles it.
     pub(super) ordinarily_tested:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<std::path::PathBuf, bool>>,
+    /// #22234: how many parse-assertion prep tables were built on this index.
+    /// Test-only scaling probe: every assertion of one related test must reuse
+    /// the first prep instead of re-parsing its body.
+    #[cfg(test)]
+    parse_assertion_prep_builds: std::sync::atomic::AtomicUsize,
+    /// #22234: per (owner, test, impl type), linked parse sites and scope
+    /// syntax for parse-result assertion admission (#5334).
+    parse_assertion_preps: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<super::related_tests::ParseAssertionPrep>>,
+    >,
+    /// #22234: per `from_str` owner id, the `type Err = ..` name when declared.
+    parse_owner_error_types:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<Option<String>>>>,
     /// #10977: how many unmemoized rebound scans ran on this index.
     /// Test-only scaling probe: repeated probes must not rescan.
     #[cfg(test)]
@@ -351,6 +409,9 @@ pub(crate) struct CallIdentityMemos {
     /// index, owner and test alone, so the per-(seam, related test) check
     /// pays it once.
     local_rival_modules: Mutex<BTreeMap<LocalRivalKey, bool>>,
+    /// #8629: which files define a free function of a name, so a pair whose
+    /// test file defines no rival never builds a [`LocalRivalKey`].
+    free_fn_files: free_fn_files::FreeFnFiles,
     /// Per (trait name, receiver head), whether some indexed source may
     /// implement the trait for a std-headed type. The answer reads every
     /// indexed file's syntax and depends on the index alone, so the
@@ -378,6 +439,21 @@ pub(crate) struct CallIdentityMemos {
     /// its name without a `r#` prefix, built once per index so a per-(seam,
     /// test) free-function lookup reads one bucket instead of every function.
     functions_by_unraw_name: std::sync::OnceLock<std::collections::HashMap<String, Vec<usize>>>,
+    /// #8629: whether some file holds a competing `fn name` the parser never
+    /// indexed, per (file, first line, last line, name, call kind) of the
+    /// function asked about. Each answer reads every indexed source and
+    /// depends on the index alone.
+    unindexed_rivals: Mutex<BTreeMap<UnindexedRivalKey, bool>>,
+    /// #8629: what the modules around a test import, per (test file, first
+    /// line, test name, imported name, question). Each answer walks the whole
+    /// test file to find the test, and is asked per receiver.
+    test_module_imports: Mutex<BTreeMap<TestModuleImportKey, bool>>,
+    /// #8629: how a test that names an owner relates to it, read once per
+    /// (owner, test) instead of once per changed expression of the owner.
+    owner_relations: Mutex<BTreeMap<OwnerRelationKey, crate::domain::RelationReason>>,
+    /// #8629 test witness: how many of the answers above were computed.
+    #[cfg(test)]
+    pub(super) repeated_scan_reads: std::sync::atomic::AtomicUsize,
     /// #12886: the cross-file resolver for assertion-forwarding workspace
     /// macros, built on first use by a gap that needs it.
     assertion_wrapper_visibility:
@@ -532,6 +608,67 @@ impl CallIdentityMemos {
             })
             .get(unraw_name)
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// The memoized answer of [`Self::unindexed_rivals`] for `key`, computed by
+    /// `compute` on first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn unindexed_rival(
+        &self,
+        key: UnindexedRivalKey,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        self.scan_once(&self.unindexed_rivals, key, compute)
+    }
+
+    /// The memoized answer of [`Self::test_module_imports`] for `name` in the
+    /// modules around `test`, computed by `compute` on first use (recomputed,
+    /// not cached, if the lock is poisoned).
+    pub(super) fn test_module_import(
+        &self,
+        test: &TestSummary,
+        name: &str,
+        question: TestModuleImport,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        let key = (
+            test.file.clone(),
+            test.start_line,
+            test.name.clone(),
+            name.to_string(),
+            question,
+        );
+        self.scan_once(&self.test_module_imports, key, compute)
+    }
+
+    /// The memoized answer of [`Self::owner_relations`] for `key`, computed by
+    /// `compute` on first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn owner_relation(
+        &self,
+        key: OwnerRelationKey,
+        compute: impl FnOnce() -> crate::domain::RelationReason,
+    ) -> crate::domain::RelationReason {
+        self.scan_once(&self.owner_relations, key, compute)
+    }
+
+    fn scan_once<K: Ord, V: Copy>(
+        &self,
+        memo: &Mutex<BTreeMap<K, V>>,
+        key: K,
+        compute: impl FnOnce() -> V,
+    ) -> V {
+        if let Ok(cache) = memo.lock()
+            && let Some(found) = cache.get(&key)
+        {
+            return *found;
+        }
+        #[cfg(test)]
+        self.repeated_scan_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let answer = compute();
+        if let Ok(mut cache) = memo.lock() {
+            cache.insert(key, answer);
+        }
+        answer
     }
 
     /// The memoized std-impl source answer for (`trait_name`, `head`),
@@ -692,6 +829,52 @@ impl CallIdentityMemos {
         *self.memo_flags.get_or_build(&key, compute)
     }
 
+    /// The linked-parse prep for `key`, built by `build` on first use.
+    pub(super) fn parse_assertion_prep(
+        &self,
+        key: String,
+        build: impl FnOnce() -> super::related_tests::ParseAssertionPrep,
+    ) -> std::sync::Arc<super::related_tests::ParseAssertionPrep> {
+        if let Some(found) = self.parse_assertion_preps.borrow().get(&key) {
+            return std::sync::Arc::clone(found);
+        }
+        let built = std::sync::Arc::new(build());
+        #[cfg(test)]
+        self.parse_assertion_prep_builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::sync::Arc::clone(
+            self.parse_assertion_preps
+                .borrow_mut()
+                .entry(key)
+                .or_insert(built),
+        )
+    }
+
+    /// How many parse-assertion prep tables this index built (#22234 scaling
+    /// probe).
+    #[cfg(test)]
+    pub(in crate::analysis) fn parse_assertion_prep_build_count(&self) -> usize {
+        self.parse_assertion_prep_builds
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The memoized `type Err` name of a `from_str` owner (#22234).
+    pub(super) fn parse_owner_error_type(
+        &self,
+        key: String,
+        build: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        (*self.parse_owner_error_types.get_or_build(&key, build)).clone()
+    }
+
+    /// The memoized macro definitions of #21901, built by `build` on first use.
+    pub(super) fn macro_definitions(
+        &self,
+        build: impl FnOnce() -> MacroDefinitions,
+    ) -> &MacroDefinitions {
+        self.macro_definitions.get_or_init(build)
+    }
+
     /// The memoized type-name declaration counts, built by `build` on first use.
     pub(super) fn type_name_counts(
         &self,
@@ -701,33 +884,41 @@ impl CallIdentityMemos {
     }
 
     /// The memoized rebound answer for requested macro set `key`
-    /// (sorted), computed by `compute` outside the lock on first use.
+    /// (sorted), computed by `compute` outside the map lock on first use.
     /// The scan is a pure function of the index sources, which never
     /// change after the build except through producers that
-    /// [`clear`](Self::clear) these memos. Two workers that miss together
-    /// may each scan; the first insert wins and both get the same answer.
+    /// [`clear`](Self::clear) these memos. Workers that miss one key
+    /// together wait for the first to finish its scan rather than each
+    /// walking the corpus (#21592); other keys stay free. The scan runs in
+    /// line and never asks for a rebound answer, so the wait cannot cycle.
     pub(in crate::analysis) fn macro_rebound(
         &self,
         key: (bool, Vec<String>),
         compute: impl FnOnce() -> super::activation::ReboundSites,
     ) -> Arc<super::activation::ReboundSites> {
-        if let Some(found) = self.macro_rebound.borrow().get(&key) {
-            return found.clone();
-        }
-        let computed = Arc::new(compute());
-        #[cfg(test)]
-        self.rebound_scans
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.macro_rebound
-            .borrow_mut()
-            .entry(key)
-            .or_insert(computed)
-            .clone()
+        let known = self.macro_rebound.borrow().get(&key).cloned();
+        let cell = match known {
+            Some(cell) => cell,
+            None => self
+                .macro_rebound
+                .borrow_mut()
+                .entry(key)
+                .or_default()
+                .clone(),
+        };
+        cell.get_or_init(|| {
+            #[cfg(test)]
+            self.rebound_scans
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Arc::new(compute())
+        })
+        .clone()
     }
 
-    /// How many unmemoized rebound scans ran on this index (#10977
-    /// scaling probe). Every repeated probe of one analysis must reuse
-    /// the first scan, so a repeated fixed-set query keeps this at one.
+    /// How many rebound memo entries were filled on this index, by an
+    /// in-line scan or by the priming pass (#10977 scaling probe). Every
+    /// repeated probe of one analysis must reuse the first scan, so a
+    /// repeated fixed-set query keeps this at one.
     #[cfg(test)]
     pub(in crate::analysis) fn rebound_scan_count(&self) -> usize {
         self.rebound_scans
@@ -3353,9 +3544,10 @@ struct EntryMacroBindings {
     /// std root to something this scan cannot show is std's own item, or a
     /// `#[macro_use] extern crate` of a non-std crate may inject one.
     rebinds: bool,
-    /// A glob import rooted outside std and the crate (`use dep::*`).
+    /// A glob import rooted outside std and the workspace (`use dep::*`).
     external_glob: bool,
-    /// A glob import rooted at `crate`, `self` or `super`.
+    /// A glob import rooted at `crate`, `self`, `super`, a module declared
+    /// beside the import or the root package.
     internal_glob: bool,
 }
 
@@ -3403,7 +3595,39 @@ fn collect_use_leaves(
     out.push((segments, tree.star_token().is_some(), rename));
 }
 
-fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings {
+/// Whether the module that holds `item` declares a module named `root`.
+fn declares_module_beside(item: &ra_ap_syntax::ast::Use, root: &str) -> bool {
+    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    item.syntax()
+        .parent()
+        .into_iter()
+        .flat_map(|list| list.children())
+        .filter_map(ast::Module::cast)
+        .filter_map(|module| module.name())
+        .any(|name| name.text().trim_start_matches("r#") == root)
+}
+
+/// The names a `use` path may start with to reach the package the root manifest
+/// names, none when a file of the workspace may define derives.
+fn workspace_glob_roots(index: &RustIndex) -> BTreeSet<String> {
+    let writes_derives = index
+        .files()
+        .iter()
+        .any(|(_, facts)| facts.data().source.contains("proc_macro_derive"));
+    if writes_derives {
+        return BTreeSet::new();
+    }
+    index
+        .package_names
+        .iter()
+        .map(|name| name.replace('-', "_"))
+        .collect()
+}
+
+fn entry_macro_bindings(
+    source: &ra_ap_syntax::SyntaxNode,
+    packages: &BTreeSet<String>,
+) -> EntryMacroBindings {
     use ra_ap_syntax::{AstNode, ast, ast::HasAttrs, ast::HasName};
     let mut found = EntryMacroBindings::default();
     for node in source.descendants() {
@@ -3452,7 +3676,10 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
                 let std_rooted = DERIVE_ROOTS.contains(&root);
                 if glob {
                     if std_rooted {
-                    } else if matches!(root, "crate" | "self" | "super") {
+                    } else if matches!(root, "crate" | "self" | "super")
+                        || packages.contains(root)
+                        || declares_module_beside(&item, root)
+                    {
                         found.internal_glob = true;
                     } else {
                         found.external_glob = true;
@@ -3489,11 +3716,15 @@ fn entry_macro_bindings(source: &ra_ap_syntax::SyntaxNode) -> EntryMacroBindings
 
 /// Whether `derive` and the builtin derive names read in `source` are std's
 /// own macros: no indexed file rebinds one of them (or a std root), `source`
-/// holds no glob import of a foreign crate, and a `crate`/`self`/`super` glob
-/// in `source` cannot relay a foreign glob from another file. A file with no
-/// syntax tree refuses.
-fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::SyntaxNode) -> bool {
-    let (workspace_rebinds, workspace_external_glob) = *index
+/// holds no glob import of a foreign crate, and a glob of the workspace's own
+/// in `source` has no foreign glob in an indexed file to relay. A file with no
+/// syntax tree refuses. A derive that a glob brings in unseen does not compile:
+/// its name is ambiguous with the standard one (E0659).
+pub(super) fn entry_prelude_macros_are_std(
+    index: &RustIndex,
+    source: &ra_ap_syntax::SyntaxNode,
+) -> bool {
+    let (workspace_rebinds, workspace_external_glob, packages) = index
         .call_identity_memos
         .entry_prelude_macro_shape
         .get_or_init(|| {
@@ -3520,6 +3751,7 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
                 None => true,
             };
             let mut external_glob = false;
+            let packages = workspace_glob_roots(index);
             for (file, _) in index.files().iter() {
                 let found = index
                     .source_syntax
@@ -3527,7 +3759,7 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
                     .and_then(|snapshot| snapshot.tree())
                     .map(|tree| {
                         use ra_ap_syntax::AstNode;
-                        entry_macro_bindings(tree.syntax())
+                        entry_macro_bindings(tree.syntax(), &packages)
                     });
                 match found {
                     Some(found) => {
@@ -3537,13 +3769,13 @@ fn entry_prelude_macros_are_std(index: &RustIndex, source: &ra_ap_syntax::Syntax
                     None => rebinds = true,
                 }
             }
-            (rebinds, external_glob)
+            (rebinds, external_glob, packages)
         });
-    if workspace_rebinds {
+    if *workspace_rebinds {
         return false;
     }
-    let local = entry_macro_bindings(source);
-    !local.external_glob && (!local.internal_glob || !workspace_external_glob)
+    let local = entry_macro_bindings(source, packages);
+    !local.external_glob && (!local.internal_glob || !*workspace_external_glob)
 }
 
 /// A syntactic data declaration cannot establish an import's kind if a cfg,
@@ -3841,7 +4073,20 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, false, None)
+        self.binds_entry_type(test, index, method, false, true, None)
+    }
+
+    /// [`Self::binds_inherent_entry_type`] for a receiver whose type a test
+    /// factory's declared return type already gives (#5330): the test file
+    /// need not name the type, but its imports and traits must still leave the
+    /// method alone.
+    pub(super) fn leaves_factory_receiver_method(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        method: &str,
+    ) -> bool {
+        self.binds_entry_type(test, index, method, false, false, None)
     }
 
     /// [`Self::binds_inherent_entry_type`] for a spelled associated-function
@@ -3855,7 +4100,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, true, None)
+        self.binds_entry_type(test, index, method, true, true, None)
     }
 
     /// [`Self::binds_assoc_entry_type`] for the `from_str` of `impl FromStr
@@ -3871,7 +4116,7 @@ impl OwnerCallIdentity {
     ) -> bool {
         let own_file = (test.file == entry.file && declared_at_file_top_level(index, entry))
             .then_some(entry.file.as_path());
-        self.binds_entry_type(test, index, &entry.name, true, own_file)
+        self.binds_entry_type(test, index, &entry.name, true, true, own_file)
     }
 
     fn binds_entry_type(
@@ -3880,6 +4125,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
         assoc_path: bool,
+        names_type: bool,
         parent_glob_file: Option<&Path>,
     ) -> bool {
         use ra_ap_syntax::{AstNode, ast, ast::HasName};
@@ -4004,7 +4250,8 @@ impl OwnerCallIdentity {
         }) {
             return false;
         }
-        parent_glob_file.is_some() && super_glob_reaches_own_declaration(scopes, &self.name)
+        !names_type
+            || parent_glob_file.is_some() && super_glob_reaches_own_declaration(scopes, &self.name)
             || self.target_of(&self.resolve_bare(
                 context.file_segments.as_deref(),
                 scopes,
@@ -4056,17 +4303,22 @@ pub(super) fn source_may_splice_items(source: &str, item_position_macros: bool) 
     source_may_splice_items_in(source, item_position_macros, false)
 }
 
-/// [`source_may_splice_items`] for a test target file. With
-/// `native_host_build` (a plain `cargo test` builds the target for the host,
-/// #17399), a macro definition or call that a native host build does not
-/// compile (`#[cfg(target_family = "wasm")]
-/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
-pub(super) fn source_may_splice_items_in(
+fn source_may_splice_flags_discriminator(
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> usize {
+    (usize::from(item_position_macros)) | (usize::from(native_host_build) << 1)
+}
+
+/// The syntax-tree scan behind [`source_may_splice_items_in`].
+fn source_may_splice_items_compute(
     source: &str,
     item_position_macros: bool,
     native_host_build: bool,
 ) -> bool {
     use ra_ap_syntax::{AstNode, ast};
+    #[cfg(test)]
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(walks.get() + 1));
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
@@ -4098,6 +4350,43 @@ pub(super) fn source_may_splice_items_in(
                         || ast::MacroItems::can_cast(parent.kind())
                 })
     })
+}
+
+/// [`source_may_splice_items`] for a test target file. With
+/// `native_host_build` (a plain `cargo test` builds the target for the host,
+/// #17399), a macro definition or call that a native host build does not
+/// compile (`#[cfg(target_family = "wasm")]
+/// wasm_bindgen_test_configure!(run_in_browser);`) splices nothing (#17829).
+pub(super) fn source_may_splice_items_in(
+    source: &str,
+    item_position_macros: bool,
+    native_host_build: bool,
+) -> bool {
+    let discriminator =
+        source_may_splice_flags_discriminator(item_position_macros, native_host_build);
+    crate::analysis::syntax::run_memo::memoize(
+        crate::analysis::syntax::run_memo::Product::SourceMaySpliceItems,
+        discriminator,
+        source,
+        || source_may_splice_items_compute(source, item_position_macros, native_host_build),
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whole-file walks [`source_may_splice_items_compute`] ran on this thread.
+    static SOURCE_MAY_SPLICE_ITEM_WALKS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn source_may_splice_item_walks_for_test() -> usize {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.get())
+}
+
+#[cfg(test)]
+pub(in crate::analysis) fn reset_source_may_splice_item_walks_for_test() {
+    SOURCE_MAY_SPLICE_ITEM_WALKS.with(|walks| walks.set(0));
 }
 
 /// Whether every segment of the entry's definition module path is bound by
@@ -6039,6 +6328,44 @@ fn read_member_reexports(
     Some(found)
 }
 
+/// The names under which the crate of `test_file` imports a second workspace
+/// library whose root holds one plain `pub use owner_crate::..::name;`, so
+/// `use facade::name;` in the test names the owner crate's type (#22730). Two
+/// types of the name in the workspace give no answer: a longer path through
+/// that library could name the other one.
+pub(super) fn libraries_handing_on_type(
+    index: &RustIndex,
+    owner_root: &Path,
+    test_file: &Path,
+    name: &str,
+) -> Vec<String> {
+    if super::owner_pin::workspace_type_name_count(name, index) != 1 {
+        return Vec::new();
+    }
+    let hands_on = |library: &PathBuf| {
+        let Some(root) = index.files().get(library) else {
+            return false;
+        };
+        let source = &root.data().source;
+        library != owner_root
+            && source.contains(name)
+            && index
+                .member_crates
+                .library_dependency_name(library, owner_root)
+                .and_then(|owner_as| root_reexports(source, &owner_as, name))
+                .is_some_and(|exports| exports.item_module.is_some())
+            && super::owner_pin::library_hands_on_one(index, library, name)
+    };
+    index
+        .member_crates
+        .library_root_files()
+        .unwrap_or_default()
+        .iter()
+        .filter(|library| hands_on(library))
+        .flat_map(|library| index.member_crates.import_names(test_file, library))
+        .collect()
+}
+
 /// What one library root re-exports of the crate it names `owner_as`.
 struct RootReexports {
     /// Names the root binds to the crate itself: `pub use owner_as;` or
@@ -7383,11 +7710,9 @@ pub(in crate::analysis) fn test_calls_only_a_local_binding(
         return false;
     }
     // A generated test is read from its expanded body, so it reads as its
-    // hand-written twin does; an expansion that declares its own items may
-    // import the name and keeps the earlier reading.
+    // hand-written twin does, `for gate in ..` included (#21380).
     let generated_body = match test.generated.as_ref() {
         None => None,
-        Some(origin) if origin.body_declares_items => return false,
         Some(_) => match index.source_syntax.parse_fragment(&test.body) {
             Some(parse) => Some(parse.tree()),
             None => return false,
@@ -7975,6 +8300,17 @@ pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
     if test.file == owner.file {
         return false;
     }
+    // The reading withholds nothing unless the test's file defines a rival,
+    // which is the case for few pairs: answer that before the key is built.
+    if !index.call_identity_memos.free_fn_files.defines(
+        index,
+        &test.file,
+        unraw_identifier(&owner.name),
+    ) {
+        return false;
+    }
+    #[cfg(test)]
+    LOCAL_RIVAL_KEYED_ASKS.with(|asks| asks.set(asks.get() + 1));
     // Two inline sibling modules can put a same-named test on one physical
     // line, so the body is part of the test's identity here.
     let body_hash = {
@@ -7993,6 +8329,18 @@ pub(in crate::analysis) fn test_calls_only_through_local_rival_module(
     index
         .call_identity_memos
         .local_rival_module(key, || local_rival_module_reading(index, owner, test))
+}
+
+#[cfg(test)]
+thread_local! {
+    static LOCAL_RIVAL_KEYED_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many local-rival questions on this thread got as far as building a
+/// memo key (test-only work count).
+#[cfg(test)]
+fn local_rival_keyed_asks() -> usize {
+    LOCAL_RIVAL_KEYED_ASKS.with(std::cell::Cell::get)
 }
 
 fn local_rival_module_reading(
@@ -8750,6 +9098,9 @@ fn qualifier_before(head: &str) -> Option<Vec<String>> {
     segments.reverse();
     Some(segments)
 }
+
+#[cfg(test)]
+mod source_may_splice_tests;
 
 #[cfg(test)]
 mod tests;

@@ -39,22 +39,41 @@ fn native_pytest_route(finding: &Finding, windows: bool) -> Option<NativePytestR
     };
     let file = unique("suggested_test_file: ")?;
     let raw = unique("suggested_verify_command: ")?;
-    let selected = crate::domain::python_suggested_related_test(finding)?;
+    let selected = suggested_test(finding)?;
     let cwd = if finding.evidence.iter().any(|s| s.starts_with(VERIFY_CWD)) {
         unique(VERIFY_CWD)?
     } else {
         "."
     };
     if let Some(beside) = python_new_test_beside(finding) {
-        return new_test_file_route(cwd, file, raw).filter(|_| beside == selected.name.as_str());
+        return new_test_file_route(cwd, file, raw).filter(|_| beside == selected);
     }
     let node = unique("suggested_test_node_id: ")?;
-    native_pytest_route_parts_in(cwd, file, node, raw, &selected.name, windows, false)
+    native_pytest_route_parts_in(cwd, file, node, raw, selected, windows, false)
 }
 
 /// The related test a repair that adds a new test puts it beside (#22006).
 pub(crate) fn python_new_test_beside(finding: &Finding) -> Option<&str> {
     evidence_value(finding, crate::domain::PYTHON_NEW_TEST_BESIDE)
+}
+
+/// The function of a repair that adds the first test of a new function
+/// (#21206). The test it goes beside is then no related test of the finding.
+pub(crate) fn python_new_function(finding: &Finding) -> Option<&str> {
+    (finding.class == ExposureClass::NoStaticPath)
+        .then(|| evidence_value(finding, crate::domain::PYTHON_NEW_FUNCTION))
+        .flatten()
+        .filter(|_| python_new_test_beside(finding).is_some())
+}
+
+/// The test the producer's placement names.
+fn suggested_test(finding: &Finding) -> Option<&str> {
+    match python_new_function(finding) {
+        Some(_) => evidence_value(finding, "suggested_test_name: "),
+        None => {
+            crate::domain::python_suggested_related_test(finding).map(|test| test.name.as_str())
+        }
+    }
 }
 
 /// The route of a repair that adds a new test runs the whole test file: the
@@ -276,7 +295,7 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<String> {
         let value = values.next()?;
         (values.next().is_none() && !value.is_empty()).then_some(value)
     };
-    let selected = crate::domain::python_suggested_related_test(finding)?;
+    let selected = suggested_test(finding)?;
     let file = unique("suggested_test_file: ")?;
     let raw = unique("suggested_verify_command: ")?;
     if raw.chars().any(char::is_control) {
@@ -297,7 +316,7 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<String> {
     };
     if let Some(beside) = python_new_test_beside(finding) {
         new_test_file_route(cwd.unwrap_or("."), file, raw)?;
-        if beside != selected.name {
+        if beside != selected {
             return None;
         }
     } else if let Some(node) = unique("suggested_test_node_id: ") {
@@ -306,7 +325,7 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<String> {
             file,
             node,
             raw,
-            &selected.name,
+            selected,
             cfg!(windows),
             true,
         )?;
@@ -320,7 +339,7 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<String> {
     } else {
         let qualified = unique("suggested_test_qualified_name: ")?;
         if !safe_qualified_name(qualified)
-            || qualified.rsplit('.').next()? != selected.name
+            || qualified.rsplit('.').next()? != selected
             || file.chars().any(char::is_control)
             || Path::new(file)
                 .components()
@@ -450,7 +469,9 @@ pub(super) fn python_missing_activation_input(finding: &Finding) -> Option<&str>
 }
 
 pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> {
-    if finding.language != Some(LanguageId::Python) || finding.class != ExposureClass::WeaklyExposed
+    let new_function = python_new_function(finding);
+    if finding.language != Some(LanguageId::Python)
+        || finding.class != ExposureClass::WeaklyExposed && new_function.is_none()
     {
         return None;
     }
@@ -516,11 +537,17 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         .unwrap_or(&missing_discriminator);
     // Placement already selects the first eligible runnable test. Keep the
     // card's evidence attached to that identity rather than ranking again.
-    let related_test = crate::domain::python_suggested_related_test(finding)?;
+    let related_test = match new_function {
+        Some(_) => None,
+        None => Some(crate::domain::python_suggested_related_test(finding)?),
+    };
     // #19498: the suggested test leaves early before its assertions, so the
     // card names that exit beside the test it points at.
     let early_exit = evidence_value(finding, "suggested_test_early_exit: ");
-    let mut current_test_evidence = current_test_evidence(related_test);
+    let mut current_test_evidence = match related_test {
+        Some(test) => current_test_evidence(test),
+        None => format!("no test calls the new `{}`", gap.owner),
+    };
     let mut recommended_test_shape = match missing_input {
         Some(input) => finding
             .recommended_next_step
@@ -532,9 +559,9 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             &verify_command,
             if repair_action == ADD_NEW_TEST {
                 ADD_NEW_TEST
-            } else if related_test.oracle_strength == OracleStrength::Unknown
-                && related_test.oracle.is_some()
-            {
+            } else if related_test.is_some_and(|test| {
+                test.oracle_strength == OracleStrength::Unknown && test.oracle.is_some()
+            }) {
                 ADD_ASSERTION
             } else {
                 &repair_action
@@ -542,9 +569,15 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         ),
     };
     if let Some(beside) = python_new_test_beside(finding) {
+        let call = match new_function {
+            Some(_) => format!(
+                "call `{}` with arguments that reach the `return` on line {} and give a result other than None",
+                gap.owner, finding.probe.location.line
+            ),
+            None => format!("call `{}` so that it raises", gap.owner),
+        };
         recommended_test_shape = format!(
-            "{} Put it beside `{beside}` and call `{}` so that it raises; leave `{beside}` as it is.",
-            recommended_test_shape, gap.owner
+            "{recommended_test_shape} Put it beside `{beside}` and {call}; leave `{beside}` as it is."
         );
     }
     if let Some(exit) = early_exit {
@@ -598,8 +631,9 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             &suggested_test_name,
             &missing_discriminator,
         )
-        .unwrap_or_else(|| {
-            suggested_assertion(&repair_family, assertion_discriminator, &verify_command)
+        .unwrap_or_else(|| match new_function {
+            Some(name) => format!("assert {name}(...) == <expected result, not None>"),
+            None => suggested_assertion(&repair_family, assertion_discriminator, &verify_command),
         }),
         suggested_test_file,
         suggested_test_name,
@@ -693,7 +727,7 @@ pub(crate) fn python_repair_route(finding: &Finding) -> Option<PythonRepairRoute
         || !matches!(
             finding.class,
             ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
-        )
+        ) && python_new_function(finding).is_none()
         || !finding.is_candidate_actionable()
         || finding.source_currentness.is_base_side()
         || finding.static_limit_kind.is_some()
@@ -1026,7 +1060,18 @@ fn field_assertion(missing_discriminator: &str) -> String {
                 "Assert the observed instance field directly, e.g. `assert <instance>.{field} == {rhs}`."
             );
         }
-        if lhs.contains('.') {
+        // The producer's own name for what the changed function returns.
+        if lhs.starts_with("result.") {
+            return format!("Assert the object field directly: `assert {missing_discriminator}`.");
+        }
+        // #22539: the receiver is a name of the changed code. The test may
+        // hold the object under another name, or something else under this one.
+        if let Some((receiver, field)) = lhs.split_once('.') {
+            if is_python_identifier(receiver) {
+                return format!(
+                    "Assert the field on the test's own object, e.g. `assert <object>.{field} == {rhs}`; `{receiver}` is its name in the changed code."
+                );
+            }
             return format!("Assert the object field directly: `assert {missing_discriminator}`.");
         }
     }

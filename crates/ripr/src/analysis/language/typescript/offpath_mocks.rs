@@ -231,7 +231,7 @@ fn mock_is_off_owner_path(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Edge {
+pub(super) enum Edge {
     /// A workspace module with a module path.
     Module(String),
     /// Not a workspace TypeScript/JavaScript module: a package, a Node
@@ -249,16 +249,16 @@ enum Reach {
     Unknown,
 }
 
-struct ModuleGraph<'a> {
-    inputs: &'a ModuleGraphInputs<'a>,
+pub(super) struct ModuleGraph<'a> {
+    pub(super) inputs: &'a ModuleGraphInputs<'a>,
     /// module path -> workspace file.
-    files: HashMap<String, &'a PathBuf>,
+    pub(super) files: HashMap<String, &'a PathBuf>,
     /// workspace file (normalized) -> source.
-    sources: HashMap<String, &'a String>,
+    pub(super) sources: HashMap<String, &'a String>,
 }
 
 impl<'a> ModuleGraph<'a> {
-    fn new(inputs: &'a ModuleGraphInputs<'a>) -> Self {
+    pub(super) fn new(inputs: &'a ModuleGraphInputs<'a>) -> Self {
         let files = inputs
             .workspace_files
             .iter()
@@ -276,7 +276,7 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
-    fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
+    pub(super) fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
         if specifier.contains('*') {
             // A glob (`import.meta.glob("./h/*.ts")`) names many modules.
             return Edge::Opaque(specifier.to_string());
@@ -309,6 +309,13 @@ impl<'a> ModuleGraph<'a> {
             // its text is kept for the tail match in [`ModuleGraph::reaches`].
             None => Edge::Opaque(specifier.to_string()),
         }
+    }
+
+    /// The file and text of a module path, when the run read it.
+    pub(super) fn module(&self, module: &str) -> Option<(&'a Path, &'a str)> {
+        let file = *self.files.get(module)?;
+        let source = *self.sources.get(&normalized_path(file))?;
+        Some((file.as_path(), source.as_str()))
     }
 
     /// Whether `specifier` names a [`MARKER_PACKAGES`] package. A project that
@@ -381,10 +388,9 @@ fn has_computed_import(source: &str) -> bool {
         .iter()
         .any(|keyword| {
             source.match_indices(keyword).any(|(at, _)| {
-                let head_is_word = source[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.');
+                let head_is_word = source[..at].chars().next_back().is_some_and(|ch| {
+                    crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.'
+                });
                 if head_is_word {
                     return false;
                 }
@@ -468,9 +474,15 @@ pub(super) fn import_specifiers(source: &str) -> Vec<String> {
             continue;
         }
         let literal = &rest[..len];
+        let path_like = (literal.starts_with('.') || literal.starts_with('/'))
+            && literal.contains('/')
+            && literal
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.contains('.'));
         if literal.is_empty()
             || literal.len() > MAX_SPECIFIER_LEN
-            || literal.contains(char::is_whitespace)
+            || (!path_like && literal.contains(char::is_whitespace))
             || literal.contains('\\')
             || literal.contains("${")
         {

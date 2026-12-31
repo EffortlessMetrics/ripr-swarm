@@ -31,6 +31,7 @@ pub(crate) enum XtaskCommand {
     SuggestedFixes,
     Precommit,
     CiPolicy,
+    CiPolicyBesideTestShards,
     CiPolicyNative(Vec<String>),
     CheckFast,
     CheckPr,
@@ -290,6 +291,9 @@ impl XtaskCommand {
             "suggested-fixes" => Self::SuggestedFixes,
             "precommit" => Self::Precommit,
             "ci-policy" if rest.is_empty() => Self::CiPolicy,
+            "ci-policy" if rest == ["--covered-by-in-test-shards"] => {
+                Self::CiPolicyBesideTestShards
+            }
             "ci-policy" => Self::Unknown(format!("ci-policy {}", rest.join(" "))),
             "ci-policy-native" => Self::CiPolicyNative(rest),
             "check-fast" => Self::CheckFast,
@@ -802,6 +806,7 @@ pub(crate) fn known_commands() -> Vec<&'static str> {
         "merge-queue capture [--repo <owner/name>] [--out <dir>] [--input <path>] [--prior <path>]",
         "merge-queue conflicts <new-output-directory> [--input <saved-queue-pages.json>]",
         "merge-queue conflict-notice <new-output-directory> <pr> <main> <head> [--post]",
+        "merge-queue health [--hours <n>] [--out <dir>] [--input <saved.json>]",
         "release-authority render-packet --input <packet-draft.json> [--out <dir>]",
         "release-authority render-revocation --input <revocation-draft.json> [--out <dir>]",
         "release-authority render-consumption --input <consumption-draft.json> [--out <dir>]",
@@ -1233,6 +1238,14 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "Rechecks one observed main/head conflict and previews its advisory. Explicit --post may add one PR comment.",
         ),
         command_entry(
+            "merge-queue health [--hours <n>] [--out <dir>] [--input <saved.json>]",
+            "external_state_read",
+            "<out>/queue-health{-pages.json,.json,.md} (default target/ripr/reports/merge-queue)",
+            false,
+            false,
+            "Reports merge-queue merges, additions, removals by reason, queue length, rebuilt groups and run times over a recent window from read-only GitHub queries or saved pages; an incomplete section is null with a reason, and a refused or malformed read exits nonzero.",
+        ),
+        command_entry(
             "release-authority render-packet --input <packet-draft.json> [--out <dir>]",
             "report_only",
             "<out>/authorization-{packet.json,comment.md} (default target/ripr/reports/release-authority)",
@@ -1454,7 +1467,7 @@ pub(crate) fn command_catalog() -> Vec<CommandCatalogEntry> {
             "target/ripr/reports/ci-policy.{json,md}",
             false,
             true,
-            "Runs the existing repository policy and complete change-set/whitespace checks with nine-scan collect-all, without formatting or local selected Clippy. CI retains its explicit cargo fmt --check and full workspace/all-target Clippy obligations. Does not produce a local precommit receipt.",
+            "Runs the existing repository policy and complete change-set/whitespace checks with nine-scan collect-all, without formatting or local selected Clippy. CI retains its explicit cargo fmt --check and full workspace/all-target Clippy obligations. Does not produce a local precommit receipt. `--covered-by-in-test-shards` leaves the test-valued covered_by selectors to `verify-test-shards --check-covered-by` of the same run.",
         ),
         command_entry(
             "ci-policy-native gate",

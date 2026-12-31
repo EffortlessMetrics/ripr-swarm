@@ -531,7 +531,7 @@ fn a_declared_return_type_keeps_the_loose_literal_exact() -> Result<(), String> 
             head: "export function port(env: any): number {",
             old_return: "return parseInt(env.PORT, 10);",
             new_return: "return Number(env.PORT);",
-            assertion: "assert.equal(port({ PORT: '8080' }), 8080);",
+            assertion: "assert.equal(port({ PORT: '8080px' }), 8080);",
         },
     )?;
     assert_exposed(

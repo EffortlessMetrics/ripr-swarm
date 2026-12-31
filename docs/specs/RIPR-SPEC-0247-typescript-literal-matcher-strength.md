@@ -404,6 +404,28 @@ pins the value.** On a Predicate or ReturnValue seam, `assert.ok(f(1))`,
   `null` literal;
 - the test does not declare its own owner name.
 
+The same holds when the negated call is compared with a written `true` or
+`false` (#21991): `expect(!f(1)).toBe(false)`, `assert.strictEqual(!!f(1), true)`.
+RIPR-SPEC-0243 rule 9b reads that comparison as smoke because `!` folds a
+value of unknown type, but `!` loses nothing of a `boolean`. The negated call
+may also be held in one local that nothing but the check reads
+(`const bad = !f(1); expect(bad).toBe(false)`), and so may the call itself
+(`const r = f(1); expect(!r).toBe(false)`).
+
+Each such check is judged as the plain check it is equal to:
+`assert.ok(!f(1))` as `f(1)` compared with `false`. It earns credit where the
+plain check does and loses it where the plain check does. In particular the
+rules of RIPR-SPEC-0243 that withdraw credit apply, so `assert.ok(f(2, 2))`
+for `n > 1 && m > 1` becoming `n > 1 || m > 1` passes on both versions and
+earns nothing. The evidence lines name the plain check that was judged
+(`typescript_oracle_observed: f(1)`, `typescript_oracle_expected: false`); the
+related test keeps the assertion as written. `not` turns the answer around:
+`expect(f(1)).not.toBeTruthy()` is `f(1)` compared with `false`.
+
+The forms read are the ones above. A negated call in parentheses (`!(f(1))`),
+with a type suffix (`!f(1) as boolean`), with a comment between `!` and the
+call, or held in a local with a type annotation or a second mention stays weak.
+
 Anything else stays `smoke_only` / weak: a non-literal argument, a wrapper
 (`Boolean(f(1))`, `f(1) && x`, `f(1).valueOf()`), an unannotated or
 wider return type, or a method owner. The pin is per call; whether the
@@ -605,6 +627,107 @@ which credits an edit smaller than 0.005; and reading it as weak, which
 leaves a discriminating pin `weakly_exposed` and so a false actionable
 gap.
 
+**Rule 7. A literal default the change adds, recorded by a mock (#21212).**
+The changed line is a whole statement `receiver.method(value || 'literal')`
+(or `??`) with one argument, and an assertion reads
+`expect(mock).toHaveBeenCalledWith('literal')`. The payload is credited as the
+changed call's when all of these hold:
+
+- the owner names the literal once, and its module calls or reads `.method`
+  only on the changed line;
+- the old text of the module, rebuilt from the diff, makes the same call with
+  the same value and without the literal: the same method on an instance of the
+  same class, and an argument read from the same parameter or member. Every
+  condition on the module below holds for both texts, and no removed line of
+  the file names the literal. The old call's own default, if it has one, is
+  another string, also once its escapes are read. So the old code had no such
+  default to hand over;
+- the test names the literal only in that assertion;
+- `value` is what the caller passes: a parameter, a member of one
+  (`props.position`), or a name taken from one (`const { position } = props`),
+  without a default of its own, bound once and never written in the owner. The
+  owner only reads members of the object, takes them out with a pattern or
+  copies them with a spread. A helper that gets the object, a second name for
+  it, a call of one of its methods, or `arguments` refuses the credit;
+- the test leaves `value` out at least once: no argument, attribute or
+  property for it, or `undefined`, `null` or (with `||`) `''`. Every other use
+  of the owner in the test, in a hook or in a helper of the file passes
+  another string. So does every attribute of that name on another component, and
+  every property of that name in an object of a file that renders the owner,
+  because a wrapper can hand them to its child. A constant, a spread or an owner handed on as a value
+  refuses the credit, because it can carry the literal to the old call too;
+- a use in another test counts as well, unless the mock is cleared in between:
+  by a `beforeEach` of the file or of a plain `describe` around this test, by a
+  file-level `afterEach`, or by this test before it uses the owner and
+  before that assertion. The hook is
+  a statement of the file or of the suite, not one a branch, a helper or
+  `describe.skipIf` may leave out. The clear is a plain statement in front of
+  any branch or `return`, and clears every mock or this one. A spy that this
+  test installs starts empty, when no other test spies on the method. Neither
+  helps when the owner is a component or a hook, is `async`, or makes the
+  changed call in a callback, or when the earlier test uses the owner in a
+  callback or hands it on as a value: a component that the earlier test left
+  mounted can render again in this one, and its listener or timer can fire.
+  One earlier use is harmless (#22584): `render(<Panel position="bottom" />)`
+  with the text itself, as the whole argument of the `render` of
+  `@testing-library/react` or `@testing-library/preact`, directly in a `test`.
+  It asks that, in both texts, the call stands directly in a
+  `useEffect` or `useLayoutEffect` that is a statement of the component, whose
+  list holds the value and the instance and nothing else; that the instance is
+  the one name taken from a `useState`; and that the component neither throws
+  nor calls `use` or a suspense hook. That effect ends before `render` returns
+  and runs again only for another value, which that element never gets.
+  Nor does a clear help when tests can run at the same time: the test file, or a
+  `vitest.*`, `vite.*`, `bunfig.toml` or `package.json` file in a directory
+  above it, says `concurrent`;
+- `receiver` holds the one instance the owner makes of an imported class
+  (`new Class(..)`, or the one value of a React `useState` or `useMemo`
+  callback). The module uses the instance only as `receiver.member` and in the
+  dependency list of a React hook, uses the class only there, and only exports
+  the owner. So no other code gets the instance;
+- the mock stands for the method on that class. Either the test file replaces
+  the class's module once and binds the mock there (`this.method = mock` or
+  `method: mock`, for a file-level `const mock = vi.fn(..)` or `jest.fn(..)`,
+  for `const mock = vi.hoisted(() => vi.fn())`, or for `const { mock } =
+  vi.hoisted(() => ({ mock: vi.fn() }))` when that hoisted object carries no
+  second `vi.fn` and the test does not take the mock from a shared hoisted
+  binding), or the test declares it as `vi.spyOn(Class.prototype, 'method')` and the
+  class extends nothing, has no decorator, keeps `this` to itself, and its file
+  names the method once. The test uses the mock otherwise only through its
+  `.mock..` members;
+- the test file makes no instance of the class and takes none from its mock
+  (`mock.instances`, `mock.contexts`, `mockReturnThis`), gives no runner name a
+  meaning of its own, and does not make a JSX element again with other props
+  (`cloneElement`, an element's `type`);
+- no other module can reach the class or the owner. The rule reads each
+  workspace module that the test file, the owner's module and (for a spy) the
+  class's module load, directly or through others. None may load the class or
+  the owner, except to export it again under the same name. A module that the
+  diff changes is read in both versions. A package that the
+  nearest or root `package.json` declares with a version is not read, because
+  it cannot import workspace code. It can import the class when the class is a
+  package's own; then only React, Preact, Solid, Vue, Testing Library and the
+  runners may be loaded beside it, and files such as styles. A `vi.mock`
+  without a factory beside a `__mocks__` directory, a module the rule cannot
+  find or parse, a specifier computed at run time, or more than 192 modules
+  refuses the credit. So does `eval` or a member name computed at run time in
+  the test file, the owner's module or the spied class's module.
+
+Rejected: crediting a spy on any object with a method of that name, and
+reading any later `.mockClear()` as a clear of this mock. Both credited tests
+that pass before and after the change.
+
+Not read: `eval` in any other module, runner setup files, a runner config of another name or place and what
+a config imports, a wrapper that itself writes the literal,
+another JSX runtime or a mocked one, an element copied into a new object, a
+package name that a bundler config points at workspace code, what a module that an earlier test loads while it
+runs leaves behind, a test that edits the mock's own record or
+`Object.prototype`, and whether the assertion itself runs.
+
+The recorded call then shows that the line ran, inside whatever callback holds
+it, with an input that needs the default. So the rules that ask a test for
+such an input, or for proof that a callback runs, do not withdraw this credit.
+
 ## Required Evidence
 
 - Each rule moves a finding to a stronger class only through an assertion
@@ -630,7 +753,8 @@ gap.
 ## Non-Goals
 
 - No credit for `toHaveBeenCalledWith` on a module mock, a spy (except
-  rule 4's spy on an exported module object), a mock
+  rule 4's spy on an exported module object, and rule 7's replaced class and
+  prototype spy), a mock
   made by a helper (except the test-file mock factory of decision 8), an
   object payload, a mock the owner reaches other
   than through a parameter of the same name, or any mock another call
@@ -841,6 +965,11 @@ gap.
   a variable argument or expected value, a shadowed owner and a rebound
   parameter. `fixtures/typescript-verdict-corpus` pins it:
   `shape-barrel-namespace-reexport` reads `credited`.
+- `crates/ripr/tests/typescript_new_default_mock.rs` pins rule 7: the replaced
+  class and the prototype spy, each fact that refuses, the ways a test
+  leaves the value out or may still pass it, the other code that can call the
+  mock, and the old code that had a default. Its rows are in
+  `crates/ripr/tests/data/typescript_new_default_mock.json`.
 
 ## Implementation Mapping
 
@@ -858,6 +987,13 @@ gap.
   `module_object_calls`, `spy_safe_test_file` and `credits_spy` (rule 4),
   read through `MockCallFacts::read_module_object_calls`,
   `admit_spy_files` and `credits_in_test`.
+- `crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default.rs`:
+  `NewDefault` (rule 7), read through `MockCallFacts::read_new_default` and
+  `sees_new_default_in`. `new_default/absent_value.rs`: `ReadCall` and
+  `OwnerUses`, what the owner reads and what the test file passes.
+  `new_default/module_scan.rs`: `ModuleScan`, how one module uses the method,
+  the class and the mocks. `new_default/sole_caller.rs`: `Walk::is_closed` and
+  `Walk::plain_class`, whether other code can call the mock.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `strongest_family_matching_oracle` and `ts_changed_value_is_observed`
   read the credited payload as strong (rules 1 and 4), and `project_credited_mock_rows`

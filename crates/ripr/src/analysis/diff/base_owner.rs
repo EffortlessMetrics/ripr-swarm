@@ -19,12 +19,14 @@
 
 use super::{ChangedFile, reconstruct_old_lines_with_origins};
 use crate::analysis::consumed_source::ConsumedRustSources;
+use crate::analysis::rust_index::is_test_file;
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken,
     ast::{self, HasName, HasVisibility},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 /// Stack of the workers that read declaring files in parallel; the same
 /// headroom the probe-classification pool gets.
@@ -346,7 +348,9 @@ fn without_qualifiers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("::") {
-        out.push_str(rest[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'));
+        out.push_str(
+            rest[..at].trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_'),
+        );
         rest = &rest[at + 2..];
     }
     out.push_str(rest);
@@ -408,12 +412,25 @@ pub(crate) fn function_gates_hold_by_default(
     }) else {
         return false;
     };
-    gate_attributes(function.syntax()).all(|attribute| {
+    let settling: Vec<String> = gate_attributes(function.syntax()).collect();
+    // Owner-pin nesting treats any `cfg_attr` as gated, but [`gate_attributes`]
+    // drops hint-only `cfg_attr` payloads. Those predicates still settle when
+    // provably on (`test`) or off (`feature = "inherent"`) in the default build.
+    let attributes = if settling.is_empty() {
+        hint_only_cfg_attr_attributes(function.syntax()).collect()
+    } else {
+        settling
+    };
+    if attributes.is_empty() {
+        return false;
+    }
+    attributes.into_iter().all(|attribute| {
         possible.is_some_and(|possible| {
             facts::cfg_predicates::attribute_availability_with_features_off(&attribute, possible)
                 == Some(true)
-        }) || !has_word(&attribute, "test")
-            && facts::test_gate_is_default_enabled(&attribute, defaults)
+        }) || facts::cfg_attr_hint_only_holds_by_default(&attribute, defaults)
+            || !has_word(&attribute, "test")
+                && facts::test_gate_is_default_enabled(&attribute, defaults)
     })
 }
 
@@ -425,6 +442,18 @@ fn gate_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
         .filter_map(ast::AnyHasAttrs::cast)
         .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
         .filter(is_cfg_attr)
+        .map(|attr| attr.syntax().text().to_string())
+}
+
+fn hint_only_cfg_attr_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
+    node.ancestors()
+        .chain(own_inner_attribute_holders(node))
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
+        .filter(|attr| {
+            matches!(attr.meta(), Some(ast::Meta::CfgAttrMeta(_)))
+                && cfg_attr_only_lints_or_docs(attr)
+        })
         .map(|attr| attr.syntax().text().to_string())
 }
 
@@ -927,6 +956,36 @@ pub(crate) struct ModuleDeclarations {
     changed_binds_sysroot: bool,
     /// A declaring source or a changed Rust file could not be read.
     unreadable: bool,
+    /// The changed files before the diff.
+    old_sources: OldSources,
+    /// A path participated in more than one move or edit.
+    ambiguous_rename: bool,
+}
+
+/// The changed production files before the diff. A path outside this map
+/// still reads from the index.
+pub(crate) type OldSources = BTreeMap<PathBuf, OldSource>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OldSource {
+    Absent,
+    /// The file existed but its contents are unavailable. Its module cannot
+    /// be resolved, even when the other spelling of the module is present.
+    Unread,
+    Text(Arc<str>),
+}
+
+impl OldSource {
+    pub(crate) fn existed(&self) -> bool {
+        !matches!(self, Self::Absent)
+    }
+
+    pub(crate) fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Absent | Self::Unread => None,
+        }
+    }
 }
 
 impl ModuleDeclarations {
@@ -936,6 +995,59 @@ impl ModuleDeclarations {
             unreadable: true,
             ..Self::default()
         }
+    }
+
+    /// The changed files as they were (#5334); `None` when one could not be read.
+    pub(crate) fn old_sources(&self) -> Option<&OldSources> {
+        (!self.unreadable && !self.ambiguous_rename).then_some(&self.old_sources)
+    }
+
+    /// Put moved sources back where the old module tree read them (#22397).
+    /// A pure rename has no changed lines, so only its indexed destination
+    /// holds the text. For an edited rename the hunk was already undone there.
+    pub(crate) fn with_renames(
+        mut self,
+        renames: &[(PathBuf, PathBuf)],
+        indexed: impl Fn(&Path) -> Option<Arc<str>>,
+    ) -> Self {
+        let production =
+            |file: &Path| file.extension().is_some_and(|ext| ext == "rs") && !is_test_file(file);
+        let mut seen = BTreeSet::new();
+        for (old, new) in renames {
+            let was = production(old);
+            let now = production(new);
+            if !was && !now {
+                continue;
+            }
+            if !seen.insert(old) || !seen.insert(new) {
+                self.ambiguous_rename = true;
+                break;
+            }
+            // `a.rs` and `a/mod.rs` hold the same module. Keep the spelling
+            // used to find a changed owner in that module on both sides.
+            let nested = |flat: &Path, dir: &Path| {
+                dir.ends_with("mod.rs") && dir.parent() == Some(flat.with_extension("").as_path())
+            };
+            if was && now && (nested(old, new) || nested(new, old)) {
+                continue;
+            }
+            // Remove the arriving binding from the old tree. Integration
+            // tests stay at their current paths, as for other edits.
+            let before = if now {
+                let edited = self.old_sources.insert(new.clone(), OldSource::Absent);
+                if !was {
+                    continue;
+                }
+                edited.unwrap_or_else(|| indexed(new).map_or(OldSource::Unread, OldSource::Text))
+            } else {
+                OldSource::Unread
+            };
+            if self.old_sources.insert(old.clone(), before).is_some() {
+                self.ambiguous_rename = true;
+                break;
+            }
+        }
+        self
     }
 
     /// A cheap lexical superset of the files in which [`OutsideGates`] can
@@ -1122,6 +1234,9 @@ impl ModuleDeclarations {
             binds_sysroot,
             changed_binds_sysroot,
             unreadable,
+            // Only a changed file has an old side.
+            old_sources: _,
+            ambiguous_rename: _,
         } = part;
         self.gated.extend(gated);
         self.gated_names.extend(gated_names);
@@ -1225,10 +1340,22 @@ impl ModuleDeclarations {
             };
             let added: BTreeSet<usize> = changed.added_lines.iter().map(|line| line.line).collect();
             reading.note_touched(&changed.path, new_source, &added, DiffSide::Added);
+            let old_source = super::reconstruct_old_source(new_source, changed);
+            // The tests of a diff run against its old code as they are now.
+            if !is_test_file(&changed.path) {
+                reading.old_sources.insert(
+                    changed.path.clone(),
+                    match old_source.as_deref() {
+                        None => OldSource::Unread,
+                        Some("") => OldSource::Absent,
+                        Some(text) => OldSource::Text(Arc::from(text)),
+                    },
+                );
+            }
             if changed.removed_lines.is_empty() {
                 continue;
             }
-            let Some(old_source) = super::reconstruct_old_source(new_source, changed) else {
+            let Some(old_source) = old_source else {
                 reading.unreadable = true;
                 continue;
             };
@@ -1607,7 +1734,7 @@ impl ModuleDeclarations {
     /// some module is named like each directory above it. A file reached
     /// only through `include!` (or a macro) has no such declaration. Names
     /// approximate the chain, as in [`ModuleDeclarations::chain_gated`].
-    fn declares(&self, file: &Path) -> bool {
+    pub(crate) fn declares(&self, file: &Path) -> bool {
         let Some(mut path) = module_path(file) else {
             return false;
         };
@@ -1828,7 +1955,7 @@ fn has_word(text: &str, word: &str) -> bool {
 }
 
 fn is_ident_char(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 /// Byte offsets of every occurrence of `word` in `text` delimited by
@@ -2812,7 +2939,7 @@ pub(crate) fn may_declare_module(source: &str) -> bool {
     source.match_indices("mod").any(|(at, _)| {
         let before = source.get(..at).and_then(|text| text.chars().next_back());
         let after = source.get(at + 3..).and_then(|text| text.chars().next());
-        let word_edge = |c: char| !(c.is_alphanumeric() || c == '_');
+        let word_edge = |c: char| !(crate::analysis::is_name_letter(c) || c == '_');
         before.is_none_or(word_edge) && after.is_some_and(word_edge)
     })
 }

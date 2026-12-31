@@ -462,9 +462,12 @@ When the smallest readable memory bound (Rule 8) is below 24 GiB,
 `RIPR_PRECOMMIT_WHOLE_CLIPPY` is not set, and the impact plan lints `ripr` as
 a package, local `precommit` replaces `clippy -p ripr --all-targets` with:
 
-1. `clippy -p ripr --lib --bins --examples --test '*'` and
-   `clippy -p ripr --bins --profile test`, which are every unit of the
-   package except the lib-test unit;
+1. `clippy -p ripr --lib --bins --examples` with one literal `--test NAME`
+   per enabled integration target from Cargo metadata, followed by
+   `clippy -p ripr --bins --profile test`. This includes suites and
+   standalone tests. Suite members declared with `test = false` remain
+   available by name. A wildcard would select them again as separate
+   programs, and `--tests` would also select the whole lib-test unit.
 2. `clippy -p ripr --lib --profile test --message-format=json` once per area
    group, each pass skipping the other groups' areas through Clippy's own
    `--cfg` arguments. The gated areas are split into four groups of similar
@@ -524,10 +527,12 @@ when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` or
 a file under `crates/ripr/src` sets `ripr_lib_test_skip` in any form other
 than the one-line file gate (it could leave a file out unseen), when
 `RIPR_PRECOMMIT_WHOLE_CLIPPY` is set to anything but `0`, when the `ripr`
-package has a target
-the two calls of step 1 do not match exactly (a bench, an example built as a
-test, a binary or library without unit tests, no integration test, a target
-of two kinds), when fewer than two groups exist, for a plan that widens to
+package has a target the two calls of step 1 do not cover (a bench, a
+test or example with `bench = true`, an example built as a test, a binary
+or library without unit tests, a target with required features or multiple
+kinds), when the library, binaries or enabled integration tests are absent,
+when the manifest and metadata disagree on integration tests or a name
+cannot be passed literally, when fewer than two groups exist, for a plan that widens to
 workspace Clippy, and for every other package. Hosted lint is unchanged.
 
 The set-aside rule rests on how rustc reports the three lints; three reviews
@@ -546,6 +551,33 @@ whole unit accepts: a Cargo configuration file that sets `build.target`
 type that shares its name with an unrelated type another pass flags. Both
 failures name `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`. A finding about code one macro
 call made is confirmed only by a finding about the same call.
+
+### Rule 12: the hosted gates job leaves test selectors to the test shards
+
+This rule applies to a hosted run whose required tests run in
+`rust-test-shards.yml`. Building the `ripr` and `xtask` test programs again in
+the gates job, only to list their tests, took 21 minutes per run (#20418).
+
+- `ci-policy --covered-by-in-test-shards` leaves an applicable selector to the
+  shards when it has exactly the form `cargo test -p <package>` with one of
+  `--lib`, `--bin <name>`, `--test <name>` or `--example <name>`, at most one
+  name filter and `--locked` and `--offline` at most once each. Package and
+  target names are plain: ASCII letters, digits, `-` and `_`. A pattern, a
+  package spec or an operand such as `--test bin/xtask` is not one, because its
+  text could match a target of another kind. It builds and lists every other
+  selector as before. Each row it leaves says `left_to_test_shards`, the
+  report names the remaining check, and the run retains no coverage subject.
+- `verify-test-shards --check-covered-by` decides with the same function on the
+  same checkout. Each selector must match at least one test that the shards
+  listed and ran in the named program. The packet subjects stay mandatory.
+  A selector without a match, or a ledger that leaves none, fails the run.
+- The workflow passes the first option only when shards run, and the shard
+  verifier always gets the second. A contract test binds the pair. Standalone
+  `ci-policy`, `check-file-policy` and local `precommit` never use this mode.
+
+The check is stricter than a Cargo listing in two ways: an ignored test does not
+count, and a target that the workspace does not test on its own (`test = false`)
+does not count, because neither runs in the required tests.
 
 ## Decisions
 
@@ -735,7 +767,17 @@ reuse preparation, source-resolved rows remain explicitly not listed, and the
 combined observations retain declaration order. Local Cargo job caps remain in
 effect and form part of the effective preparation context.
 
+11. **Read the shards' lists instead of a second build.** Adopted: the lists
+   whose tests the verifier has already matched to complete JUnit reports.
+   Rejected: a receipt from the gates job naming what it left, because both
+   sides derive the same split from the same checkout.
+
 ## Test Mapping
+
+- `xtask/src/policy/file_policy_test_lists_tests.rs`: rule 12's selector
+  grammar, the split between both jobs, refused selectors and packet subjects.
+- `xtask/tests/rust_gate_workflow_contract.rs::covered_by_selectors_are_left_only_to_a_verifier_that_checks_them`:
+  the workflow side of rule 12.
 
 - `xtask/src/policy/file_policy_native_receipt_tests.rs` checks Rule 10
   across the current ledger, host applicability, packet subjects, deadlines
@@ -809,6 +851,9 @@ effect and form part of the effective preparation context.
   `xtask/src/precommit_v2.rs`: `unreached_coverage_packages`;
   `xtask/src/policy/file_policy.rs`: `CoverageEnumeration::EnumerateReachedPackages`,
   `partition_unreached_packages`, `selector_package` (rule 9).
+
+- `xtask/src/policy/file_policy_test_lists.rs`: `selection`,
+  `partition_left_to_test_shards`, `check_selectors_in_test_lists` (rule 12).
 
 ## Metrics
 

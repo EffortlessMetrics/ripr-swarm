@@ -1180,3 +1180,50 @@ fn a_setup_skip_controls_an_inherited_test_from_the_collecting_module() -> Resul
     }
     Ok(())
 }
+
+/// The class that inherits the test may define `check` again, so the test
+/// keeps that call; a function of the mixin's module is the one that runs, and
+/// a subclass in the mixin's own file inherits the helper with the test
+/// (#21506).
+#[test]
+fn an_inherited_test_keeps_the_helper_calls_its_consumer_may_replace() {
+    let mixin = "import unittest\nfrom src.cache import f\n\n\ndef same(size, want):\n    assert f(size) == want\n\n\nclass Checks:\n    def check(self, size, want):\n        self.assertEqual(f(size), want)\n\n    def test_total(self):\n        self.check(0, 5)\n        same(1, 6)\n\n\nclass TestHere(Checks, unittest.TestCase):\n    pass\n";
+    let facts = extract_source_facts(Path::new("tests/__init__.py"), mixin);
+    let one = |tests: &[PythonTest], name: &str, method_read: bool| {
+        let names: Vec<_> = tests.iter().map(|test| &test.qualified_name).collect();
+        assert_eq!(names, [name]);
+        let text: String = tests.iter().map(|test| test.body_text.as_str()).collect();
+        assert_eq!(text.contains("self.assertEqual(f(0), 5)"), method_read);
+        assert!(text.contains("assert f(1) == 6"), "{text}");
+    };
+    one(&facts.exported_mixin_tests, "Checks.test_total", false);
+    one(&facts.tests, "TestHere.test_total", true);
+}
+
+/// The inherited test keeps `self.check(...)` where its file, read for its own
+/// tests, holds the helper's longer statements. The local below that call is
+/// still found, so `f(5) == f(5)` earns nothing.
+#[test]
+fn a_local_below_a_kept_helper_call_is_read_for_the_inherited_test() -> Result<(), String> {
+    let consumer = "import unittest\nfrom tests.base_test import Checks\n\n\nclass TestC(Checks, unittest.TestCase):\n    pass\n";
+    for (want, exposed) in [("f(5)", false), ("7", true)] {
+        let mixin = format!(
+            "from pkg.core import f\n\n\nclass Checks:\n    def check(self, value, other):\n        self.assertIsInstance(value, int, \"a message that makes this statement long\")\n        self.assertIsInstance(other, int, \"a message that makes this statement long\")\n\n    def test_total(self):\n        self.check(1, 2)\n        want = {want}\n        self.assertEqual(f(5), want)\n"
+        );
+        let finding = analyze_one_line(
+            "inherited-local-below-helper",
+            &[
+                ("pkg/__init__.py", ""),
+                ("pkg/core.py", "def f(n):\n    return n + 2\n"),
+                ("tests/__init__.py", ""),
+                ("tests/base_test.py", &mixin),
+                ("tests/test_c.py", consumer),
+            ],
+            "pkg/core.py",
+            2,
+        )?;
+        let read = finding.class == ExposureClass::Exposed;
+        assert_eq!(read, exposed, "{want}");
+    }
+    Ok(())
+}

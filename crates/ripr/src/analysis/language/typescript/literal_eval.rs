@@ -721,7 +721,7 @@ pub(super) fn isolated_floor_return(
 ) -> bool {
     let read = |path: &Path| {
         let bytes = crate::analysis::committed_source::read_source_bytes(root, path).ok()??;
-        String::from_utf8(bytes).ok()
+        super::decode_source_bytes(bytes)
     };
     let Some(source) = read(&owner.file) else {
         return false;
@@ -786,7 +786,7 @@ fn numeric_literals(text: &str) -> Vec<f64> {
     };
     let mut previous_word = false;
     for c in text.chars().chain(std::iter::once(' ')) {
-        let word = c == '_' || c == '$' || c.is_alphanumeric();
+        let word = c == '_' || c == '$' || crate::analysis::is_name_letter(c);
         if (c.is_ascii_digit() || (c == '.' && !token.is_empty()))
             && (!token.is_empty() || !previous_word)
         {
@@ -916,6 +916,37 @@ pub(super) fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> 
     }
 }
 
+/// #21930. The old body returns `before`. Only an entering call returns
+/// `after` on the new side. Evaluate the condition itself, including operand
+/// order and strictness, in the same environment as both numeric returns.
+pub(super) fn guarded_results(
+    test: &Expression<'_>,
+    before: &Expression<'_>,
+    after: &Expression<'_>,
+    parameters: &[&str],
+    inputs: &[u64],
+) -> Option<(f64, f64)> {
+    if parameters.len() != inputs.len() {
+        return None;
+    }
+    let env = parameters
+        .iter()
+        .zip(inputs)
+        .map(|(name, bits)| ((*name).to_owned(), Val::Num(f64::from_bits(*bits))))
+        .collect();
+    let Val::Num(old) = evaluate(before, &env, 0)? else {
+        return None;
+    };
+    match evaluate(test, &env, 0)? {
+        Val::Bool(false) => Some((old, old)),
+        Val::Bool(true) => match evaluate(after, &env, 0)? {
+            Val::Num(new) => Some((old, new)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The direct option reader calls this only on a literal or a binary
 /// expression over literals. JavaScript string concatenation here also
 /// handles `true + "suffix"` without widening the general evaluator.
@@ -993,15 +1024,15 @@ fn same_type(a: &Val, b: &Val) -> bool {
 pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
     let bytes = masked.as_bytes();
-    let word = |ch: u8| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'$');
+    let word = |at: usize| super::is_js_name_byte_at(bytes, at);
     let mut index = 0;
     while index < bytes.len() {
-        if !word(bytes[index]) {
+        if !word(index) {
             index += 1;
             continue;
         }
         let start = index;
-        while index < bytes.len() && word(bytes[index]) {
+        while word(index) {
             index += 1;
         }
         let token = &masked[start..index];
@@ -1022,7 +1053,7 @@ pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
             continue;
         }
         let previous_word = before
-            .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')))
             .next()
             .unwrap_or("");
         if matches!(
@@ -1158,6 +1189,8 @@ fn math_call(call: &oxc_ast::ast::CallExpression<'_>, env: &Env, depth: usize) -
 }
 
 mod array_methods;
+mod projection;
 mod string_methods;
+pub(crate) use projection::{OwnerReturn, ProjectedRead, projected_read};
 #[cfg(test)]
 mod tests;

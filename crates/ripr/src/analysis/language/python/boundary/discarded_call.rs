@@ -18,6 +18,10 @@
 //! (`y = x`), or text that does not parse alone. A mention that says the same
 //! for everything the owner returns, or only prints it, is not such a read
 //! (`weak_read.rs`, #20311).
+//!
+//! Statements that `;` joins on one line are read one by one, as if each had
+//! its own line: a helper's statements stand that way in the test that calls
+//! it (`helper_inline.rs`, #21506).
 
 use super::super::admission::mentions_word;
 use super::super::related_tests::PythonRelatedCandidate;
@@ -28,42 +32,54 @@ use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{
     BoolOp, CmpOp, Constant, Expr, ExprCall, ExprCompare, Mod, Ranged, Stmt, StmtAssert,
 };
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
 pub(in crate::analysis::language::python) mod weak_read;
 pub(super) use weak_read::ReturnShape;
 
-/// Whether the result of the call in `row` is read by no strong assertion of
-/// the test that makes it.
+/// For each row, whether no strong assertion of the test that makes the call
+/// reads its result, or one reads it only in a way that says the same for
+/// everything the owner `returns` (#20311).
+///
+/// The tests are placed by line once for all rows: looking for each row's test
+/// among all of them took seconds for a file of 1,500 tests (#21963).
+pub(super) fn unread_results(
+    rows: &[CallRow],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    returns: ReturnShape,
+) -> Vec<bool> {
+    let called: HashSet<(&Path, usize)> = rows.iter().map(place).collect();
+    let mut callers: HashMap<(&Path, usize), &PythonTest> = HashMap::new();
+    for test in related_candidates.iter().map(|candidate| candidate.test) {
+        for line in test.line..test.line + test.body_text.lines().count() {
+            let at = (test.file.as_path(), line);
+            if called.contains(&at) {
+                // Where two tests hold the line, the first one answers.
+                callers.entry(at).or_insert(test);
+            }
+        }
+    }
+    rows.iter()
+        .map(|row| {
+            callers.get(&place(row)).is_some_and(|test| {
+                discards(row, test, ReturnShape::default()) || discards(row, test, returns)
+            })
+        })
+        .collect()
+}
+
+fn place(row: &CallRow) -> (&Path, usize) {
+    (row.file.as_path(), row.line)
+}
+
+/// Whether the result of the one call in `row` is read by no strong assertion
+/// of the test that makes it. A caller with many rows asks [`unread_results`].
 pub(super) fn result_is_discarded(
     row: &CallRow,
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> bool {
-    discards(row, related_candidates, ReturnShape::default())
-}
-
-/// [`result_is_discarded`], or read only in a way that says the same for
-/// everything the owner `returns` (#20311).
-pub(super) fn result_is_unread(
-    row: &CallRow,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    returns: ReturnShape,
-) -> bool {
-    result_is_discarded(row, related_candidates) || discards(row, related_candidates, returns)
-}
-
-fn discards(
-    row: &CallRow,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    returns: ReturnShape,
-) -> bool {
-    let statement = row
-        .text
-        .split(PARAMETRIZE_ROW_MARKER)
-        .next()
-        .unwrap_or(row.text.as_str())
-        .trim();
     related_candidates
         .iter()
         .map(|candidate| candidate.test)
@@ -71,11 +87,92 @@ fn discards(
             test.file == row.file
                 && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
         })
-        .is_some_and(|test| {
-            in_a_failure_message(test, row)
-                || !nested_in_a_block(test, row.line)
-                    && statement_discards_result(test, row.line, statement, returns)
-        })
+        .is_some_and(|test| discards(row, test, ReturnShape::default()))
+}
+
+fn discards(row: &CallRow, test: &PythonTest, returns: ReturnShape) -> bool {
+    let shown = row
+        .text
+        .split(PARAMETRIZE_ROW_MARKER)
+        .next()
+        .unwrap_or(row.text.as_str())
+        .trim();
+    if in_a_failure_message(test, row) {
+        return true;
+    }
+    if nested_in_a_block(test, row.line) {
+        return false;
+    }
+    // The row shows the whole line, or a window of a long one, so the call's
+    // own place says which of the statements makes it.
+    let own = joined_statement(test, row.line, row.call_start);
+    // The call of `assertRaises(E, owner, 20)` has no place in the body.
+    let joined = own.is_some()
+        || (row.call_start.is_none()
+            && line_start(test, row.line)
+                .is_some_and(|(_, text)| joined_statements(text).len() > 1));
+    statement_discards_result(test, row.line, own.unwrap_or(shown), joined, returns)
+}
+
+/// The statement that makes the call at `start`, when `;` joins it to others
+/// on a line of the test body's own statements.
+pub(in crate::analysis::language::python) fn joined_statement(
+    test: &PythonTest,
+    line: usize,
+    start: Option<usize>,
+) -> Option<&str> {
+    let call = start?;
+    let (line_start, text) = line_start(test, line)?;
+    let statements = joined_statements(text);
+    if statements.len() < 2 || nested_in_a_block(test, line) {
+        return None;
+    }
+    statements
+        .into_iter()
+        .find(|(range, _)| (line_start + range.start..line_start + range.end).contains(&call))
+        .map(|(_, text)| text)
+}
+
+/// Whether `assertion` is the one that `statement` makes, in parentheses or not.
+pub(in crate::analysis::language::python) fn makes_assertion(
+    statement: &str,
+    assertion: &PythonAssertion,
+) -> bool {
+    let bare = |text: &str| text.trim_matches(['(', ')', ' ']).to_string();
+    let text = bare(&assertion.text);
+    !text.is_empty() && bare(statement) == text
+}
+
+/// Where the line starts in the test's body, and its text.
+fn line_start(test: &PythonTest, line: usize) -> Option<(usize, &str)> {
+    let text = test
+        .body_text
+        .split('\n')
+        .nth(line.checked_sub(test.line)?)?;
+    let start = text.as_ptr().addr() - test.body_text.as_ptr().addr();
+    Some((start, text))
+}
+
+/// The statements of one physical line, each with its place in it. A line that
+/// does not parse alone is one statement.
+fn joined_statements(line: &str) -> Vec<(Range<usize>, &str)> {
+    let code = line.trim_start();
+    let indent = line.len() - code.len();
+    if code.contains(';')
+        && let Ok(Mod::Module(module)) = parse_module_result(Path::new("<joined-line>"), code)
+        && module.body.len() > 1
+    {
+        return module
+            .body
+            .iter()
+            .filter_map(|stmt| {
+                let range = usize::from(stmt.range().start())..usize::from(stmt.range().end());
+                let text = code.get(range.clone())?;
+                Some((indent + range.start..indent + range.end, text))
+            })
+            .collect();
+    }
+    vec![(0..line.len(), line)]
 }
 
 /// Whether a strong assertion is known to read the result of the call in
@@ -563,26 +660,31 @@ fn statement_discards_result(
     test: &PythonTest,
     line: usize,
     statement: &str,
+    joined: bool,
     returns: ReturnShape,
 ) -> bool {
     let statement = code_of(statement);
+    let is_the_statement = |assertion: &PythonAssertion| {
+        code_of(&assertion.text) == statement
+            || assertion.callable_call.as_deref().map(code_of) == Some(statement)
+    };
     // A strong assertion recorded on the line observes the call, whatever
-    // the line's text looks like beside it.
-    if test
-        .assertions
-        .iter()
-        .any(|assertion| assertion.line == line && is_strong(assertion))
-    {
+    // the line's text looks like beside it, unless `;` keeps the two apart.
+    if test.assertions.iter().any(|assertion| {
+        assertion.line == line
+            && is_strong(assertion)
+            && (!joined || is_the_statement(assertion) || makes_assertion(statement, assertion))
+    }) {
         return false;
     }
     // The statement is one of the test's assertions, or the call a
     // callable-form exception assertion makes (`assertRaises(E, owner, 20)`):
     // that assertion's own strength decides.
-    if let Some(assertion) = test.assertions.iter().find(|assertion| {
-        assertion.line == line
-            && (code_of(&assertion.text) == statement
-                || assertion.callable_call.as_deref().map(code_of) == Some(statement))
-    }) {
+    if let Some(assertion) = test
+        .assertions
+        .iter()
+        .find(|assertion| assertion.line == line && is_the_statement(assertion))
+    {
         // A helper whose kind the facts could not classify (`assert_is_empty`
         // records `OracleKind::Unknown`) may still observe the call, so only
         // an assertion of a known weaker kind discards it.
@@ -594,7 +696,7 @@ fn statement_discards_result(
     let [stmt] = module.body.as_slice() else {
         return false;
     };
-    // A bound name is unread only when no other line of the test mentions
+    // A bound name is unread only when no other statement of the test mentions
     // it outside a comment line. `y = x`, a helper call or an assertion the test facts do not
     // record (one that names no owner, such as `assertEqual([], y)`) can
     // carry the result to an observer, and the facts give no strength for
@@ -602,10 +704,15 @@ fn statement_discards_result(
     // that no result of this owner could change (#20311).
     let unread = |name: &str| {
         !test.body_text.lines().enumerate().any(|(offset, text)| {
-            test.line + offset != line
+            let own_line = test.line + offset == line;
+            (!own_line || joined)
                 && !text.trim_start().starts_with('#')
                 && mentions_word(text, name)
-                && !weak_read::says_the_same_for_every_result(text, name, test, returns)
+                && joined_statements(text).into_iter().any(|(_, text)| {
+                    !(own_line && text == statement)
+                        && mentions_word(text, name)
+                        && !weak_read::says_the_same_for_every_result(text, name, test, returns)
+                })
         })
     };
     match stmt {

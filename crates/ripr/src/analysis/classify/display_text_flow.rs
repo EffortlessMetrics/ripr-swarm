@@ -24,10 +24,12 @@
 //! for any other pin. Anything else yields `None`, and the finding keeps its
 //! ordinary reading.
 
+mod before;
 mod built;
-mod names;
-mod raised;
+pub(in crate::analysis::classify) mod names;
+pub(in crate::analysis::classify) mod raised;
 
+use self::before::Before;
 use self::built::Built;
 use self::names::Builds;
 use self::raised::Raised;
@@ -67,8 +69,19 @@ pub(in crate::analysis) struct DisplayTextFlow {
     pub expects_new: bool,
 }
 
-/// The tests whose assertion pins the text the changed line writes, with the
-/// flow of the first one.
+/// What the tests that format the changed type say about the changed text.
+pub(in crate::analysis) struct DisplayTextReading<'a> {
+    /// The flow of the first test in `tests`.
+    pub flow: Option<DisplayTextFlow>,
+    /// The tests whose assertion pins the text the changed line writes.
+    pub tests: Vec<&'a TestSummary>,
+    /// The tests that only pin a value whose name gave another type before the
+    /// diff (#22321). They may have passed on the whole old version, so a match
+    /// on the type's name must not credit them either.
+    pub renamed: Vec<&'a TestSummary>,
+}
+
+/// Read every test that pins the text the changed line writes.
 pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -77,7 +90,7 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     syntax: &OwnerPinSyntax,
     modules: &ModuleDeclarations,
     workspace_complete: bool,
-) -> Option<(DisplayTextFlow, Vec<&'a TestSummary>)> {
+) -> Option<DisplayTextReading<'a>> {
     if !workspace_complete
         || !is_display_fmt_owner(owner)
         || probe.owner.as_ref() != Some(&owner.id)
@@ -164,6 +177,12 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     // These read the whole workspace, so only once a text matches.
     let workspace_admits = std::cell::OnceCell::new();
     let result_is_standard = std::cell::OnceCell::new();
+    let old_sources = modules.old_sources()?;
+    let mut before = Before::new(
+        Builds::before(old_sources),
+        &owner.file,
+        base.old_first_line..=base.old_first_line + base.old_text.matches('\n').count(),
+    );
     let mut returns = std::collections::BTreeMap::new();
     let mut built_values = std::collections::BTreeMap::new();
     let mut builds = Builds::default();
@@ -171,6 +190,8 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     let replaced = old.iter().find(|writer| writer.path == edited.path);
     let mut found: Option<DisplayTextFlow> = None;
     let mut tests = Vec::new();
+    let mut renamed = Vec::new();
+    let mut renamed_values = std::collections::BTreeSet::new();
     let mut std_format = std::collections::BTreeMap::new();
     for test in index.tests() {
         if !(test.body.contains("_err")
@@ -186,6 +207,7 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         let Some(body) = TestBody::read(test) else {
             continue;
         };
+        let mut renamed_pins = 0;
         for oracle in &test.assertions {
             let Some(PinnedText {
                 value,
@@ -204,14 +226,20 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                     {
                         continue;
                     }
-                    let formatted = built_values
-                        .entry((&test.file, test.start_line, built.clone()))
-                        .or_insert_with(|| {
-                            built.formats(test, &display, &owner.file, index, &mut builds)
-                        });
+                    let key = (&test.file, test.start_line, built.clone());
+                    before.met_other_type = false;
+                    let formatted = built_values.entry(key.clone()).or_insert_with(|| {
+                        built.formats(test, &display, &owner.file, index, &mut builds, &mut before)
+                    });
                     match formatted {
                         Some(formatted) => formatted.variant.clone(),
-                        None => continue,
+                        None => {
+                            if before.met_other_type {
+                                renamed_values.insert(key.clone());
+                            }
+                            renamed_pins += usize::from(renamed_values.contains(&key));
+                            continue;
+                        }
                     }
                 }
             };
@@ -259,7 +287,14 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                     }) || *returns
                         .entry((&test.file, test.start_line, raised.clone()))
                         .or_insert_with(|| {
-                            raised.returns(test, &display, &owner.file, index, &mut builds)
+                            raised.returns(
+                                test,
+                                &display,
+                                &owner.file,
+                                index,
+                                &mut builds,
+                                &mut before,
+                            )
                         })
                 }
             };
@@ -289,8 +324,15 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
             }
             break;
         }
+        if renamed_pins > 0 && renamed_pins == test.assertions.len() {
+            renamed.push(test);
+        }
     }
-    Some((found?, tests))
+    Some(DisplayTextReading {
+        flow: found,
+        tests,
+        renamed,
+    })
 }
 
 /// Whether no attribute of `source` can rewrite an item: a proc macro could
@@ -849,7 +891,7 @@ fn fixed_text(format: &str) -> Option<Vec<String>> {
 }
 
 /// The self type `impl Display for T` spells as one bare name, and the `impl`.
-fn impl_of_owner(
+pub(in crate::analysis::classify) fn impl_of_owner(
     file: &ast::SourceFile,
     owner: &FunctionSummary,
     source: &str,
@@ -1105,7 +1147,7 @@ fn is_result_of(ty: &ast::Type, error_type: &str) -> bool {
 }
 
 /// `#[test]` and attributes that change nothing about the run.
-fn plain_test_attribute(attr: &str) -> bool {
+pub(in crate::analysis::classify) fn plain_test_attribute(attr: &str) -> bool {
     let attr = attr.trim();
     attr == "#[test]" || attr.starts_with("#[allow(") || attr.starts_with("#[doc")
 }
@@ -1137,12 +1179,15 @@ impl Value {
 }
 
 /// The top-level statements of one test.
-struct TestBody {
+pub(in crate::analysis::classify) struct TestBody {
     function: ast::Fn,
+    /// How often each macro call is a statement of the body, without spaces;
+    /// empty when an attribute gates the body.
+    calls: std::cell::OnceCell<std::collections::BTreeMap<String, usize>>,
 }
 
 impl TestBody {
-    fn read(test: &TestSummary) -> Option<Self> {
+    pub(in crate::analysis::classify) fn read(test: &TestSummary) -> Option<Self> {
         let parse = parse_clean_source_file(&test.body)?;
         let mut functions = parse.tree().items().filter_map(|item| match item {
             ast::Item::Fn(function) => Some(function),
@@ -1158,7 +1203,10 @@ impl TestBody {
         {
             return None;
         }
-        Some(Self { function })
+        Some(Self {
+            function,
+            calls: std::cell::OnceCell::new(),
+        })
     }
 
     /// Read `assert_eq!(<value>.to_string(), "text")`.
@@ -1203,11 +1251,16 @@ impl TestBody {
     }
 
     /// The assertion is a statement of the test's own body, exactly once.
-    fn runs_at_top_level(&self, oracle: &OracleFact) -> bool {
+    pub(in crate::analysis::classify) fn runs_at_top_level(&self, oracle: &OracleFact) -> bool {
         let wanted = compact(oracle.text.trim().trim_end_matches(';'));
-        let Some(list) = self.function.body().and_then(|body| body.stmt_list()) else {
-            return false;
-        };
+        self.calls
+            .get_or_init(|| self.top_level_calls().unwrap_or_default())
+            .get(&wanted)
+            == Some(&1)
+    }
+
+    fn top_level_calls(&self) -> Option<std::collections::BTreeMap<String, usize>> {
+        let list = self.function.body()?.stmt_list()?;
         // `#![cfg(..)]` at the top of the body gates the whole test.
         let gated = list
             .syntax()
@@ -1218,19 +1271,21 @@ impl TestBody {
                 (text.starts_with("cfg(") && text != "cfg(test)") || !names::is_inert(&attr)
             });
         if gated {
-            return false;
+            return None;
         }
-        let matching = |expr: Option<ast::Expr>| {
-            matches!(&expr, Some(ast::Expr::MacroExpr(call))
-                if compact(&call.syntax().text().to_string()) == wanted)
-        };
-        list.statements()
-            .filter(|statement| {
-                matches!(statement, ast::Stmt::ExprStmt(statement) if matching(statement.expr()))
-            })
-            .count()
-            + usize::from(matching(list.tail_expr()))
-            == 1
+        let mut calls = std::collections::BTreeMap::new();
+        let statements = list.statements().filter_map(|statement| match statement {
+            ast::Stmt::ExprStmt(statement) => statement.expr(),
+            _ => None,
+        });
+        for expr in statements.chain(list.tail_expr()) {
+            if let ast::Expr::MacroExpr(call) = expr {
+                *calls
+                    .entry(compact(&call.syntax().text().to_string()))
+                    .or_insert(0) += 1;
+            }
+        }
+        Some(calls)
     }
 
     /// The initializer of the test's only binding of `name`, a top-level
@@ -1240,7 +1295,11 @@ impl TestBody {
         self.sole_let(name, allow_mut)?.initializer()
     }
 
-    fn sole_let(&self, name: &str, allow_mut: bool) -> Option<ast::LetStmt> {
+    pub(in crate::analysis::classify) fn sole_let(
+        &self,
+        name: &str,
+        allow_mut: bool,
+    ) -> Option<ast::LetStmt> {
         let mut bindings = self
             .function
             .syntax()
@@ -1291,7 +1350,7 @@ impl TestBody {
     }
 }
 
-fn bare_name(expr: &ast::Expr) -> Option<String> {
+pub(in crate::analysis::classify) fn bare_name(expr: &ast::Expr) -> Option<String> {
     let ast::Expr::PathExpr(path) = expr else {
         return None;
     };
@@ -1371,8 +1430,8 @@ fn formatted_value(operand: &ast::Expr) -> Option<ast::Expr> {
                 return parse_expression(value.trim_end_matches(','));
             }
             let name = inner.trim().strip_prefix("\"{")?.strip_suffix("}\"")?;
-            name.bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            name.chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
                 .then(|| parse_expression(name))?
         }
         _ => None,
@@ -1445,7 +1504,7 @@ fn error_call(expr: &ast::Expr) -> Option<ast::Expr> {
     }
 }
 
-fn parse_expression(text: &str) -> Option<ast::Expr> {
+pub(in crate::analysis::classify) fn parse_expression(text: &str) -> Option<ast::Expr> {
     let parse = parse_clean_source_file(&format!("fn expression() {{ {text} }}"))?;
     let mut items = parse.tree().items();
     let (Some(ast::Item::Fn(function)), None) = (items.next(), items.next()) else {

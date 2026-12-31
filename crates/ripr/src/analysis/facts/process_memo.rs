@@ -1,32 +1,22 @@
 //! Process-lifetime memo of per-file parse facts for long-lived servers.
 //!
-//! Every index build looks each file up in the on-disk file-fact cache. A
-//! warm lookup still reads the entry, decodes it and recomputes its payload
-//! digest. On this repository that is about 2.5 s per build, and an editor
-//! save runs two builds (the dependent-scope admission core and the main
-//! index). `ripr lsp` keeps the facts of the last bytes it saw for each path
-//! in memory, so a later save copies them from memory and only the saved
-//! file misses.
+//! A warm disk lookup still decodes the entry and verifies its payload.
+//! `ripr lsp` and `ripr mcp` keep the last parse facts per path in memory.
+//! Each index still reads current file bytes, hashes them and derives roles
+//! and test evidence for its own scope.
 //!
-//! Stale facts are impossible by construction. A hit requires the looked-up
-//! bytes to equal the remembered file's source text byte for byte, and parse
-//! facts are a pure function of the path, the bytes and the running analyzer
-//! build, which a process cannot change. No digest stands in for the
-//! comparison. A file whose bytes differ from its decoded text (a BOM or
-//! invalid UTF-8) is never remembered and always takes the disk path.
-//!
-//! The memo is off unless the process enables it: `ripr lsp` does, one-shot
-//! commands and tests do not, so their cache statistics are unchanged.
+//! A hit requires the same native path spelling and exactly the same Rust
+//! source reading, including BOM and CRLF normalization. Undecodable bytes
+//! always take the disk path. One-shot commands leave the memo off.
 
 use super::FileFacts;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Remembered source bytes above which the memo is cleared before the next
-/// insert. The index already holds the same facts, so this bounds the extra
-/// resident copy, not the analysis.
+/// Budget for retained source text. Facts add memory beyond these bytes.
 const MAX_SOURCE_BYTES: usize = 512 * 1024 * 1024;
 
 /// Remembered paths above which the memo is cleared before the next insert.
@@ -38,7 +28,7 @@ pub(crate) struct ProcessFactMemo {
 }
 
 struct MemoState {
-    by_path: BTreeMap<PathBuf, Arc<FileFacts>>,
+    by_path: BTreeMap<OsString, Arc<FileFacts>>,
     source_bytes: usize,
 }
 
@@ -52,12 +42,11 @@ impl ProcessFactMemo {
         }
     }
 
-    /// The remembered facts for `path` when they were produced from exactly
-    /// `bytes`.
+    /// The remembered facts for `path` when `bytes` yield the same parser input.
     pub(crate) fn lookup(&self, path: &Path, bytes: &[u8]) -> Option<FileFacts> {
         let remembered = {
             let state = self.state.lock().ok()?;
-            Arc::clone(state.by_path.get(path)?)
+            Arc::clone(state.by_path.get(path.as_os_str())?)
         };
         // The copy runs outside the lock so parallel lookups do not queue.
         read_from(&remembered.source, bytes).then(|| FileFacts::clone(&remembered))
@@ -66,7 +55,12 @@ impl ProcessFactMemo {
     /// Remember `facts` as the parse of `bytes` at `path`, replacing any
     /// facts for an earlier version of the file.
     pub(crate) fn remember(&self, path: &Path, bytes: &[u8], facts: &FileFacts) {
-        if !read_from(&facts.source, bytes) || facts.path != path {
+        let path = path.as_os_str();
+        let len = facts.source.len();
+        if len > MAX_SOURCE_BYTES
+            || facts.path.as_os_str() != path
+            || !read_from(&facts.source, bytes)
+        {
             return;
         }
         let Ok(mut state) = self.state.lock() else {
@@ -76,15 +70,15 @@ impl ProcessFactMemo {
             state.source_bytes = state.source_bytes.saturating_sub(previous.source.len());
         }
         if state.by_path.len() >= MAX_ENTRIES
-            || state.source_bytes.saturating_add(bytes.len()) > MAX_SOURCE_BYTES
+            || state.source_bytes.saturating_add(len) > MAX_SOURCE_BYTES
         {
             state.by_path.clear();
             state.source_bytes = 0;
         }
-        state.source_bytes = state.source_bytes.saturating_add(bytes.len());
+        state.source_bytes += len;
         state
             .by_path
-            .insert(path.to_path_buf(), Arc::new(facts.clone()));
+            .insert(path.to_owned(), Arc::new(facts.clone()));
     }
 
     #[cfg(test)]
@@ -97,7 +91,7 @@ static PROCESS_FACT_MEMO: ProcessFactMemo = ProcessFactMemo::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
 /// Turn on the process memo for the rest of this process. Called once by
-/// `ripr lsp` before it serves.
+/// `ripr lsp` or `ripr mcp` before it serves.
 pub(crate) fn enable_process_fact_memo() {
     ENABLED.store(true, Ordering::Release);
 }
@@ -117,9 +111,7 @@ mod tests;
 /// an undecodable file never matches, since two different invalid byte runs
 /// decode to the same replacement text.
 fn read_from(source: &str, bytes: &[u8]) -> bool {
-    if source.as_bytes() == bytes {
-        return true;
-    }
+    // Even equal raw bytes can lose another BOM or CR on a fresh reading.
     let read = super::build::rust_source_text(bytes);
     !read.not_utf8 && read.text == source
 }

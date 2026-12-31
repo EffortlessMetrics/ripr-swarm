@@ -726,14 +726,15 @@ Options:
                    that kind on one line are refused with their seam IDs.
                    `ripr check` prints it. Without it, --at considers only
                    the file's reported gaps; when existing tests already pin
-                   the seam, the refusal says no reported gap is in the
-                   function. Pass --kind FAMILY or --seam-id ID instead.
+                   the seam, the refusal says no gap ripr can stub is in
+                   the function. Pass --kind FAMILY or --seam-id ID instead.
   --was CONDITION  The old condition a changed comparison replaced, such as
                    'value >= 10', so the inputs tell the two apart. Pass
                    `false` when the change added the comparison as a guard
                    or `||` operand, and `true` for an `&&` operand.
-                   Without it the inputs sit on the new condition's
-                   boundary, which can pass on both versions.
+                   `ripr check` prints it when the inputs depend on it.
+                   Without it they sit on the new condition's boundary,
+                   which can pass on both versions.
   --write          Apply the stub: insert it into the owner file's inline
                    `#[cfg(test)]` module (or a new one), or create the
                    proposed `tests/` file. Refuses when the file changed
@@ -753,7 +754,8 @@ Options:
                    start command, the repair packet's admitted edit
                    surface, and — when the stub's placement differs from
                    that surface — a `placement_divergence` naming both
-                   files.
+                   files. It is absent once the stub is in its file: a
+                   repair starts from the committed test file.
 
 Stub generation supports Rust `.rs` paths only. Other --at paths receive
 `unsupported_language` (exit `3`), including with --write. For a reported
@@ -766,7 +768,8 @@ fills a boundary input when the changed comparison names one (for a `&str`
 length boundary such as `s.len() > 3`, a string of that length), copies
 the other inputs from the first call with all-literal arguments in an existing
 test of its inline test module (a free function, or a method or associated
-function of an inherent impl whose receiver is provably that type), when the copied
+function of an inherent impl whose receiver is provably that type) or, for a
+crate-root free function, of the `tests/` file it is appended to, when the copied
 values do not steer it away from the changed comparison, fills the input
 a changed match arm's own pattern names (`Event::Fail`, `2`), builds a method's
 receiver from a constructor when the impl has one (the first literal-argument
@@ -1808,9 +1811,8 @@ Options:
                            or malformed policy fails the run. Every other
                            format (json-terse, badge and repo formats)
                            refuses the flag as a usage error. Without the
-                           flag, sarif,
-                           sarif-compact, badge-json, badge-shields and the
-                           badge-plus formats read [suppressions] path from
+                           flag, sarif, sarif-compact, every badge format and
+                           repo-exposure-summary-json read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
                            flag replaces that file for sarif.
   --output-dir DIR         With a named --diff file, write native badge.json,
@@ -1889,7 +1891,9 @@ Progress:
   github, missed-txt) keep stdout byte-clean. With json, json-compact, sarif,
   missed-txt, badge-*
   or agent selected and stderr not a terminal, the stream is off by default;
-  `RIPR_PROGRESS=1` restores it. A terminal keeps it. A human format on a
+  `RIPR_PROGRESS=1` restores it. Piped machine `check` with an explicit
+  `--base` (and no `--diff` / candidate tree) may turn the stream on without
+  `RIPR_PROGRESS`; `--quiet` and `RIPR_QUIET` still suppress it. A terminal keeps it. A human format on a
   non-terminal stderr holds it for the first 2s, so a run that finishes
   sooner prints nothing; `RIPR_PROGRESS=1` makes those lines immediate. Unknown totals
   never become a percentage or ETA. Progress does not mean analysis is faster
@@ -4790,6 +4794,7 @@ Usage:
                      [--agent-dir PATH] [--pilot-dir PATH] [--ci-dir PATH]
                      [--out PATH] [--out-md PATH]
   ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+                         [--suppression-policy PATH]
   ripr reports ci-summary [--full] [--root PATH] [--base-ref REF]
                           [--upload-sarif VALUE] [--gate-baseline VALUE]
                           [--comment-mode MODE]
@@ -4840,6 +4845,10 @@ CI packet options:
                         condition, to reproduce one step locally.
   --quiet               Run every step with RIPR_QUIET=1, dropping their
                         progress and `wrote <path>` lines.
+  --suppression-policy PATH
+                        Suppression policy for check, review-comments and SARIF
+                        steps. Overrides RIPR_SUPPRESSION_POLICY and the
+                        configured [suppressions] path from ripr.toml.
 
 CI summary options:
   --full                Preview the detailed report sections locally from the
@@ -4998,6 +5007,7 @@ Run the generated CI workflow's RIPR steps and write its artifact packet.
 
 Usage:
   ripr reports ci-packet [--root PATH] [--step NAME]... [--quiet]
+                         [--suppression-policy PATH]
 
 CI packet options:
   --root PATH           Checkout to analyze and write target/ripr and target/ci
@@ -5006,6 +5016,10 @@ CI packet options:
                         condition, to reproduce one step locally.
   --quiet               Run every step with RIPR_QUIET=1, dropping their
                         progress and `wrote <path>` lines.
+  --suppression-policy PATH
+                        Suppression policy for check, review-comments and SARIF
+                        steps. Overrides RIPR_SUPPRESSION_POLICY and the
+                        configured [suppressions] path from ripr.toml.
 
 The CI packet runs the RIPR steps of the `ripr init --ci github` workflow:
 pilot, the agent-loop start, the PR diff capture and guidance, the inline

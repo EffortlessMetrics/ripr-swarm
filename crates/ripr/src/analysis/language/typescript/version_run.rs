@@ -7,16 +7,19 @@
 //! owner still returns the same value on both versions, so the assertion
 //! passes on both. Rule 18 (`literal_eval`) decides this for a changed
 //! `return <expression>;` alone. This reader takes a whole small function:
-//! defaults, locals, branches, and the functions and constants of the same
-//! file.
+//! defaults, destructuring, `const` locals, branches, loops, callbacks and
+//! the functions and constants of the same file.
 //!
 //! It only shows that no assertion can tell the two versions apart. Every
 //! assertion handed in must read, agree on both versions, and one of
 //! them must call the owner. The two versions must also differ on some input
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
-//! an import, a built-in function, a loop, `this`, `new`, `throw`, module
-//! state, a name the test rebinds. It never grants credit.
+//! an import, `this`, `new`, `throw`, module state, a clock, a name the test
+//! rebinds.
+//!
+//! [`results_differ`] is the other answer for one written call: both versions
+//! read, and they return different values (#22276).
 
 use super::*;
 use interpreter::{Binding, Run, declared_names, unwrapped};
@@ -27,8 +30,10 @@ use std::ops::Range;
 use values::{Value, text};
 
 mod budget;
+mod builtins;
 mod facts;
 mod interpreter;
+mod pattern;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -68,6 +73,9 @@ pub(super) struct ObservingFile {
 pub(super) struct Unseen {
     /// A call on which the versions differ, with both results.
     pub(super) example: Option<Example>,
+    /// Built-in globals the reading used; the caller checks that no test
+    /// file replaces one.
+    pub(super) globals: BTreeSet<&'static str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -127,10 +135,258 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         if !budget::is_left() {
             return None;
         }
-        Some(Unseen { example })
+        let globals = old.run.globals.union(&new.run.globals).copied().collect();
+        Some(Unseen { example, globals })
     })
     .ok()
     .flatten()
+}
+
+/// Whether the owner returns different values on the two versions when it is
+/// called with `arguments`, each written without a name (`11`, `{ n: 11 }`).
+/// `None` when either version, or an argument, is not read to the end.
+pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Option<bool> {
+    judged_results(owner, arguments, None, |before, after, _| {
+        (!before.holds_function() && !after.holds_function()).then(|| before.always_differs(after))
+    })
+}
+
+/// How two equal calls compare, on the old version and on the new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResultsAlike {
+    /// `===` and `Object.is` find them equal.
+    Same,
+    /// Only a matcher that compares content does, or one that takes `NaN`.
+    ByContent,
+}
+
+/// `None` when a call with `arguments` fails or is not read to the end on
+/// either version, or returns something that holds a function.
+pub(super) fn results_alike(owner: OwnerVersions, arguments: &[String]) -> Option<ResultsAlike> {
+    judged_results(owner, arguments, None, |before, after, _| {
+        let results = [before, after];
+        if results.iter().any(|value| value.holds_function()) {
+            return None;
+        }
+        let is_same = |value: &&Value<'_>| match value {
+            Value::Num(number) => !number.is_nan(),
+            other => !other.has_identity(),
+        };
+        Some(if results.iter().all(is_same) {
+            ResultsAlike::Same
+        } else {
+            ResultsAlike::ByContent
+        })
+    })
+}
+
+/// #22431: a test may compare the same call directly, after `await`, or
+/// through `.resolves`. Only the last requires the call to return a promise
+/// or thenable. Keep all three readings in the one bounded call cache.
+#[derive(Clone, Copy)]
+pub(crate) struct ReturnsExpected {
+    pub(super) raw: PrimitiveMatch,
+    pub(super) awaited: PrimitiveMatch,
+    /// Absent when both results are plain.
+    pub(super) resolved: Option<PrimitiveMatch>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PrimitiveMatch {
+    OnlyNew,
+    Neither,
+    Both,
+    /// The old version alone matches, or the reader cannot decide.
+    Other,
+}
+
+impl PrimitiveMatch {
+    fn between(before: Option<bool>, after: Option<bool>) -> Self {
+        match (before, after) {
+            (Some(false), Some(true)) => Self::OnlyNew,
+            (Some(false), Some(false)) => Self::Neither,
+            (Some(true), Some(true)) => Self::Both,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// The one thenable the reader can settle: `then: done => done("text")`.
+/// No block, second parameter, computed argument or other call is read.
+fn supplies_expected(function: &values::Func<'_>, expected: &Value<'_>) -> Option<bool> {
+    let [parameter] = function.params.items.as_slice() else {
+        return None;
+    };
+    if !function.expression || function.params.rest.is_some() || parameter.initializer.is_some() {
+        return None;
+    }
+    let name = parameter.pattern.get_identifier_name()?;
+    let [Statement::ExpressionStatement(body)] = function.body.statements.as_slice() else {
+        return None;
+    };
+    let Expression::CallExpression(call) = body.expression.get_inner_expression() else {
+        return None;
+    };
+    let [Argument::StringLiteral(literal)] = call.arguments.as_slice() else {
+        return None;
+    };
+    if call.optional || !call.callee.is_specific_id(name.as_str()) {
+        return None;
+    }
+    Some(text(literal.value.as_str())?.same(expected))
+}
+
+/// The answer on one version. A plain value can satisfy `await`, but fails
+/// a promise matcher. A thenable is itself different from every primitive.
+#[derive(Clone, Copy)]
+struct VersionMatch {
+    raw: Option<bool>,
+    awaited: Option<bool>,
+    thenable: bool,
+}
+
+impl VersionMatch {
+    fn read(value: &Value<'_>, expected: &Value<'_>) -> Option<Self> {
+        if let Value::Promise(settled) = value {
+            return Some(Self {
+                raw: Some(false),
+                awaited: Self::read(settled, expected)?.awaited,
+                thenable: true,
+            });
+        }
+        if let Value::Obj(members) = value {
+            budget::spend_names(members.len())?;
+            if let Some((_, Value::Func(function))) = members.iter().find(|(key, _)| key == "then")
+            {
+                return Some(Self {
+                    raw: Some(false),
+                    awaited: supplies_expected(function, expected),
+                    thenable: true,
+                });
+            }
+        }
+        let raw = if value.same(expected) {
+            Some(true)
+        } else {
+            value.always_differs(expected).then_some(false)
+        };
+        Some(Self {
+            raw,
+            awaited: raw,
+            thenable: false,
+        })
+    }
+
+    fn resolved(self) -> Option<bool> {
+        if self.thenable {
+            self.awaited
+        } else {
+            Some(false)
+        }
+    }
+}
+
+/// Which version of the owner returns the value `expected` writes (#22299).
+/// `None` when a result or `expected` is not read, or for an expected array
+/// or object.
+pub(super) fn versions_that_return(
+    owner: OwnerVersions,
+    arguments: &[String],
+    expected: &str,
+) -> Option<ReturnsExpected> {
+    judged_results(
+        owner,
+        arguments,
+        Some(expected),
+        |before, after, expected| {
+            let expected = expected?;
+            if expected.has_identity() {
+                return None;
+            }
+            let old = VersionMatch::read(before, expected)?;
+            let new = VersionMatch::read(after, expected)?;
+            Some(ReturnsExpected {
+                raw: PrimitiveMatch::between(old.raw, new.raw),
+                awaited: PrimitiveMatch::between(old.awaited, new.awaited),
+                resolved: (old.thenable || new.thenable)
+                    .then(|| PrimitiveMatch::between(old.resolved(), new.resolved())),
+            })
+        },
+    )
+}
+
+/// Calls both versions with `arguments` and hands the two results, the old one
+/// first, and the value `expected` writes to `judge`.
+fn judged_results<T: Send + 'static>(
+    owner: OwnerVersions,
+    arguments: &[String],
+    expected: Option<&str>,
+    judge: fn(&Value<'_>, &Value<'_>, Option<&Value<'_>>) -> Option<T>,
+) -> Option<T> {
+    if owner.new_source.len() > MAX_SOURCE {
+        return None;
+    }
+    let path = owner.file.clone();
+    // A comment or a comma cannot join two arguments: each must parse alone.
+    let written: Vec<String> = arguments
+        .iter()
+        .map(String::as_str)
+        .chain(expected)
+        .map(|text| format!("({text}\n);"))
+        .collect();
+    let has_expected = expected.is_some();
+    let source = owner.new_source.clone();
+    parse_on_worker(&path, &source, move |path, _, allocator| {
+        budget::start();
+        let mut results = Vec::new();
+        let mut wanted = None;
+        for (source, line) in [
+            (&owner.old_source, &owner.old_line),
+            (&owner.new_source, &owner.new_line),
+        ] {
+            let mut version = Version::read(path, source, &owner.name, line, allocator)?;
+            let nameless = version.run.frame(None, true, Vec::new());
+            let mut input = Vec::new();
+            for text in &written {
+                let [Statement::ExpressionStatement(only)] =
+                    parsed(path, text, allocator)?.body.as_slice()
+                else {
+                    return None;
+                };
+                input.push(version.run.value(&only.expression, nameless)?);
+            }
+            if has_expected {
+                wanted = Some(input.pop()?);
+            }
+            let function = version.owner.clone();
+            results.push(version.run.call(&function, input)?);
+            // This answer can grant credit, and no test file is at hand here
+            // that shows whether a test replaces the built-in.
+            let is_plain = version.run.globals.iter().all(|name| *name == "Boolean");
+            let is_plain = is_plain && !version.run.looped;
+            if !version.keeps_shared() || version.run.shared_holds_more || !is_plain {
+                return None;
+            }
+        }
+        let [before, after] = results.as_slice() else {
+            return None;
+        };
+        let answer = judge(before, after, wanted.as_ref());
+        budget::is_left().then_some(answer).flatten()
+    })
+    .ok()
+    .flatten()
+}
+
+/// Whether nothing in `source` gives the name `Boolean` another meaning.
+pub(super) fn keeps_builtin_boolean(path: &Path, source: &str) -> bool {
+    parse_on_worker(path, source, |path, source, allocator| {
+        let program = parsed(path, source, allocator)?;
+        Some(!facts::FileFacts::read(program, &[]).replaces_boolean())
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(false)
 }
 
 /// One version of the owner's file, ready to run.
@@ -154,7 +410,10 @@ impl<'a> Version<'a> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
-        let names = steady_names(&program.body, &facts);
+        if !facts.keeps_builtins(source) {
+            return None;
+        }
+        let mut names = steady_names(&program.body, &facts);
         let declared = names.iter().filter(|(known, _)| *known == name).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
         // The changed line must be the owner's own.
@@ -167,6 +426,8 @@ impl<'a> Version<'a> {
         if declared != 1 || span.start > line.end || span.end < line.start {
             return None;
         }
+        // The last entry of a name wins, so the file's own come after.
+        names.splice(0..0, facts.own_builtins());
         let mut run = Run::new();
         let module = run.frame(None, true, names);
         let owner = run.follow_owner(name, module)?;
@@ -174,7 +435,7 @@ impl<'a> Version<'a> {
             run,
             owner,
             name,
-            literals: facts::LineLiterals::read(program, line),
+            literals: facts::LineLiterals::read(program, line, span.start..span.end),
             facts,
         })
     }
@@ -186,6 +447,11 @@ impl<'a> Version<'a> {
             .shared
             .iter()
             .all(|name| self.facts.only_reads(name) && !self.facts.exported.contains(*name))
+            && self
+                .run
+                .globals
+                .iter()
+                .all(|name| !self.facts.written.contains(*name))
     }
 }
 
@@ -228,10 +494,18 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             tested.push(call.clone());
         }
     }
-    let mut words = old.literals.words.clone();
-    words.extend(new.literals.words.iter().cloned());
-    let mut numbers = old.literals.numbers.clone();
-    numbers.extend(&new.literals.numbers);
+    let mut words: Vec<String> = Vec::new();
+    for word in old.literals.words.iter().chain(&new.literals.words) {
+        if !words.contains(word) {
+            words.push(word.clone());
+        }
+    }
+    let mut numbers: Vec<f64> = Vec::new();
+    for number in old.literals.numbers.iter().chain(&new.literals.numbers) {
+        if !numbers.contains(number) {
+            numbers.push(*number);
+        }
+    }
     let mut probes = 0;
     let mut unwritten = false;
     for call in tested {
@@ -372,6 +646,11 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
             let mut axis = Vec::new();
             axis.extend(Value::array(items.iter().rev().cloned().collect()));
             axis.extend(Value::array(Vec::new()));
+            if items.is_empty() {
+                let numbers = vec![Value::Num(2.0), Value::Num(3.0)];
+                axis.extend(Value::array(numbers));
+                axis.extend(text("a").and_then(|word| Value::array(vec![word])));
+            }
             for (at, item) in items.iter().enumerate().take(3) {
                 for moved in near(item, words, numbers) {
                     let mut items = items.to_vec();

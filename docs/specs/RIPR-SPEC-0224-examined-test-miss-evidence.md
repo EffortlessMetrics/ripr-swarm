@@ -662,7 +662,7 @@ changed line, not its strongest assertion overall (#5572):
    exception assertion; an error path never takes a normal-value assertion or
    a mock expectation, except on a changed `try:`, `except` or `finally:` line,
    where the handler's result is observed by any assertion. Predicates and
-   effects admit every shape, with two exceptions. First (#17974), when the owner
+   effects admit every shape, with three exceptions. First (#17974), when the owner
    source is available and nothing from the changed statement to the end of
    its function can raise (no `raise`, `assert`, call, subscript, division,
    unpacking target such as `a, b = value`, `yield` or `await` in that text,
@@ -693,6 +693,21 @@ changed line, not its strongest assertion overall (#5572):
    finding carries no missing discriminator from the shape of the assignment
    itself, which would name a returned value, a call effect or a boundary
    instead of the exception, and so has no repair card.
+   Third (#21450), when the edit only changes, adds or replaces a
+   `warnings.warn(...)` call or a call of a logging method on a logger by name
+   (`logging`, `log`, `self._logger`), an assertion on the owner's result is not
+   kept. The call may span lines, and its arguments are names, literals,
+   attributes, subscripts, operators, formatting and pure builtins. A local
+   counts as part of the message when nothing but such calls reads it
+   (`message = "..."`, then `warnings.warn(message)`). An edit that only swaps
+   one integer literal for another (`stacklevel=2` to `stacklevel=3`) is not
+   taken here and keeps the reading of #9226, and neither is a line that holds
+   another statement as well. Every assertion is kept
+   when a related test may look at a message: its text, decorators or fixtures
+   name warnings, logs, captured output, a mock or a patch; code of its file
+   outside the tests records them (a `setUp` that adds a handler, a helper with
+   `warnings.catch_warnings`, a `pytestmark` or an autouse fixture); or the
+   pytest configuration may turn a warning into an error.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole
@@ -801,6 +816,60 @@ first key is the observation tier (#14483). A test with a different strength
 or observation tier cannot win on a diff stamp. The Python adapter writes no
 changed-file marks when the ranked anchor is already in a changed file; a
 changed first row that ranks below the anchor does not suppress them (#14083).
+
+### First test of a new Python function
+
+A function the change adds and no test calls has no related test, so its
+finding is `no_static_path`. One such finding starts a repair (#21206): a new
+test put beside a test of another function of the same module, which shows how
+the module is imported and stays as it is. The finding keeps its class and its
+empty related tests. The adapter adds `new_function_without_test: <function>`,
+the placement lines of a new test (`suggested_new_test_beside`), and the
+`(unreferenced in workspace)` marker of RIPR-SPEC-0219. It does so only when
+all of these hold:
+
+- the changed line is the `return` of a value that ends the function, and no
+  statement before it plainly stops every call (`sys.exit()`, `assert False`,
+  an `if` whose branches all leave). A `try` that may leave, or a `match` with
+  a case that plainly leaves, directly in the function's body, gets no start
+  either: a correct test of a call that gets past it may not close the finding. An exact check of a call that gets there
+  is what the classifier credits for that line. A function has at most one such
+  line, so it gets at most one start;
+- the change adds every line of the function, and removes no line anywhere that
+  names it. A moved function may keep tests under its old place;
+- the function is a plain function of a production module: undecorated, not a
+  generator or coroutine, bound once, with an argument a caller must give and
+  no code example of its own;
+- nothing uses it. Production code names it only in its own definition, in
+  comments and where a module exports it (an import under the same name,
+  `__all__`), not in the docstring of a module or class; no test file names it
+  at all, also not in a comment; no code looks functions up with a
+  tool ripr knows (`globals()`, `locals()`, `getattr` with a computed name,
+  `getmembers`, `sys.modules` and the like), hands the module over, or holds
+  the start of the name as a text (`"cmd_"`); and no other file names it that a
+  program or a test runner reads (settings, templates, notebooks, tables,
+  scripts, text files whose path holds `test`, `fixtures`, `data` or `cases`,
+  other prose that holds code: `>>>`, a fence
+  or an rst directive). ripr's own reports do not count;
+- the analysis root is the top of the repository, so no test beside it is
+  missed;
+- a pytest function, the only one of its name in its file, calls another
+  function of the module. That function's name is defined once in production,
+  and the test file imports the module or a package around it.
+
+No start is given while two findings of the run share a gap, as two early
+returns of the same value do: the after phase refuses such a report.
+
+Files that are neither read nor small enough to search (16 MiB together) refuse
+the start. A last line that has a family of its own instead of a returned value
+(a comparison, for example) gets no start either. Limits: a test in another
+repository, a lookup through a tool that is not in the list, and a tool that
+spells the name in another way than `pct_of` or `pct-of` (Robot Framework's
+`Pct Of`) are not seen. The check asks for a result other than
+None, because the classifier does not credit `is None` as exact. As for every
+Python finding, it cannot always tell which `return` a call takes: a test whose
+arguments it cannot read, or a guard it cannot evaluate, can close the line
+without reaching it.
 
 ### Family-relevant assertion selection (TypeScript)
 

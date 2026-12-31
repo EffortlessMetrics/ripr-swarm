@@ -54,6 +54,32 @@ fn a_boundary_call_whose_result_is_discarded_does_not_activate_the_boundary() ->
 }
 
 #[test]
+fn statements_joined_on_one_line_read_as_on_their_own_lines() -> Result<(), String> {
+    let weak = [
+        // The strong assertion beside the call observes another call (#21506).
+        "        self.assertEqual([], cache.expire(1, 3)); cache.expire(3, 3)\n",
+        "        self.assertEqual([], cache.expire(1, 3)); self.assertIsNotNone(cache.expire(3, 3))\n",
+        // One assertion spelled inside the other statement.
+        "        assert cache.expire(1, 3) == []; assert cache.expire(1, 3) == [] or cache.expire(3, 3)\n",
+        "        x = cache.expire(3, 3); y = cache.expire(1, 3); self.assertEqual([], y)\n",
+    ];
+    let exposed = [
+        "        cache.expire(3, 3); self.assertEqual([], cache.expire(3, 3))\n",
+        "        x = 1; (self.assertEqual([], cache.expire(3, 3)))\n",
+        "        x = cache.expire(3, 3); self.assertEqual([], x)\n",
+    ];
+    let weak = weak.map(|body| (body, ExposureClass::WeaklyExposed));
+    let exposed = exposed.map(|body| (body, ExposureClass::Exposed));
+    for (body, class) in weak.into_iter().chain(exposed) {
+        let finding = classify(body)?;
+        assert_eq!(finding.class, class, "{body}: {finding:?}");
+        let apart = classify(&body.replace("; ", "\n        "))?;
+        assert_eq!(apart.class, class, "{body} apart: {apart:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_boundary_call_a_strong_assertion_reads_keeps_the_credit() -> Result<(), String> {
     for body in [
         // Asserted directly.
@@ -238,6 +264,24 @@ fn branches_that_only_choose_a_value_stay_unread() -> Result<(), String> {
             ExposureClass::WeaklyExposed,
             "{read}"
         );
+    }
+    Ok(())
+}
+
+/// Each call is read against the test that makes it, not another test of the
+/// file (#21963 places all of them at once).
+#[test]
+fn a_call_is_read_against_its_own_test() -> Result<(), String> {
+    let (discarded, asserted) = ("f(5)\n", "assert f(5) == \"big\"\n");
+    for (first, second, class) in [
+        (discarded, discarded, ExposureClass::WeaklyExposed),
+        (discarded, asserted, ExposureClass::Exposed),
+        (asserted, discarded, ExposureClass::Exposed),
+    ] {
+        let body = format!(
+            "        {first}        assert f(8) == \"big\"\n\n    def test_g(self):\n        {second}"
+        );
+        assert_eq!(classify_f(LABEL, &body)?, class, "{body}");
     }
     Ok(())
 }

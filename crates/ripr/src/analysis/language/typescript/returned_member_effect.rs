@@ -31,10 +31,11 @@ use std::path::Path;
 
 use oxc_ast::ast::{
     Argument, ArrayExpressionElement, ArrowFunctionExpression, AssignmentExpression,
-    BindingIdentifier, BindingPattern, CallExpression, Declaration, Expression,
-    ExpressionStatement, FormalParameters, Function, FunctionBody, IdentifierReference, JSXElement,
-    ObjectPropertyKind, PropertyKey, ReturnStatement, SimpleAssignmentTarget, Statement,
-    StaticMemberExpression, ThisExpression, UpdateExpression, VariableDeclarator,
+    BindingIdentifier, BindingPattern, CallExpression, Class, ClassElement, Declaration,
+    Expression, ExpressionStatement, FormalParameters, Function, FunctionBody, IdentifierReference,
+    JSXElement, MethodDefinitionKind, ObjectPropertyKind, PropertyKey, ReturnStatement,
+    SimpleAssignmentTarget, Statement, StaticMemberExpression, Super, ThisExpression,
+    UpdateExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -269,9 +270,7 @@ pub(crate) fn may_observe_teardown(test_file_text: &str) -> bool {
     let ends: Vec<usize> = ["it(", "test("]
         .iter()
         .flat_map(|call| lower.match_indices(call).map(|(at, _)| at))
-        .filter(|at| {
-            !lower[..*at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-        })
+        .filter(|at| !lower[..*at].ends_with(super::related_tests::is_javascript_identifier_char))
         .collect();
     TEARDOWN_SIGNALS
         .iter()
@@ -299,9 +298,44 @@ pub(crate) fn is_test_library(source: &str) -> bool {
         || source.starts_with("@testing-library/")
 }
 
+/// The name a test imports for an owner it calls as `name(..)` or, for a
+/// method, as `name.method(..)`.
+pub(crate) fn owner_root(owner_name: &str) -> &str {
+    owner_name.split('.').next().unwrap_or(owner_name)
+}
+
+pub(crate) fn is_owner_root(owner_names: &[String], name: &str) -> bool {
+    owner_names.iter().any(|owner| owner_root(owner) == name)
+}
+
+/// Whether the file names the class `holder` other than to declare or export
+/// it: `def.code = ..`, `Object.assign(def, ..)`, `const alias = def`.
+pub(crate) fn hands_on(source: &str, holder: &str) -> bool {
+    let masked = super::classifier::ts_mask_literals_and_comments(source);
+    masked.match_indices(holder).any(|(at, _)| {
+        let before = &masked[..at];
+        let part_of_a_name = before.ends_with(is_name_character)
+            || masked[at + holder.len()..].starts_with(is_name_character);
+        let before = before.trim_end();
+        // `export default def.install()` runs code of the class.
+        let used = masked[at + holder.len()..]
+            .trim_start()
+            .starts_with(['.', '(', '[', '`', '?', ',', '!']);
+        let declared = (before.ends_with("class") || before.ends_with("export default")) && !used;
+        let listed = before.rsplit_once('{').is_some_and(|(head, names)| {
+            head.trim_end().ends_with("export") && !names.contains('}')
+        });
+        !part_of_a_name && !declared && !listed
+    })
+}
+
+fn is_name_character(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
 /// Whether a setup hook of the test file names the owner: an instance the
 /// hook built is outside the test body.
-pub(crate) fn setup_hook_names(test_file_text: &str, owner_names: &[&str]) -> bool {
+pub(crate) fn setup_hook_names(test_file_text: &str, owner_names: &[String]) -> bool {
     let masked = super::classifier::ts_mask_literals_and_comments(test_file_text);
     ["beforeEach(", "beforeAll(", "before(", "setup("]
         .iter()
@@ -365,14 +399,19 @@ fn owner_function<'p, 'a>(
                 Declaration::VariableDeclaration(declaration) => {
                     declared_function(&declaration.declarations, place)
                 }
+                Declaration::ClassDeclaration(class) => static_method(class, place),
                 _ => None,
             },
             Statement::ExportDefaultDeclaration(export) => match &export.declaration {
                 oxc_ast::ast::ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
                     plain_function(function)
                 }
+                oxc_ast::ast::ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                    static_method(class, place)
+                }
                 _ => None,
             },
+            Statement::ClassDeclaration(class) => static_method(class, place),
             _ => None,
         }
     })
@@ -409,6 +448,39 @@ fn declared_function<'p, 'a>(
         }
         _ => None,
     }
+}
+
+/// The static method around the change. A static block, a decorator and a
+/// static field that uses `this` or `super` can each replace it.
+fn static_method<'p, 'a>(class: &'p Class<'a>, place: Place) -> Option<OwnerFunction<'p, 'a>> {
+    let members = &class.body.body;
+    let may_replace = |member: &ClassElement<'_>| {
+        let mut uses = ThisUse(false);
+        match member {
+            ClassElement::StaticBlock(_) => return true,
+            ClassElement::PropertyDefinition(field) if field.r#static => {
+                uses.visit_property_definition(field);
+            }
+            ClassElement::AccessorProperty(field) if field.r#static => {
+                uses.visit_accessor_property(field);
+            }
+            _ => {}
+        }
+        uses.0 || member.has_decorator()
+    };
+    if !class.decorators.is_empty() || members.iter().any(may_replace) {
+        return None;
+    }
+    members.iter().find_map(|member| match member {
+        ClassElement::MethodDefinition(method)
+            if method.r#static
+                && method.kind == MethodDefinitionKind::Method
+                && place.inside(method.span) =>
+        {
+            plain_function(&method.value)
+        }
+        _ => None,
+    })
 }
 
 // ---- The changed statement ----
@@ -704,10 +776,15 @@ impl<'a> Visit<'a> for NameUses<'_> {
 
 // ---- A closure the owner only returns ----
 
+/// Finds a `this`, or a `super` that hands it on.
 struct ThisUse(bool);
 
 impl<'a> Visit<'a> for ThisUse {
     fn visit_this_expression(&mut self, _this: &ThisExpression) {
+        self.0 = true;
+    }
+
+    fn visit_super(&mut self, _base: &Super) {
         self.0 = true;
     }
 }
@@ -1146,7 +1223,7 @@ pub(crate) struct TestedMembers {
 pub(crate) fn tested_members(
     file: &Path,
     body_text: &str,
-    owner_names: &[&str],
+    owner_names: &[String],
 ) -> Option<TestedMembers> {
     // The callback as written (the registering call or an arrow),
     // parenthesized (`function () {}`), or as a statement list.
@@ -1155,7 +1232,7 @@ pub(crate) fn tested_members(
         format!("({body_text})"),
         format!("function __ripr_test_body() {{\n{body_text}\n}}"),
     ];
-    let owners: Vec<String> = owner_names.iter().map(|name| (*name).to_string()).collect();
+    let owners = owner_names.to_vec();
     for source in variants {
         let owners = owners.clone();
         let read = parse_on_worker(file, &source, move |file, source, allocator| {
@@ -1224,21 +1301,33 @@ enum OwnerCall {
 }
 
 impl ResultBindings<'_> {
+    /// The owner's name, or its holder's in `holder.method`, where a call
+    /// names the owner.
+    fn owner_callee(&self, callee: &Expression<'_>) -> Option<Span> {
+        let (root, called) = match callee {
+            Expression::Identifier(name) => (name, name.name.to_string()),
+            Expression::StaticMemberExpression(member) if !member.optional => {
+                let Expression::Identifier(holder) = &member.object else {
+                    return None;
+                };
+                (holder, format!("{}.{}", holder.name, member.property.name))
+            }
+            _ => return None,
+        };
+        self.owners.contains(&called).then_some(root.span)
+    }
+
     /// `owner(..)`, or `renderHook(() => owner(..), ..)`.
     fn owner_call(&self, expression: &Expression<'_>) -> Option<(Span, OwnerCall)> {
         let Expression::CallExpression(call) = untyped(expression) else {
             return None;
         };
+        if let Some(span) = self.owner_callee(&call.callee) {
+            return Some((span, OwnerCall::Direct));
+        }
         let Expression::Identifier(callee) = &call.callee else {
             return None;
         };
-        if self
-            .owners
-            .iter()
-            .any(|owner| owner == callee.name.as_str())
-        {
-            return Some((callee.span, OwnerCall::Direct));
-        }
         if callee.name != "renderHook" {
             return None;
         }
@@ -1248,12 +1337,7 @@ impl ResultBindings<'_> {
         let Expression::CallExpression(rendered) = untyped(render.get_expression()?) else {
             return None;
         };
-        let Expression::Identifier(owner) = &rendered.callee else {
-            return None;
-        };
-        if !self.owners.iter().any(|name| name == owner.name.as_str()) {
-            return None;
-        }
+        let owner = self.owner_callee(&rendered.callee)?;
         // Arguments the render builds again each time (`{ a: [] }`) are new
         // values on every render; one flat object of plain values is not.
         let plain = |value: &Expression<'_>| {
@@ -1274,7 +1358,7 @@ impl ResultBindings<'_> {
                     None => false,
                 }
             });
-        Some((owner.span, OwnerCall::Rendered { steady }))
+        Some((owner, OwnerCall::Rendered { steady }))
     }
 
     /// The plain `{ key: local }` entries of a destructuring pattern.
@@ -1445,7 +1529,7 @@ impl<'a> Visit<'a> for ResultUses<'_, '_> {
 
     fn visit_identifier_reference(&mut self, reference: &IdentifierReference<'a>) {
         let name = reference.name.as_str();
-        if self.binder.owners.iter().any(|owner| owner == name) {
+        if is_owner_root(self.binder.owners, name) {
             self.refused |= !self.binder.calls.contains(&reference.span);
         } else if self.binder.roots.contains_key(name) {
             self.refused |= !self.handled.contains(&reference.span);

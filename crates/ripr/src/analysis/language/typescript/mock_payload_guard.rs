@@ -11,7 +11,10 @@
 
 use super::*;
 
+mod new_default;
 mod spy;
+
+pub(crate) use new_default::{Changes, Modules, OwnerModule};
 
 /// The facts rule 1 reads from one changed line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -22,6 +25,8 @@ pub(crate) struct MockCallFacts {
     calls: Vec<ParameterCall>,
     /// Rule 4: changed-line calls on an exported module object.
     module_calls: Vec<spy::ModuleObjectCall>,
+    /// Rule 7: the changed call gains a literal default.
+    new_default: Option<new_default::NewDefault>,
     /// Rule 4: related test files that may spy on a `module_calls` object.
     spy_targets: Vec<spy::SpyTarget>,
     /// The changed line has no removed counterpart, so it adds a call and a
@@ -280,6 +285,46 @@ impl MockCallFacts {
                 &test.file,
                 &test.body_text,
             ))
+            // Rule 7: a literal default the change adds.
+            || self
+                .new_default
+                .as_ref()
+                .is_some_and(|added| added.credits(payload, test))
+    }
+
+    /// Rule 7: reads a literal default the changed line adds to a call, and
+    /// the mocks that stand for the called method in each related test file.
+    pub(crate) fn read_new_default<'t>(
+        &mut self,
+        line_text: &str,
+        owner_source: Option<&str>,
+        owner: &OwnerModule<'_>,
+        test_files: impl IntoIterator<Item = &'t std::path::Path>,
+        read_file: impl Fn(&std::path::Path) -> Option<String>,
+    ) {
+        let Some(mut added) =
+            owner_source.and_then(|source| new_default::NewDefault::read(line_text, source, owner))
+        else {
+            return;
+        };
+        let mut seen = std::collections::HashSet::new();
+        let files = test_files
+            .into_iter()
+            .filter(|file| seen.insert(*file))
+            .filter_map(|file| Some((file, read_file(file)?)));
+        added.admit_files(files, owner);
+        self.new_default = Some(added);
+    }
+
+    /// Whether an assertion in `test` records the literal default the change
+    /// adds (rule 7).
+    pub(crate) fn sees_new_default_in(&self, test: &TypeScriptTest) -> bool {
+        self.new_default.as_ref().is_some_and(|added| {
+            test.assertions
+                .iter()
+                .filter_map(|assertion| assertion.mock_payload.as_ref())
+                .any(|payload| added.credits(payload, test))
+        })
     }
 
     /// `true` when `payload` is a primitive-literal `toHaveBeenCalledWith`
@@ -619,11 +664,11 @@ const CALL_LIKE_KEYWORDS: [&str; 10] = [
 const MOCK_FACTORIES: [&str; 2] = ["jest.fn", "vi.fn"];
 
 fn is_identifier_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_' || c == '$'
+    c.is_alphabetic() || c == '_' || c == '$'
 }
 
 pub(super) fn is_identifier_part(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
 }
 
 /// `const send = jest.fn()` (or `let`, `var`, `vi.fn`, a type argument).

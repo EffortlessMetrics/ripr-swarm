@@ -52,7 +52,7 @@ fn is_signed_scalar_literal(value: &str) -> bool {
 /// Whether no statement of the masked test body can leave or skip a part of
 /// it, so an assertion written there runs: `if (!f(3)) return;` before the
 /// assertion would keep it from running on both versions.
-fn runs_straight_through(code: &str) -> bool {
+pub(super) fn runs_straight_through(code: &str) -> bool {
     !code
         .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
         .any(|word| {
@@ -137,7 +137,7 @@ fn separating_pins_and_first_observer(
     // file, nor another one of the workspace, could have changed it.
     let mentions = |name: &str| {
         [old_expression, new_expression].iter().any(|text| {
-            text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            text.split(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')))
                 .any(|token| token == name)
         })
     };
@@ -363,6 +363,9 @@ pub(super) fn changed_return_is_first_statement(
     let Some(lines) = owner_source_lines(owner, workspace_root) else {
         return false;
     };
+    if one_line_owner_only_returns(line, owner, &lines) {
+        return true;
+    }
     let Some(changed) = line.checked_sub(owner.start_line) else {
         return false;
     };

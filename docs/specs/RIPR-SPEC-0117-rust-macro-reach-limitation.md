@@ -445,11 +445,26 @@ the invocation (`::` is one token to rustc, so `:` and `: :` do not match it,
 and a matcher `::` is refused whole). An arrow-row table is indexed only when each substituted row (written in the transcriber or supplied by a bound `tt`) parses as exactly one top-level `#[test] fn`: no other attribute, generics, `where` clause, return type or parameters, and no sibling item such as a macro invocation beside it, and a body whose statements are all unqualified `assert!`, `assert_eq!`, `assert_ne!` or their `debug_` forms, with no macro call nested in an argument. A row that declares a `mod`, `use`, `let`, `static`, `const`, item keyword, `for`, `match`, a closure `|` or a second `fn` is refused too, because the registered test keeps
 no lexical scope and could call a different function of the same name (#9967). That scan skips the content of string, raw string, byte string and C string literals, which is data: `"ABCD!"` invokes no macro and `"let it"` binds nothing, so a row that passes such a string is still indexed, while a macro call, scope word or `|` beside the string is still refused (#18979). Full macro name resolution is not modeled. The existing context-ambiguity, generated-test refusal and macro-binding checks detect recognized rebinding of an admitted assertion name and withhold oracle credit; they do not establish complete macro resolution or remove the remaining legacy generated-test scope limits tracked in #9967. Any other
 row layout (`=>` as the repetition separator, nested repetition, a trailing
-separator the matcher does not take, a leftover token, a group of the wrong arity) indexes nothing. A
-matcher that ends in a literal `,`, or an invocation that ends in one the
-matcher does not take, indexes nothing for
-that arm, because rustc would match a different arm. A row group is the same:
+separator the matcher does not take, a leftover token, a group of the wrong arity) indexes nothing. An
+invocation that ends in a `,` the matcher does not take, or lacks the one the
+matcher requires, indexes nothing, because rustc would match a different arm. A
+row group may not end in one:
 `edge(10,)` does not fit `($v:expr)`.
+
+A plain arm may put one literal label before a variable (#21249): axum's
+`test!(root, uri = "/", expected = Some(""),)` fits `($name:ident, uri =
+$uri:literal, expected = $expected:expr,)`. A label is one identifier followed
+by `=` or `:`. An argument with another label, or with none, does not fit the
+arm, and a comment beside the label or a joined sign (`==`, `=>`, `::`) indexes
+nothing. A comma that ends the matcher must then end the invocation, one the
+matcher does not end with must not, and `$(,)?` or `$(,)*` takes either.
+
+A generated body may hold a closure whose parameter it only calls methods on
+(#21380): `.map(|uri| uri.to_string())` hides no call. Any other name bound
+outside a `let` keeps the test from borrowing the names in scope at the
+invocation, so its calls relate by name alone, as before. A test whose every
+mention of the function is such a local (`for gate in ..`) does not call it, as
+in a hand-written test.
 
 A one-row matcher is the table row without the repetition (#18064), heck's
 `($t:ident : $s1:expr => $s2:expr)` invoked as `t!(test1: "CamelCase" =>
@@ -1073,6 +1088,7 @@ unresolved rather than credited.
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_without_a_witness_keeps_the_gap`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_owner_named_admission_needs_every_row_and_excludes_reachable_unrevealed`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::an_infection_unknown_private_helper_behind_a_public_entry_names_the_limit`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_test_that_only_shares_the_owner_name_does_not_hide_the_test_that_reaches_it`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_shared_owner_name_without_any_reaching_test_keeps_its_gap`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_reading_does_not_depend_on_which_reaching_test_sorts_first`
@@ -1105,7 +1121,7 @@ unresolved rather than credited.
 - Verdict corpus cases `macro-table-boundary-rows`, `macro-table-semicolon-rows`, `macro-table-far-rows`, `macro-table-smoke-rows` and `macro-table-arrow-rows-refused`.
 - `crates/ripr/src/analysis/facts/macro_generated_tests/tests.rs::macro_generated_tests_are_indexed_at_their_invocations`
 - `crates/ripr/tests/macro_generated_tests.rs::a_macro_generated_test_reads_like_the_hand_written_test`
-- `crates/ripr/tests/macro_generated_tests.rs::refused_shapes_and_uninvoked_generators_add_no_test`
+- `crates/ripr/tests/macro_generated_tests.rs::an_uninvoked_generator_adds_no_test`
 - `crates/ripr/tests/macro_generated_tests.rs::a_deferred_assertion_in_a_generated_test_is_refused_like_a_hand_written_one`
 - `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::literal_tests_in_an_identity_macro_are_expanded_to_their_own_text`
 - `crates/ripr/src/analysis/syntax/passthrough_item_macros/tests.rs::a_macro_that_is_not_the_identity_expands_nothing`

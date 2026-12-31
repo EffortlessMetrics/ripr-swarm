@@ -486,7 +486,10 @@ official SDK transport:
     the gap document; the limitation and prepare documents name the file in
     `limitations` instead, because their schemas are closed. A related test
     in another language than Rust is looked at for an item in a Rust file too
-    (a cross-language item).
+    (a cross-language item). Every Rust item, bound to a seam or not, compares
+    the files of the related tests it lists (at most 8) with the bytes the
+    seam inventory read, refuses on a difference, and reads `not_checked`
+    where the inventory holds none (#21582).
   - Residuals under #7357 / #1765 / #1602, worktree mode: a Rust file
     that only the inventory read and the findings producer did not (a new file
     or one the findings scope did not select) is bound into the commitment but
@@ -495,10 +498,9 @@ official SDK transport:
     changes the commitment and snapshot identity. In committed mode those same
     tracked-dirty and untracked files withhold instead (see above). Committed
     mode: workspace discovery does not apply `.gitignore`, so the inventory
-    reads a gitignored non-generated Rust file that the findings carrier
-    records as an uncaptured observation; `establish_agreement` refuses with
-    that path named (`the findings producer has no captured observation of
-    <path>`) and the card is withheld. A gitignored vendored Rust tree is
+    reads a gitignored non-generated Rust file, or one in a nested repository,
+    that the committed findings never read (#21936); the refusal names the path
+    as an uncommitted file and the card is withheld. A gitignored vendored Rust tree is
     therefore already withheld, which over-withholds a clean checkout with
     ignored vendored Rust; a gitignored non-Rust file keeps the card. The
     remedy is `git add -f` plus a commit, or removing or moving the file out

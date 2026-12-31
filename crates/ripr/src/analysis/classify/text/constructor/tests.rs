@@ -25,6 +25,49 @@ fn constructor_payloads_read_literals_inside_matching_constructor_only() -> Resu
 }
 
 #[test]
+fn constructor_payloads_keep_the_literal_after_punctuation() {
+    for prefix in [
+        "','",
+        "b')'",
+        r#"'"'"#,
+        "/* , */ 1",
+        "/* outer /* ) */ ) */ 1",
+        "1 // ) ,\n",
+        "value as &'static str",
+    ] {
+        let text = format!(r###"Err(Fault::Bad({prefix}, r##"λ"#, ) ["##, "tail")), "outside""###);
+        let expected = vec!["tail".to_string(), "λ\"#, ) [".to_string()];
+        assert_eq!(
+            error_constructor_payloads(&text),
+            [ErrorConstructorPayload {
+                path: "Fault::Bad".to_string(),
+                string_literals: expected.clone(),
+            }],
+            "{text}"
+        );
+        assert_eq!(
+            error_result_payload_literal_sets(&text),
+            [expected],
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn text_inside_a_raw_string_or_nested_comment_is_not_a_constructor() {
+    for text in [
+        r##"r#"a" Err(Fault::Bad("fake")) "b"#"##,
+        r#"/* outer /* nested */ Err(Fault::Bad("fake")) */"#,
+        r#"Err(Fault::Bad(')', "unfinished""#,
+    ] {
+        assert!(error_constructor_payloads(text).is_empty(), "{text}");
+        assert!(error_result_payload_literal_sets(text).is_empty(), "{text}");
+    }
+    let text = r##"Err(Fault::Bad(',', /* outer /* x */ "fake" */ r#"a,b"#))"##;
+    assert_eq!(error_result_payload_literal_sets(text), [vec!["a,b"]]);
+}
+
+#[test]
 fn constructor_payloads_ignore_comments() -> Result<(), String> {
     let payloads = error_constructor_payloads(
         r#"assert_eq!(err, CargoAllowError::new("real" /* "block comment" */)); // OtherError::new("line comment")"#,
@@ -112,6 +155,52 @@ return Err(format!("{path} schema uses non-local ref {reference}"));
         ]]
     {
         return Err(format!("unexpected payloads: {payloads:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn result_error_payload_numeric_literals_read_assertion_text() -> Result<(), String> {
+    let payloads = error_result_payload_numeric_literals("assert_eq!(next(7), Err(404));");
+    if payloads != vec!["404".to_string()] {
+        return Err(format!("unexpected numeric payloads: {payloads:?}"));
+    }
+    let suffixed = error_result_payload_numeric_literals("assert_eq!(step(3), Err(9u8));");
+    if suffixed != vec!["9u8".to_string()] {
+        return Err(format!("unexpected suffixed payloads: {suffixed:?}"));
+    }
+    let variants = error_result_payload_numeric_literals("assert_eq!(check(30), Err(E::Heavy));");
+    if !variants.is_empty() {
+        return Err(format!(
+            "enum variants must not read as numeric: {variants:?}"
+        ));
+    }
+    if !numeric_err_literals_equal("404", "404u16") {
+        return Err("suffix spelling must not change the compared value".to_string());
+    }
+    if !numeric_err_literals_equal("0x194", "404") {
+        return Err("hex and decimal must compare equal when values match".to_string());
+    }
+    if !numeric_err_literals_equal("0b110010100", "404") {
+        return Err("binary and decimal must compare equal when values match".to_string());
+    }
+    if numeric_err_literals_equal("404", "405") {
+        return Err("different values must not compare equal".to_string());
+    }
+    if numeric_err_literals_differ("404", "0b110010100") {
+        return Err("equal radix spellings must not count as different".to_string());
+    }
+    if !numeric_err_literals_differ("404", "405") {
+        return Err("provably different values must differ".to_string());
+    }
+    if numeric_err_literals_differ("404", "b'A'") {
+        return Err("unparsed byte literals must fail closed on inequality".to_string());
+    }
+    if numeric_err_literals_equal("0x1f32", "0x1") {
+        return Err("a hexadecimal number has no float suffix".to_string());
+    }
+    if numeric_err_literals_differ("-0", "0") {
+        return Err("minus zero is zero".to_string());
     }
     Ok(())
 }

@@ -1,0 +1,8 @@
+# A changed comparison held in a `bool` local is credited only at calls where
+# the one condition that reads it gives another answer (#22667).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/bool_local_condition_22667.rs::a_call_the_other_operand_settles_is_not_credited",
+  "crates/ripr/tests/bool_local_condition_22667.rs::a_call_where_the_local_decides_keeps_the_credit",
+]

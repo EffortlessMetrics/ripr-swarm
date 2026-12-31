@@ -38,13 +38,7 @@ impl WorkspaceVitest {
             || !matches!(scripts.get("test")?.as_str()?, "vitest" | "vitest run")
             || scripts.contains_key("pretest")
             || scripts.contains_key("posttest")
-            || !["dependencies", "devDependencies"].iter().any(|section| {
-                manifest
-                    .get(*section)
-                    .and_then(|deps| deps.get("vitest"))
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|v| !v.is_empty() && !v.contains(':'))
-            })
+            || !declares_vitest(&manifest)
             || manifest
                 .get("packageManager")
                 .is_some_and(|pm| !pm.as_str().is_some_and(|name| name.starts_with("npm@")))
@@ -115,7 +109,29 @@ impl WorkspaceVitest {
     }
 }
 
-fn manifest_at(root: &Path, dir: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
+/// Whether the manifest installs Vitest from the registry, directly or through
+/// a pnpm catalog.
+pub(super) fn declares_vitest(manifest: &serde_json::Map<String, serde_json::Value>) -> bool {
+    ["dependencies", "devDependencies"].iter().any(|section| {
+        manifest
+            .get(*section)
+            .and_then(|deps| deps.get("vitest"))
+            .and_then(|v| v.as_str())
+            .is_some_and(|v| !v.is_empty() && (!v.contains(':') || v.starts_with("catalog:")))
+    })
+}
+
+/// Whether one command starts Vitest, or a wrapper that names it.
+pub(super) fn script_names_vitest(words: &[&str]) -> bool {
+    words
+        .iter()
+        .any(|word| word.rsplit('/').next() == Some("vitest"))
+}
+
+pub(super) fn manifest_at(
+    root: &Path,
+    dir: &Path,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
     let text = read_config_capped(root, &dir.join("package.json")).ok()?;
     serde_json::from_str(&text).ok()
 }
@@ -133,6 +149,7 @@ const TEST_RUNNERS: &[&str] = &[
     "react-scripts",
     "vue-cli-service",
     "uvu",
+    "ubq",
     "jasmine",
     "karma",
     "playwright",
@@ -146,7 +163,7 @@ const TEST_RUNNERS: &[&str] = &[
 
 /// The commands of a shell script, each as its words. Surrounding quotes are
 /// dropped, so a quoted or nested command still shows its words.
-fn script_commands_words(script: &str) -> impl Iterator<Item = Vec<&str>> {
+pub(super) fn script_commands_words(script: &str) -> impl Iterator<Item = Vec<&str>> {
     script.split(['&', '|', ';', '\n']).map(|command| {
         command
             .split(|c: char| c.is_whitespace() || matches!(c, '=' | '<' | '>'))
@@ -194,7 +211,7 @@ fn runs_tests(words: &[&str]) -> bool {
 }
 
 /// Vitest itself with arguments that leave its configuration alone.
-fn is_plain_vitest(mut words: &[&str]) -> bool {
+pub(super) fn is_plain_vitest(mut words: &[&str]) -> bool {
     let launchers: [&[&str]; 7] = [
         &["npx", "--no-install"],
         &["npx"],
@@ -232,7 +249,7 @@ fn is_plain_vitest(mut words: &[&str]) -> bool {
 
 /// Whether a member script, under any name, may run tests. A value that is not
 /// a string is not understood.
-fn may_run_tests(script: &serde_json::Value) -> bool {
+pub(super) fn may_run_tests(script: &serde_json::Value) -> bool {
     script
         .as_str()
         .is_none_or(|script| script_commands_words(script).any(|words| runs_tests(&words)))
@@ -260,12 +277,12 @@ fn reruns_test_script_with_args(words: &[&str]) -> bool {
 
 /// Vitest also searches parent directories for a config. An unknown
 /// repository boundary refuses.
-fn has_config_above(root: &Path) -> bool {
+pub(super) fn has_config_above(root: &Path) -> bool {
     crate::analysis::language::typescript::committed_snapshot::directories_above_root(root, 16)
         .is_none_or(|above| above.iter().any(|dir| has_config(dir)))
 }
 
-fn has_config(dir: &Path) -> bool {
+pub(super) fn has_config(dir: &Path) -> bool {
     [
         "vitest.config",
         "vitest.workspace",
@@ -288,7 +305,7 @@ fn has_config(dir: &Path) -> bool {
 
 /// Only literals and one trailing slash-star are understood. A negation,
 /// recursive glob or other unsupported syntax invalidates the whole list.
-fn plain_path(name: &str) -> bool {
+pub(super) fn plain_path(name: &str) -> bool {
     name.split('/').all(|part| {
         !part.is_empty()
             && !part.starts_with(['.', '-'])

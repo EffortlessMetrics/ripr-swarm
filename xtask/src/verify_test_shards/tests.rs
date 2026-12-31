@@ -19,6 +19,8 @@ fn context_assignments_are_singletons_even_when_values_agree() -> Result<(), Str
         out: PathBuf::new(),
         all_features: false,
         require_native_list_supervision: false,
+        by_target_kind: false,
+        check_covered_by: false,
         producer_id: None,
         plan_digest: None,
     };
@@ -267,7 +269,7 @@ fn attempt_blobs() -> Vec<String> {
 
 fn attempt_options(root: &Path, attempt: u32) -> Options {
     Options {
-        dir: root.join("in"),
+        dir: fixture_input(root),
         artifact: "integration".to_string(),
         attempt: attempt.to_string(),
         repository: "o/r".to_string(),
@@ -277,6 +279,8 @@ fn attempt_options(root: &Path, attempt: u32) -> Options {
         out: root.join("out"),
         all_features: false,
         require_native_list_supervision: false,
+        by_target_kind: false,
+        check_covered_by: false,
         producer_id: None,
         plan_digest: None,
     }
@@ -353,7 +357,7 @@ fn reused_consensus_cannot_replace_expected_identity_or_leave_green_output() -> 
     }
     let args = vec![
         "--dir".to_string(),
-        root.join("in").display().to_string(),
+        fixture_input(&root).display().to_string(),
         "--artifact".to_string(),
         "integration".to_string(),
         "--attempt".to_string(),
@@ -815,6 +819,183 @@ fn complete_singleton(
     Ok((flat, options))
 }
 
+// Exercise the same command owner that clears and publishes the two aggregates.
+// Keep the trusted output outside the input, including when aliasing its parent.
+#[cfg(unix)]
+#[test]
+fn receipt_paths_refuse_links_without_leaving_accepted_outputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+
+    fn replace_with_link(path: &Path, target: &Path) -> std::io::Result<()> {
+        fs::rename(path, target)?;
+        symlink(target, path)
+    }
+
+    let _cwd_guard = crate::acquire_test_cwd_read_guard();
+    let sha = git(Path::new("."), &["rev-parse", "HEAD"])?;
+    let blobs = INPUT_PATHS
+        .iter()
+        .map(|path| git(Path::new("."), &["rev-parse", &format!("{sha}:{path}")]))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    for layout in ["flat", "nested", "named"] {
+        for case in [
+            "internal leaf",
+            "external leaf",
+            "context",
+            "extra receipt",
+            "dangling",
+            "cycle",
+            "root",
+            "ancestor",
+            "directory",
+            "selected shard",
+            "parent traversal",
+            "missing",
+            "directory substitution",
+            "duplicate",
+            "identity",
+            "partition",
+            "newest",
+            "unselected list",
+        ] {
+            if (layout == "flat" && case == "directory")
+                || (layout != "named"
+                    && matches!(case, "selected shard" | "newest" | "unselected list"))
+            {
+                continue;
+            }
+            let root = crate::tests::temp_dir("receipt-paths").canonicalize()?;
+            let source = root.join("source");
+            let mut input = source.join("in");
+            let out = root.join("out");
+            let named = layout == "named";
+            let (receipt, mut directories) = if named {
+                // Older green evidence must never mask an invalid latest attempt.
+                let older = put_attempt(&source, 1, 1)?;
+                let second = put_attempt(&source, 2, 1)?;
+                let latest = put_attempt(&source, 1, 2)?;
+                fs::rename(&latest, root.join("staging"))?;
+                fs::create_dir(&latest)?;
+                let nested = latest.join("ci");
+                fs::rename(root.join("staging"), &nested)?;
+                (nested, vec![older, second])
+            } else {
+                let (flat, _) = complete_singleton(&source, 2, false)?;
+                if layout == "flat" {
+                    input = flat.clone();
+                }
+                (flat, Vec::new())
+            };
+            directories.push(receipt.clone());
+            for dir in directories {
+                let path = dir.join("run-context.txt");
+                let mut text = fs::read_to_string(&path)?.replace(&"a".repeat(40), &sha);
+                for (old, new) in attempt_blobs().iter().zip(&blobs) {
+                    text = text.replace(old, new);
+                }
+                fs::write(path, text)?;
+            }
+            let args = |input: &Path, artifact: &str| {
+                [
+                    "--dir",
+                    &input.display().to_string(),
+                    "--artifact",
+                    artifact,
+                    "--attempt",
+                    "2",
+                    "--repository",
+                    "o/r",
+                    "--sha",
+                    &sha,
+                    "--run-id",
+                    "7",
+                    "--shards",
+                    if named { "2" } else { "1" },
+                    "--out",
+                    &out.display().to_string(),
+                ]
+                .map(str::to_owned)
+            };
+            run(&args(&input, "integration"))?;
+            let accepted = fs::read_to_string(out.join("run-context.txt"))?;
+            assert!(accepted.contains(&format!("checkout_sha={sha}\n")));
+            assert_eq!(accepted.contains("verified_attempts=1,2\n"), named);
+            let junit = parse_junit(&fs::read_to_string(out.join("junit.xml"))?)?;
+            if named {
+                assert_eq!(junit.identities, ["b1 case", "b2 case"]);
+            } else {
+                assert_eq!(junit.identities, ["b1 case"]);
+            }
+            let mut artifact = "integration";
+            let xml = receipt.join("junit.xml");
+            let context = receipt.join("run-context.txt");
+            let outside = root.join("outside");
+            match case {
+                "internal leaf" => replace_with_link(&xml, &receipt.join("other"))?,
+                "external leaf" => replace_with_link(&xml, &outside)?,
+                "context" => replace_with_link(&context, &outside)?,
+                "extra receipt" => {
+                    fs::create_dir(receipt.join("extra"))?;
+                    symlink(&xml, receipt.join("extra/junit.xml"))?;
+                }
+                "dangling" => symlink("absent", receipt.join("extra"))?,
+                "cycle" => symlink(".", receipt.join("cycle"))?,
+                "root" => replace_with_link(&input, &outside)?,
+                "ancestor" => replace_with_link(&source, &outside)?,
+                "directory" => replace_with_link(&receipt, &outside)?,
+                "selected shard" => {
+                    replace_with_link(&input.join("integration-nextest-shard-1-2"), &outside)?
+                }
+                "parent traversal" => {
+                    input = input
+                        .join("..")
+                        .join(input.file_name().ok_or("no input name")?)
+                }
+                "missing" => fs::remove_file(xml)?,
+                "directory substitution" => {
+                    fs::remove_file(&xml)?;
+                    fs::create_dir(xml)?;
+                }
+                "duplicate" => {
+                    fs::create_dir(receipt.join("extra"))?;
+                    fs::copy(&xml, receipt.join("extra/junit.xml"))?;
+                }
+                "identity" => fs::write(
+                    &context,
+                    fs::read_to_string(&context)?.replace("run_id=7", "run_id=8"),
+                )?,
+                "partition" => fs::write(receipt.join("list-all.txt"), "b1 case\nabsent case\n")?,
+                "newest" => fs::write(receipt.join("shard-1.status"), "1\n")?,
+                "unselected list" => {
+                    artifact = "../integration";
+                    let child = "integration-nextest-shard-1-2";
+                    fs::rename(input.join(child), source.join(child))?;
+                }
+                _ => return Err(format!("unknown case {case}").into()),
+            }
+            assert!(
+                run(&args(&input, artifact)).is_err(),
+                "accepted {layout} {case}"
+            );
+            let summary = fs::read_to_string(out.join("shards-summary.txt"))?;
+            assert!(summary.contains("verification rejected at attempt 2"));
+            if case == "unselected list" {
+                assert!(summary.contains("workspace tests listed: 0\n"), "{summary}");
+            }
+            for name in ["junit.xml", "run-context.txt"] {
+                assert!(
+                    !out.join(name).try_exists()?,
+                    "stale {name}: {layout} {case}"
+                );
+            }
+            fs::remove_dir_all(root)?;
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn singleton_direct_and_nested_layouts_preserve_attempt_and_command_modes() -> Result<(), String> {
     for nested in [false, true] {
@@ -1123,6 +1304,8 @@ fn packed_producer_requires_retained_files_from_this_subject() -> Result<(), Str
     let options = Options {
         dir: root.clone(),
         require_native_list_supervision: true,
+        by_target_kind: false,
+        check_covered_by: false,
         producer_id: Some("a".repeat(64)),
         plan_digest: Some("e".repeat(64)),
         ..attempt_options(&root, 2)

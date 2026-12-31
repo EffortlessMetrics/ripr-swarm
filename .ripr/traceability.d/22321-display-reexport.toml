@@ -1,0 +1,12 @@
+# Display credit withholds when a type name meant another type before the diff (#22321).
+[[extend]]
+id = "RIPR-SPEC-0297"
+tests = [
+  "crates/ripr/tests/display_text_reexport_swap.rs::a_type_name_that_meant_another_type_says_nothing",
+  "crates/ripr/tests/display_text_reexport_swap.rs::the_same_type_name_before_and_after_stays_exposed",
+]
+code = [
+  "crates/ripr/src/analysis/classify/display_text_flow/before.rs",
+  "crates/ripr/src/analysis/classify/display_text_flow/built.rs",
+  "crates/ripr/src/analysis/classify/display_text_flow/raised.rs",
+]

@@ -82,6 +82,52 @@ template or raw string, or a `/` in TypeScript. So does a line inside a string o
 comment that spans lines, where the comma is text. The file is read from its top
 to know this, and once the reader loses its way every later line keeps its probe.
 
+For Python, a line in a multiline string can hold both data and code
+(#21928). A line starting with `#` inside a returned string can change the
+value. Compare the string content on each side, including its indentation.
+Keep a changed data row even beside a renamed private name. Leave a real
+comment after the closing quote out of that comparison. In an f-string,
+spacing in a field can be invisible or printed by a debug field. When
+fields or escapes make the spelling ambiguous, swap just that row's
+text in the token. When the old spelling already shows a change, check
+whether an extra `#` affects the new token. A real field comment leaves
+the tree unchanged. If the spellings are equivalent or only a comma
+changed, the hash can still switch between printed text and a field
+comment. Check both original roles, even when the hypothetical swap
+cannot be parsed. A field comment cannot carry deleted data. The
+deleted-statement rule in RIPR-SPEC-0156 applies. If either role cannot
+be verified or the per-file allowance runs out, this role check leaves
+the previous classification in place.
+
+The extra comparisons share a 1 MiB allowance per file. In a triple-quoted
+f-string, a plain row after the final brace can still be identified as
+printed text when there is no room for another parse. Check that boundary
+on each side. To compare an earlier row, omit the same complete plain rows
+at the end of both temporary strings. Keep every field, escape, embedded
+quote, the newline before the cut and the closing quotes. A replacement
+with a quote or backslash needs the whole token.
+
+First reserve space for comparisons in the same order and at the same
+full token sizes as before. After the last role check, use the bytes
+saved by omitting plain text to revisit rows that did not fit. A shorter
+comparison must never crowd out a later finding. If neither the string
+boundary nor a comparison establishes a row's role, leave its previous
+classification in place. Findings use the original lines and byte spans.
+
+When a line gains or loses only a trailing comma, the reader
+checks the comma and its insertion point against each file's string tokens.
+If the comma is data, the edit keeps its own source line, even beside a
+changed value or when the text looks like a comment, bracket, parameter or
+annotation. A real comment, docstring or type-only block stays quiet on its
+own side. When a docstring replaces a returned value, the old data belongs
+to the base revision under the deleted-statement rule in RIPR-SPEC-0156.
+
+A comma inside an f-string field or after closing quotes can be a Python
+separator. To skip it, toggling that comma alone must preserve the parsed
+statement on **each** side, ignoring source positions. A debug field that
+prints its own expression, a new tuple or a split string keeps its finding.
+If either check is inconclusive, this rule cannot dismiss the edit.
+
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
 whitespace included, since it is content inside a multiline string), occurs
@@ -245,6 +291,15 @@ cannot read an argument, the condition or the body, or the workspace rebinds
 an assertion macro. An ignored or `should_panic` test supplies no reaching
 call. Infection credit does not confirm the predicate's reveal pairing, so an
 exact pin at a separating input stays `weakly_exposed`, not `exposed`.
+
+A boundary input earns no predicate credit when both versions answer alike at
+every call the related tests make. The comparison reads integer, `bool` and
+`char` arguments (a `char` as its code point, #21280), locals that hold one,
+and the rows of a constant table, which must all agree (#21302). When the
+owner returns something the fold does not evaluate, such as a string, an
+`Option` or an enum, the changed condition alone is compared (#21311). That
+needs a condition over unchanged integer and `char` parameters and an owner
+that does not call itself. Anything unread keeps today's reading.
 
 A removed line that is one bare literal (a number, `true`/`false`, or one
 quoted string or char, optionally followed by `,` or `;`) adds no removed-side
@@ -647,10 +702,38 @@ For a predicate probe, `exposed` also requires one test that both feeds a
 boundary input to the owner and holds a discriminating oracle on that call's
 result; otherwise the finding is at most `weakly_exposed` and names
 `same_test_pairing_missing` (#4828).
+When the edit touches one comparison of a condition joined by `&&` or `||`, a
+call pairs if the whole condition, evaluated at its arguments, answers
+differently on the two versions (#21351). For `a > 0 && n > 50`, was `n >= 50`,
+`f(1, 50)` pairs and `f(0, 50)` does not. A call does not pair when an outer
+`if` or an earlier `if c { return x; }` keeps it from the condition, when
+something that ripr does not evaluate may do so (a `?`, a loop, a match arm, a
+macro), or when the whole owner is evaluated and returns one value on both
+versions. A constant of the owner's file, such as `LIMIT`, is read as its
+integer value (#21321).
 For a field-construction probe whose every exact pin sits beside a pin of a
 sibling field, bound to one operand of the changed initializer, at the same
 value, the finding is at most `weakly_exposed` and names
 `field_pinned_equal_to_operand` (#7077, RIPR-SPEC-0197 rule 7).
+
+Each part is read as an integer when its operand stands for one (#21394): a
+field of a record argument (`&Point { a: 1, n: 50 }`), the variant of an enum
+argument compared with `Kind::Paid`, a `bool`, the `len()` or `is_empty()` of a
+string or list, and the `is_some()` or `is_none()` of an `Option`. An argument
+that does not spell the value, another method, arithmetic beside a field, and an
+enum whose `PartialEq` the workspace writes by hand are not read. When the whole
+owner is read too and returns the same value on both versions, the call does not
+separate them, whichever branch it takes. When the owner is not read, the
+branches of the changed `if` are: a call whose old branch returns the value that
+its check expects separates the versions only when the new branch is known to
+return another one, as `2` for `1` or `Err("no")` for `Ok(3)`. The check is an
+`assert_eq!`, an `assert!(a == b)` or a guard `if a != b { return Err(..) }` in
+the test itself, on the bare call or on the local that holds it. A branch that
+computes an integer from the parameters (`n - 50`) is evaluated for the call. This
+reading gives no answer, and the finding keeps the one it had, when the value of
+the old branch is not read (`fee(n)`), when no such check is on the result
+(`f(k, 50).min(1)`), or when the owner is a method and the workspace defines
+another function of its name.
 
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is
@@ -1078,6 +1161,14 @@ owner's own source file through the shared named-constant lookup in
 - a constant declared exactly once as an integer literal resolves to that
   value, so a related test input equal to it (`discounted_total(10_000)`)
   observes the equality boundary;
+- the declaration counts only where the changed function reads it (#20577):
+  an item of its own module or of its body, an item of a module beside it
+  imported as `use m::NAME;`, or one of the module around it imported as
+  `use super::NAME;`. Without a named import, `use m::*;` brings in the public
+  one and `use super::*;` any one. `Self::NAME` is read from the function's own `impl` or
+  from an inherent `impl` of the same type. Any other declaration of the name
+  (another module, a trait's default) leaves the boundary unresolved, because
+  the function may import a different constant of that name;
 - a test argument that names the constant itself
   (`discounted_total(DISCOUNT_THRESHOLD)`, `pricing::DISCOUNT_THRESHOLD`)
   observes the boundary by identity when the owner's file declares that
@@ -1546,6 +1637,11 @@ appended item's identical closer as context. All of the following must hold:
 Any other function-end closer keeps its probe. That includes an indented
 method closer followed by its `impl`'s closer, and a closer whose run has a gap.
 
+`ripr pilot` and `ripr agent brief` read the changed lines of a Rust file the
+same way as the next paragraph says for `check` (#16230), from the file in the
+tree, and keep the diff as Git wrote it when that file is not the diff's new
+side.
+
 Before probes are seeded, `check` also re-pairs the unchanged end of an edited
 function (#21997). When code is appended after the function, Git may match the
 function's old last lines (`}`, or `Ok(())` and `}`) with the same text at the
@@ -1583,6 +1679,11 @@ A value deleted at the end of one function therefore keeps its probe when the
 next function uses the same name (`self`), and so does a statement moved into a
 helper right below the function. A tail expression replaced by a call to a new
 helper that holds it keeps its own rule (#17432).
+
+Whether a removed line was test code is read from the old file, rebuilt from the
+diff (#22044). Git can place a deleted production line between the lines of a
+test added in the same change; it keeps its probe, and no added test line is
+paired with it. Without a readable old file the place in the new file decides.
 
 An added line that only opens a container whose contents carry their own probes
 gets no finding for its opening text (#22053, #22051). There are two:

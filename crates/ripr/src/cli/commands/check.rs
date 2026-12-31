@@ -1803,13 +1803,29 @@ fn check_inner(
     if !quiet && let Some(note) = super::doctor::first_check_artifact_ignore_note(&input.root) {
         eprintln!("{}", terminal_safe(note));
     }
-    let progress = (!crate::cli::progress::progress_silenced(quiet, format.is_machine_readable()))
-        .then(|| {
-            std::sync::Arc::new(crate::cli::progress::CliProgressSink::for_stderr(
-                crate::cli::progress::stderr_interactive(),
-                crate::cli::progress::ProgressPolicy::STANDARD,
-            ))
-        });
+    let _check_voluntary_stderr = crate::env_progress::CheckVoluntaryStderrGuard::new(quiet);
+    let wall_started = std::time::Instant::now();
+    let machine_format = format.is_machine_readable();
+    let force_piped_progress = crate::cli::progress::check_enables_piped_git_base_progress(
+        quiet,
+        machine_format,
+        base_explicitly_provided,
+        input.diff_file.is_some(),
+        candidate_tree.is_some(),
+    );
+    let progress_silenced =
+        crate::cli::progress::progress_silenced(quiet, machine_format) && !force_piped_progress;
+    let timing_only_sink = progress_silenced && crate::stderr_diagnostics();
+    let progress = (!progress_silenced || timing_only_sink).then(|| {
+        let sink = crate::cli::progress::CliProgressSink::for_stderr(
+            crate::cli::progress::stderr_interactive(),
+            crate::cli::progress::ProgressPolicy::STANDARD,
+        );
+        if timing_only_sink {
+            sink.suppress_voluntary_stderr_lines();
+        }
+        std::sync::Arc::new(sink)
+    });
     let progress_sink = progress
         .as_ref()
         .map(|sink| &**sink as &dyn crate::app::AnalysisProgressSink);
@@ -1916,9 +1932,11 @@ fn check_inner(
         // Producer `completed` was held until the streaming stdout write
         // finished; a failed write already dropped the sink, which projected
         // `failed` instead.
-        if let Some(sink) = &progress {
-            sink.commit_success();
-        }
+        finish_check_progress(
+            progress.as_deref(),
+            wall_started,
+            app::AnalysisProgressScope::Repo,
+        );
         return Ok(());
     }
     // Capture diff_file before input is moved into the analysis call; the
@@ -1977,7 +1995,7 @@ fn check_inner(
         std::sync::Arc::new(std::sync::Mutex::new(None));
     // #13644: the last-commit fallback below spends only what remains of
     // this budget.
-    let analysis_started = std::time::Instant::now();
+    let analysis_started = wall_started;
     let output_result = if format.is_repo_seam_inventory() {
         // Repo seam-driven formats do not consume legacy repo `Findings`,
         // so skip `run_repo_analysis` and let `render_check` drive the
@@ -2008,6 +2026,7 @@ fn check_inner(
                     worker_sink
                         .as_ref()
                         .map(|sink| &**sink as &dyn crate::app::AnalysisProgressSink),
+                    true,
                 )
             },
         )
@@ -2123,6 +2142,7 @@ fn check_inner(
                                 &retry_config,
                                 progress_scope,
                                 None,
+                                true,
                             )
                         });
                         result.map(|retried| (retried, disclosures))
@@ -2440,7 +2460,7 @@ fn check_inner(
             let elapsed = route_budget_tests::elapsed(elapsed);
             budget.saturating_sub(elapsed)
         });
-        let (repair_route, stub_routes) =
+        let (repair_route, displaced_repair, stub_routes) =
             super::check_budget::run_routes_within(route_budget, || {
                 #[cfg(test)]
                 route_budget_tests::observe_lookup_entry();
@@ -2451,13 +2471,20 @@ fn check_inner(
                     &output,
                     &mut seam_index,
                 );
+                let displaced_repair = crate::app::task_first::displaced_repair_route(
+                    &limited_check_input.root,
+                    &config,
+                    &output,
+                    &repair_route,
+                    &mut seam_index,
+                );
                 let stub_routes = app::test_stub::check_stub_routes(
                     &limited_check_input.root,
                     &config,
                     &output,
                     &mut seam_index,
                 );
-                (repair_route, stub_routes)
+                (repair_route, displaced_repair, stub_routes)
             });
         navigation
             .with_stub_routes(stub_routes)
@@ -2469,6 +2496,7 @@ fn check_inner(
             // no repair start renders one advisory line naming why,
             // instead of a silent gap on the triage screen.
             .with_repair_route_outcome(repair_route)
+            .with_displaced_repair_route(displaced_repair)
     } else {
         navigation
     };
@@ -2538,9 +2566,7 @@ fn check_inner(
         )?;
         note_unsupported_input_refusal(progress.as_deref(), &exit);
         exit?;
-        if let Some(sink) = &progress {
-            sink.commit_success();
-        }
+        finish_check_progress(progress.as_deref(), analysis_started, progress_scope);
         return Ok(());
     }
     // #10481: the ten-line Evidence legend explains the digest to a first-time
@@ -2656,10 +2682,19 @@ fn check_inner(
         note_unsupported_input_refusal(progress.as_deref(), &outcome_exit);
         outcome_exit?;
     }
-    if let Some(sink) = &progress {
+    finish_check_progress(progress.as_deref(), analysis_started, progress_scope);
+    Ok(())
+}
+
+fn finish_check_progress(
+    progress: Option<&crate::cli::progress::CliProgressSink>,
+    wall_started: std::time::Instant,
+    scope: app::AnalysisProgressScope,
+) {
+    if let Some(sink) = progress {
+        sink.finish_deferred_wall_clock(wall_started, scope);
         sink.commit_success();
     }
-    Ok(())
 }
 
 /// An `unsupported_input` exit refuses input the user can fix (a malformed,

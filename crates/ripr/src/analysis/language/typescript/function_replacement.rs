@@ -114,6 +114,9 @@ pub(crate) fn replaced_function_member_names(
     let mut names = std::collections::BTreeSet::new();
     record_object_assign_writes(source, &mut names);
     record_module_table_and_loader_writes(source, string_consts, &mut names);
+    if super::tests_extract::ubq_replaces_an_unnamed_member(source) {
+        names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
+    }
     let file_reimplements_mocks = source.contains("mockImplementation");
     for word in [
         "stub",
@@ -436,7 +439,7 @@ fn object_literal_keys(argument: &str) -> Option<Vec<&str>> {
 
 /// Record each assignment to an entry of the CommonJS module table
 /// (`require.cache[key] = ...`) as a [`TABLE_WRITE`] entry, and a replaced
-/// loader (`Module.prototype.require = ...`) as
+/// loader (`Module.prototype.require = ...`, `Module._load = ...`) as
 /// [`FUNCTION_REPLACEMENT_ANY`]. The key is read (#21706) only when every
 /// mention of the table is a subscript write or a `delete`; with any other
 /// mention, or a resolver or loader hook, each write may name any module.
@@ -452,7 +455,7 @@ fn record_module_table_and_loader_writes(
     // (`const example = "require.cache[id] = stub"`) writes nothing. When
     // the mask cannot keep offsets, the raw text is read, which only
     // withholds.
-    let masked = ts_mask_literals_and_comments(source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
     let code = if masked.len() == source.len() {
         masked.as_str()
     } else {
@@ -469,7 +472,8 @@ fn record_module_table_and_loader_writes(
     const LOADER: &str = ".prototype.require";
     if code.match_indices(LOADER).any(|(idx, _)| {
         !in_comment_line(code, idx) && assignment_follows(&code[idx + LOADER.len()..])
-    }) {
+    }) || loader_hooks::replaces_loads(source, code)
+    {
         names.insert(FUNCTION_REPLACEMENT_ANY.to_string());
     }
 }
@@ -825,3 +829,5 @@ fn plain_string_literal(argument: &str) -> Option<&str> {
     (!inner.is_empty() && !inner.contains(quote) && !inner.contains('\\') && !interpolated)
         .then_some(inner)
 }
+
+mod loader_hooks;

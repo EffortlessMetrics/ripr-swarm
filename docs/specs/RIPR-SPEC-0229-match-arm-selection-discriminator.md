@@ -129,9 +129,16 @@ Provable matching is defined for this pattern grammar and no other:
 - a top-level `_` or bare identifier binding, which matches every argument.
   A binding with an `@` subpattern is not a catch-all.
 
-An arm with a guard (`pat if cond`) is not provably matched or provably
-unmatched. When a guarded arm comes before or is the changed arm, the call
-does not provably select any arm at or after the guard.
+An arm with a guard (`pat if cond`) is not provably matched or unmatched
+by an argument its pattern may match: when such an arm comes before
+or is the changed arm, the call does not provably select any arm at or after the
+guard. An argument its pattern provably does not match never reaches the
+guard, so that arm is an ordinary miss (#22773).
+
+An arm's body ends at its top-level `,`, at the end of its block, or, for an
+unbraced `if`, `match`, `unsafe` or loop, where its last block closes and the
+next pattern starts with a name, a number or `_`. When any other text follows, the
+match is not read.
 
 A resolved argument is a literal, an enum path or a constructor call of the
 grammar above written in the test call itself, or an immutable `let` binding
@@ -345,7 +352,9 @@ rejected alternative. Any can be reversed later without touching the rest.
    Only the scalar literals `loan_call_literals` reads are lent, and only
    when every argument of that helper call is one, so
    `check_color('S', want)` lends nothing; a variable, an expression or a
-   call argument lends nothing. This credits
+   call argument lends nothing. A char or byte literal argument is read
+   whole (`','`, `b')'`, `'"'`): its contents never separate or close the
+   call's arguments (#7990). This credits
    only: a helper call still blocks naming an arm as unselected
    (decision 3). A lending test that also names the owner must pass the
    direct path's identity gates (every mention a readable call, no owner
@@ -430,7 +439,8 @@ Implemented:
   variant name with no lowercase letter (`Kind::A`, `Method::GET`) is read
   only as described below;
 - or-patterns of these, and a top-level `_` or bare binding;
-- first-match order: a guarded earlier arm blocks selection, and an earlier
+- first-match order: a guarded earlier arm blocks selection unless its
+  pattern provably misses, and an earlier unguarded
   arm that provably matches means the input selects another arm;
 - a changed pattern names the arm only when neither the original nor the
   changed pattern selects any observed input. It earns selection credit
@@ -875,7 +885,8 @@ the diff changes `None => 1` to `None => 0`.
   the scan ignores order, and costs the arm its name, never credit).
 - `crates/ripr/tests/match_arm_helper_selection.rs` (decision 5): a
   helper-lent char literal that selects the changed arm credits it; a
-  literal for another arm and a variable argument do not. Verdict corpus
+  literal for another arm and a variable argument do not; punctuation char
+  and byte literals are read whole (#7990). Verdict corpus
   case `grid-match-helper`.
   A same-file `macro_rules!` that may define an item of the owner's name
   (#7985) makes the owner call ambiguous, so it credits nothing; a macro
@@ -1212,3 +1223,94 @@ import in another file, and a test of a line whose old text no longer builds.
 Number types are taken at their std meaning and with rustc's overflow lints on:
 a crate that redefines `u64`, or allows `overflowing_literals`, can read
 differently.
+
+## A changed `from_str` arm (#5334)
+
+`assert_eq!("byte".parse::<Unit>().unwrap(), Unit::Byte)` pins the arm
+`_ if s.eq_ignore_ascii_case("byte") => Ok(Self::Byte)` of
+`impl FromStr for Unit`, but names neither `from_str` nor the arm. ripr evaluates
+`from_str` for the test's string literal three times: as it is, with only the
+finding's arm put back, and as it was before the whole diff. The arm's findings
+(`match_arm`, `predicate`, `return_value`, `error_path`) read `exposed` when an
+exact `assert_eq!` takes the changed arm, may hold with the first, and is known
+to fail with the other two.
+
+An `if` and its block, without any `else`, count as an arm, as in
+`if s == "byte" { return Ok(Self::Byte); }`. Putting an arm back means the one line
+it replaced, or no arm when the diff added every line of it. Any other edit of an
+arm gives no answer, and neither does a line below the first of a new arm that holds
+a statement or a choice beside its one value.
+
+An arm may take several new texts (`"kilo" | "k"`, or two comparisons in a
+guard). Its value needs one noticing test. The arm itself, a `match_arm` or
+`predicate` finding, needs one for every string literal of its pattern and guard
+that changes what the function returns, so an untested alternative stays visible.
+A literal that `eq_ignore_ascii_case` takes is met in any case, and is asked for
+when its lower, upper or capitalized form changes. A guard's literal is met by the
+text that the test parses or that the `match` selects on, not by one that the guard
+itself trims. An alternative that
+is no literal, such as `s == ALT`, is not asked for, nor is every combination of an
+`&&`.
+
+Closed form. Outside it the finding keeps its ordinary reading:
+
+- The owner is the `from_str` of the standard `FromStr` for a workspace type
+  without parameters, found under the base-owner rule of RIPR-SPEC-0197 with its
+  signature unchanged. The `impl` and its items are built as written.
+- What decides the result is `match`, `if`, a guard, an early `return`, a `let`
+  without `mut`, `==`, `!=`, `!`, `||`, `&&`, `|` and `&`, patterns that are string
+  or `bool` literals, `()`, `_`, `|` or a lowercase name, and these methods of the
+  text: `trim`, `trim_start`, `trim_end`, `to_lowercase`, `to_uppercase`, their
+  `ascii` forms, `eq_ignore_ascii_case`, `starts_with`, `ends_with`, `contains`,
+  `is_empty`, `as_str`, `as_ref`, `to_string`, `to_owned`, `clone` and `[..]`. A
+  condition that needs anything else gives no answer, and neither does a trait of
+  the workspace, or of a changed file before the diff, that has a method of one of
+  the names called, or a macro that may declare one, whatever the trait is
+  implemented for. A method that `str` has itself, called on the parameter or on its trimmed
+  text, is not asked for, because no trait replaces it. A `const` or an `as` rename
+  that gives the name of a pattern's binding, or a macro that may declare one, gives
+  no answer either.
+- The value is `Ok(..)` or `Err(..)`. A payload that is not a variant or
+  constructor of the type over literals is unread: it equals and differs from
+  nothing. An `Err` still differs from every `Ok`. A payload that runs a macro
+  other than `format!`, such as `Err(anyhow!(..))`, gives no answer when it is reached.
+- Two values of the type are told apart only when it derives `PartialEq`, and the
+  diff does not add that derive or remove a written `PartialEq` in the file.
+- The test parses with `"..".parse::<T>()`, `let v: T = "..".parse().unwrap()` or
+  `T::from_str("..")`, on a string literal or the test's only binding of a name to
+  one, and compares the `Result`, or the value behind `unwrap()`, `expect(..)` or
+  `?`. `T` is followed to its declaration by the Names rule of
+  RIPR-SPEC-0297. The same path is followed through the code before the
+  diff, with the files under `tests/` and the modules that are `#[cfg(test)]` or
+  called `tests` as they are now, and must end at the type that
+  this `from_str` belonged to, or at a name that is certainly not there or private:
+  such a test did not build before. A path that the Names rule cannot follow gives no
+  answer. When a file moves, the old module reads its re-exports at the old
+  path, undoing any edits made during the move (#22397). For example, if
+  `facade/mod.rs` moves away and another file becomes `facade.rs`, the
+  assertion may have parsed a different type before. A move between those
+  two spellings of the same module preserves its name. An unreadable old
+  source gives no answer for a path through it.
+  `T::from_str` is not read when any other function of that name
+  belongs to a type or a trait, or may come from a macro or an `include!`.
+- The refusals of the section above for rebound `Some`, `Ok` and `Err`, for removed
+  lines that may have bound the call, and for assertions that may not run hold
+  here too. A test is not credited when another assertion that this rule reads fails now.
+
+Recorded limits, which keep the reading they had: `is_ok()` and `matches!`, a
+parse through a test helper or a table loop, `.ok()`, a type whose `mod` line the diff
+changes, a variant that the diff renames while its text stays, a `Result` bound to a name and
+unwrapped in the assertion, a test in another package, a run that did not read every
+package of the workspace, a run that does not see the whole diff (`--path`, `--exclude`,
+a binary, generated, symlink or submodule section, a deleted file of any kind), an arm whose fall-through before the
+change parses a number, the body of an `else`, an `else if` that the diff adds, `if let`,
+a changed scrutinee, a `from_str` that the diff adds, and an error value other
+than a literal (`Err(ParseError::Empty)`), and a parsed type that only the other side
+names (`assert_eq!(Unit::Byte, "byte".parse().unwrap())`). Not seen: a constant or
+function in another file that the diff turns into a variant, a constant named by a
+pattern that the diff removes from another file, a type name that another library
+path in `Cargo.toml` gave to another type before, one that the diff gives to
+another type through an import in a test module that is neither `#[cfg(test)]` nor
+called `tests`, or through a re-export in an ungated module called `tests`,
+a trait of a dependency that answers for text, a lowercase constant that a glob
+import takes from a dependency, and an `==` that the diff changes in another file.

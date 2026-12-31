@@ -12,7 +12,7 @@ use std::ops::Range;
 
 use super::{
     Path, PathBuf, TsAliasMap, TypeScriptOwner, is_ident_byte, normalized_path,
-    ts_mask_keeping_byte_offsets, ts_mask_literals_and_comments,
+    ts_mask_keeping_byte_offsets,
 };
 
 mod callers;
@@ -45,6 +45,25 @@ pub(super) struct Read<'a> {
     pub(super) line: usize,
 }
 
+/// `source` with literals and comments masked and every byte in its place.
+/// `identifier_offsets` takes a non-ASCII byte for a letter, so a no-break or
+/// ideographic space beside a name becomes ASCII spaces of the same width.
+fn code_with_ascii_spaces(source: &str) -> String {
+    let code = ts_mask_keeping_byte_offsets(source);
+    if code.is_ascii() {
+        return code;
+    }
+    let mut spaced = String::with_capacity(code.len());
+    for c in code.chars() {
+        if !c.is_ascii() && (c.is_whitespace() || c == '\u{feff}') {
+            spaced.extend(std::iter::repeat_n(' ', c.len_utf8()));
+        } else {
+            spaced.push(c);
+        }
+    }
+    spaced
+}
+
 /// `source` with the arguments of `it.skip(..)`, `describe.skip(..)`, `xit(..)`
 /// and the like turned to spaces: what stands there never runs. The text stays
 /// as it is where the file gives such a word a meaning of its own.
@@ -55,7 +74,7 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
     if !calls().any(|call| source.contains(call)) {
         return Cow::Borrowed(source);
     }
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     if code.len() != source.len() {
         return Cow::Borrowed(source);
     }
@@ -129,9 +148,14 @@ fn without_skipped_tests(source: &str) -> Cow<'_, str> {
 /// not judge. Not such a check: an import, a mention inside one of `reads`,
 /// and a value the test holds (`const r = f(1)`, `const run = () => f(1)`)
 /// when every use of the name that holds it is inside one of `reads`.
-pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read<'_>]) -> bool {
+pub(super) fn owner_call_left_unread(
+    source: &str,
+    owner_name: &str,
+    names: &[&str],
+    reads: &[Read<'_>],
+) -> bool {
     let source = &*without_skipped_tests(source);
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     if code.len() != source.len() {
         return true;
     }
@@ -140,12 +164,15 @@ pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read
     // One file repeats the owner's name once for each of its assertions.
     distinct(names).into_iter().any(|name| {
         identifier_offsets(&code, name).into_iter().any(|at| {
+            let end = at.saturating_add(name.len());
             !imports
                 .iter()
                 .any(|(start, end)| (*start..*end).contains(&at))
                 && !within_a_span(&read, at)
-                && match held(&code, at, at + name.len()) {
-                    Held::Nowhere => true,
+                && match held(&code, at, end) {
+                    Held::Nowhere => {
+                        !(is_dropped_statement_call(&code, at, end) && name != owner_name)
+                    }
                     Held::Dropped => false,
                     Held::By {
                         names,
@@ -163,7 +190,7 @@ pub(super) fn owner_call_left_unread(source: &str, names: &[&str], reads: &[Read
 /// from an owner call (`const want = f(7); expect(f(5)).toBe(want)`): it
 /// moves with the edit.
 pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: &[&str]) -> bool {
-    let code = ts_mask_literals_and_comments(source);
+    let code = code_with_ascii_spaces(source);
     let mut bound: BTreeSet<&str> = BTreeSet::new();
     for name in distinct(names) {
         for at in identifier_offsets(&code, name) {
@@ -182,7 +209,7 @@ pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: 
     }
     !bound.is_empty()
         && distinct(expected).into_iter().any(|text| {
-            let text = ts_mask_literals_and_comments(text);
+            let text = code_with_ascii_spaces(text);
             bound
                 .iter()
                 .any(|word| !identifier_offsets(&text, word).is_empty())
@@ -208,14 +235,20 @@ pub(super) fn another_test_may_run_owner(
         .map(|(path, reads)| (normalized_path(path), reads.as_slice()))
         .collect();
     sources.iter().any(|(path, text)| {
-        if !super::super::discovery::is_test_file(path) || *path == owner.file {
+        let is_types_only = [".spec-d.", ".test-d."]
+            .iter()
+            .any(|kind| path.to_string_lossy().contains(kind));
+        if is_types_only || !super::super::discovery::is_test_file(path) || *path == owner.file {
             return false;
         }
         let text = without_skipped_tests(text);
         let has_skipped = matches!(text, Cow::Owned(_));
         let text = &*text;
-        if super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
-            || loads_a_worked_out_path(text)
+        let loads_unread =
+            super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
+                || loads_a_worked_out_path(text);
+        if loads_unread
+            && (handed.may_name_a_user(path, text) || takes_an_unknown_name(path, text, sources))
             || loads_a_component(text)
         {
             return true;
@@ -234,7 +267,7 @@ pub(super) fn another_test_may_run_owner(
                 }
                 Some((_, reads)) => {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    owner_call_left_unread(text, &names, reads)
+                    owner_call_left_unread(text, &owner.name, &names, reads)
                 }
             },
         }
@@ -245,7 +278,7 @@ pub(super) fn another_test_may_run_owner(
 /// assertions, and does nothing with what `owner` returns: it drops the value,
 /// gives it to a name that is read nowhere, or asks for it in an `if`.
 pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
-    let code = ts_mask_keeping_byte_offsets(body);
+    let code = code_with_ascii_spaces(body);
     // A tagged template is a call, and so is `new Check`. `last++` hands on.
     if body.contains('`')
         || ["++", "--"].iter().any(|text| code.contains(text))
@@ -312,7 +345,7 @@ pub(super) fn calls_only_the_owner(body: &str, owner: &str) -> bool {
 /// `source` holds `names` in its imports alone. Only a file whose skipped tests
 /// were taken out is asked: any other file that loads a name uses it.
 fn only_imports(source: &str, names: &BTreeSet<String>) -> bool {
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     let imports = import_spans(&code);
     names.iter().all(|name| {
         identifier_offsets(&code, name).into_iter().all(|at| {
@@ -354,12 +387,33 @@ fn loads_a_component(source: &str) -> bool {
             };
             // `// import G from "./G.vue"` loads nothing.
             let is_code = || {
-                let code = code.get_or_init(|| ts_mask_keeping_byte_offsets(source));
+                let code = code.get_or_init(|| code_with_ascii_spaces(source));
                 code.get(..before.len())
                     .is_none_or(|code| !code.ends_with(' '))
             };
             after.starts_with(['\'', '"', '`', '?']) && is_loaded && is_code()
         })
+    })
+}
+
+/// `import { g } from "../build/m"`, where no other file that was read says
+/// `g`: only the build knows what it calls.
+fn takes_an_unknown_name(path: &Path, text: &str, sources: &HashMap<PathBuf, String>) -> bool {
+    text.split('{').skip(1).any(|part| {
+        let Some((names, rest)) = part.split_once('}') else {
+            return false;
+        };
+        let statement = rest.split([';', '\n']).next().unwrap_or_default();
+        let is_loaded = ["from", "="]
+            .iter()
+            .any(|word| statement.trim_start().starts_with(word));
+        is_loaded
+            && super::super::returned_literal_pin_guard::loads_an_undiscovered_path(statement)
+            && names.split(',').filter_map(first_word).any(|name| {
+                !sources.iter().any(|(other, source)| {
+                    other != path && !identifier_offsets(source, &name).is_empty()
+                })
+            })
     })
 }
 
@@ -370,7 +424,7 @@ fn loads_a_worked_out_path(source: &str) -> bool {
     if !source.contains("import(") && !source.contains("require(") {
         return false;
     }
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     ["import(", "require("].iter().any(|call| {
         code.match_indices(call).any(|(at, _)| {
             let argument = source.get(at + call.len()..).unwrap_or_default();
@@ -405,7 +459,7 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
         "describe", "suite", "it", "test", "expect", "async", "await", "not", "true", "false",
         "null",
     ];
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     let names_something = |text: &str| {
         text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
             .any(|word| {
@@ -486,6 +540,35 @@ fn only_runs(source: &str, names: &BTreeSet<String>) -> bool {
         })
 }
 
+/// `true` when every call of `names` in `body` is dropped and each
+/// `expect`-style assertion names nothing that could notice them (#21353).
+pub(crate) fn entry_calls_only_plain_assertions(body: &str, names: &BTreeSet<String>) -> bool {
+    only_runs(body, names)
+}
+
+/// `true` when `body` drops the result of a call to one of `names` (`g(5);`).
+/// `true` when `body` contains a call of one of `names` (`f(0)`).
+pub(crate) fn body_calls_names(body: &str, names: &[&str]) -> bool {
+    let code = code_with_ascii_spaces(body);
+    names.iter().any(|name| {
+        identifier_offsets(&code, name).into_iter().any(|at| {
+            code.get(at + name.len()..)
+                .is_some_and(|after| after.trim_start().starts_with('('))
+        })
+    })
+}
+
+pub(crate) fn has_dropped_calls_to_names(body: &str, names: &[&str]) -> bool {
+    let code = code_with_ascii_spaces(body);
+    names.iter().any(|name| {
+        identifier_offsets(&code, name).into_iter().any(|at| {
+            let end = at.saturating_add(name.len());
+            is_dropped_statement_call(&code, at, end)
+                || matches!(held(&code, at, end), Held::Dropped)
+        })
+    })
+}
+
 /// `true` when the test file at `path` replaces the module of `owner` for
 /// everything it loads: `vi.mock("./m", () => ({ f: () => 1 }))`. A factory
 /// that names anything of its own, and a manual mock beside the module, may
@@ -511,7 +594,7 @@ fn replaces_module(
     {
         return false;
     }
-    let code = ts_mask_keeping_byte_offsets(source);
+    let code = code_with_ascii_spaces(source);
     let has_manual_mock = || {
         sources.keys().any(|path| {
             path.file_stem() == owner.file.file_stem()
@@ -701,7 +784,9 @@ fn held(code: &str, start: usize, end: usize) -> Held {
         // owner's module is passed as part of the name.
         let receiver = receiver.trim_end_matches('?');
         before = receiver
-            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+            .trim_end_matches(
+                crate::analysis::language::typescript::related_tests::is_javascript_identifier_char,
+            )
             .trim_end();
     }
     if after.starts_with(':') && before.ends_with(['{', ',']) {
@@ -1050,6 +1135,24 @@ fn used_outside(
             let is_member = !may_be_member && before.ends_with('.') && !before.ends_with("...");
             !is_bound && !is_member && !within_a_span(read, at)
         })
+}
+
+/// Whether `before` ends where a top-level expression statement may start.
+fn call_starts_expression_statement(before: &str) -> bool {
+    let before = before.trim_end();
+    before.is_empty() || before.ends_with(['{', ';', '}'])
+}
+
+/// Bare `g(5);` or `await g(5);` in a block (#21353), without changing
+/// [`held`] for hook/setup paths that [`owner_call_left_unread`] still reads.
+fn is_dropped_statement_call(code: &str, start: usize, end: usize) -> bool {
+    let (Some(before), Some(after)) = (code.get(..start), code.get(end..)) else {
+        return false;
+    };
+    let mut before = before.trim_end();
+    before = before.strip_suffix("await").unwrap_or(before).trim_end();
+    let after = after.trim_start();
+    is_called(after) && ends_its_expression(after) && call_starts_expression_statement(before)
 }
 
 /// Whether the text after a name calls it: `(..)` or `<T>(..)`.

@@ -591,7 +591,7 @@ fn opens_format_template(before: &str) -> bool {
 /// `\t`, `\r`, `\0`, `\\`, `\"`, `\'`) decoded. `None` for any other
 /// escape (`\u{..}`, `\x..`, a line continuation), so text that is not
 /// decoded is never compared.
-fn unescape(contents: &str) -> Option<String> {
+pub(super) fn unescape(contents: &str) -> Option<String> {
     let mut value = String::with_capacity(contents.len());
     let mut chars = contents.chars();
     while let Some(ch) = chars.next() {
@@ -640,7 +640,7 @@ const COUNT_OR_STATUS_PROJECTIONS: [&str; 11] = [
     ".contains(",
 ];
 
-fn has_count_or_status_projection(masked: &str) -> bool {
+pub(super) fn has_count_or_status_projection(masked: &str) -> bool {
     COUNT_OR_STATUS_PROJECTIONS
         .iter()
         .any(|projection| masked.contains(projection))
@@ -905,7 +905,7 @@ fn free_call_offsets(code: &str, name: &str) -> Vec<usize> {
                     .any(|local| before.ends_with(local));
             !path_prefix
                 && !code[..*at].chars().next_back().is_some_and(|before| {
-                    before.is_alphanumeric() || before == '_' || before == '.'
+                    crate::analysis::is_name_letter(before) || before == '_' || before == '.'
                 })
         })
         .map(|(at, _)| at)
@@ -921,7 +921,7 @@ fn let_binding_at(code: &str, at: usize) -> Option<String> {
     let rest = statement.strip_prefix("let ")?.trim_start();
     let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
     let end = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(rest.len());
     let binding = &rest[..end];
     (is_ident(binding) && rest[end..].trim_start().starts_with(['=', ':']))
@@ -933,13 +933,13 @@ fn is_ident(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && text != "_"
 }
 
-fn names(text: &str, ident: &str) -> bool {
+pub(super) fn names(text: &str, ident: &str) -> bool {
     text.match_indices(ident).any(|(at, name)| {
-        let boundary = |ch: char| !(ch.is_alphanumeric() || ch == '_');
+        let boundary = |ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_');
         text[..at].chars().next_back().is_none_or(boundary)
             && text[at + name.len()..].chars().next().is_none_or(boundary)
     })
@@ -952,7 +952,8 @@ pub(in crate::analysis) const CALL_BUDGET_SATURATED: &str =
     "gap_admission: a related test line is at the call-fact budget";
 
 /// Absence lines `missing_evidence` derives from a test's calls and inputs.
-const BUDGET_ABSENCE_LINES: [&str; 4] = [
+const BUDGET_ABSENCE_LINES: [&str; 5] = [
+    super::reveal::HELPER_VALUE_REACH_ONLY_MISSING,
     "No relevant oracle was detected",
     "No strong discriminator was detected",
     "No exact error variant discriminator was detected",
@@ -1405,7 +1406,7 @@ pub(in crate::analysis) fn withhold_debug_assertion_gap(finding: &mut Finding) -
 /// `debug_assert!` is not `assert!`, and `todo != 0` is a comparison). An
 /// invocation whose brackets do not close in the body is left out.
 fn panic_macro_arguments(masked: &str, from: usize) -> Vec<std::ops::Range<usize>> {
-    let boundary = |ch: char| !(ch.is_alphanumeric() || ch == '_');
+    let boundary = |ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_');
     let mut arguments = Vec::new();
     for name in PANIC_MACROS {
         for (at, _) in masked.match_indices(name).filter(|(at, _)| *at >= from) {

@@ -4,11 +4,11 @@ use crate::analysis::SeamGripClassCounts;
 use crate::analysis::canonical_gap::canonical_gap_identities;
 #[cfg(test)]
 use crate::analysis::seams::SeamGripClass;
-use crate::analysis_outcome::{AnalysisOutcome, AnalysisOutcomeKind};
+use crate::analysis_outcome::{AnalysisLimitationKind, AnalysisOutcome, AnalysisOutcomeKind};
 use crate::app::CheckOutput;
 #[cfg(test)]
 use crate::config::{ConfigSeverity, RiprConfig};
-use crate::domain::{ExposureClass, Finding, LanguageStatus};
+use crate::domain::{ExposureClass, Finding, LanguageId, LanguageStatus};
 use crate::output::evidence_record::evidence_record_for;
 use crate::output::gap_decision_ledger;
 use crate::output::suppressions::{
@@ -105,11 +105,55 @@ fn preview_skip_status_color_message(
     (BadgeStatus::Warn, "yellow", message)
 }
 
+/// Whether the only reason this run is incomplete is that changed
+/// preview-language files were not analyzed because their adapter is off.
+/// The badge then names those languages (`preview-skipped: <language>`),
+/// which says what to enable. Any other limitation keeps the
+/// `analysis-incomplete` headline, and so does a changed file of a language
+/// this binary was built without: such a preview language gets no advisory
+/// and no limitation, so naming only the other one would hide it.
+pub(super) fn preview_skip_is_only_gap(output: &CheckOutput) -> bool {
+    let Some(outcome) = output.analysis_outcome.as_ref() else {
+        return false;
+    };
+    let skip_details: BTreeSet<String> = output
+        .preview_language_advisories
+        .iter()
+        .filter(|advisory| !advisory.enabled)
+        .map(|advisory| advisory.unavailable_adapter_detail())
+        .collect();
+    // Perl is exempt: it advises whether or not its adapter is compiled in,
+    // so the limitation match below already covers it.
+    let unadvised_unread_language = output
+        .summary
+        .changed_files_by_language
+        .iter()
+        .filter_map(|count| LanguageId::from_wire(&count.language))
+        .any(|language| language != LanguageId::Perl && !language.is_available());
+    outcome.kind == AnalysisOutcomeKind::PartialWithLimitations
+        && !unadvised_unread_language
+        && !skip_details.is_empty()
+        && outcome
+            .limitations
+            .iter()
+            .filter(|limitation| !limitation.kind.is_advisory_disclosure())
+            .all(|limitation| {
+                limitation.kind == AnalysisLimitationKind::LanguageAdapterUnavailable
+                    && limitation
+                        .bounded_detail
+                        .as_ref()
+                        .is_some_and(|detail| skip_details.contains(detail))
+            })
+}
+
+/// `preview_skip_is_only_gap` keeps the incoming `preview-skipped` message;
+/// status and color are downgraded exactly as for any incomplete outcome.
 pub(super) fn apply_analysis_outcome_disclosure(
     source: Option<&AnalysisOutcome>,
     status: BadgeStatus,
     color: &'static str,
     message: String,
+    preview_skip_is_only_gap: bool,
 ) -> (BadgeStatus, &'static str, String, Option<AnalysisOutcome>) {
     let analysis_outcome = source.cloned();
     let Some(outcome) = analysis_outcome.as_ref() else {
@@ -149,7 +193,11 @@ pub(super) fn apply_analysis_outcome_disclosure(
             BadgeStatus::Warn
         },
         final_color,
-        format!("analysis-incomplete: {}", outcome.kind.as_str()),
+        if preview_skip_is_only_gap {
+            message
+        } else {
+            format!("analysis-incomplete: {}", outcome.kind.as_str())
+        },
         analysis_outcome,
     )
 }
@@ -371,7 +419,13 @@ pub fn ripr_badge_summary_with_suppressions(
         (status, color, headline.to_string())
     };
     let (final_status, final_color, final_message, analysis_outcome) =
-        apply_analysis_outcome_disclosure(output.analysis_outcome.as_ref(), status, color, message);
+        apply_analysis_outcome_disclosure(
+            output.analysis_outcome.as_ref(),
+            status,
+            color,
+            message,
+            preview_skip_is_only_gap(output),
+        );
 
     BadgeSummary {
         kind: BadgeKind::Ripr,
@@ -491,12 +545,30 @@ pub(crate) fn ripr_seam_badge_summary_from_counts(
 /// raw findings, static limitations without actionability, no-action records,
 /// or preview evidence. Seam-native inventory remains available through
 /// `ripr_seam_badge_summary_from_counts` and repo exposure reports.
+#[cfg(test)]
 pub(crate) fn ripr_canonical_actionable_gap_badge_summary(
     classified: &[ClassifiedSeam],
     policy: BadgePolicy,
 ) -> BadgeSummary {
+    ripr_canonical_actionable_gap_badge_summary_with_suppressed(
+        classified,
+        &BTreeSet::new(),
+        policy,
+    )
+}
+
+/// [`ripr_canonical_actionable_gap_badge_summary`] with the seam ids the
+/// suppressions manifest accepts (#20382). A canonical gap counts as
+/// suppressed only when every actionable seam behind it is: one that is not
+/// still needs a test.
+pub(crate) fn ripr_canonical_actionable_gap_badge_summary_with_suppressed(
+    classified: &[ClassifiedSeam],
+    suppressed_seams: &BTreeSet<String>,
+    policy: BadgePolicy,
+) -> BadgeSummary {
     let canonical_gaps = canonical_gap_identities(classified);
     let mut actionable_gap_ids = BTreeSet::new();
+    let mut suppressed_gap_ids = BTreeSet::new();
 
     for entry in classified {
         let Some(canonical_gap) = canonical_gaps.get(entry.seam.id()) else {
@@ -509,7 +581,11 @@ pub(crate) fn ripr_canonical_actionable_gap_badge_summary(
             && item.verify_command.is_some()
             && let Some(id) = item.canonical_gap_id
         {
-            actionable_gap_ids.insert(id);
+            if suppressed_seams.contains(entry.seam.id().as_str()) {
+                suppressed_gap_ids.insert(id);
+            } else {
+                actionable_gap_ids.insert(id);
+            }
         }
     }
 
@@ -517,7 +593,7 @@ pub(crate) fn ripr_canonical_actionable_gap_badge_summary(
         unsuppressed_exposure_gaps: actionable_gap_ids.len(),
         unsuppressed_test_efficiency_findings: 0,
         intentional_test_efficiency_findings: 0,
-        suppressed_exposure_gaps: 0,
+        suppressed_exposure_gaps: suppressed_gap_ids.difference(&actionable_gap_ids).count(),
         suppressed_test_efficiency_findings: 0,
         unknowns: 0,
         unknowns_test_efficiency: 0,

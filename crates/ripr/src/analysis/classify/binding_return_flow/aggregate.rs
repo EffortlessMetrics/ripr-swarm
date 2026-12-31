@@ -44,7 +44,7 @@ fn strip_visibility(line: &str) -> &str {
 
 fn first_ident(text: &str) -> &str {
     let end = text
-        .find(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .find(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .unwrap_or(text.len());
     text.get(..end).unwrap_or_default()
 }

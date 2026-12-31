@@ -141,6 +141,49 @@ pub(crate) fn one_line_function_body(line_text: &str) -> &str {
     }
 }
 
+/// `text` up to the comments it ends with.
+fn without_trailing_comment(text: &str) -> &str {
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(text);
+    match text.split_at_checked(masked.trim_end().len()) {
+        Some((code, rest)) if rest.trim_start().starts_with("//") => code,
+        Some((code, rest)) if rest.trim_start().starts_with("/*") => code,
+        _ => text,
+    }
+}
+
+/// The expression of a function whose whole body is `return <expression>;` on
+/// the line that declares it, with the text before the body (#22299):
+/// `function ok(a, b) { return a + 1 <= b; }` or `const ok = (a, b) => {
+/// return a + 1 <= b; };`. `None` for an `async` function, a generator and
+/// any other body.
+pub(crate) fn one_line_sole_return(line_text: &str) -> Option<(&str, &str)> {
+    let line = without_trailing_comment(line_text.trim());
+    let body = one_line_function_body(line);
+    let body = if body.len() < line.len() {
+        body
+    } else {
+        let masked = super::classifier::ts_mask_keeping_byte_offsets(line);
+        let (head, _) = masked.split_once("=>")?;
+        let after = line.get(head.len() + 2..)?;
+        if masked.get(head.len() + 2..)?.contains("=>") {
+            return None;
+        }
+        after.trim_start().strip_prefix('{')?.trim_start()
+    };
+    let head = line.get(..line.len() - body.len())?;
+    let plain = !head.contains('*')
+        && !head
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '$')
+            .any(|word| word == "async");
+    let statements = body.trim_end_matches(';').trim_end().strip_suffix('}')?;
+    let statements = without_trailing_comment(statements.trim());
+    let expression = statements.strip_prefix("return ")?.trim();
+    let expression = expression.strip_suffix(';').unwrap_or(expression).trim();
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(expression);
+    (plain && !expression.is_empty() && !masked.contains([';', '{', '}']))
+        .then_some((head, expression))
+}
+
 /// The body of a method written on one line (`ok(a: number) { return a > 1; }`,
 /// also with a trailing comma in an object literal), with its closing brace,
 /// as [`one_line_function_body`] gives a function's (#21726).
@@ -618,6 +661,22 @@ pub(crate) fn should_ignore_typescript_changed_line(line_text: &str) -> bool {
         || text.chars().all(|ch| {
             matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()
         })
+}
+
+/// A line that changes only block punctuation (`{`, `}`, `});`, …). Such a
+/// line is excluded from replacement counts but can still alter control flow
+/// (#22006 / throw-class repair admission). JSDoc/block comments can contain
+/// `{` / `}` without moving control flow, so ignore comment-only lines here.
+pub(crate) fn is_brace_structure_changed_line(line_text: &str) -> bool {
+    let text = line_text.trim();
+    !text.is_empty()
+        && !text.starts_with("//")
+        && !text.starts_with("/*")
+        && !text.starts_with("*/")
+        && text.chars().all(|ch| {
+            matches!(ch, '{' | '}' | '(' | ')' | '[' | ']' | ';' | ',') || ch.is_whitespace()
+        })
+        && text.chars().any(|c| matches!(c, '{' | '}'))
 }
 
 #[cfg(test)]
@@ -1225,7 +1284,14 @@ pub(crate) fn typescript_return_value_discriminator(line_text: &str) -> Option<S
 }
 
 fn typescript_error_path_discriminator(line_text: &str) -> Option<String> {
-    let text = line_text.trim().trim_end_matches(';').trim();
+    let text = one_line_function_first_statement(line_text)
+        .trim()
+        .trim_end_matches(';')
+        .trim();
+    if super::throw_boundary_guard::line_is_guarded_throw(text) {
+        let operand = super::throw_boundary_guard::guarded_throw_operand(text)?;
+        return typescript_error_value("throws", &operand);
+    }
     if text.starts_with("throw ") || text.starts_with("throw(") {
         let raised = text
             .strip_prefix("throw ")
@@ -1445,6 +1511,23 @@ fn leading_paren_group_before_statement(text: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// The condition of a one-line `if` / `else if` whose test sits in a leading
+/// `( … )` group followed by another statement on the same line, such as
+/// `if (!freezeShallow(obj) || !deep) return obj`.
+pub(crate) fn typescript_if_condition(line_text: &str) -> Option<String> {
+    let line_text = one_line_function_first_statement(line_text).trim();
+    let mut text = line_text.trim_start_matches('}').trim();
+    for prefix in ["else if", "if"] {
+        if let Some(stripped) = text.strip_prefix(prefix) {
+            text = stripped.trim_start();
+            break;
+        }
+    }
+    leading_paren_group_before_statement(text)
+        .map(str::trim)
+        .map(str::to_string)
 }
 
 /// The condition of a one-line guard (`if (total > 100) return total - 10;`),

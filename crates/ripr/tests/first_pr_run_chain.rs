@@ -160,6 +160,69 @@ fn run_chain_takes_a_fresh_repo_to_a_non_missing_state_in_one_invocation() -> Re
     Ok(())
 }
 
+/// A second name for `target`: a junction on Windows, a symlink elsewhere.
+fn alias_of(target: &Path) -> Result<PathBuf, String> {
+    let mut name = target
+        .file_name()
+        .ok_or("fixture root has no name")?
+        .to_os_string();
+    name.push("-alias");
+    let alias = target.with_file_name(name);
+    #[cfg(windows)]
+    {
+        let (link, to) = (alias.display().to_string(), target.display().to_string());
+        let made = run(
+            &std::env::temp_dir(),
+            "cmd",
+            &["/C", "mklink", "/J", &link, &to],
+        )?;
+        if !made.status.success() {
+            return Err(format!("junction {link}: {}", stdout_of(&made)));
+        }
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, &alias).map_err(|err| err.to_string())?;
+    Ok(alias)
+}
+
+/// #19665: the ledger records the canonical directory, so a root reached by
+/// another name was refused as `wrong_root`. On Windows that included every
+/// short name such as `RUNNER~1`.
+#[test]
+fn run_chain_accepts_the_same_root_under_another_name() -> Result<(), String> {
+    let root = fresh_repo("alias")?;
+    let alias = alias_of(&root)?;
+    let alias_text = alias.display().to_string();
+    let args = [
+        "first-pr",
+        "--root",
+        &alias_text,
+        "--base",
+        "main",
+        "--run-chain",
+    ];
+    let output = ripr(&std::env::temp_dir(), &args)?;
+    let stdout = stdout_of(&output);
+    assert!(
+        output.status.success(),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("State: top gap"), "{stdout}");
+    let selected = packet(&root)?["selected"].clone();
+    assert_eq!(selected["state"], "top_gap", "{selected}");
+
+    // Another checkout that merely holds a copy of the ledger is still refused.
+    let other = fresh_repo("alias-other")?;
+    let ledger = "target/ripr/reports/gap-decision-ledger.json";
+    fs::create_dir_all(other.join("target/ripr/reports")).map_err(|err| err.to_string())?;
+    fs::copy(root.join(ledger), other.join(ledger)).map_err(|err| err.to_string())?;
+    ripr(&other, &["first-pr", "--base", "main"])?;
+    let refused = packet(&other)?["selected"].clone();
+    assert_eq!(refused["state"], "wrong_root", "{refused}");
+    Ok(())
+}
+
 #[test]
 fn run_chain_steps_are_exactly_the_commands_the_default_prints() -> Result<(), String> {
     let root = fresh_repo("same-commands")?;
@@ -659,7 +722,7 @@ fn python_repo(label: &str) -> Result<PathBuf, String> {
 }
 
 #[cfg(feature = "lang-typescript")]
-fn typescript_repo(label: &str) -> Result<PathBuf, String> {
+fn typescript_repo(label: &str, base_guard: &str) -> Result<PathBuf, String> {
     preview_repo(
         label,
         (
@@ -668,7 +731,9 @@ fn typescript_repo(label: &str) -> Result<PathBuf, String> {
         ),
         "src/mod.ts",
         "src/mod.test.ts",
-        "export function add(a: number, b: number): number {\n  return a + b;\n}\n",
+        &format!(
+            "export function add(a: number, b: number): number {{\n{base_guard}  return a + b;\n}}\n"
+        ),
         "export function add(a: number, b: number): number {\n  if (a > 10) {\n    return a;\n  }\n  return a + b;\n}\n",
     )
 }
@@ -766,7 +831,16 @@ fn run_chain_in_a_python_repo_runs_the_check_output_route() -> Result<(), String
 #[test]
 #[cfg(feature = "lang-typescript")]
 fn run_chain_in_a_typescript_repo_runs_the_check_output_route() -> Result<(), String> {
-    assert_preview_chain(&typescript_repo("ts-chain")?, "typescript")
+    let old = "  if (a >= 10) {\n    return a;\n  }\n";
+    assert_preview_chain(&typescript_repo("ts-chain", old)?, "typescript")
+}
+
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn run_chain_keeps_an_unsupported_inserted_guard_advisory() -> Result<(), String> {
+    let root = typescript_repo("ts-inserted", "")?;
+    let classes = ["infection_unknown", "reachable_unrevealed"];
+    assert_advisory_chain(root, "typescript", &classes)
 }
 
 #[cfg(feature = "lang-typescript")]
@@ -782,6 +856,11 @@ fn assert_unknown_preview_chain(extension: &str, language: &str) -> Result<(), S
         "export function add(a, b) {\n  return validate(a) + b;\n}\nfunction validate(a) {\n  if (a > 0) {\n    return a;\n  }\n  throw new Error('positive only');\n}\n",
         "export function add(a, b) {\n  return validate(a) + b;\n}\nfunction validate(a) {\n  if (a >= 0) {\n    return a;\n  }\n  throw new Error('positive only');\n}\n",
     )?;
+    assert_advisory_chain(root, language, &["static_unknown"])
+}
+
+#[cfg(feature = "lang-typescript")]
+fn assert_advisory_chain(root: PathBuf, language: &str, classes: &[&str]) -> Result<(), String> {
     let output = ripr(&root, &["first-pr", "--base", "main", "--run-chain"])?;
     assert!(output.status.success(), "{}", stdout_of(&output));
     let check: Value = serde_json::from_str(
@@ -790,8 +869,11 @@ fn assert_unknown_preview_chain(extension: &str, language: &str) -> Result<(), S
     )
     .map_err(|e| e.to_string())?;
     let findings = check["findings"].as_array().ok_or("missing findings")?;
-    assert_eq!(findings.len(), 1, "{check}");
-    assert_eq!(findings[0]["classification"], "static_unknown");
+    assert_eq!(findings.len(), classes.len(), "{check}");
+    for (finding, class) in findings.iter().zip(classes) {
+        assert_eq!(finding["classification"], *class, "{check}");
+        assert!(finding.get("typescript_repair_packet").is_none());
+    }
     assert_eq!(findings[0]["language"], language);
     assert_eq!(
         findings[0]["preview_actionability"]["repair_packet_ready"],

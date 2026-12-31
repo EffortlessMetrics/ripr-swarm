@@ -78,6 +78,7 @@ pub(crate) fn strict_equality_truthiness_assertion(
         projection_scope,
         method,
         false,
+        source,
     ) != exact
     {
         return None;
@@ -93,6 +94,7 @@ pub(crate) fn strict_equality_truthiness_assertion(
         mock_payload: None,
         error_payload: None,
         observed_start: Some(actual.span().start),
+        observed_file_len: None,
         observed_expression: Some(observed_expression),
         expected_value_or_variant: expected_value,
         has_dynamic_matcher_arg: false,

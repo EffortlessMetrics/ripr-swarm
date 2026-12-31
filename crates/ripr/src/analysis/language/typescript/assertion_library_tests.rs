@@ -789,6 +789,7 @@ fn advice_names_jest_matchers_only_for_jest_style_assertions() {
             None,
             jest_form,
             false,
+            None,
         );
         assert_eq!(missing.contains("`toBe`"), jest_form, "{label}: {missing}");
         assert_eq!(

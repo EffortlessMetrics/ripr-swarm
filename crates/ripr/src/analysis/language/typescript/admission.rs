@@ -358,8 +358,9 @@ impl TypeScriptAdmissionContext {
     }
 
     /// AVA fails a test that makes no assertions (`failWithoutAssertions`,
-    /// default true). The body may contain only production calls and still
-    /// fail, so the established absence is not honest (#6889). Tap also has
+    /// default true), and so does ubq. The body may contain only production
+    /// calls and still fail, so the established absence is not honest
+    /// (#6889). Tap also has
     /// completion/plan requirements outside our bounded oracle profile; a
     /// pure production call with no end is not an established absence.
     fn runner_withholds_assertion_absence(&self) -> bool {
@@ -368,7 +369,7 @@ impl TypeScriptAdmissionContext {
             .chain(&self.registration_imports)
             .any(|import| {
                 let source = import.source.as_str();
-                source == "ava" || source.starts_with("ava/") || source == "tap"
+                source == "ava" || source.starts_with("ava/") || matches!(source, "tap" | "ubqtest")
             })
     }
 
@@ -531,6 +532,23 @@ impl TypeScriptAdmissionContext {
             && bindings.all(|import| {
                 !import.namespace
                     && (import.source.starts_with('.') || import.source.starts_with('/'))
+            })
+    }
+
+    /// Whether `name` is imported only from modules admission does not model
+    /// as a test runner (`import { test } from "@japa/runner"`, #21703). A
+    /// relative module is a workspace helper, which the caller words itself.
+    pub(super) fn name_bound_by_unmodelled_package(&self, name: &str) -> bool {
+        let mut bindings = self
+            .imports
+            .iter()
+            .chain(&self.registration_imports)
+            .filter(|import| import.local == name)
+            .peekable();
+        bindings.peek().is_some()
+            && bindings.all(|import| {
+                classify_source(&import.source, &self.test_dir) == ImportClass::Package
+                    && !models_runner_source(&import.source)
             })
     }
 
@@ -1188,7 +1206,9 @@ fn local_uses_are_calls(code: &str, local: &str, declarator: oxc_span::Span) -> 
                     break;
                 };
                 let name_len = after_dot
-                    .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+                    .find(|ch: char| {
+                        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
+                    })
                     .unwrap_or(after_dot.len());
                 if name_len == 0 {
                     return false;
@@ -1336,6 +1356,7 @@ const RUNNER_MODULES: &[&str] = &[
     "tape",
     "mocha",
     "uvu",
+    "ubqtest",
 ];
 
 /// Node built-ins whose members compute values or perform I/O. `assert`,
