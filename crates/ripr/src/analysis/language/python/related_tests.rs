@@ -67,7 +67,7 @@ mod test_local_shadow;
 pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
-pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+pub(super) use dunder_protocol::{body_exercises_dunder_protocol, dunder_protocol_use};
 use imported_module_calls::method_named_only_on_other_modules;
 #[cfg(test)]
 pub(super) use project_names::apply_project_module_names;
@@ -2445,7 +2445,7 @@ pub(super) fn module_helper_dunder_test_gate(
         return false;
     };
     if !test_may_reach_owner_class(test, dunder, class)
-        || dunder_protocol::dunder_protocol_use(&test.body_text, &dunder.name).is_some()
+        || dunder_protocol_use(&test.body_text, &dunder.name).is_some()
     {
         return false;
     }
@@ -4219,7 +4219,7 @@ fn dunder_method_relation(
     // syntax is not modelled (`__ior__`) is not settled by the body's text.
     if !CONSTRUCTOR_DUNDERS.contains(&owner.name.as_str())
         && test_calls_owner_class_method(test, owner, class)
-        && dunder_protocol::dunder_protocol_use(body, &owner.name) != Some(false)
+        && dunder_protocol_use(body, &owner.name) != Some(false)
     {
         return Some(PythonRelationKind::DunderProtocol);
     }

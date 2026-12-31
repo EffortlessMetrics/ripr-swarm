@@ -340,6 +340,8 @@ mod python_identity_review_controls;
 /// batch is folded, bounding how many unfolded fact sets are alive at once.
 const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 
+mod second_name;
+
 // New modules: declare a helper as a child of the module that uses it
 // (`mod patch_scope;` in `bool_oracle.rs`, file `bool_oracle/patch_scope.rs`)
 // and a module's unit tests as its own `#[cfg(test)] mod tests;`. Insertions
