@@ -675,7 +675,7 @@ pub(super) fn source_facts_syntax_parse_error(
 /// also lexes the source as written for that index (#10914).
 pub(super) fn extract_workspace_source_facts(file: &Path, source: &str) -> PythonSourceFacts {
     let mut facts = extract_source_facts_with(file, source, true, true);
-    facts.foreign_lexes = Some(super::module_value::ForeignLexes::of(source));
+    facts.foreign_lexes = super::module_value::ForeignLexes::for_workspace(source);
     facts
 }
 
@@ -860,6 +860,7 @@ fn extract_source_facts_with(
         &module_constants,
         &mut snapshot.owners,
     );
+    super::module_namesake::mark_module_namesakes(file, &module.body, &mut snapshot.owners);
     // One list each for the module, shared by every owner of it (#20855).
     let module_objects = std::sync::Arc::new(module_object_bindings(source, &module.body));
     let (module_rebound_names, opaque_module_rebound_names) =
@@ -888,6 +889,7 @@ fn extract_source_facts_with(
             .into_iter()
             .map(|(class, ancestors)| (class, ancestors.map(std::sync::Arc::new)))
             .collect();
+    let mut class_descendants = std::collections::BTreeMap::new();
     for owner in snapshot
         .owners
         .iter_mut()
@@ -895,6 +897,15 @@ fn extract_source_facts_with(
     {
         let class = owner.class_path.rsplit('.').next().unwrap_or_default();
         owner.class_facts.ancestors = class_ancestors.get(class).cloned().flatten();
+        owner.class_facts.descendants = class_descendants
+            .entry(class.to_string())
+            .or_insert_with(|| {
+                std::sync::Arc::new(super::file_class_ancestry::descendants_of(
+                    class,
+                    &class_ancestors,
+                ))
+            })
+            .clone();
     }
     // #18358: a name dispatch is read only where `getattr` is the builtin.
     if snapshot
@@ -1219,11 +1230,6 @@ fn extract_source_facts_with(
         &mut snapshot.facts,
     );
     collect_docstring_line_ranges(source, &module.body, &mut snapshot.docstring_line_ranges);
-    collect_attribute_docstring_line_ranges(
-        source,
-        &module.body,
-        &mut snapshot.docstring_line_ranges,
-    );
     collect_import_line_ranges(source, &module.body, &mut snapshot.import_line_ranges);
     // The workspace keeps a test file's tests and every other file's owners,
     // so each file answers only the pass that reads what it keeps: star
@@ -1335,39 +1341,18 @@ fn collect_import_line_ranges(
     }
 }
 
-/// Collects the line spans of real Python docstrings from parsed scope bodies.
-///
-/// A docstring is the first statement of a module, function, async function, or
-/// class body when that statement is a plain string constant. Assigned strings,
-/// f-strings, and string expressions inside control-flow blocks are deliberately
-/// excluded: they are not docstrings, even when they use triple quotes.
+/// Collects the line spans of plain string statements: docstrings, attribute
+/// docstrings (PEP 257) and any other string that stands as a statement of its
+/// own. Python evaluates such a string to nothing, wherever it stands in a
+/// body. Assigned strings and f-strings are not collected, even when they use
+/// triple quotes: they carry a value or run code.
 fn collect_docstring_line_ranges(
     source: &SourceText<'_>,
-    scope_body: &[Stmt],
+    body: &[Stmt],
     out: &mut Vec<RangeInclusive<usize>>,
 ) {
-    if let Some(Stmt::Expr(expr_stmt)) = scope_body.first()
-        && matches!(
-            expr_stmt.value.as_ref(),
-            Expr::Constant(constant) if matches!(&constant.value, ast::Constant::Str(_))
-        )
-    {
-        push_docstring_only_line_ranges(source, expr_stmt.value.range(), out);
-    }
-    collect_nested_docstring_scopes(source, scope_body, out);
-}
-
-/// Collects attribute docstrings (PEP 257): in a module or class body, a plain
-/// string statement right after an assignment documents it and, like any bare
-/// string statement, has no runtime effect. A function body's second string is
-/// deliberately not one.
-fn collect_attribute_docstring_line_ranges(
-    source: &SourceText<'_>,
-    scope_body: &[Stmt],
-    out: &mut Vec<RangeInclusive<usize>>,
-) {
-    for pair in scope_body.windows(2) {
-        if let [Stmt::Assign(_) | Stmt::AnnAssign(_), Stmt::Expr(expr_stmt)] = pair
+    for statement in body {
+        if let Stmt::Expr(expr_stmt) = statement
             && matches!(
                 expr_stmt.value.as_ref(),
                 Expr::Constant(constant) if matches!(&constant.value, ast::Constant::Str(_))
@@ -1375,6 +1360,7 @@ fn collect_attribute_docstring_line_ranges(
         {
             push_docstring_only_line_ranges(source, expr_stmt.value.range(), out);
         }
+        collect_nested_docstrings(source, statement, out);
     }
 }
 
@@ -1421,70 +1407,67 @@ fn push_docstring_only_line_ranges(
     }
 }
 
-fn collect_nested_docstring_scopes(
+fn collect_nested_docstrings(
     source: &SourceText<'_>,
-    statements: &[Stmt],
+    statement: &Stmt,
     out: &mut Vec<RangeInclusive<usize>>,
 ) {
-    for statement in statements {
-        match statement {
-            Stmt::FunctionDef(function) => {
-                collect_docstring_line_ranges(source, &function.body, out);
-            }
-            Stmt::AsyncFunctionDef(function) => {
-                collect_docstring_line_ranges(source, &function.body, out);
-            }
-            Stmt::ClassDef(class) => {
-                collect_docstring_line_ranges(source, &class.body, out);
-                collect_attribute_docstring_line_ranges(source, &class.body, out);
-            }
-            Stmt::If(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-            }
-            Stmt::For(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-            }
-            Stmt::AsyncFor(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-            }
-            Stmt::While(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-            }
-            Stmt::With(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-            }
-            Stmt::AsyncWith(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-            }
-            Stmt::Try(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                for handler in &statement.handlers {
-                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    collect_nested_docstring_scopes(source, &handler.body, out);
-                }
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-                collect_nested_docstring_scopes(source, &statement.finalbody, out);
-            }
-            Stmt::TryStar(statement) => {
-                collect_nested_docstring_scopes(source, &statement.body, out);
-                for handler in &statement.handlers {
-                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
-                    collect_nested_docstring_scopes(source, &handler.body, out);
-                }
-                collect_nested_docstring_scopes(source, &statement.orelse, out);
-                collect_nested_docstring_scopes(source, &statement.finalbody, out);
-            }
-            Stmt::Match(statement) => {
-                for case in &statement.cases {
-                    collect_nested_docstring_scopes(source, &case.body, out);
-                }
-            }
-            _ => {}
+    match statement {
+        Stmt::FunctionDef(function) => {
+            collect_docstring_line_ranges(source, &function.body, out);
         }
+        Stmt::AsyncFunctionDef(function) => {
+            collect_docstring_line_ranges(source, &function.body, out);
+        }
+        Stmt::ClassDef(class) => {
+            collect_docstring_line_ranges(source, &class.body, out);
+        }
+        Stmt::If(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+        }
+        Stmt::For(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+        }
+        Stmt::AsyncFor(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+        }
+        Stmt::While(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+        }
+        Stmt::With(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+        }
+        Stmt::AsyncWith(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+        }
+        Stmt::Try(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            for handler in &statement.handlers {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                collect_docstring_line_ranges(source, &handler.body, out);
+            }
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+            collect_docstring_line_ranges(source, &statement.finalbody, out);
+        }
+        Stmt::TryStar(statement) => {
+            collect_docstring_line_ranges(source, &statement.body, out);
+            for handler in &statement.handlers {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                collect_docstring_line_ranges(source, &handler.body, out);
+            }
+            collect_docstring_line_ranges(source, &statement.orelse, out);
+            collect_docstring_line_ranges(source, &statement.finalbody, out);
+        }
+        Stmt::Match(statement) => {
+            for case in &statement.cases {
+                collect_docstring_line_ranges(source, &case.body, out);
+            }
+        }
+        _ => {}
     }
 }
 

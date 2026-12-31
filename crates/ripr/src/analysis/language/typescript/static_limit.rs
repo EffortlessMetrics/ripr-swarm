@@ -21,6 +21,7 @@ use super::build_output::{BuildOutput, build_output_of};
 use super::*;
 use crate::analysis::committed_source::is_file_at;
 
+mod closest_import;
 mod omitted_assertion;
 
 /// A named TypeScript limitation derived from a real detected TypeScript construct.
@@ -120,8 +121,9 @@ pub(crate) fn conditional_assertion_credit_limitation(
 
 /// Build the `typescript_conditional_assertion_withheld` named limitation from
 /// one site whose assertions the collector withheld (#17987): an `if`,
-/// early `return` or `switch` on the process environment, or a loop over an
-/// empty array literal (`environment_gate`).
+/// early `return` or `switch` on the process environment, a `return` on
+/// something else outside the test (#23010), or a loop over an empty array
+/// literal (`environment_gate`).
 ///
 /// Fail-closed: the assertions earn no credit, so a finding that consults the
 /// test can read `weakly_exposed` where an unconditional assertion would have
@@ -129,11 +131,19 @@ pub(crate) fn conditional_assertion_credit_limitation(
 pub(crate) fn conditional_assertion_withheld_limitation(
     gap: &TypeScriptConditionalCreditGap,
 ) -> TypeScriptNamedLimitation {
+    // A loop over an empty literal is named in words, not by its condition.
+    let why = if super::environment_gate::reads_environment(&gap.condition)
+        || gap.condition == super::environment_gate::EMPTY_LOOP
+    {
+        "depends on the process environment or never runs"
+    } else {
+        "reads nothing the test set up, such as a clock or a call on fixed values"
+    };
     TypeScriptNamedLimitation {
         name: "typescript_conditional_assertion_withheld",
         sample_source: format!("{}:{}", normalized_path(&gap.file), gap.sample_line),
         why_not_actionable: format!(
-            "the recognized test file `{}` holds an assertion under `{condition}`, which depends on the process environment or never runs; static analysis cannot tell that the assertion executes, so it earns no credit",
+            "the recognized test file `{}` holds an assertion under `{condition}`, which {why}; static analysis cannot tell that the assertion executes, so it earns no credit",
             normalized_path(&gap.file),
             condition = gap.condition,
         ),
@@ -611,7 +621,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
     alias_unavailable: Option<&TsAliasMapLoadGap>,
     workspace_root: Option<&Path>,
 ) -> Option<TsAliasGapDisclosure> {
-    for test in all_tests {
+    for test in closest_import::closest_import_first(owner, all_tests) {
         if owner_was_credited(test) {
             // Already credited — no gap to disclose.
             continue;
@@ -687,6 +697,14 @@ pub(crate) fn alias_gap_for_unresolved_import(
                     None => alias_map.and_then(|map| map.workspace_package_dir_for(&import.source)),
                 }
             };
+            // A package that neither holds the owner nor depends on the one that
+            // does exports another function of the same name (#22910).
+            if package_dir.is_some()
+                && let Some(map) = nested_map.or(alias_map)
+                && !map.workspace_package_may_load(&import.source, &owner.file)
+            {
+                continue;
+            }
             // A tsconfig/import map that resolves the specifier to a concrete workspace
             // module (including a same-named decoy) is not an unresolved alias gap.
             if package_dir.is_none() {
@@ -958,9 +976,12 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         ) {
             continue;
         }
-        if let Some(replacement) =
-            super::function_replacement::owner_replacement_beside(test, owner, &other_default)
-        {
+        if let Some(replacement) = super::function_replacement::owner_replacement_beside(
+            test,
+            owner,
+            reexport_index,
+            &other_default,
+        ) {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
@@ -982,6 +1003,12 @@ fn replaced_owner_reason(
 ) -> String {
     use super::function_replacement::OwnerReplacement;
     let what = match replacement {
+        // #21857: the target or the member name is not read.
+        OwnerReplacement::NotRuledOut => {
+            return format!(
+                "ripr cannot rule out that the file of test `{test}` replaces `{owner}` on its module object (it writes or stubs through an object or a member name that ripr does not read); the observed value may not flow from the changed sink"
+            );
+        }
         OwnerReplacement::Named => format!(
             "replaces `{owner}` on its module object (a stub, a member assignment or a spy fabricated outside the test body)"
         ),

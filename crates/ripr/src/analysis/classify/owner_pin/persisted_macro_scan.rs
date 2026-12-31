@@ -9,11 +9,11 @@
 //! and the answers of its three context questions: whether a root names a
 //! workspace package, whether a `mod` declaration resolved and whether a
 //! drop-in crate verified. This wrapper records every distinct question with
-//! its answer, stores the result once per text and name inputs, and on a
-//! later scan serves it only when every recorded question still gets the
-//! recorded answer. A scan that asked the same questions and got the same
+//! its answer, stores the result under the text and name inputs, one entry for
+//! each of the first few sets of answers, and on a later scan serves an entry
+//! only when every question it recorded still gets the recorded answer. A scan that asked the same questions and got the same
 //! answers took the same path, so the served sites are the ones a fresh scan
-//! returns; any changed answer rescans.
+//! returns; a set of answers not stored yet rescans.
 //!
 //! The package list is asked, not keyed. One check builds indexes over
 //! different file sets, whose lists differ by packages most files never
@@ -35,6 +35,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 type Sites = Vec<(String, MacroBindingSite)>;
+
+/// How many different sets of answers one text and name list keeps. A check
+/// asks with a few indexes; past the limit the scan runs from source.
+const STORED_ANSWER_SETS: usize = 4;
+
+/// The entry name of answer set `slot`; the first keeps the bare key.
+fn answer_set_key(key: &str, slot: usize) -> String {
+    match slot {
+        0 => key.to_owned(),
+        slot => format!("{key}-{slot}"),
+    }
+}
 
 /// The process-wide cache handle for `workspace_root`, so the cache base's
 /// trust probe runs once per root rather than once per file.
@@ -72,11 +84,22 @@ pub(super) fn trusted_macro_binding_site_sets_reused(
     };
     let names_package = |root: &str| names_workspace_package(packages, root);
     let key = macro_site_scan_key(source, trusted, singleton_names);
-    if let Some(stored) = cache.load(&key)
-        && stored.source_len == source.len()
-        && replays(&stored, &names_package, module_resolved, drop_in_verified)
-    {
-        return (stored.union, stored.singletons);
+    // One check builds indexes over different file sets, which answer the
+    // same question differently: a narrow one does not hold a module the
+    // whole workspace has. Each set of answers keeps its own entry, or every
+    // check would scan the files of all but the first index again.
+    let mut free = None;
+    for slot in 0..STORED_ANSWER_SETS {
+        let entry = answer_set_key(&key, slot);
+        let Some(stored) = cache.load(&entry) else {
+            free = Some(entry);
+            break;
+        };
+        if stored.source_len == source.len()
+            && replays(&stored, &names_package, module_resolved, drop_in_verified)
+        {
+            return (stored.union, stored.singletons);
+        }
     }
     let consistent = Cell::new(true);
     // Pure in the package list, so it cannot answer one root two ways.
@@ -121,7 +144,7 @@ pub(super) fn trusted_macro_binding_site_sets_reused(
         &recording_module,
         &recording_drop_in,
     );
-    if consistent.get() {
+    if let Some(entry) = free.filter(|_| consistent.get()) {
         let stored = PersistedMacroSiteScan {
             source_len: source.len(),
             package_questions: package_questions.into_inner().into_iter().collect(),
@@ -135,7 +158,7 @@ pub(super) fn trusted_macro_binding_site_sets_reused(
             singletons: singletons.clone(),
         };
         // Best effort: a failed store only leaves the next run to rescan.
-        let _ = cache.store_new(&key, &stored);
+        let _ = cache.store_new(&entry, &stored);
     }
     (union, singletons)
 }

@@ -8,6 +8,8 @@
 
 #![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
 
+#[path = "damaged_git_head_22108.rs"]
+mod damaged_git_head_22108;
 #[path = "dead_context_assertion_admission.rs"]
 mod dead_context_assertion_admission;
 #[path = "debug_assertion_limit.rs"]

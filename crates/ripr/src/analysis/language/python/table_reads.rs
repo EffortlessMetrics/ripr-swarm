@@ -18,7 +18,7 @@
 //! alias, a mention inside an f-string) is a possible write. The scan reads
 //! tokens, so a lexing error marks every mentioned name unsafe.
 
-use rustpython_parser::{Mode, Tok, lexer::lex};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use std::collections::BTreeSet;
 
 /// One lex of a source, shared by the table scans and the foreign index's
@@ -36,6 +36,15 @@ impl LexedSource {
         let mut tokens = Vec::new();
         let mut depths = Vec::new();
         let mut depth = 0usize;
+        if super::rustpython_substrate::rustpython_substrate_refusal(source).is_some() {
+            return Self {
+                tokens,
+                depths,
+                complete: false,
+            };
+        }
+        #[cfg(test)]
+        super::rustpython_substrate::record_substrate_lex_invocation();
         for token in lex(source, Mode::Module) {
             match token {
                 Ok((Tok::Indent, _)) => depth += 1,
