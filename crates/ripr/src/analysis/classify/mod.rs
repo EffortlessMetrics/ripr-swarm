@@ -286,16 +286,16 @@ pub(in crate::analysis) use owner_baseline::{
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
+pub(in crate::analysis) use owner_pin::owner_type_declared_outside;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
     claims_payload_eq_candidates, direct_call_name, early_err_may_share_its_value,
     equality_condition_operands, expected_operand_value, function_declaration_is_async,
     helper_pins_owner_call, literal_matches_assertion_operands, matches_owner_ok,
     offset_core_is_primitive_integer, owner_builds_declared_error_variant,
-    owner_file_keeps_integer_names, owner_type_declared_outside, owner_uses_rebound_integer_name,
-    pin_scope_needs, returned_closure_pin_required, targeted_free_call_reaches_owner,
-    targeted_name_is_alias, targeted_type_name_is_unresolved, trait_impl_self_type_names,
-    whole_word_offsets,
+    owner_file_keeps_integer_names, owner_uses_rebound_integer_name, pin_scope_needs,
+    returned_closure_pin_required, targeted_free_call_reaches_owner, targeted_name_is_alias,
+    targeted_type_name_is_unresolved, trait_impl_self_type_names, whole_word_offsets,
 };
 pub(in crate::analysis) use owner_pin::{
     FallibleCheckReceipt, derived_fields_compare_by_value, fallible_check_receipt,
@@ -354,6 +354,7 @@ pub(in crate::analysis) use refusal_miss::{
 };
 pub(in crate::analysis) use related_tests::DependentPackageAdmission;
 pub(in crate::analysis) use related_tests::enters_chain_by_name_alone;
+pub(in crate::analysis) use related_tests::package_may_name;
 pub(in crate::analysis) use related_tests::{
     DependencyEdgeContext, RelatedTestCandidateIndex,
     assertion_calls_only_a_free_function_namesake, assertion_pins_display_string,
@@ -363,9 +364,8 @@ pub(in crate::analysis) use related_tests::{
     is_free_function_call_at, is_partial_eq_method, manifests_with_unindexed_files,
     method_call_resolves_to_impl, module_stem, own_crate_qualified_owner_path,
     owner_call_is_direct, owner_call_selects_generic_sibling, owner_call_text,
-    owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_may_name,
-    package_prefix, requires_inherent_receiver_identity, resolves_method_in_prefix,
-    test_calls_free_function,
+    owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
+    requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
 };
 pub(in crate::analysis) use removed_owner_lines::{
     one_line_tail_change, whole_body_tail_lost_its_old_return,
