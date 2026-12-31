@@ -1,5 +1,7 @@
 mod absorbing_tail;
 mod activation;
+mod agreeing_sides;
+pub(in crate::analysis) use agreeing_sides::{SIDES_AGREE_AT_THE_LIMIT, sides_agree_at_the_limit};
 mod argument_fold;
 mod arm_selection;
 mod binding_return_flow;
@@ -149,6 +151,7 @@ mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 pub(in crate::analysis) use activation::assertion_call_leaves_before_line;
+pub(in crate::analysis) use activation::clamp_boundary_probe;
 pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
 pub(in crate::analysis) use activation::prime_rebound_scans;
 #[cfg(feature = "lang-python")]

@@ -4922,12 +4922,14 @@ fn reversing_flip_with_unequal_inputs_is_not_a_boundary_gap() -> Result<(), Stri
 // requirement even with unequal inputs.
 #[test]
 fn adjacent_flip_with_unequal_inputs_stays_a_boundary_gap() -> Result<(), String> {
+    // The two sides differ at the limit: for `a if a >= b else b` they agree
+    // there, and no test is asked for (#21910).
     let finding = classify_edit_case(
-        "def biggest(a, b):\n    return a if a >= b else b\n",
-        "from src.subject import biggest\n\ndef test_biggest():\n    assert biggest(2, 9) == 9\n",
+        "def biggest(a, b):\n    return a if a >= b else 0\n",
+        "from src.subject import biggest\n\ndef test_biggest():\n    assert biggest(2, 9) == 0\n",
         2,
-        "    return a if a > b else b",
-        "    return a if a >= b else b",
+        "    return a if a > b else 0",
+        "    return a if a >= b else 0",
     )?;
     assert_owner(&finding, "biggest");
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
