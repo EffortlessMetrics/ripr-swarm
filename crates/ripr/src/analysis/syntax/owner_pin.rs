@@ -3269,10 +3269,7 @@ fn pass_through_call_qualifier(before: impl Iterator<Item = ra_ap_syntax::Syntax
 /// std::os::unix::ffi::OsStrExt;`) and cannot redirect a nested call or
 /// attribute the confinement trusts by name. A rename (`use helper as
 /// prop_assert;`) or a glob can, so either keeps the call opaque.
-fn argument_uses_bind_no_trusted_name(
-    tokens: &[SyntaxToken],
-    known: &[&str],
-) -> bool {
+fn argument_uses_bind_no_trusted_name(tokens: &[SyntaxToken], known: &[&str]) -> bool {
     use ra_ap_syntax::SyntaxKind;
     tokens
         .iter()
@@ -7874,10 +7871,7 @@ fn path_continues_at(tokens: &[SyntaxToken], at: usize) -> bool {
 /// helper's module or type is declared (`m::f(..)`, `H::f::<T>(..)`), one of
 /// the path names in `exiting`. The path starts at the first segment: a
 /// longer path (`x::m::f`) or a method names another item.
-fn calls_qualified_exiting_helper(
-    tokens: &[SyntaxToken],
-    exiting: &BTreeSet<String>,
-) -> bool {
+fn calls_qualified_exiting_helper(tokens: &[SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     if !exiting.iter().any(|name| name.contains("::")) {
         return false;
     }
@@ -7923,10 +7917,7 @@ fn calls_qualified_exiting_helper(
 /// of an inherent `impl S`. The receiver must be a bare capitalized name, so
 /// a variable or module (`s.finish()`, `m.f()`) and a longer receiver
 /// (`x.S.finish()`, `m::S.finish()`) are not read.
-fn calls_exiting_unit_method(
-    tokens: &[SyntaxToken],
-    exiting: &BTreeSet<String>,
-) -> bool {
+fn calls_exiting_unit_method(tokens: &[SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     let text_at = |index: usize| tokens.get(index).map(|token| token.text());
     let ident_at = |index: usize| {
         tokens
@@ -11006,9 +10997,7 @@ fn operand_tokens(tree: &ast::TokenTree) -> Vec<ra_ap_syntax::SyntaxToken> {
 
 /// Each `name!(`, `name![` or `name!{` inside an operand, with whether the
 /// name is unqualified (no `::` before it).
-fn nested_invocations(
-    tokens: &[SyntaxToken],
-) -> impl Iterator<Item = (&str, bool)> + '_ {
+fn nested_invocations(tokens: &[SyntaxToken]) -> impl Iterator<Item = (&str, bool)> + '_ {
     nested_invocation_sites(tokens).map(|(_, name, plain)| (name, plain))
 }
 
