@@ -250,7 +250,7 @@ fn read_node(
             read_leaves(&item, &module, leaves);
         }
     } else if let Some(item) = ast::MacroRules::cast(node.clone()) {
-        let name = plain_name(&item.name()?.text());
+        let name = plain_name(item.name()?.text());
         let body = mask_comments_and_strings(&item.token_tree()?.syntax().to_string());
         library.macros.entry(name).or_default().push(body);
     } else if let Some(call) = ast::MacroCall::cast(node.clone()) {
@@ -294,7 +294,7 @@ fn declare(
         .attrs()
         .any(|attr| attr.syntax().text().to_string().contains("cfg"));
     if let (false, Some(name), Some(mut path)) = (conditional, name, module_scope(node, file)) {
-        path.push(plain_name(&name.text()));
+        path.push(plain_name(name.text()));
         library.scopes.insert(path);
     }
 }
@@ -307,7 +307,7 @@ fn module_scope(node: &SyntaxNode, file: &[String]) -> Option<Vec<String>> {
             return None;
         }
         if let Some(module) = ast::Module::cast(ancestor) {
-            inner.push(plain_name(&module.name()?.text()));
+            inner.push(plain_name(module.name()?.text()));
         }
     }
     inner.reverse();
@@ -337,7 +337,7 @@ fn read_leaves(item: &ast::Use, module: &[String], leaves: &mut Vec<Leaf>) {
                 .map(|rename| {
                     rename
                         .name()
-                        .map_or_else(|| "_".to_string(), |name| plain_name(&name.text()))
+                        .map_or_else(|| "_".to_string(), |name| plain_name(name.text()))
                 })
                 .or_else(|| path.last().cloned())
                 .unwrap_or_default()
