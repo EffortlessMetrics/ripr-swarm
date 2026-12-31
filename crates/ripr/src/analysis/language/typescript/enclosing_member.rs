@@ -182,11 +182,13 @@ fn initializes_obvious_fresh_collection(init: &str) -> bool {
         return rest_after_balanced_delimiter(init, b'[', b']')
             .is_some_and(|rest| rest.trim_start().is_empty());
     }
-    let fresh_constructor = ["new WeakMap", "new WeakSet", "new Map", "new Set"]
-        .into_iter()
-        .any(|head| init.starts_with(head));
-    if !fresh_constructor {
+    const HEADS: &[&str] = &["new WeakMap", "new WeakSet", "new Map", "new Set"];
+    let Some(rest) = HEADS.iter().find_map(|head| init.strip_prefix(head)) else {
         return false;
+    };
+    match rest.chars().next() {
+        Some('(') | Some('<') => {}
+        _ => return false,
     }
     let Some(paren_at) = init.find('(') else {
         return false;

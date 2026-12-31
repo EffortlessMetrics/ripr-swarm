@@ -52,6 +52,18 @@ fn an_earlier_product_call_does_not_block_set_add_suppression() -> Result<(), St
 }
 
 #[test]
+fn a_product_class_whose_name_starts_with_set_still_counts() -> Result<(), String> {
+    let body = "const z = new SetStore();\nz.add(9);";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
+    assert!(
+        super::is_named_function_call(body, &code, at, "add"),
+        "new SetStore() must not read as builtin new Set()"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_product_binding_still_counts_after_unrelated_setup() -> Result<(), String> {
     let body = "const q = store.make();\nconst z = store;\nz.add(9);";
     let code = super::super::mask_comments_and_strings_text(body);
