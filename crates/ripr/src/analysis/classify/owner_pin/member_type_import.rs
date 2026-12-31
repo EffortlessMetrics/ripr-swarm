@@ -37,6 +37,23 @@ pub(super) fn is_foreign(
     indexed_file_imports_foreign_callee_name(file, source, name, &names)
 }
 
+/// The names under which `file` imports the type `name` of `owner_file` through
+/// a second library, unless `members` or the root package already explain the
+/// import.
+pub(in crate::analysis::classify) fn libraries_handing_on(
+    file: &Path,
+    source: &str,
+    name: &str,
+    (owner_file, members): (&Path, &[String]),
+    index: &RustIndex,
+) -> Vec<String> {
+    let known = index.package_names.iter().chain(members).cloned().collect();
+    if !indexed_file_imports_foreign_callee_name(file, source, name, &known) {
+        return Vec::new();
+    }
+    handed_on_type::library_names(file, source, name, owner_file, index)
+}
+
 /// The names under which the package of `file` imports the library that holds
 /// `owner_file`, as the manifests state them.
 pub(in crate::analysis::classify) fn library_names(
