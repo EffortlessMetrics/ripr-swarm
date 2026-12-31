@@ -384,7 +384,15 @@ one changed raise only (#12952); the general class-only table row stays weak.
    matches such a message when it matches inside one literal run, and matches
    neither when no match can cover a literal character (its outcome then
    depends on the values alone, which the edit does not change); a pattern
-   that may straddle a value and the literal text fails open. If EVERY
+   that may straddle a value and the literal text fails open. When a `raise`
+   has several arguments and the edit changes the text of one of them and
+   nothing else of the statement, also over several lines, the other
+   arguments are unknown text around that message in the same way (#22772:
+   `raise ValueError("invalid statement", text)` shows
+   `('invalid statement', 'x')`, and a project class builds a text of its
+   own). A message that `repr` would escape is not read there, and neither
+   is a test that names the caught exception again after the `with` header.
+   If EVERY
    strong `exact_error_variant` assertion of the strong related tests is a
    `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with a
    literal pattern made of literal characters (`.` is read as the regex
@@ -3006,8 +3014,44 @@ mutant calibrates the rule; ripr reports only the static shape.
     implementation of that hook and keeps every collector returned, so it can
     add items for another file type and cannot stop a test module from being
     collected. A decorated one (a hook wrapper may replace the combined
-    result), an assigned one or one held by a class still withholds credit. The detailed report directs the
-    reader to check collection with `python -m pytest --collect-only -q`.
+    result), an assigned one or one held by a class still withholds credit. An `addopts` `-m` or `-k`
+    expression is evaluated against the marks the test file states (on the
+    function, its classes, their same-file base classes and `pytestmark`)
+    and the names pytest matches keywords against (including attributes
+    assigned onto the test function); a test it rejects is controlled by
+    `pytest.collection(-m)` or `pytest.collection(-k)`. A decorator, a base
+    class from another project file, a computed `pytestmark` element or a
+    parametrize row that is not a plain literal is followed through the
+    project's own files, and only a sign of the name found there leaves the
+    answer unevaluated; a library's decorator or base class
+    (`unittest.skipIf`, `IsolatedAsyncioTestCase`) counts as carrying none.
+    An answer that depends on a mark a conftest adds, or on an expression
+    longer than 256 tokens, is unevaluated, and so is a test inherited from
+    another module (#17852), whose marks two files state. A later `pytestmark` assignment
+    replaces an earlier one. A chain
+    conftest's `pytest_collection_modifyitems` hook that can skip, xfail
+    or remove items, or adds a mark other than a literal ordinary
+    `pytest.mark.<name>` (a hoisted `OFF = pytest.mark.skip(..)`, a
+    `getattr(pytest.mark, ..)`), controls the tests it singles out, or
+    every test below it. It singles out tests only when every action on an
+    item stands in the body of an `if` that compares `item.name`, `nodeid`,
+    `originalname` or `keywords` with string literals by `==` or `in`, or
+    looks a mark up by a literal name (an `or` of those, or an `and` with
+    one), or after an `if` on the opposite whose body is `continue`. A
+    condition on the run (`config.getoption`, `os.environ.get`), around the
+    loop or inside it, can only leave actions out and changes nothing here.
+    The collected list may be replaced by a comprehension or a local list
+    that keeps every other item (the keep and drop split of the pytest
+    documentation). An action on the opposite items, an item method such as
+    `startswith`, any other write to the collected list, a second unguarded
+    action or a redefined hook
+    affects every test (#18887 review); a hook that only reorders or adds ordinary marks
+    changes nothing unless a `-m` expression reads the added mark, a hook
+    whose one statement removes the items of a file or keyword (#18521)
+    withholds only those, and a
+    conftest that names the hook only in a comment has no hook (#17966). The
+    detailed report directs the reader to check collection with
+    `python -m pytest --collect-only -q`.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
@@ -3024,6 +3068,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     `tox.ini` or `load_tests`) or only a CI workflow file names reads this
     control although it runs, and a docstring that names the module and the
     class keeps the prior reading.
+    A `[tool.pytest.ini_options]` table makes `[tool.pytest]` a table too; with
+    nothing else in it, that is one section, so a `python_files` it sets
+    decides, as it does in `pytest.ini` (#22812).
     A class that replaces the check is controlled too (#20122): when the
     test's class, or a base in the same module that Python looks up before
     `TestCase`, defines an assertion the test uses, `fail` or another method
@@ -3888,7 +3935,10 @@ mutant calibrates the rule; ripr reports only the static shape.
 No finding is produced for docstring, comment or blank changes, header-only
 lines of a multi-line `def`, annotation-only changes (of a one-line `def`
 header, or of one line directly in a multi-line header's parameter list or
-its closing `) -> T:` line, #20545), a new `def` header
+its closing `) -> T:` line, #20545), a statement that only gains, drops or
+retypes a `typing.cast` whose type is a string or names bound outside an
+`if` (#21934; outside every function, a class body included, only a string
+or a builtin type counts), a new `def` header
 whose body is also added, and module-scope annotation-only variables. Then
 the first matching row wins (reach / observe / discriminate):
 

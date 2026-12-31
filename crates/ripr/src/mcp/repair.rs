@@ -1071,7 +1071,7 @@ pub(super) fn verify_after_editing_tests(base: Option<&str>) -> Value {
             "tool": "ripr_refresh",
             "arguments": arguments,
         },
-        "note": "run the project's tests yourself (ripr executes nothing); source worktree reads your saved test edit",
+        "note": "run the project's tests yourself (ripr executes nothing); the refresh is optional and reads your saved test edit",
     })
 }
 
@@ -1125,7 +1125,7 @@ fn refusal_next(
         ),
         "seam_already_gripped" | "seam_gate_refused" | "seam_ambiguous" | "seam_not_found" => (
             "write_test_by_hand",
-            "ripr_prepare_repair has no repair route for this item; read `finding_guidance` (the item's `missing` and `recommended_next_step`), add or tighten the test yourself, then re-check",
+            "ripr_prepare_repair has no repair route for this item; read `finding_guidance` (the item's `missing` and `recommended_next_step`), add or tighten the test yourself, and confirm it fails when you break the changed line",
             gap_route,
             verify_after_editing_tests(None),
         ),
@@ -1204,7 +1204,7 @@ fn refusal_next(
         next["stub_route"] = json!({
             "command": command,
             "run_from": "the repository root",
-            "note": "writes nothing without --write; derives a test skeleton from the changed code. Fill its todo!() values by hand, then re-check with after_editing_tests. This route does not make the item repair-ready.",
+            "note": "writes nothing without --write; derives a test skeleton from the changed code. Fill its todo!() values by hand, then run the test. This route does not make the item repair-ready.",
         });
     }
     next
