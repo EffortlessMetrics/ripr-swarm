@@ -13,7 +13,7 @@ module relate nothing.
 
 ## Implementation Mapping
 
-- `crates/ripr/src/analysis/language/typescript/owners.rs`,
+- `crates/ripr/src/analysis/language/typescript/owners/named_default_class.rs`,
   `class_exported_as_default_too`, finds the class.
 - `crates/ripr/src/analysis/language/typescript/related_tests.rs` rewrites the
   test's import in `with_class_barrel_imports`.

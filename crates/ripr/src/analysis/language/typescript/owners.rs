@@ -11,6 +11,9 @@ use oxc_ast::ast::{
 
 mod whole_export_const;
 
+mod named_default_class;
+pub(crate) use named_default_class::class_exported_as_default_too;
+
 #[cfg_attr(
     not(test),
     allow(
@@ -877,9 +880,13 @@ fn assigned_identifiers_in_statement<'a>(stmt: &'a Statement<'a>) -> Vec<&'a str
     out
 }
 
-/// The local names a module exports as `default` by a separate statement:
-/// `export default price;` or a source-less `export { price as default }`.
-fn default_exported_locals(body: &[Statement<'_>]) -> std::collections::HashSet<String> {
+/// Mark a top-level function owner as the module's default export when a
+/// separate statement exports its binding as `default`: `export default
+/// price;` or a source-less `export { price as default }` (RIPR-SPEC-0243
+/// rule 5). Without this, a default import of such an owner would lose its
+/// declaration anchor. Only class-free owners qualify: a method is never the
+/// module's default export itself.
+fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
     let mut default_locals: std::collections::HashSet<String> = std::collections::HashSet::new();
     for stmt in body {
         match stmt {
@@ -907,50 +914,6 @@ fn default_exported_locals(body: &[Statement<'_>]) -> std::collections::HashSet<
             _ => {}
         }
     }
-    default_locals
-}
-
-/// The class a module exports under its own name and as `default` too:
-/// `export class Cart {}` or `export { Cart }` beside `export default Cart;`
-/// (#23428). Its methods carry no `class_default_export` marker, so a default
-/// import of the module is read as the import of that name. The name has to
-/// be one top-level class that the file never writes.
-pub(crate) fn class_exported_as_default_too(body: &[Statement<'_>]) -> Option<String> {
-    let default_locals = default_exported_locals(body);
-    if default_locals.is_empty() {
-        return None;
-    }
-    let class = body.iter().find_map(|stmt| {
-        let class = match stmt {
-            Statement::ClassDeclaration(class) => class,
-            Statement::ExportNamedDeclaration(export) => match &export.declaration {
-                Some(oxc_ast::ast::Declaration::ClassDeclaration(class)) => class,
-                _ => return None,
-            },
-            _ => return None,
-        };
-        let name = class.id.as_ref()?.name.as_str();
-        (!class.declare && default_locals.contains(name)).then_some(name)
-    })?;
-    if default_locals.len() > 1
-        || default_exported_class_declarations(body, &default_locals).contains(class)
-    {
-        return None;
-    }
-    let mut declared = Vec::new();
-    super::tests_extract::collect_registration_scope_names(body, &mut declared, false);
-    let once = declared.iter().filter(|other| *other == class).count() == 1;
-    (once && !identifier_writes(body).contains(class)).then(|| class.to_string())
-}
-
-/// Mark a top-level function owner as the module's default export when a
-/// separate statement exports its binding as `default`: `export default
-/// price;` or a source-less `export { price as default }` (RIPR-SPEC-0243
-/// rule 5). Without this, a default import of such an owner would lose its
-/// declaration anchor. Only class-free owners qualify: a method is never the
-/// module's default export itself.
-fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [TypeScriptOwner]) {
-    let default_locals = default_exported_locals(body);
     if default_locals.is_empty() {
         return;
     }

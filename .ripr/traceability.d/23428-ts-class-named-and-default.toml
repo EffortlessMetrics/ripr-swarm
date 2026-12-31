@@ -6,6 +6,6 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/named_and_default_class_tests.rs::a_default_export_that_is_not_the_class_relates_to_nothing",
 ]
 code = [
-  "crates/ripr/src/analysis/language/typescript/owners.rs",
+  "crates/ripr/src/analysis/language/typescript/owners/named_default_class.rs",
   "crates/ripr/src/analysis/language/typescript/related_tests.rs",
 ]
