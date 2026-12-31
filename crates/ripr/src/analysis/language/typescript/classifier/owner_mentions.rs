@@ -227,14 +227,20 @@ pub(super) fn another_test_may_run_owner(
         .map(|(path, reads)| (normalized_path(path), reads.as_slice()))
         .collect();
     sources.iter().any(|(path, text)| {
-        if !super::super::discovery::is_test_file(path) || *path == owner.file {
+        let is_types_only = [".spec-d.", ".test-d."]
+            .iter()
+            .any(|kind| path.to_string_lossy().contains(kind));
+        if is_types_only || !super::super::discovery::is_test_file(path) || *path == owner.file {
             return false;
         }
         let text = without_skipped_tests(text);
         let has_skipped = matches!(text, Cow::Owned(_));
         let text = &*text;
-        if super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
-            || loads_a_worked_out_path(text)
+        let loads_unread =
+            super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
+                || loads_a_worked_out_path(text);
+        if loads_unread
+            && (handed.may_name_a_user(path, text) || takes_an_unknown_name(path, text, sources))
             || loads_a_component(text)
         {
             return true;
@@ -379,6 +385,27 @@ fn loads_a_component(source: &str) -> bool {
             };
             after.starts_with(['\'', '"', '`', '?']) && is_loaded && is_code()
         })
+    })
+}
+
+/// `import { g } from "../build/m"`, where no other file that was read says
+/// `g`: only the build knows what it calls.
+fn takes_an_unknown_name(path: &Path, text: &str, sources: &HashMap<PathBuf, String>) -> bool {
+    text.split('{').skip(1).any(|part| {
+        let Some((names, rest)) = part.split_once('}') else {
+            return false;
+        };
+        let statement = rest.split([';', '\n']).next().unwrap_or_default();
+        let is_loaded = ["from", "="]
+            .iter()
+            .any(|word| statement.trim_start().starts_with(word));
+        is_loaded
+            && super::super::returned_literal_pin_guard::loads_an_undiscovered_path(statement)
+            && names.split(',').filter_map(first_word).any(|name| {
+                !sources.iter().any(|(other, source)| {
+                    other != path && !identifier_offsets(source, &name).is_empty()
+                })
+            })
     })
 }
 

@@ -314,7 +314,30 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
             "def limit(size):\n    global msg\n    msg = \"OLD\"\n    if not size:\n        raise ValueError(msg)\n    return 1\n",
         ),
     ] {
-        assert_eq!(class_of(source, RETURNS)?, "exposed", "{name}");
+        // No row may say that only a raise reads the text. Where both versions
+        // run in full (#20310), `RETURNS` gets 1 from each and the finding
+        // names the call that tells them apart instead.
+        let both_run = [
+            "read by a return",
+            "a return on the way to the raise",
+            "added to later",
+            "read after a brace inside a string of an f-string",
+            "a name with a combining mark in an f-string",
+        ]
+        .contains(&name);
+        let found = finding(source, RETURNS)?;
+        let expected = if both_run {
+            "weakly_exposed"
+        } else {
+            "exposed"
+        };
+        assert_eq!(found["classification"], expected, "{name}");
+        let missing = found["missing"].to_string();
+        assert_eq!(
+            missing.contains("`limit(0)` raises"),
+            both_run,
+            "{name}\n{missing}"
+        );
     }
     Ok(())
 }

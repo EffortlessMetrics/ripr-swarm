@@ -21,12 +21,14 @@
 
 use rustpython_parser::ast::{Arguments, Comprehension, Expr, ExprContext, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use std::path::Path;
 
 use super::module_constants::{walk_arguments, walk_expr};
-use super::related_tests::{is_bare_call_site, is_python_identifier_char, text_binds_name};
+use super::related_tests::{
+    BareCallSiteReader, is_bare_call_site, is_python_identifier_char, text_binds_name,
+};
 use super::{PythonImport, PythonParameter};
 
 /// Most distinct callee names kept per owner, so a generated body cannot make
@@ -121,6 +123,8 @@ fn bare_callees_in(
     bound: &mut impl FnMut(&str) -> bool,
 ) -> Vec<String> {
     let mut callees: Vec<String> = Vec::new();
+    let mut bound_once: HashMap<&str, bool> = HashMap::new();
+    let mut call_sites = BareCallSiteReader::new();
     for (open, _) in call_text.match_indices('(') {
         let prefix = &call_text[..open];
         let Some(start) = prefix
@@ -136,9 +140,12 @@ fn bare_callees_in(
         if name.chars().next().is_none_or(|ch| ch.is_ascii_digit())
             || NON_CALL_KEYWORDS.contains(&name)
             || parameters.iter().any(|parameter| parameter.name == name)
-            || !is_bare_call_site(call_text, start)
-            || bound(name)
+            || !call_sites.is_bare_call_site(call_text, start)
         {
+            continue;
+        }
+        let name_is_bound = *bound_once.entry(name).or_insert_with(|| bound(name));
+        if name_is_bound {
             continue;
         }
         if callees.iter().any(|existing| existing == name) {
@@ -425,14 +432,16 @@ pub(super) fn own_scope_alias_calls(body: &[Stmt], parameters: &[PythonParameter
     if aliases.is_empty() {
         return Vec::new();
     }
-    let mut called: Vec<String> = Vec::new();
-    own_scope_expressions(body, &mut |expr| {
-        if let Expr::Call(call) = expr
-            && let Expr::Name(name) = &*call.func
-        {
-            called.push(name.id.to_string());
-        }
-    });
+    // A `lambda` parameter or comprehension target of the alias's name takes
+    // the call: `[a(v) for a in v]` never runs what `a` held outside (#21313).
+    let mut uses = ValueRefs::default();
+    own_scope_expressions(body, &mut |expr| uses.visit(expr));
+    let called: Vec<String> = uses
+        .called
+        .into_iter()
+        .filter(|(name, range)| !shadowed(&uses.shadows, name, *range))
+        .map(|(name, _)| name)
+        .collect();
     let mut names: Vec<String> = aliases
         .into_iter()
         .filter(|(alias, name)| {
@@ -1746,5 +1755,7 @@ pub(super) fn calls_own_name(owner_text: &str, name: &str) -> bool {
     })
 }
 
+#[cfg(test)]
+mod bare_callees_tests;
 #[cfg(test)]
 mod own_scope_tests;

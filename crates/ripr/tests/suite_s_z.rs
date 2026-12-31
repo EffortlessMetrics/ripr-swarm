@@ -54,6 +54,8 @@ mod spec_b_binding_contracts;
 mod spelled_inherent_owner_path;
 #[path = "stage_metamorphic.rs"]
 mod stage_metamorphic;
+#[path = "stage_test_attribution_13453.rs"]
+mod stage_test_attribution_13453;
 #[path = "stale_temp_sweep.rs"]
 mod stale_temp_sweep;
 #[path = "standard_wrapper_disclosure.rs"]
@@ -80,6 +82,8 @@ mod test_file_type_call_identity;
 mod tested_private_helper_reach_21668;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
+#[path = "tokio_select_versions_20595.rs"]
+mod tokio_select_versions_20595;
 #[path = "trait_owner_rival_receiver.rs"]
 mod trait_owner_rival_receiver;
 #[path = "troubleshooting_guide.rs"]

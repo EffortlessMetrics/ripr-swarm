@@ -17,15 +17,16 @@ use crate::analysis::classify::{
     function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
     has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
     infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
-    observes_returned_element_field, operand_only_pin, oracle_crediting_relations,
-    outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
-    owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
-    parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_literal_path, removed_exit_guard,
-    returned_array_construction_plain, returned_comparison_view, returned_tuple_holding_predicate,
-    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
-    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
-    use_may_rebind_owner, wrapper_return_boundary_pinned,
+    moved_constant_oracle_pairs, observes_returned_element_field, operand_only_pin,
+    oracle_crediting_relations, outer_imported_names, owner_record_read_masked_anywhere,
+    owner_returns_record, owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere,
+    package_prefix, parameter_rebound, predicate_initialized_field,
+    propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
+    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
+    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
+    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
+    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
+    wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -819,6 +820,7 @@ impl ClassifiedProbeEvidence {
                             owner,
                             context.probe.before.as_deref(),
                             context.probe.after.as_deref(),
+                            context.baseline_owner(),
                             context.index,
                             |assertion| {
                                 pin_syntax
@@ -917,6 +919,13 @@ impl ClassifiedProbeEvidence {
             activation
                 .missing_discriminators
                 .retain(|fact| fact.value != context.probe.expression);
+        }
+        // #20308 review: a moved threshold whose branches agree at every
+        // input the comparison now decides differently has no input that
+        // tells the versions apart, so a missing boundary input would be
+        // advice no test can follow.
+        if context.moved_threshold_agrees {
+            activation.missing_discriminators.clear();
         }
         // #3731 review (F11, G1): the changed owner's package scope, computed
         // once — the cross-package same-name defeats compare each related
@@ -1066,12 +1075,20 @@ impl ClassifiedProbeEvidence {
                     ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
                 receiver_constructors: receiver_constructors.as_ref(),
+                moved_constant: context.moved_constant.as_ref(),
                 index: context.index,
+                old_owner: context.whole_old_owner(),
             },
             owner_has_other_callers,
             assertion_rebinding,
         );
-        let infect = if byte_peek_asserted {
+        let infect = if context.moved_threshold_agrees {
+            StageEvidence::new(
+                StageState::No,
+                Confidence::Medium,
+                "The threshold moved, but both branches return the same value at every input the comparison now decides differently, so no input tells the two versions apart",
+            )
+        } else if byte_peek_asserted {
             StageEvidence::new(
                 StageState::Yes,
                 Confidence::Medium,
@@ -1200,6 +1217,13 @@ impl ClassifiedProbeEvidence {
         // assert the owner only where it and its base side return the same
         // value. Withholding only.
         let infect = match (context.owner_fn, context.owner_baseline.as_ref()) {
+            // A pin of the removed constant is matched by the owner's name
+            // alone, so a test must be seen calling the owner first.
+            (Some(_), Some(crate::analysis::classify::OwnerBaseline::RemovedConstant(_)))
+                if reach.state != StageState::Yes =>
+            {
+                infect
+            }
             (Some(owner), Some(baseline))
                 if (matches!(infect.state, StageState::Yes)
                     && (!assertion_rebinding.after_module_resolution
@@ -1733,7 +1757,10 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
-                    context.owner_old_body.as_deref(),
+                    crate::analysis::classify::OldOwner {
+                        up_to_the_change: context.owner_old_body.as_deref(),
+                        whole: context.whole_old_owner(),
+                    },
                 )?;
                 let pin = if rests_on_both_versions {
                     pin.running_both_versions(owner, context.probe, context.index)?
@@ -2160,6 +2187,7 @@ impl ClassifiedProbeEvidence {
             crate::analysis::classify::early_err_may_share_its_value(
                 context.probe,
                 owner,
+                &context.related_tests,
                 context.index,
                 context.owner_file_changed_lines.as_deref(),
             )
@@ -2413,6 +2441,9 @@ impl ClassifiedProbeEvidence {
                 })
             })
         };
+        // #20277 review: whether some related assertion's owner call is not
+        // shown to leave before the probe's line, read once per finding.
+        let some_owner_pin_may_reach = std::cell::OnceCell::new();
         let reached_tail_pin = |test: &TestSummary, assertion: &OracleFact| {
             let tuple_text = pairing_returned_tuple
                 .as_ref()
@@ -2580,6 +2611,13 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #5334: tests that only a helper-built value connects to the change.
+        let is_helper_value_only = |test: &TestSummary| {
+            context
+                .helper_value_only
+                .iter()
+                .any(|only| std::ptr::eq(*only, test))
+        };
         // #20124: read only where the probe's line is the owner's sole change.
         let arm_float_change = context
             .owner_fn
@@ -2606,6 +2644,23 @@ impl ClassifiedProbeEvidence {
         // Only from here on: the chain entry's own pin above still counts for an
         // owned text return, as it does for a literal one.
         let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
+        let chain_entry_calless: Vec<_> = context
+            .helper_chain
+            .as_ref()
+            .zip(context.owner_fn)
+            .map(|(chain, owner)| {
+                chain
+                    .hops
+                    .iter()
+                    .filter(|hop| {
+                        hop.caller.name != owner.name
+                            || hop.caller.file != owner.file
+                            || hop.caller.start_line != owner.start_line
+                    })
+                    .map(|hop| crate::analysis::classify::callee_for_function(&hop.caller))
+                    .collect()
+            })
+            .unwrap_or_default();
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2638,6 +2693,7 @@ impl ClassifiedProbeEvidence {
                         )
                     },
                 ),
+                chain_entry_calless: &chain_entry_calless,
                 owner_return_pin: &owner_return_pin_admits,
                 agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
@@ -2684,6 +2740,35 @@ impl ClassifiedProbeEvidence {
                             })
                 },
                 reached_tail_pin: &reached_tail_pin,
+                call_leaves_before_probe: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        let leaves = |test: &TestSummary, text: &str| {
+                            crate::analysis::classify::assertion_call_leaves_before_line(
+                                owner,
+                                context.probe.location.line,
+                                test,
+                                text,
+                                context.index,
+                            )
+                        };
+                        // #20277 review: an assertion whose call leaves early
+                        // withholds only when no related strong assertion
+                        // calls the owner in a way not shown to leave. A sibling pin
+                        // that enters the changed guard still sees the change
+                        // (`discount(2_000_000, 1)` beside `discount(-1, 1)`).
+                        leaves(test, &assertion.text)
+                            && !*some_owner_pin_may_reach.get_or_init(|| {
+                                let call = format!("{}(", owner.name);
+                                context.related_tests.iter().any(|(related, _)| {
+                                    related.assertions.iter().any(|other| {
+                                        other.strength == crate::domain::OracleStrength::Strong
+                                            && other.text.contains(&call)
+                                            && !leaves(related, &other.text)
+                                    })
+                                })
+                            })
+                    })
+                },
                 assertion_admitted: &assertion_admitted,
                 assertion_has_known_implicit_observer: &|test, assertion| {
                     if !matches!(
@@ -2947,6 +3032,7 @@ impl ClassifiedProbeEvidence {
                         observation
                     }
                 },
+                reach_only: &is_helper_value_only,
                 setter_writes_field: &|impl_type, setter, field| {
                     setter_plainly_writes(context.index, impl_type, setter, field)
                 },
@@ -3248,14 +3334,15 @@ impl ClassifiedProbeEvidence {
             },
         );
         let complete_proximity_oracles_only = reveal.complete_proximity_oracles_only;
-        let (mut observe, mut discriminate, mut related_tests, matched_total) = (
+        let (observe, discriminate, mut related_tests, matched_total) = (
             reveal.observe,
             reveal.discriminate,
             reveal.related,
             reveal.related_total,
         );
-        let mut observe_attribution = reveal.observe_attribution;
+        let observe_attribution = reveal.observe_attribution;
         let mut discriminate_attribution = Vec::new();
+        let credited_discriminate = discriminate.clone();
         if discriminate.state == StageState::Yes
             && let Some((owner, old_line)) =
                 context.owner_fn.zip(context.owner_sole_change.as_deref())
@@ -3359,14 +3446,10 @@ impl ClassifiedProbeEvidence {
             });
         }
 
-        if let Some(next) = tuple_match::discrimination(context, &observe, &discriminate) {
-            discriminate =
-                apply_discriminate_override(&discriminate, &mut discriminate_attribution, next);
-        }
-        if let Some(next) = side_flip::discrimination(context, &observe, &discriminate) {
-            discriminate =
-                apply_discriminate_override(&discriminate, &mut discriminate_attribution, next);
-        }
+        let discriminate =
+            tuple_match::discrimination(context, &observe, &discriminate).unwrap_or(discriminate);
+        let discriminate =
+            side_flip::discrimination(context, &observe, &discriminate).unwrap_or(discriminate);
         // RIPR-SPEC-0227 rule 3 pairs its own oracles: both sides of the
         // guard's edge are asserted in one test, so the #4828 same-test
         // pairing below has nothing left to establish.
@@ -3375,10 +3458,7 @@ impl ClassifiedProbeEvidence {
         let guard_side_flip = side_flip::guard::discrimination(context, &observe, &discriminate)
             .or_else(|| side_flip::mock_count::discrimination(context, &observe, &discriminate));
         let guard_side_flip_paired = guard_side_flip.is_some();
-        if let Some(next) = guard_side_flip {
-            discriminate =
-                apply_discriminate_override(&discriminate, &mut discriminate_attribution, next);
-        }
+        let discriminate = guard_side_flip.unwrap_or(discriminate);
         // #4828: a boundary-class probe may not read `exposed` by taking a
         // boundary input from one test and a discriminating oracle from
         // another. Infection and discrimination stay independently scored;
@@ -3452,7 +3532,7 @@ impl ClassifiedProbeEvidence {
                 .as_ref()
                 .unwrap_or(context.boundary_probe()),
         };
-        let paired = if (matches!(context.probe.family, ProbeFamily::Predicate)
+        let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
             && infect.state == StageState::Yes
@@ -3493,6 +3573,42 @@ impl ClassifiedProbeEvidence {
                         )
                     })
                 })
+            && !context.moved_constant.as_ref().zip(context.owner_fn).is_some_and(
+                |(moved, owner)| {
+                    moved_constant_oracle_pairs(
+                        moved,
+                        context.probe,
+                        owner,
+                        &test_summaries,
+                        context.index,
+                        |test: &TestSummary, assertion: &OracleFact| {
+                            assertion_admitted(test, assertion)
+                                && (crate::analysis::classify::assertion_is_discriminating(
+                                    assertion,
+                                ) || owner_pin_admits(test, assertion))
+                                && !import_defeats(test, &owner.name)
+                                && !cross_package_defeats(test, &owner.name)
+                        },
+                        |test: &TestSummary, assertion: &OracleFact| {
+                            if !(assertion_admitted(test, assertion)
+                                && owner_pin_admits(test, assertion)
+                                && !import_defeats(test, &owner.name)
+                                && !cross_package_defeats(test, &owner.name))
+                            {
+                                return None;
+                            }
+                            match pin_syntax.helper_loan(test, assertion, context.index) {
+                                Some(loan) => (!mask_comments_and_strings(&loan.helper)
+                                    .contains(&owner.name))
+                                .then_some(loan.call_lines),
+                                None => (test.start_line..=test.end_line)
+                                    .contains(&assertion.line)
+                                    .then(|| vec![assertion.line]),
+                            }
+                        },
+                    )
+                },
+            )
             && !returned_comparison_pairing.as_ref().is_some_and(|view| {
                 context.owner_fn.is_some_and(|owner| {
                     threshold_move_oracle_pairs(
@@ -3663,23 +3779,17 @@ impl ClassifiedProbeEvidence {
                 same_test_pairing_missing_summary(),
             )
         } else {
-            discriminate.clone()
+            discriminate
         };
-        discriminate =
-            apply_discriminate_override(&discriminate, &mut discriminate_attribution, paired);
-        discriminate = apply_discriminate_override(
-            &discriminate,
-            &mut discriminate_attribution,
-            if byte_peek_missed && discriminate.state == StageState::Yes {
-                StageEvidence::new(
-                    StageState::Weak,
-                    Confidence::Medium,
-                    same_test_pairing_missing_summary(),
-                )
-            } else {
-                discriminate.clone()
-            },
-        );
+        let discriminate = if byte_peek_missed && discriminate.state == StageState::Yes {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                same_test_pairing_missing_summary(),
+            )
+        } else {
+            discriminate
+        };
         let unpaired_gate = |grouped: bool| {
             let owner = context.owner_fn?;
             crate::analysis::classify::unpaired_return_gate(
@@ -3708,26 +3818,21 @@ impl ClassifiedProbeEvidence {
         // observes the constructed field. A token that merely coincides with
         // the field value (`Box` in `downcast_ref::<Box<dyn E>>()`) must not
         // make the finding `exposed` while that fact says nothing observes it.
-        discriminate = apply_discriminate_override(
-            &discriminate,
-            &mut discriminate_attribution,
-            if matches!(context.probe.family, ProbeFamily::FieldConstruction)
-                && discriminate.state == StageState::Yes
-                && activation.missing_discriminators.iter().any(|fact| {
-                    fact.flow_sink
-                        .as_ref()
-                        .is_some_and(|sink| sink.kind == FlowSinkKind::StructField)
-                })
-            {
-                StageEvidence::new(
-                    StageState::Weak,
-                    Confidence::Medium,
-                    "Discriminator unconfirmed: no field-value assertion observes the constructed field",
-                )
-            } else {
-                discriminate.clone()
-            },
-        );
+        let discriminate = if matches!(context.probe.family, ProbeFamily::FieldConstruction)
+            && discriminate.state == StageState::Yes
+            && activation.missing_discriminators.iter().any(|fact| {
+                fact.flow_sink
+                    .as_ref()
+                    .is_some_and(|sink| sink.kind == FlowSinkKind::StructField)
+            }) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                "Discriminator unconfirmed: no field-value assertion observes the constructed field",
+            )
+        } else {
+            discriminate
+        };
         // #7077: an exact pin on the field is no discriminator when every
         // test that pins it also pins a sibling field, bound to one operand,
         // to the same value: the field equals that operand there. Both
@@ -3740,47 +3845,37 @@ impl ClassifiedProbeEvidence {
                     && discriminate.state == StageState::Yes
             })
             .and_then(|owner| outer_imported_names(context.index, owner));
-        discriminate = apply_discriminate_override(
-            &discriminate,
-            &mut discriminate_attribution,
-            if matches!(context.probe.family, ProbeFamily::FieldConstruction)
-                && discriminate.state == StageState::Yes
-                && let Some(owner) = context.owner_fn
-                && let Some(pin) = operand_only_pin(
-                    &context.probe.expression,
-                    owner,
-                    outer_imports.as_ref(),
-                    &context.related_tests,
-                    context.index,
-                )
-            {
-                StageEvidence::new(StageState::Weak, Confidence::Medium, pin.summary())
-            } else {
-                discriminate.clone()
-            },
-        );
+        let discriminate = if matches!(context.probe.family, ProbeFamily::FieldConstruction)
+            && discriminate.state == StageState::Yes
+            && let Some(owner) = context.owner_fn
+            && let Some(pin) = operand_only_pin(
+                &context.probe.expression,
+                owner,
+                outer_imports.as_ref(),
+                &context.related_tests,
+                context.index,
+            ) {
+            StageEvidence::new(StageState::Weak, Confidence::Medium, pin.summary())
+        } else {
+            discriminate
+        };
         // #9444: an exact pin on a masked integer cast is no discriminator
         // for mask bits that no pinned input sets: a narrower mask returns
         // the same value there.
-        discriminate = apply_discriminate_override(
-            &discriminate,
-            &mut discriminate_attribution,
-            if matches!(context.probe.family, ProbeFamily::ReturnValue)
-                && discriminate.state == StageState::Yes
-                && let Some(owner) = context.owner_fn
-                && let Some(mask) = unexercised_mask_bits(
-                    &context.probe.expression,
-                    &owner.name,
-                    owner.body.as_str(),
-                    &context.related_tests,
-                    context.index,
-                )
-            {
-                StageEvidence::new(StageState::Weak, Confidence::Medium, mask.summary())
-            } else {
-                discriminate.clone()
-            },
-        );
+        let discriminate = if matches!(context.probe.family, ProbeFamily::ReturnValue)
+            && discriminate.state == StageState::Yes
+            && let Some(owner) = context.owner_fn
+            && let Some(mask) = unexercised_mask_bits(
+                &context.probe.expression,
+                &owner.name,
+                owner.body.as_str(),
+                &context.related_tests,
+                context.index,
+            ) {
+            StageEvidence::new(StageState::Weak, Confidence::Medium, mask.summary())
+        } else {
+            discriminate
+        };
         // #8480: the generic oracle path credits a whole-object equality
         // assertion on the returned value without consulting the owner
         // return pin, so a returned type whose `Drop` may exit while
@@ -3789,26 +3884,21 @@ impl ClassifiedProbeEvidence {
         // holds for the error-path and predicate families: their credited
         // shapes hold the returned value in the asserting test while it
         // decides, so the same unwind can mask the failure.
-        discriminate = apply_discriminate_override(
-            &discriminate,
-            &mut discriminate_attribution,
-            if matches!(
-                context.probe.family,
-                ProbeFamily::ReturnValue | ProbeFamily::ErrorPath | ProbeFamily::Predicate
-            ) && discriminate.state == StageState::Yes
-                && context.owner_fn.is_some_and(|owner| {
-                    !OwnerReturnPin::returned_types_drop_plain(owner, context.index)
-                })
-            {
-                StageEvidence::new(
-                    StageState::Weak,
-                    Confidence::Medium,
-                    "Discriminator unconfirmed: a non-plain Drop on the returned type may exit while unwinding from a failed assertion (observation_unverified)",
-                )
-            } else {
-                discriminate.clone()
-            },
-        );
+        let discriminate = if matches!(
+            context.probe.family,
+            ProbeFamily::ReturnValue | ProbeFamily::ErrorPath | ProbeFamily::Predicate
+        ) && discriminate.state == StageState::Yes
+            && context.owner_fn.is_some_and(|owner| {
+                !OwnerReturnPin::returned_types_drop_plain(owner, context.index)
+            }) {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                "Discriminator unconfirmed: a non-plain Drop on the returned type may exit while unwinding from a failed assertion (observation_unverified)",
+            )
+        } else {
+            discriminate
+        };
         // #8084: the generic oracle path can credit an indexed field assertion
         // as observing the whole returned array; when any element field or
         // non-record element may exit during construction (blocks, calls, and
@@ -3816,40 +3906,45 @@ impl ClassifiedProbeEvidence {
         // its assertion. Ordinary arithmetic on literals and paths does not
         // demote, mirroring the indexed pin refusal scope in
         // `element_field_pin`.
-        discriminate = apply_discriminate_override(
-            &discriminate,
-            &mut discriminate_attribution,
-            if matches!(context.probe.family, ProbeFamily::ReturnValue)
-                && discriminate.state == StageState::Yes
-                && context
-                    .owner_fn
-                    .is_some_and(|owner| !returned_array_construction_plain(owner))
-            {
-                StageEvidence::new(
-                    StageState::Weak,
-                    Confidence::Medium,
-                    "Discriminator unconfirmed: constructing the returned array may exit before the test reaches its assertion (observation_unverified)",
-                )
-            } else {
-                discriminate.clone()
-            },
-        );
+        let discriminate = if matches!(context.probe.family, ProbeFamily::ReturnValue)
+            && discriminate.state == StageState::Yes
+            && context
+                .owner_fn
+                .is_some_and(|owner| !returned_array_construction_plain(owner))
+        {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                "Discriminator unconfirmed: constructing the returned array may exit before the test reaches its assertion (observation_unverified)",
+            )
+        } else {
+            discriminate
+        };
         // #14936: a deleted `if <cond> { return <constant>; }` whose constant
         // is the candidate owner's whole-body constant tail returns the same
         // value on both sides for every input the guard took, so an exact pin
         // on the owner's return does not discriminate the deletion.
-        discriminate = apply_discriminate_override(
-            &discriminate,
-            &mut discriminate_attribution,
-            if matches!(context.probe.family, ProbeFamily::ReturnValue)
-                && discriminate.state == StageState::Yes
-                && let Some(agreement) = context.deleted_guard_agreement.as_ref()
-            {
-                StageEvidence::new(StageState::Weak, Confidence::Medium, agreement.summary())
-            } else {
-                discriminate.clone()
-            },
-        );
+        let discriminate = if matches!(context.probe.family, ProbeFamily::ReturnValue)
+            && discriminate.state == StageState::Yes
+            && let Some(agreement) = context.deleted_guard_agreement.as_ref()
+        {
+            StageEvidence::new(StageState::Weak, Confidence::Medium, agreement.summary())
+        } else {
+            discriminate
+        };
+        // #21007: an assertion on the returned value passes with any panic
+        // text, so it does not discriminate an edit of that text alone.
+        let discriminate = if context.unread_panic_text
+            && matches!(discriminate.state, StageState::Yes | StageState::Weak)
+        {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                crate::analysis::classify::PanicTextChange::summary(),
+            )
+        } else {
+            discriminate
+        };
         // Tests kept only as suggested locations never run the owner, so
         // they neither activate the change nor observe it.
         let reach_ruled_out = reach.state == StageState::No
@@ -3875,7 +3970,7 @@ impl ClassifiedProbeEvidence {
             && context.owner_fn.is_some_and(|owner| {
                 crate::analysis::classify::owner_unreferenced_in_workspace(owner, context.index)
             });
-        let mut reach = if unreferenced {
+        let reach = if unreferenced {
             StageEvidence::new(
                 reach.state,
                 reach.confidence,
@@ -3956,66 +4051,62 @@ impl ClassifiedProbeEvidence {
             None => (infect, propagate),
         };
         let infect = unreached(infect, "activate");
-        observe = unreached(observe, "observe");
-        discriminate = apply_discriminate_override(
-            &discriminate,
-            &mut discriminate_attribution,
-            unreached(discriminate.clone(), "discriminate"),
-        );
+        let observe = unreached(observe, "observe");
+        let discriminate = unreached(discriminate, "discriminate");
         let propagate = reach_only_chain::withhold_credit_by_name(context, propagate);
-        if assigned_field_unread {
-            observe = StageEvidence::new(
-                StageState::No,
-                Confidence::Medium,
-                "No test that runs the owner checks anything after the call, so nothing observes the written field",
-            );
-            discriminate = apply_discriminate_override(
-                &discriminate,
-                &mut discriminate_attribution,
+        let (observe, discriminate) = if assigned_field_unread {
+            (
+                StageEvidence::new(
+                    StageState::No,
+                    Confidence::Medium,
+                    "No test that runs the owner checks anything after the call, so nothing observes the written field",
+                ),
                 StageEvidence::new(
                     StageState::No,
                     Confidence::Medium,
                     "No assertion found on the tests that run the owner",
                 ),
-            );
-        }
+            )
+        } else {
+            (observe, discriminate)
+        };
 
         // #1715: a complete expression identifies the changed `?`, but an
         // equality for another error exit cannot certify that propagation path.
         // Retain the closing-line origin and refuse new token-only promotion
         // until same-test activation of this exact boundary is established.
-        if context.propagation_origin.is_some() && discriminate.state == StageState::Yes {
-            discriminate = apply_discriminate_override(
-                &discriminate,
-                &mut discriminate_attribution,
-                StageEvidence::new(
-                    StageState::Weak,
-                    Confidence::Low,
-                    format!(
-                        "Complete propagation subject located; activation of the changed `?` exit is unestablished ({PROPAGATION_BOUNDARY_UNVERIFIED})"
-                    ),
+        let discriminate = if context.propagation_origin.is_some()
+            && discriminate.state == StageState::Yes
+        {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Low,
+                format!(
+                    "Complete propagation subject located; activation of the changed `?` exit is unestablished ({PROPAGATION_BOUNDARY_UNVERIFIED})"
                 ),
-            );
-        }
+            )
+        } else {
+            discriminate
+        };
 
         // #9871: a test that calls a reader of the changed constant is related
         // for reach only. Whether its path executes the read is unestablished,
         // so no assertion is credited as observing or discriminating the
         // constant: both stages stay unknown rather than yes/weak.
-        if !context.const_readers.is_empty() {
+        let (observe, discriminate) = if context.const_readers.is_empty() {
+            (observe, discriminate)
+        } else {
             let unknown =
                 |summary: &str| StageEvidence::new(StageState::Unknown, Confidence::Low, summary);
-            observe = unknown(
-                "Not established: whether a test observes the changed constant; the tests only call a function that reads it",
-            );
-            discriminate = apply_discriminate_override(
-                &discriminate,
-                &mut discriminate_attribution,
+            (
+                unknown(
+                    "Not established: whether a test observes the changed constant; the tests only call a function that reads it",
+                ),
                 unknown(
                     "Not established: whether a test discriminates the changed constant; the tests only call a function that reads it",
                 ),
-            );
-        }
+            )
+        };
 
         // #9981 forwarding residual: a related test whose helper asserts after
         // forwarding its closure to an unresolved call has an assertion; the
@@ -4030,21 +4121,19 @@ impl ClassifiedProbeEvidence {
             && observe.summary == NO_OBSERVING_ASSERTION_SUMMARY
             && discriminate.state == StageState::No
             && discriminate.summary == NO_ASSERTION_DISCRIMINATE_SUMMARY;
-        if reports_no_assertion && forwarded.only_limits {
-            observe = StageEvidence::new(
-                StageState::No,
-                observe.confidence.clone(),
-                ASSERTION_CONTEXT_UNESTABLISHED,
-            );
-            discriminate = apply_discriminate_override(
-                &discriminate,
-                &mut discriminate_attribution,
+        let (observe, discriminate) = if reports_no_assertion && forwarded.only_limits {
+            (
+                StageEvidence::new(
+                    StageState::No,
+                    observe.confidence.clone(),
+                    ASSERTION_CONTEXT_UNESTABLISHED,
+                ),
                 StageEvidence::new(
                     StageState::No,
                     discriminate.confidence.clone(),
                     ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
                 ),
-            );
+            )
         } else if reports_no_assertion
             && assigned_path.is_some()
             && !assigned_field_weakly_read
@@ -4052,36 +4141,41 @@ impl ClassifiedProbeEvidence {
         {
             // An assertion-free caller can still observe the write through a
             // later computation. Only the unread-field proof above places it.
-            observe = StageEvidence::new(
-                StageState::Unknown,
-                Confidence::Low,
-                "Whether the reaching test observes the written field is unestablished",
-            );
-            discriminate = apply_discriminate_override(
-                &discriminate,
-                &mut discriminate_attribution,
+            (
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    "Whether the reaching test observes the written field is unestablished",
+                ),
                 StageEvidence::new(
                     StageState::Unknown,
                     Confidence::Low,
                     "Whether the reaching test discriminates the field write is unestablished",
                 ),
-            );
-        }
+            )
+        } else {
+            (observe, discriminate)
+        };
 
         // #16609: the generic "no assertion" summary is false when a retained
         // related-test row carries assertion text that is not established as
         // observing the change (a name-only link, for example). Only the
         // summary sentence changes; the state, confidence and every row stay.
-        if observe.state == StageState::No
+        let discriminate = if observe.state == StageState::No
             && discriminate.state == StageState::No
             && discriminate.summary == NO_ASSERTION_DISCRIMINATE_SUMMARY
             && related_tests.iter().any(|row| row.oracle.is_some())
         {
-            discriminate.summary = ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY.to_string();
-            discriminate.clear_attributed_tests();
-            discriminate_attribution.clear();
-        }
+            StageEvidence::new(
+                StageState::No,
+                discriminate.confidence.clone(),
+                ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY,
+            )
+        } else {
+            discriminate
+        };
 
+        let (mut reach, mut observe, mut discriminate) = (reach, observe, discriminate);
         if matches!(reach.state, StageState::Yes | StageState::Weak) {
             reach.attributed_tests = related_tests
                 .iter()
@@ -4097,8 +4191,12 @@ impl ClassifiedProbeEvidence {
                 })
                 .collect();
         }
-        observe.attributed_tests = std::mem::take(&mut observe_attribution);
-        discriminate.attributed_tests = std::mem::take(&mut discriminate_attribution);
+        observe.attributed_tests = observe_attribution;
+        discriminate.attributed_tests = attribution_after_overrides(
+            &credited_discriminate,
+            &discriminate,
+            discriminate_attribution,
+        );
         reconcile_stage_test_attributions(&mut reach, &related_tests, |state| {
             matches!(state, StageState::Yes | StageState::Weak)
         });
@@ -4804,21 +4902,23 @@ impl PropagationWitnessDiagnostic {
 /// same text the producer writes (#14820).
 pub(in crate::analysis) use crate::domain::UNREFERENCED_IN_WORKSPACE;
 
-/// When a post-reveal override replaces the discriminate stage, drop reveal
-/// attribution unless the override path records its own (#13453).
-pub(super) fn apply_discriminate_override(
-    prior: &StageEvidence,
-    attribution: &mut Vec<StageAttributedTestRef>,
-    next: StageEvidence,
-) -> StageEvidence {
-    if prior.state != next.state
-        || prior.confidence != next.confidence
-        || prior.summary != next.summary
-        || prior.static_limit_kind != next.static_limit_kind
+/// The tests named for the reading reveal credited, or none when a later step
+/// replaced that reading (#13453): the names belong to the reading they were
+/// recorded for.
+fn attribution_after_overrides(
+    credited: &StageEvidence,
+    last: &StageEvidence,
+    attribution: Vec<StageAttributedTestRef>,
+) -> Vec<StageAttributedTestRef> {
+    if credited.state == last.state
+        && credited.confidence == last.confidence
+        && credited.summary == last.summary
+        && credited.static_limit_kind == last.static_limit_kind
     {
-        attribution.clear();
+        attribution
+    } else {
+        Vec::new()
     }
-    next
 }
 
 /// Keep or drop producer-backed stage rows to match the final credited reading (#13453).

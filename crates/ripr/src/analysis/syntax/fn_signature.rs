@@ -6,9 +6,9 @@
 //! clean `ra_ap_syntax` parse the rest of the analyzer trusts and returns
 //! `None` when the file is not parser-valid.
 
-use super::parse_clean_source_file;
 use super::ra::module_attributes_require_test;
 use super::run_memo::{self, Product};
+use super::{parse_clean_expression, parse_clean_source_file};
 use crate::analysis::facts::cfg_predicates::{attribute_test_build_availability, rust_ident_name};
 use crate::analysis::facts::rust_source_text;
 use ra_ap_syntax::{
@@ -792,7 +792,7 @@ pub(crate) fn owner_call_shape_at_line(
     file: &std::path::Path,
     line: usize,
 ) -> Option<String> {
-    let bytes = std::fs::read(root.join(file)).ok()?;
+    let bytes = crate::bounded_input::read_file_inside(root, file).ok()?;
     let source = rust_source_text(&bytes);
     // rustc rejects a file that is not UTF-8; a lossy decode is not a shape
     // the user wrote, so it stays unnamed as before.
@@ -1366,6 +1366,42 @@ pub(crate) fn single_logical(expression: &str) -> Option<ComparisonFact> {
         op: binary.op_token()?.text().to_string(),
         rhs: rhs.syntax().text().to_string(),
     })
+}
+
+/// The outermost connective of a condition [`single_logical`] refuses as a
+/// chain: `||` for `a || b || c` and `a || b && c`, `&&` for `a && b && c`.
+/// `None` when a part of it is a `let` binding, which is no free boolean.
+pub(crate) fn logical_chain_op(expression: &str) -> Option<&'static str> {
+    if single_logical(expression).is_some() {
+        return None;
+    }
+    let trimmed = expression.trim();
+    let condition = trimmed.strip_prefix("if ").unwrap_or(trimmed).trim();
+    let mut root = parse_clean_expression(condition)?;
+    while let ast::Expr::ParenExpr(paren) = root {
+        root = paren.expr()?;
+    }
+    let connective = |expr: &ast::Expr| match expr {
+        ast::Expr::BinExpr(binary) => match binary.op_token()?.text() {
+            "&&" => Some("&&"),
+            "||" => Some("||"),
+            _ => None,
+        },
+        _ => None,
+    };
+    let op = connective(&root)?;
+    let mut parts = vec![root];
+    while let Some(part) = parts.pop() {
+        if matches!(part, ast::Expr::LetExpr(_)) {
+            return None;
+        }
+        if connective(&part).is_some()
+            && let ast::Expr::BinExpr(binary) = part
+        {
+            parts.extend([binary.lhs()?, binary.rhs()?]);
+        }
+    }
+    Some(op)
 }
 
 /// One argument of a call's argument list, as the parser split it.

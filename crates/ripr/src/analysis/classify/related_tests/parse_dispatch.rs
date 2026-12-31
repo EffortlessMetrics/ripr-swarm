@@ -59,6 +59,7 @@ use ra_ap_syntax::{
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::equality_dispatch::{
     impl_header, plain_type_name, std_trait_is_unshadowed, type_scope_is_clear,
@@ -67,6 +68,88 @@ use super::operator_dispatch::{file_is_clear, stringified_ranges};
 use super::{FunctionSummary, RustIndex, TestSummary, is_ident_byte, mask_comments_and_strings};
 use crate::analysis::classify::{call_identity, helper_transfer, owner_pin};
 use crate::analysis::syntax::parse_clean_source_file;
+
+/// Linked parse sites and one parsed scope body for parse-result assertion
+/// admission (#22234). Built once per (owner, test, impl type) and reused for
+/// every assertion line of that related test.
+pub(in crate::analysis::classify) struct ParseScopePrep {
+    pub(super) summary: TestSummary,
+    sites: Vec<usize>,
+    receivers: Vec<String>,
+    locals: Vec<String>,
+    inputs: BTreeSet<String>,
+    tree: Arc<ra_ap_syntax::Parse<ast::SourceFile>>,
+}
+
+pub(in crate::analysis::classify) struct ParseAssertionPrep {
+    scopes: Vec<ParseScopePrep>,
+}
+
+impl ParseAssertionPrep {
+    fn holder_for_line(&self, assertion_line: usize) -> Option<&ParseScopePrep> {
+        self.scopes.iter().find(|scope| {
+            (scope.summary.start_line..=scope.summary.end_line).contains(&assertion_line)
+        })
+    }
+
+    fn has_linked_sites(&self) -> bool {
+        !self.scopes.is_empty()
+    }
+}
+
+fn build_parse_assertion_prep(
+    index: &RustIndex,
+    test: &TestSummary,
+    impl_type: &str,
+) -> ParseAssertionPrep {
+    let mut scopes = Vec::new();
+    for scope in parse_scopes(test, index) {
+        let sites = linked_parse_sites(test, &scope, impl_type);
+        if sites.is_empty() {
+            continue;
+        }
+        let Some(tree) = parse_clean_source_file(&scope.body).map(Arc::new) else {
+            continue;
+        };
+        let receivers: Vec<String> = sites
+            .iter()
+            .filter_map(|&dot| receiver_text(&scope.body, dot))
+            .filter(|receiver| receiver_value_is_known(test, &scope, receiver))
+            .map(str::to_string)
+            .collect();
+        let receiver_refs: Vec<&str> = receivers.iter().map(String::as_str).collect();
+        let locals = parse_locals(&scope.body, &receiver_refs, impl_type);
+        let inputs = parse_inputs(test, &scope, &receiver_refs);
+        scopes.push(ParseScopePrep {
+            summary: scope,
+            sites,
+            receivers,
+            locals,
+            inputs,
+            tree,
+        });
+    }
+    ParseAssertionPrep { scopes }
+}
+
+fn parse_assertion_prep(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    impl_type: &str,
+) -> Arc<ParseAssertionPrep> {
+    let key = format!(
+        "parse_assert:{}:{}:{}:{}:{}",
+        owner.id.0,
+        test.file.display(),
+        test.start_line,
+        test.name,
+        impl_type
+    );
+    index
+        .call_identity_memos
+        .parse_assertion_prep(key, || build_parse_assertion_prep(index, test, impl_type))
+}
 
 /// The `str::parse` reading of an owner.
 pub(super) struct ParseOwner<'a> {
@@ -450,7 +533,7 @@ fn integration_test_binds(
             .insert(test.file.clone(), binds);
         binds
     });
-    file_binds && std_macros_only(scopes)
+    file_binds && std_macros_only(scopes, Some(source))
 }
 
 /// The part of [`integration_test_binds`] that reads only the test's file and
@@ -491,14 +574,48 @@ fn integration_file_binds(
         && file_imports_only_library_type(source, impl_type, &names)
 }
 
+/// Whether `path` names one [`STD_EXPRESSION_MACROS`] macro: bare or under an
+/// unproved `std`/`core` root (`::std::assert_eq!`, `core :: format !`).
+fn is_std_expression_macro_path(
+    path: &ast::Path,
+    call: &ast::MacroCall,
+    file_root: Option<&ra_ap_syntax::SyntaxNode>,
+) -> bool {
+    let path_compact: String = path
+        .syntax()
+        .text()
+        .to_string()
+        .split_whitespace()
+        .collect();
+    let leaf = path_compact
+        .rsplit("::")
+        .next()
+        .filter(|leaf| !leaf.is_empty())
+        .unwrap_or(path_compact.as_str());
+    if !STD_EXPRESSION_MACROS.contains(&leaf) {
+        return false;
+    }
+    if path_compact == leaf {
+        return true;
+    }
+    let proof_root = file_root.unwrap_or_else(|| call.syntax());
+    crate::analysis::syntax::ra::std_macro_root_is_unrebound(&path_compact, proof_root)
+}
+
 /// Whether the bodies expand only [`STD_EXPRESSION_MACROS`] and import nothing.
-fn std_macros_only(scopes: &[TestSummary]) -> bool {
+pub(in crate::analysis::classify::related_tests) fn std_macros_only(
+    scopes: &[TestSummary],
+    file_source: Option<&str>,
+) -> bool {
+    let file_root = file_source
+        .and_then(parse_clean_source_file)
+        .map(|parsed| parsed.tree().syntax().clone());
     scopes.iter().all(|scope| {
         parse_clean_source_file(&scope.body).is_some_and(|parsed| {
             parsed.tree().syntax().descendants().all(|node| {
                 match ast::MacroCall::cast(node.clone()) {
                     Some(call) => call.path().is_some_and(|path| {
-                        STD_EXPRESSION_MACROS.contains(&path.syntax().text().to_string().as_str())
+                        is_std_expression_macro_path(&path, &call, file_root.as_ref())
                     }),
                     None => !ast::Use::can_cast(node.kind()),
                 }
@@ -767,17 +884,12 @@ pub(super) fn assertion_misses_parse_result(
             return false;
         }
     }
-    let scopes = parse_scopes(test, index);
-    if scopes
-        .iter()
-        .all(|scope| linked_parse_sites(test, scope, impl_type).is_empty())
-    {
+    let prep = parse_assertion_prep(index, owner, test, impl_type);
+    if !prep.has_linked_sites() {
         return false;
     }
     // The body that holds the assertion: the test's, or a lending helper's.
-    let holder = scopes
-        .iter()
-        .find(|scope| (scope.start_line..=scope.end_line).contains(&assertion_line));
+    let holder = prep.holder_for_line(assertion_line);
     // The error type, when the change names it: an expected value that names
     // it only aside can then pass for a pin of the changed variant.
     let error_type = declared_error_type(owner, index)
@@ -803,6 +915,13 @@ fn names_word(masked: &str, name: &str) -> bool {
 /// The last segment of the `type Err = ..;` of the owner's impl, when the
 /// workspace declares a type of that name.
 fn declared_error_type(owner: &FunctionSummary, index: &RustIndex) -> Option<String> {
+    let key = format!("parse_owner_error:{}", owner.id.0);
+    index
+        .call_identity_memos
+        .parse_owner_error_type(key, || declared_error_type_uncached(owner, index))
+}
+
+fn declared_error_type_uncached(owner: &FunctionSummary, index: &RustIndex) -> Option<String> {
     let facts = index.files().get(&owner.file)?;
     let source = &facts.data().source;
     let tree = parse_clean_source_file(source)?.tree();
@@ -1029,23 +1148,16 @@ fn path_segments<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
 fn compares_parse_result(
     index: &RustIndex,
     test: &TestSummary,
-    scope: &TestSummary,
+    scope: &ParseScopePrep,
     assertion_text: &str,
     impl_type: &str,
     error_type: Option<&str>,
 ) -> bool {
-    let sites = linked_parse_sites(test, scope, impl_type);
-    if sites.is_empty() {
+    if scope.sites.is_empty() {
         return false;
     }
-    // The receivers of the linked sites, as written, whose value is known: a
-    // literal, or a binding a literal reaches.
-    let receivers: Vec<&str> = sites
-        .iter()
-        .filter_map(|&dot| receiver_text(&scope.body, dot))
-        .filter(|receiver| receiver_value_is_known(test, scope, receiver))
-        .collect();
-    let locals = parse_locals(&scope.body, &receivers, impl_type);
+    let receivers: Vec<&str> = scope.receivers.iter().map(String::as_str).collect();
+    let locals = &scope.locals;
     let Some((name, operands)) = macro_operands(assertion_text) else {
         // A smoke `unwrap`/`expect` line is its own, weak, oracle.
         let line = compact(assertion_text);
@@ -1059,22 +1171,36 @@ fn compares_parse_result(
         });
     };
     let equality = name.ends_with("_eq") || name.ends_with("_ne");
-    let inputs = parse_inputs(test, scope, &receivers);
+    let inputs = &scope.inputs;
     let compared = operands.iter().take(if equality { 2 } else { 1 });
     let mut results = 0usize;
     let mut others_parse_free = true;
+    let Some(function) = scope
+        .tree
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)
+    else {
+        return false;
+    };
     for operand in compared {
-        if operand_is_parse_result(operand, &receivers, &locals, impl_type, !equality) {
+        if operand_is_parse_result(operand, &receivers, locals, impl_type, !equality) {
             results += 1;
         } else if equality {
-            others_parse_free &= ParseFree::of(index, test, scope).is_some_and(|mut free| {
-                free.inputs = inputs.clone();
-                operand_expression(operand).is_some_and(|expression| {
-                    free.holds(&expression, 0)
-                        && !error_type.is_some_and(|error_type| {
-                            names_error_only_aside(&expression, &free.function, error_type)
-                        })
-                })
+            let free = ParseFree {
+                index,
+                test,
+                scope: &scope.summary,
+                function: function.clone(),
+                parameter_only: None,
+                inputs: inputs.clone(),
+            };
+            others_parse_free &= operand_expression(operand).is_some_and(|expression| {
+                free.holds(&expression, 0)
+                    && !error_type.is_some_and(|error_type| {
+                        names_error_only_aside(&expression, &free.function, error_type)
+                    })
             });
         }
     }
@@ -1752,7 +1878,7 @@ fn parse_locals(body: &str, receivers: &[&str], impl_type: &str) -> Vec<String> 
 fn macro_operands(text: &str) -> Option<(String, Vec<String>)> {
     let masked = mask_comments_and_strings(text);
     let bang = masked.find('!')?;
-    let name = masked[..bang].trim();
+    let name: String = masked[..bang].split_whitespace().collect();
     if name.is_empty() || !name.bytes().all(|byte| is_ident_byte(byte) || byte == b':') {
         return None;
     }
@@ -1772,7 +1898,7 @@ fn macro_operands(text: &str) -> Option<(String, Vec<String>)> {
                     if !last.is_empty() {
                         operands.push(last.to_string());
                     }
-                    return Some((name.to_string(), operands));
+                    return Some((name, operands));
                 }
             }
             b'<' if angles > 0 || masked[..at].trim_end().ends_with("::") => angles += 1,
@@ -1923,5 +2049,7 @@ fn receiver_is_string_literal(raw: &str, dot: usize) -> bool {
         })
 }
 
+#[cfg(test)]
+mod scaling_tests;
 #[cfg(test)]
 mod tests;

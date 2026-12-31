@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an integration test that checks a `str::parse::<T>()` result with `::std::assert_eq!`, `std::assert_eq!`, `core::assert_eq!`, or `::core::assert_eq!` now links to `impl FromStr for T` like a bare `assert_eq!`. Other namespaced assertion macros still relate nothing (#21690).

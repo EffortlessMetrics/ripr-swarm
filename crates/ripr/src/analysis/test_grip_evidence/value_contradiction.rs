@@ -147,10 +147,12 @@ fn unit_variant_verdict(
     let [actual, expected, ..] = arguments.as_slice() else {
         return None;
     };
+    // The expected text is a cheap no for most assertions; the owner's tail
+    // needs its body parsed.
+    let (expected_enum, expected_variant) = expected.trim().split_once("::")?;
     owner_call_arguments(actual, &owner.name)?;
     let (tail_enum, tail_variant) =
         crate::analysis::classify::whole_body_unit_variant_tail(&owner.body)?;
-    let (expected_enum, expected_variant) = expected.trim().split_once("::")?;
     if expected_enum != tail_enum {
         return None;
     }
@@ -433,12 +435,19 @@ pub(in crate::analysis) struct PointerReturnChange {
     current: SourceText,
     before: String,
     after: String,
+    /// #19793: the owner as it stood before the diff, when the diff changes
+    /// more than the probe's line and shows every old line. `None` reads the
+    /// old version by swapping the probe's old text into the new owner.
+    old_owner: Option<String>,
     baseline: OnceLock<Option<String>>,
     /// #19786: the fold evaluates each integer type in the built-in range of
     /// its spelling. When the owner's file may rebind a primitive integer
     /// name or glob-import beyond its parent (#16447), the both-versions
     /// comparison is not trusted.
     integer_names_trusted: bool,
+    /// #21280: the owner takes a `char`, so its texts and each call are read
+    /// with `char` values as code points.
+    reads_chars: bool,
     /// #19662: the comparison reads module integer consts as their
     /// literals. Before that reading such an owner kept no pin behind a
     /// collapsing step, so it credits a call only where both versions were
@@ -459,16 +468,42 @@ impl PointerReturnChange {
         }
         // #19705: byte literals are read as their `u8` integers on both
         // versions, and at each call in [`Self::refuses_call`].
-        let current = byte_literal::read_byte_literals(owner.body.as_str())
+        let reads_chars = char_literal::takes_char(owner.body.as_str());
+        let current: SourceText = read_quoted_literals(owner.body.as_str(), reads_chars)
             .map_or_else(|| owner.body.clone(), Into::into);
+        let after = read_quoted_literals(after, reads_chars).unwrap_or_else(|| after.to_string());
+        // `'a'` is read as `97u32`, which the owner may spell elsewhere too.
+        if current.matches(after.as_str()).count() != 1 {
+            return None;
+        }
         Some(Self {
             current,
-            before: byte_literal::read_byte_literals(before).unwrap_or_else(|| before.to_string()),
-            after: byte_literal::read_byte_literals(after).unwrap_or_else(|| after.to_string()),
+            before: read_quoted_literals(before, reads_chars).unwrap_or_else(|| before.to_string()),
+            after,
+            old_owner: None,
             baseline: OnceLock::new(),
+            reads_chars,
             integer_names_trusted,
             reads_module_constants: false,
         })
+    }
+
+    /// #19793: the same comparison against the owner's real old text. Where
+    /// the diff changes several owner lines, swapping the probe's old line
+    /// into the new owner builds a mixture that is neither version.
+    pub(in crate::analysis) fn against_old_owner(mut self, old_owner: Option<&str>) -> Self {
+        self.old_owner = old_owner.map(|old| {
+            read_quoted_literals(old, self.reads_chars).unwrap_or_else(|| old.to_string())
+        });
+        self.baseline = OnceLock::new();
+        self
+    }
+
+    /// The owner text before the change.
+    fn baseline_text(&self) -> String {
+        self.old_owner
+            .clone()
+            .unwrap_or_else(|| self.current.replacen(&self.after, &self.before, 1))
     }
 
     /// #19662: the same comparison after the module integer consts the
@@ -481,9 +516,19 @@ impl PointerReturnChange {
         before: Option<&str>,
         after: &str,
         index: &RustIndex,
-        file_source: impl FnOnce() -> Option<&'s str>,
+        file_source: impl Fn() -> Option<&'s str>,
         changed_new_lines: &[usize],
+        old_owner: Option<&str>,
     ) -> Option<Self> {
+        let old_owner = match old_owner {
+            Some(old) => Some(module_const_inline::inline_in_old_owner(
+                owner,
+                old,
+                &file_source,
+                changed_new_lines,
+            )?),
+            None => None,
+        };
         let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
             owner,
             before?,
@@ -493,7 +538,8 @@ impl PointerReturnChange {
         )?;
         let integer_names_trusted =
             crate::analysis::classify::owner_file_keeps_integer_names(owner, index);
-        let mut change = Self::new(&inlined, Some(&before), &after, integer_names_trusted)?;
+        let mut change = Self::new(&inlined, Some(&before), &after, integer_names_trusted)?
+            .against_old_owner(old_owner.as_deref());
         change.reads_module_constants = true;
         Some(change)
     }
@@ -511,7 +557,7 @@ impl PointerReturnChange {
         }
         self.baseline
             .get_or_init(|| {
-                let baseline = self.current.replacen(&self.after, &self.before, 1);
+                let baseline = self.baseline_text();
                 OwnerFold::read(&self.current)
                     .zip(OwnerFold::read(&baseline))
                     .is_some_and(|(current, baseline)| {
@@ -536,7 +582,7 @@ impl PointerReturnChange {
         if self.folded_baseline().is_some() {
             return true;
         }
-        let baseline = self.current.replacen(&self.after, &self.before, 1);
+        let baseline = self.baseline_text();
         shared_constructor_payloads(&self.current, &baseline).is_some_and(|(current, baseline)| {
             OwnerFold::read(&current).is_some() && OwnerFold::read(&baseline).is_some()
         })
@@ -614,7 +660,7 @@ impl PointerReturnChange {
         call: &str,
         test_body: Option<&str>,
     ) -> Option<(Vec<String>, String, String)> {
-        let read_call = byte_literal::read_byte_literals(call);
+        let read_call = read_quoted_literals(call, self.reads_chars);
         let call = read_call.as_deref().unwrap_or(call);
         let open = call.find('(')?;
         let inside = super::delimited_contents_at(call, open)?;
@@ -653,20 +699,41 @@ impl PointerReturnChange {
     }
 }
 
+/// `text` with its byte literals read as integers (#19705), and with
+/// `reads_chars` its `char` values as code points (#21280). `None` when it
+/// holds none.
+fn read_quoted_literals(text: &str, reads_chars: bool) -> Option<String> {
+    let bytes = byte_literal::read_byte_literals(text);
+    let chars = reads_chars
+        .then(|| char_literal::read_chars(bytes.as_deref().unwrap_or(text)))
+        .flatten();
+    chars.or(bytes)
+}
+
 /// #17347: [`change_is_invisible_to_every_assertion`] after the module
 /// integer consts the owner names are read as their literals; see
 /// [`module_const_inline`]. `changed_new_lines` are the new-side lines the
-/// diff adds or removes in the owner's file. `None` when the owner names none
-/// or any refusal there applies.
+/// diff adds or removes in the owner's file; `old_owner` is as in
+/// [`ReceiverReadings::old_owner`]. `None` when the owner names none or any
+/// refusal there applies.
 pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
     owner: &FunctionSummary,
-    (before, after): (&str, &str),
+    (before, after, old_owner): (&str, &str, Option<&str>),
     tests: &[&TestSummary],
-    file_source: impl FnOnce() -> Option<&'s str>,
+    file_source: impl Fn() -> Option<&'s str>,
     changed_new_lines: &[usize],
     integer_names_trusted: bool,
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
+    let old_owner = match old_owner {
+        Some(old) => Some(module_const_inline::inline_in_old_owner(
+            owner,
+            old,
+            &file_source,
+            changed_new_lines,
+        )?),
+        None => None,
+    };
     let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
         owner,
         before,
@@ -676,12 +743,15 @@ pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
     )?;
     // #18353: the inlined owner text is not the indexed body the helper
     // resolution read, so this reading folds no helper call.
-    change_is_invisible_to_every_assertion(
+    change_is_invisible_at_receiver(
         &inlined,
         &before,
         &after,
         tests,
-        None,
+        ReceiverReadings {
+            old_owner: old_owner.as_deref(),
+            ..ReceiverReadings::default()
+        },
         integer_names_trusted,
         index,
     )
@@ -832,6 +902,7 @@ impl InvisibilityReason {
     }
 }
 
+#[cfg(test)]
 pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
     owner: &FunctionSummary,
     before: &str,
@@ -865,6 +936,10 @@ pub(in crate::analysis) struct ReceiverReadings<'a> {
     pub(in crate::analysis) constructors: Option<&'a ReceiverConstructors>,
     /// #18353: the helpers the owner's body calls.
     pub(in crate::analysis) helpers: Option<&'a FoldHelpers>,
+    /// #19793: the owner's whole text before the diff, when the diff changes
+    /// more than the probe's line and shows every old line. `None` reads the
+    /// old version by swapping the probe's old text into the new owner.
+    pub(in crate::analysis) old_owner: Option<&'a str>,
 }
 
 /// [`change_is_invisible_to_every_assertion`], also reading a method that
@@ -882,8 +957,8 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver_discriminants(
 ) -> Option<InvisibilityReason> {
     let receiver = ReceiverReadings {
         discriminants,
-        constructors: None,
         helpers,
+        ..ReceiverReadings::default()
     };
     change_is_invisible_at_receiver(owner, before, after, tests, receiver, true, None)
 }
@@ -1027,16 +1102,25 @@ fn change_is_invisible_given(
     // #19705: a byte literal in the owner or in a test is the `u8` integer
     // it spells; the reading below runs once on the rewritten texts, with
     // the same receiver readings.
+    // #21280: so is a `char` the owner takes, read as its code point.
+    let reads_chars = char_literal::takes_char(owner.body.as_str());
     if let Some((owner, before, after, tests)) =
         byte_literal::read_in_change(owner, before, after, tests)
+            .or_else(|| char_literal::read_in_change(owner, before, after, tests))
     {
         let tests: Vec<&TestSummary> = tests.iter().collect();
+        let old_owner = receiver
+            .old_owner
+            .map(|old| read_quoted_literals(old, reads_chars).unwrap_or_else(|| old.to_string()));
         return change_is_invisible_given(
             &owner,
             &before,
             &after,
             &tests,
-            receiver,
+            ReceiverReadings {
+                old_owner: old_owner.as_deref(),
+                ..receiver
+            },
             separates_elsewhere,
             index,
         );
@@ -1045,6 +1129,7 @@ fn change_is_invisible_given(
         discriminants,
         constructors,
         helpers,
+        old_owner,
     } = receiver;
     // #20262: a struct or array literal tail is read one leaf at a time, and
     // each assertion only on the leaves it projects. Read below, and only
@@ -1056,7 +1141,7 @@ fn change_is_invisible_given(
     if tests.is_empty() || before == after || current.matches(after).count() != 1 {
         return None;
     }
-    let baseline = current.replacen(after, before, 1);
+    let baseline = old_owner.map_or_else(|| current.replacen(after, before, 1), str::to_string);
     // #20229: an owner that calls itself is run again at each such call.
     // Both versions must read that way, or neither does. Assertions that are
     // not equalities keep the owner as it is written.
@@ -1469,7 +1554,12 @@ fn folded_versions(
     // payload (`Ok(x * 2)` to `Ok(x * 3)`) returns equal values exactly when
     // the payloads are equal, so the equality reading folds the payloads
     // (#15414). Relational assertions keep the unpeeled bodies.
-    let peeled = shared_constructor_payloads(current, baseline);
+    // #20528: the same constructor tail below early-return guards both
+    // versions share is read without the guards; see [`guarded_tail`].
+    let peeled = shared_constructor_payloads(current, baseline).or_else(|| {
+        let (current, baseline) = guarded_tail::without_shared_guards(current, baseline)?;
+        shared_constructor_payloads(&current, &baseline)
+    });
     // #16400: a peeled boolean payload (`Some(x >= 0)` to `Some(x > 0)`) is
     // read like any other payload: equal payloads under the one shared
     // constructor are equal values. An unwrapped bare boolean result stays
@@ -2142,6 +2232,35 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     constructors: Option<&ReceiverConstructors>,
     index: Option<&RustIndex>,
 ) -> RangeChangeVisibility {
+    // #21280: a `char` the owner takes is read as its code point.
+    if let Some((read_owner, baseline, _, read_tests)) =
+        char_literal::read_in_change(owner, baseline, "", tests)
+    {
+        let read_tests: Vec<&TestSummary> = read_tests.iter().collect();
+        // The call is named as the test spells it: `f(',')`, not `f(44u32)`.
+        let spelled = |call: String| {
+            changed_condition::call_as_written(&call, &owner.name, tests).unwrap_or(call)
+        };
+        return match owner_change_visibility_at_receiver(
+            &read_owner,
+            &baseline,
+            &read_tests,
+            owner_has_other_callers,
+            constructors,
+            index,
+        ) {
+            RangeChangeVisibility::ExactInputSeparates(call) => {
+                RangeChangeVisibility::ExactInputSeparates(spelled(call))
+            }
+            RangeChangeVisibility::InexactInputSeparates(call) => {
+                RangeChangeVisibility::InexactInputSeparates(spelled(call))
+            }
+            RangeChangeVisibility::EveryAssertedInputAgrees(call) => {
+                RangeChangeVisibility::EveryAssertedInputAgrees(spelled(call))
+            }
+            RangeChangeVisibility::NotEstablished => RangeChangeVisibility::NotEstablished,
+        };
+    }
     change_visibility_where(
         owner,
         baseline,
@@ -3141,20 +3260,18 @@ fn count_name_tokens(text: &str, name: &str) -> usize {
         .count()
 }
 
-/// Bounded witness inputs for a unary primitive integer owner.
+/// Bounded witness inputs for a unary primitive integer owner. A divisor or
+/// a saturation can hide a change below the small ones.
 pub(in crate::analysis) const SEPARATION_WIDE_GRID: [i128; 16] = [
     0, 1, 2, 3, 5, 6, 7, 10, 16, 31, 64, 100, 255, 1000, 4096, 65536,
 ];
 
 /// Whether `current` and `baseline` fold to different values at some call
-/// over a grid of integer arguments (every parameter takes each of
-/// [`SEPARATION_SMALL_GRID`]; a single parameter also takes the wider
-/// [`SEPARATION_WIDE_GRID`], so a change a divisor or a saturation hides below
-/// the small values still counts as a real difference). More than
-/// [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
+/// over a grid of integer arguments: every parameter takes each value of the
+/// [`separation_grid`], fixed values and the ones either version spells. More
+/// than [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
 fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) -> bool {
-    const SEPARATION_SMALL_GRID: [i128; 8] = [0, 1, 2, 3, 5, 6, 7, 10];
-    const SEPARATION_MAX_PARAMETERS: usize = 3;
+    const SEPARATION_MAX_PARAMETERS: usize = 4;
     // #15272: a receiver field either version reads is an input like a
     // parameter. The fields lead, in sorted order, and the owner's own
     // parameters follow.
@@ -3176,11 +3293,7 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
     {
         return false;
     }
-    let grid: &[i128] = if parameters == 1 {
-        &SEPARATION_WIDE_GRID
-    } else {
-        &SEPARATION_SMALL_GRID
-    };
+    let grid = separation_grid::separation_grid(parameters, current, baseline);
     let mut arguments = vec![grid[0]; parameters];
     let mut counters = vec![0usize; parameters];
     loop {
@@ -3912,6 +4025,9 @@ struct FoldPlan {
     names: Vec<String>,
     widths: BTreeMap<String, (i128, i128)>,
     fold_range: Option<(i128, i128)>,
+    /// #19793: the immutable `let`s before the returned expression, as
+    /// (name, initializer), evaluated in order once the parameters are bound.
+    lets: Vec<(String, String)>,
     block: FoldPlanBlock,
     /// Whether the token block holds a decimal integer literal with a type
     /// suffix (`255u8`). The tokenizer drops the suffix, so under the
@@ -3981,6 +4097,8 @@ impl FoldPlan {
             .ret_type()
             .and_then(|ret| declared_integer_range(&ret.syntax().text().to_string()));
         let block = function.body()?;
+        let (lets, block) =
+            read_let_prefix(&block, &names, fold_range).unwrap_or_else(|| (Vec::new(), block));
         let mut suffixed_literal = false;
         let block = match RangeTail::of_block(&block) {
             Some(tail) => FoldPlanBlock::Tail(tail),
@@ -4003,6 +4121,7 @@ impl FoldPlan {
             names,
             widths,
             fold_range,
+            lets,
             block,
             suffixed_literal,
         })
@@ -4024,12 +4143,16 @@ impl FoldPlan {
                 return None;
             }
         }
-        let environment: BTreeMap<String, i128> = self
+        let mut environment: BTreeMap<String, i128> = self
             .names
             .iter()
             .cloned()
             .zip(arguments.iter().copied())
             .collect();
+        for (name, initializer) in &self.lets {
+            let value = fold_expression_with_width(initializer, &environment, self.fold_range)?;
+            environment.insert(name.clone(), value);
+        }
         // The operand guard stands in only where no return width does. Of the
         // range-shaped tails only membership is read under it: its endpoints
         // are one literal or one parameter each, and a membership test cannot
@@ -4067,12 +4190,13 @@ impl FoldPlan {
                     .iter()
                     .map(|name| self.widths.get(name).copied())
                     .collect();
-                // A cast or a helper call (#18353) can give an operand a type
-                // no parameter has.
-                let has_other_type = tokens.iter().any(|token| {
-                    matches!(token, Token::Ident(name) if name == "as"
+                // A cast, a helper call (#18353) or a `let` (#19793) can give an
+                // operand a type no parameter has.
+                let has_other_type = !self.lets.is_empty()
+                    || tokens.iter().any(|token| {
+                        matches!(token, Token::Ident(name) if name == "as"
                         || helpers.is_some_and(|helpers| helpers.body(name).is_some()))
-                });
+                    });
                 let operand_width =
                     comparison_operand_width(range, uniform, &parameter_widths, has_other_type);
                 fold_block_with_helpers(
@@ -4101,6 +4225,7 @@ mod evaluated_std_call;
 mod file_shadow;
 #[cfg(test)]
 mod file_shadow_tests;
+mod guarded_tail;
 mod helper_call;
 mod item_receiver_change;
 pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
@@ -4118,6 +4243,7 @@ mod operand_change;
 mod owner_fold;
 mod recursive_owner;
 mod row_argument;
+mod separation_grid;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;
@@ -4130,6 +4256,12 @@ pub(in crate::analysis) use operand_change::{
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;
+
+mod changed_condition;
+mod char_literal;
+pub(in crate::analysis) use changed_condition::{
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
+};
 
 #[cfg(test)]
 mod fold_plan;
@@ -6448,6 +6580,23 @@ pub(in crate::analysis) fn returned_tuple_tail_reached_by_call(
     .unwrap_or(false)
 }
 
+/// #20277: the argument texts of the one owner call the assertion compares,
+/// read through a `let` the assertion pins, with the owner's own-crate
+/// `qualified_owner_path` spelled bare. `None` when no compared operand or
+/// more than one calls the owner. It reads only the call's spelling and
+/// decides nothing about which function the call reaches.
+pub(in crate::analysis) fn compared_owner_call_arguments(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<Vec<String>> {
+    match spell_owner_bare(owner, oracle_text, qualified_owner_path, test) {
+        Some((oracle, body)) => single_compared_owner_call_in(owner, &oracle, &body, false),
+        None => single_compared_owner_call_in(owner, oracle_text, test.body.as_str(), false),
+    }
+}
+
 /// `qualified_owner_path` is the one path the caller established as the
 /// owner's own-crate spelling (`pkg::owner`). The assertion and the test
 /// body are read with that path spelled bare, together, so a `let` the
@@ -7091,6 +7240,73 @@ fn fold_condition_with_bools(
         return None;
     }
     bool_value(value)
+}
+
+/// #19793: the immutable `let`s that open an owner's block, as (name,
+/// initializer) in order, and a block holding only its returned expression.
+/// `None` leaves the block read as before, which stops at a `let`.
+///
+/// Every value the fold computes is held to the return type's declared range,
+/// so a `let` is read only where nothing gives it another integer type: the
+/// return type names an integer, an annotation names one of the same range,
+/// and the initializer has no `as` cast and no suffixed literal. Any other
+/// statement, pattern, `mut`, attribute or rebound parameter refuses.
+fn read_let_prefix(
+    block: &ast::BlockExpr,
+    parameters: &[String],
+    fold_range: Option<(i128, i128)>,
+) -> Option<(Vec<(String, String)>, ast::BlockExpr)> {
+    let range = fold_range?;
+    let tail = block.tail_expr()?;
+    let mut lets = Vec::new();
+    for statement in block.statements() {
+        let ast::Stmt::LetStmt(binding) = statement else {
+            return None;
+        };
+        let ast::Pat::IdentPat(ident) = binding.pat()? else {
+            return None;
+        };
+        if ident.pat().is_some()
+            || ident.mut_token().is_some()
+            || ident.ref_token().is_some()
+            || binding.let_else().is_some()
+            || binding.ty().is_some_and(|ty| {
+                declared_integer_range(&ty.syntax().text().to_string()) != Some(range)
+            })
+        {
+            return None;
+        }
+        let initializer = binding.initializer()?;
+        let holds_cast = initializer
+            .syntax()
+            .descendants()
+            .any(|node| ast::CastExpr::can_cast(node.kind()));
+        let text = initializer.syntax().text().to_string();
+        if holds_cast
+            || has_suffixed_decimal_literal(&crate::analysis::extract::mask_comments_and_strings(
+                &text,
+            ))
+        {
+            return None;
+        }
+        lets.push((ident.name()?.text().to_string(), text));
+    }
+    if lets.is_empty()
+        || block
+            .syntax()
+            .descendants()
+            .any(|node| ast::Attr::can_cast(node.kind()))
+        || parameter_is_rebound_or_mutated(block, parameters, None)
+    {
+        return None;
+    }
+    let tail = parse_clean_source_file(&format!("fn tail() {{ {} }}", tail.syntax().text()))?
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?
+        .body()?;
+    Some((lets, tail))
 }
 
 /// Fold a `{ .. }` block with `environment` as the parameter bindings and

@@ -2044,8 +2044,8 @@ fn other_holder_scan_pays_membership_only_for_functions_naming_the_owner() -> Re
 
 #[test]
 fn post_reveal_override_clears_stale_attribution() {
-    let mut stage = StageEvidence::new(StageState::Yes, Confidence::Medium, "credited");
-    let mut attribution = vec![StageAttributedTestRef {
+    let credited = StageEvidence::new(StageState::Yes, Confidence::Medium, "credited");
+    let attribution = vec![StageAttributedTestRef {
         identity: RelatedTestRowIdentity {
             name: "pins_owner".to_string(),
             file: PathBuf::from("tests/a.rs"),
@@ -2054,16 +2054,16 @@ fn post_reveal_override_clears_stale_attribution() {
         },
         role: StageTestAttributionRole::Establishing,
     }];
-    stage = super::apply_discriminate_override(
-        &stage,
-        &mut attribution,
-        StageEvidence::new(StageState::Weak, Confidence::Medium, "downgraded"),
-    );
-    assert!(attribution.is_empty());
-    assert_eq!(stage.state, StageState::Weak);
-    let unchanged = super::apply_discriminate_override(&stage, &mut attribution, stage.clone());
-    assert_eq!(unchanged.state, StageState::Weak);
-    assert!(attribution.is_empty());
+    let kept = super::attribution_after_overrides(&credited, &credited, attribution.clone());
+    assert_eq!(kept, attribution);
+    for replaced in [
+        StageEvidence::new(StageState::Weak, Confidence::Medium, "credited"),
+        StageEvidence::new(StageState::Yes, Confidence::Low, "credited"),
+        StageEvidence::new(StageState::Yes, Confidence::Medium, "another reading"),
+    ] {
+        let kept = super::attribution_after_overrides(&credited, &replaced, attribution.clone());
+        assert!(kept.is_empty(), "{replaced:?}");
+    }
 }
 
 #[test]
