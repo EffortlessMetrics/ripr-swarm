@@ -9092,23 +9092,33 @@ impl OwnerReturnPin {
                     .then(|| owner_call_shape(future, name))
                     .flatten()
             }
-            (false, _) => owner_call_shape(operand, name)
-                .or_else(|| {
-                    matches!(self.path, ReturnPathGate::FixtureReceiver(_))
-                        .then(|| fixture_receiver::FixtureReceiver::inline_call(operand, name))
-                        .flatten()
-                })
-                .or_else(|| {
-                    namesake_field_getter::std_constructor_payload(operand)
-                        .and_then(|inner| owner_call_shape(inner, name))
-                })
-                .or_else(|| {
-                    self.returns_borrowed_str
-                        .then(|| namesake_field_getter::deref_payload(operand))
-                        .flatten()
-                        .and_then(|inner| owner_call_shape(inner, name))
-                }),
+            (false, _) => owner_call_shape(operand, name).or_else(|| {
+                matches!(self.path, ReturnPathGate::FixtureReceiver(_))
+                    .then(|| fixture_receiver::FixtureReceiver::inline_call(operand, name))
+                    .flatten()
+            }),
         }
+    }
+
+    /// [`Self::awaited_call_shape`] for one side of an equality, also through
+    /// `Some(..)`, `Ok(..)` or, for a text, `*`: both sides carry the wrapper
+    /// there (#22217). No other check may read past it, since
+    /// `assert!(Some(owner(..)).is_some())` holds whatever the owner returns.
+    fn compared_call_shape<'a>(
+        &self,
+        poll_context: Option<(&TestSummary, &RustIndex, &OwnerPinSyntax)>,
+        operand: &'a str,
+    ) -> Option<CallShape<'a>> {
+        self.awaited_call_shape(poll_context, operand, &self.name)
+            .or_else(|| {
+                let payload =
+                    namesake_field_getter::std_constructor_payload(operand).or_else(|| {
+                        self.returns_borrowed_str
+                            .then(|| namesake_field_getter::deref_payload(operand))
+                            .flatten()
+                    })?;
+                (!self.awaited).then(|| owner_call_shape(payload, &self.name))?
+            })
     }
 
     /// [`Self::awaited_call_shape`], also reading the owner's operator
@@ -10164,8 +10174,8 @@ impl OwnerReturnPin {
             let helper_wrapped =
                 self.helper_wrapped_pin(test, assertion, spelling, index, syntax, operands);
             match (
-                self.awaited_call_shape(poll_context, operands[0], &self.name),
-                self.awaited_call_shape(poll_context, operands[1], &self.name),
+                self.compared_call_shape(poll_context, operands[0]),
+                self.compared_call_shape(poll_context, operands[1]),
                 rendered,
             ) {
                 (_, _, Some(pin)) if renders || indexes => pin,
@@ -10392,8 +10402,8 @@ impl OwnerReturnPin {
             };
             tuple_projected = !projection.is_empty();
             match (
-                self.awaited_call_shape(poll_context, left, &self.name),
-                self.awaited_call_shape(poll_context, right, &self.name),
+                self.compared_call_shape(poll_context, left),
+                self.compared_call_shape(poll_context, right),
             ) {
                 (Some(call), None) => (call, right, Some(left)),
                 (None, Some(call)) => (call, left, Some(right)),

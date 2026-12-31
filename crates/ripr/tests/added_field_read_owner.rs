@@ -465,6 +465,12 @@ fn namesake_getter_partial_and_homonym_spellings_stay_not_credited() -> Result<(
     check(
         &[
             row(
+                "wrapper that is always present",
+                "Item",
+                SIZE_NAMESAKE,
+                &format!("{v} assert!(Some(v.size()).is_some());"),
+            ),
+            row(
                 "length only",
                 "Item",
                 NAME_NAMESAKE,
