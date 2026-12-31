@@ -24,7 +24,7 @@
 //! same name as the owner's.
 
 use super::super::rust_index::{RustIndex, TestSummary};
-use super::helper_transfer::{impl_self_type, receiver_expression};
+use super::helper_transfer::{self, impl_self_type};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
 use ra_ap_syntax::{
@@ -339,7 +339,7 @@ fn spell_owner_calls(text: &str, name: &str, runs_another_method: &dyn Fn(&str) 
                 .strip_suffix('.')
                 .and_then(|before| receiver_expression(&masked, before.len()))
                 .is_some_and(|receiver| runs_another_method(&receiver));
-        spelled.push_str(if another { "another_method" } else { name });
+        spelled.push_str(if another { OTHER_CALL } else { name });
         if !called {
             spelled.push_str("()");
         }
@@ -937,6 +937,60 @@ fn reads_only_numbers(lets: &SoleLets, text: &str, name: &str, result_locals: bo
         start = end;
     }
     true
+}
+
+/// What a call of another type's method is spelled as: one no code writes, so
+/// it is never the owner's own name (#21739).
+const OTHER_CALL: &str = "__ripr_call_of_another_type";
+
+/// The receiver of the `.` at `dot` in `masked`, `f` for `(&f)` and `(f)` too:
+/// a borrow in brackets calls the same inherent method (#21739).
+fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
+    if let Some(receiver) = helper_transfer::receiver_expression(masked, dot) {
+        return Some(receiver);
+    }
+    let before = masked[..dot].trim_end().strip_suffix(')')?;
+    let open = opening_bracket(before)?;
+    // Brackets that follow a name or a value hold arguments, not a receiver.
+    if before[..open]
+        .trim_end()
+        .ends_with(|ch: char| ch.is_alphanumeric() || "_)]>!?".contains(ch))
+    {
+        return None;
+    }
+    whole_receiver(&before[open + 1..])
+}
+
+/// The one receiver that all of `text` is, a borrow and brackets around it
+/// aside: `f` for `&(f)`, nothing for `(m) + f`.
+fn whole_receiver(text: &str) -> Option<String> {
+    let text = text.trim();
+    let borrowed = text.trim_start_matches('&').trim_start();
+    let borrowed = borrowed
+        .strip_prefix("mut ")
+        .filter(|_| borrowed.len() < text.len())
+        .unwrap_or(borrowed)
+        .trim();
+    if let Some(before) = borrowed.strip_suffix(')')
+        && opening_bracket(before) == Some(0)
+    {
+        return whole_receiver(&before[1..]);
+    }
+    helper_transfer::receiver_expression(borrowed, borrowed.len())
+        .filter(|receiver| receiver.trim() == borrowed)
+}
+
+/// Where the bracket opens that a `)` right after `before` closes.
+fn opening_bracket(before: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    before.char_indices().rev().find_map(|(at, ch)| {
+        match ch {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    })
 }
 
 /// Whether `candidate` is the only function named like it in an `impl` of
