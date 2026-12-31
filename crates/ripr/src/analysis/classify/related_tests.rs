@@ -6156,17 +6156,22 @@ pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) 
     before_ok && after_ok
 }
 
+/// The name that ends at `end_exclusive`, past any blanks before it.
+///
+/// It stops at the first character no name can hold, `、` as much as `,`: a
+/// caller asks for every name of a file, so a walk through a long run of text
+/// outside ASCII would make the check quadratic (#22019).
 fn ident_ending_at(text: &str, end_exclusive: usize) -> Option<&str> {
-    let bytes = text.as_bytes();
-    let mut end = end_exclusive.min(bytes.len());
-    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    let mut start = end;
-    while start > 0 && is_ident_byte(bytes[start - 1]) {
-        start -= 1;
-    }
-    (start < end).then(|| &text[start..end])
+    let head = text
+        .get(..end_exclusive.min(text.len()))?
+        .trim_end_matches(|ch: char| ch.is_ascii_whitespace());
+    let name = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, ch)| ident_continues(*ch))
+        .last()
+        .map(|(start, _)| &head[start..])?;
+    Some(name)
 }
 
 fn qualified_head_prefix(prefix: &str) -> bool {

@@ -6935,6 +6935,11 @@ test cannot fail. Four readings close it:
   input of `w`, so no input of `w` separates the versions. The small grid that
   tells a real change from an equivalent rewrite is therefore read on the owner
   itself as well. `count * 3` changed to `3 * count` still keeps today's reading.
+- **A chain whose text explodes.** A wrapper that passes one parameter twice
+  (`h1(n + n)`) doubles the composed body, so 24 such wrappers would write
+  millions of copies. When the wrappers add more than 16 KiB to the owner's
+  body (about 11 doublings), the inputs are not evaluated and infection reads
+  `unknown`, also for a test whose input would separate the versions (#22021).
 
 Each of these also folds an owner that calls a local helper (#18353, next
 section) or spells a byte literal (#19705).
