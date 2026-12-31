@@ -126,9 +126,20 @@
   "new": "s === \"a\" || isC(s)",
   "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(true);\n});\n",
   "files": {
-   "src/c.ts": "export const isC = (s: string) => s.length > 9 || s === \"c\";\n"
+   "src/c.ts": "export const isC = (s: string) => s === process.env.LETTER || s === \"c\";\n"
   },
   "class": "weakly_exposed"
+ },
+ {
+  "name": "a helper of another file",
+  "source": "import { isC } from \"./c\";\nexport const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\"",
+  "new": "s === \"a\" || isC(s)",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(true);\n});\n",
+  "files": {
+   "src/c.ts": "export const isC = (s: string) => s.length > 9 || s === \"c\";\n"
+  },
+  "class": "exposed"
  },
  {
   "name": "a value the test wants on neither version",
