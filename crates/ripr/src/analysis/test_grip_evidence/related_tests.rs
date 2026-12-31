@@ -1491,21 +1491,21 @@ pub(super) fn sort_related_tests_for_seam<'a>(
             .any(|(_, reason)| super::related_without_a_call(*reason));
     let credited_views = ((refuse || claims_pin.is_some() || macro_held || unreached)
         && !related.is_empty())
-        .then(|| {
-            let related_pairs: Vec<_> = related
-                .iter()
-                .map(|&(indexed, reason)| (indexed.test, reason))
-                .collect();
-            super::credited_related_tests(
-                context,
-                owner_fn,
-                &related_pairs,
-                refuse,
-                seam.kind(),
-                seam.expression(),
-                claims_pin.as_ref(),
-            )
-        });
+    .then(|| {
+        let related_pairs: Vec<_> = related
+            .iter()
+            .map(|&(indexed, reason)| (indexed.test, reason))
+            .collect();
+        super::credited_related_tests(
+            context,
+            owner_fn,
+            &related_pairs,
+            refuse,
+            seam.kind(),
+            seam.expression(),
+            claims_pin.as_ref(),
+        )
+    });
     debug_assert!(
         credited_views
             .as_ref()

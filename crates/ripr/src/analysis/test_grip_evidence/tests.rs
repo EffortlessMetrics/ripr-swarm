@@ -21349,7 +21349,8 @@ fn call_free_case(
     tests: &str,
     expression: &str,
 ) -> Result<(TestGripEvidence, TestGripEvidence), String> {
-    let source = format!("{production}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}\n}}\n");
+    let source =
+        format!("{production}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}\n}}\n");
     let files: Vec<(PathBuf, &str)> = vec![(PathBuf::from("src/lib.rs"), source.as_str())];
     let index = index_from_files(&files)?;
     let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
@@ -21391,11 +21392,19 @@ fn proximity_test_with_no_call_path_lends_no_oracle() -> Result<(), String> {
             full.related_tests
         );
         for evidence in [&full, &compact] {
+            // An unreached seam reads as one with no related test, so
+            // the uncalled-owner value start is not lost.
+            if evidence.reach.state == StageState::No {
+                assert_eq!(evidence.propagate.state, StageState::No, "{label}");
+            }
             assert_ne!(evidence.observe.state, StageState::Yes, "{label}");
             assert_ne!(evidence.discriminate.state, StageState::Yes, "{label}");
         }
         assert_eq!(full.observe.state, compact.observe.state, "{label}");
-        assert_eq!(full.discriminate.state, compact.discriminate.state, "{label}");
+        assert_eq!(
+            full.discriminate.state, compact.discriminate.state,
+            "{label}"
+        );
     }
     Ok(())
 }
@@ -21424,7 +21433,9 @@ fn proximity_test_that_may_run_the_owner_keeps_its_oracle() -> Result<(), String
         ),
         (
             "static initializer",
-            format!("{FREE}\npub static WORD: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| read_word(1));"),
+            format!(
+                "{FREE}\npub static WORD: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| read_word(1));"
+            ),
             "#[test] fn pins() { assert_eq!(*WORD, 257); }",
         ),
         (

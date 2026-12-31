@@ -809,8 +809,10 @@ no name path to the owner, or a method no indexed function is named after
 while no trait method leads to the owner. A test-module helper, a local
 closure, a function passed by value and a parenthesized callee therefore keep
 their oracle. When the withholding leaves every related test without an oracle
-and none is seen running a reachable owner, `observe` and `discriminate` read
-`unknown`, not `no`, so no new `reachable_unrevealed` claim follows.
+and none is seen running the owner, the stages read as follows. With `reach:
+no` they are `no`, as for a seam with no related test, so the uncalled-owner
+value start is kept. Otherwise `observe` and `discriminate` read `unknown`, not
+`no`, so no new `reachable_unrevealed` claim follows.
 
 Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
 `proximity_test_that_may_run_the_owner_keeps_its_oracle`, and the honesty
