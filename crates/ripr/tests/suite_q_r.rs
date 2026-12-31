@@ -130,6 +130,8 @@ mod rstest_string_case_columns;
 mod rust_assertion_provider_macro_inventory;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
+#[path = "rust_from_another_glob.rs"]
+mod rust_from_another_glob;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
 #[path = "rust_include_compilation_unit.rs"]
@@ -152,6 +154,3 @@ mod rust_trait_default_override_receivers;
 mod rust_trait_default_test_double_override;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;
-
-#[path = "rust_type_from_another_glob.rs"]
-mod rust_type_from_another_glob;
