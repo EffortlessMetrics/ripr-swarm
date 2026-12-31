@@ -55,7 +55,7 @@ Evidence
   - observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator unknown: TypeScript preview adapter: the related tests reach the changed owner only through an exported function of another module that imports and calls it; discriminate unknown (RIPR-SPEC-0243)
   - local flow reaches returned value: return decodeURIComponent(text.replace(/%252F/g, "")); (line 2)
-  - related test tests/b.test.ts:5 normalize decodes an escaped slash uses strong exact value oracle: expect(...).toBe(...)
+  - related test tests/b.test.ts:5 normalize puts a slash in front uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
   - Related tests reach `decodeThing` only through cross-module callers (`normalize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way
@@ -70,7 +70,7 @@ TypeScript preview card (advisory)
   owner: decodeThing
   owner kind: function
   changed behavior: return_value changed at src/a.ts:2: `return decodeURIComponent(text.replace(/%252F/g, ""));`
-  related test: tests/b.test.ts:5 normalize decodes an escaped slash
+  related test: tests/b.test.ts:5 normalize puts a slash in front
   oracle: exact_value (strong)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   repair packet ready: false
@@ -93,4 +93,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/ts_cross_module_reach_comment_mention/input --diff <cwd>/fixtures/ts_cross_module_reach_comment_mention/diff.patch --mode fast probe:src_a.ts:typescript_preview:0785697a
   ripr context --root <cwd>/fixtures/ts_cross_module_reach_comment_mention/input --diff <cwd>/fixtures/ts_cross_module_reach_comment_mention/diff.patch --mode fast --at probe:src_a.ts:typescript_preview:0785697a
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

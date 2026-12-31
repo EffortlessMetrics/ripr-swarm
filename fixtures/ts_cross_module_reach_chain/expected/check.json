@@ -45,11 +45,11 @@
         {"stage":"observe","state":"unknown","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `decodeThing`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: the related tests reach the changed owner only through an exported function of another module that imports and calls it; discriminate unknown (RIPR-SPEC-0243).", "local flow reaches returned value: return decodeURIComponent(text.replace(/%252F/g, \"\")); (line 2)", "related test tests/b.test.ts:5 normalize decodes an escaped slash uses strong exact value oracle: expect(...).toBe(...)"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `decodeThing`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: the related tests reach the changed owner only through an exported function of another module that imports and calls it; discriminate unknown (RIPR-SPEC-0243).", "local flow reaches returned value: return decodeURIComponent(text.replace(/%252F/g, \"\")); (line 2)", "related test tests/b.test.ts:5 normalize puts a slash in front uses strong exact value oracle: expect(...).toBe(...)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return decodeURIComponent(text.replace(/%252F/g, \"\"));","line":2}
       ],
-      "evidence": ["owner: decodeThing", "typescript_oracle_observed: normalize(\"a%252Fb\")", "typescript_oracle_expected: \"/ab\"", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/b.test.ts:6", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/a.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_a.ts:typescript_preview:0785697a;owner=decodeThing", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "evidence": ["owner: decodeThing", "typescript_oracle_observed: normalize(\"ab\")", "typescript_oracle_expected: \"/ab\"", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/b.test.ts:6", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/a.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_a.ts:typescript_preview:0785697a;owner=decodeThing", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
       "missing": ["Related tests reach `decodeThing` only through cross-module callers (`normalize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
@@ -66,7 +66,7 @@
       "related_tests_total": 1,
       "related_tests": [
         {
-          "name": "normalize decodes an escaped slash",
+          "name": "normalize puts a slash in front",
           "file": "tests/b.test.ts",
           "line": 5,
           "oracle_strength": "strong",
@@ -97,7 +97,7 @@
         "related_test": {
           "file": "tests/b.test.ts",
           "line": 5,
-          "name": "normalize decodes an escaped slash"
+          "name": "normalize puts a slash in front"
         },
         "repair_packet_ready": false,
         "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
