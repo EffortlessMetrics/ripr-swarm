@@ -10,6 +10,8 @@
 
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;
+#[path = "namesake_method_delegation.rs"]
+mod namesake_method_delegation;
 #[path = "native_host_compiled_out_items.rs"]
 mod native_host_compiled_out_items;
 #[path = "native_host_test_gate.rs"]
@@ -30,6 +32,8 @@ mod new_test_proposal_attempt;
 mod next_action_conformance;
 #[path = "no_rust_diff_reads_no_rust.rs"]
 mod no_rust_diff_reads_no_rust;
+#[path = "no_tests_message_gating_21966.rs"]
+mod no_tests_message_gating_21966;
 #[path = "non_ascii_called_path_check.rs"]
 mod non_ascii_called_path_check;
 #[path = "non_ascii_identifier_check.rs"]

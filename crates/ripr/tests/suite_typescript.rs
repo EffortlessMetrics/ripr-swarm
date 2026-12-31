@@ -16,6 +16,8 @@ mod javascript_loose_literal_type_change;
 mod javascript_node_test_selection;
 #[path = "javascript_owner_double_object_assign.rs"]
 mod javascript_owner_double_object_assign;
+#[path = "javascript_require_other_file.rs"]
+mod javascript_require_other_file;
 #[path = "javascript_shared_keyword_token.rs"]
 mod javascript_shared_keyword_token;
 #[path = "javascript_strict_value_witnesses.rs"]
@@ -36,6 +38,8 @@ mod typescript_alias_scan_nesting_budget;
 mod typescript_argument_boundary;
 #[path = "typescript_argument_shape_guard.rs"]
 mod typescript_argument_shape_guard;
+#[path = "typescript_asserted_binding.rs"]
+mod typescript_asserted_binding;
 #[path = "typescript_ava_serial_registration.rs"]
 mod typescript_ava_serial_registration;
 #[path = "typescript_ava_snapshot.rs"]
@@ -48,6 +52,8 @@ mod typescript_bom_source;
 mod typescript_boolean_projection;
 #[path = "typescript_callback_argument.rs"]
 mod typescript_callback_argument;
+#[path = "typescript_callers_with_tests.rs"]
+mod typescript_callers_with_tests;
 #[path = "typescript_class_field_initializer.rs"]
 mod typescript_class_field_initializer;
 #[path = "typescript_class_source_prototype_writes.rs"]
@@ -62,6 +68,8 @@ mod typescript_collapsed_observation;
 mod typescript_collapsed_ternary;
 #[path = "typescript_default_applied.rs"]
 mod typescript_default_applied;
+#[path = "typescript_default_export_factory.rs"]
+mod typescript_default_export_factory;
 #[path = "typescript_default_export_spy.rs"]
 mod typescript_default_export_spy;
 #[path = "typescript_default_spy_note.rs"]
@@ -148,8 +156,12 @@ mod typescript_offpath_mocks;
 mod typescript_one_line_method;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
+#[path = "typescript_other_package_import.rs"]
+mod typescript_other_package_import;
 #[path = "typescript_owner_first_related_tests.rs"]
 mod typescript_owner_first_related_tests;
+#[path = "typescript_package_test_script.rs"]
+mod typescript_package_test_script;
 #[path = "typescript_paths_case_variant.rs"]
 mod typescript_paths_case_variant;
 #[path = "typescript_paths_directory_target.rs"]
@@ -160,6 +172,8 @@ mod typescript_preview_refusal_circle;
 mod typescript_prototype_replacement;
 #[path = "typescript_push_argument_observation.rs"]
 mod typescript_push_argument_observation;
+#[path = "typescript_push_onto_returned_array.rs"]
+mod typescript_push_onto_returned_array;
 #[path = "typescript_query_string_guard.rs"]
 mod typescript_query_string_guard;
 #[path = "typescript_read_budget.rs"]

@@ -57,11 +57,12 @@ use crate::analysis::body_memo::BodyMemo;
 use crate::analysis::facts::probe_shape_position;
 use crate::analysis::rust_index::{
     FunctionFact, LazyDecls, OracleFact, ProbeShapeFact, ProbeShapeKind, SharedFactSlice,
-    SourceText, TestFact, classify_assertion_with, err_return_guard_oracles, extract_call_facts,
-    extract_identifier_tokens, extract_line_scanned_oracles, extract_literal_facts,
-    extract_return_facts, guarded_result_match_scan_with_shadow_authority,
-    is_inline_unwrap_err_error_assertion, is_unwrap_err_bound_error_assertion,
-    unwrap_err_bound_variables, without_unfilled_expected, without_unfilled_expected_parts,
+    SourceText, TestFact, call_result_variables, classify_assertion_with, err_return_guard_oracles,
+    extract_call_facts, extract_identifier_tokens, extract_line_scanned_oracles,
+    extract_literal_facts, extract_return_facts, guarded_result_match_scan_with_shadow_authority,
+    is_bound_result_error_assertion, is_inline_unwrap_err_error_assertion,
+    is_unwrap_err_bound_error_assertion, unwrap_err_bound_variables, without_unfilled_expected,
+    without_unfilled_expected_parts,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1379,7 +1380,7 @@ fn declared_under_a_cfg(module: &ast::Module) -> bool {
                     return true;
                 };
                 let name = body
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '#'))
                     .next()
                     .unwrap_or_default();
                 match cfg_predicates::rust_ident_name(name) {
@@ -1499,7 +1500,9 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
     let simple = match predicate.split_once('=') {
         Some((name, value)) => {
             !name.is_empty()
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && name
+                    .chars()
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
                 && value.len() >= 2
                 && value.starts_with('"')
                 && value.ends_with('"')
@@ -1509,7 +1512,7 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
             !predicate.is_empty()
                 && predicate
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
         }
     };
     simple.then(|| (predicate.to_string(), negated))
@@ -3022,10 +3025,10 @@ pub(crate) fn field_assignment_path(bin_expr: &ast::BinExpr) -> Option<String> {
                 let plain = name
                     .chars()
                     .next()
-                    .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+                    .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
                     && name
                         .chars()
-                        .all(|ch| ch == '_' || ch.is_ascii_alphanumeric());
+                        .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch));
                 if !plain {
                     return None;
                 }
@@ -3924,6 +3927,7 @@ fn extract_parser_oracles(
         &original_function_text,
     );
     let bound_error_vars = unwrap_err_bound_variables(&function_text);
+    let call_results = call_result_variables(&function_text);
     let function_offset = function.syntax().text_range().start();
     let scope = crate::analysis::extract::PlaceholderScope::from_node(
         function.syntax(),
@@ -3960,7 +3964,8 @@ fn extract_parser_oracles(
             OracleKind::ExactValue | OracleKind::WholeObjectEquality
         ) && classification.strength == OracleStrength::Strong
             && (is_unwrap_err_bound_error_assertion(&assertion_text, &bound_error_vars)
-                || is_inline_unwrap_err_error_assertion(&assertion_text))
+                || is_inline_unwrap_err_error_assertion(&assertion_text)
+                || is_bound_result_error_assertion(&assertion_text, &call_results))
         {
             classification.kind = OracleKind::ExactErrorVariant;
             classification.strength = OracleStrength::Strong;

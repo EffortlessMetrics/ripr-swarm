@@ -373,6 +373,9 @@ struct Parser<'a> {
     at: usize,
     parameters: &'a [String],
     selected_err: Option<(&'a str, &'a str)>,
+    /// `Result<_, E>` when `E` is not `&'static str`: the guard `Err(..)` payload
+    /// must stay in the integer [`Self::expr`] subset (#21933).
+    generic_result_err: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -481,6 +484,36 @@ impl<'a> Parser<'a> {
             left = Cond::Or(Box::new(left), Box::new(self.and()?));
         }
         Some(left)
+    }
+
+    /// Inside `Err(..)` on an unnamed `Result` return (#21933): refuse only
+    /// payloads the integer subset cannot read (calls, macros, method chains).
+    fn err_payload_inside_readable(&self, after_open_paren: usize) -> bool {
+        let mut at = after_open_paren;
+        let mut depth = 1usize;
+        while depth > 0 {
+            let Some(token) = self.tokens.get(at) else {
+                return false;
+            };
+            if depth == 1 {
+                if matches!(token, Token::Sym(".")) {
+                    return false;
+                }
+                if let Token::Ident(_) = token {
+                    match self.tokens.get(at + 1) {
+                        Some(Token::Sym("!")) | Some(Token::Sym("(")) => return false,
+                        _ => {}
+                    }
+                }
+            }
+            match token {
+                Token::Sym("(") => depth += 1,
+                Token::Sym(")") => depth -= 1,
+                _ => {}
+            }
+            at += 1;
+        }
+        true
     }
 
     /// The balanced `( .. )` that follows, skipped; every token in it was
@@ -883,6 +916,18 @@ impl<'a> Parser<'a> {
                     .then_some(Ret::SelectedErr(payload));
             }
             self.at = start;
+            if self.generic_result_err {
+                let paren_at = self.at;
+                if !self.eat_sym("(") {
+                    return None;
+                }
+                if !self.err_payload_inside_readable(self.at) {
+                    return None;
+                }
+                self.at = paren_at;
+                self.skip_group()?;
+                return Some(Ret::Err);
+            }
             self.skip_group()?;
             return Some(Ret::Err);
         }
@@ -942,6 +987,30 @@ impl ClosedOwner {
         Self::read_ints_with_selected_err(definition, name, None)
     }
 
+    /// Return-type label stored on [`ClosedOwner::returns`] for the integer
+    /// subset: a plain type name, or `Result` when the error type is `&'static str`.
+    fn int_subset_return_type(signature_after_arrow: &str) -> Option<String> {
+        let compact: String = signature_after_arrow
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if let Some(inner) = compact
+            .strip_prefix("Result<")
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
+            let err = inner.rsplit_once(',')?.1;
+            let err: String = err.chars().filter(|c| *c != '\'').collect();
+            (err == "&staticstr").then(|| "Result".to_string())
+        } else if compact.contains('<') {
+            None
+        } else {
+            compact
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                .then_some(compact)
+        }
+    }
+
     /// [`Self::read_ints`], also evaluating the scalar payload of one
     /// requested `Err(Type::Variant(..))` (#17309).
     fn read_ints_with_selected_err(
@@ -951,18 +1020,23 @@ impl ClosedOwner {
     ) -> Option<Self> {
         #[cfg(test)]
         CLOSED_OWNER_READS.with(|reads| reads.set(reads.get() + 1));
-        let masked = crate::analysis::extract::mask_comments_and_strings(definition);
+        let (masked_full, spans) =
+            crate::analysis::extract::mask::mask_with_string_spans(definition);
         // Attributes and visibility before `fn` are not part of the subset's
         // concern: the reading starts at the `fn <name>` item itself.
-        let item = masked.find(&format!("fn {name}"))?;
-        let masked = &masked[item..];
+        let item = masked_full.find(&format!("fn {name}"))?;
+        let masked = &masked_full[item..];
         let open = masked.find('{')?;
         let close = masked.rfind('}')?;
         // Mismatched braces (a `}` before the first `{`) leave no body to slice.
         if close <= open {
             return None;
         }
-        let signature = lex(&masked[..open])?;
+        let source = StringSource {
+            original: definition,
+            spans: &spans,
+        };
+        let signature = lex_range(&masked_full, Some(&source), item..item + open)?;
         let fn_at = 0;
         if signature.get(fn_at + 1) != Some(&Token::Ident(name.to_string()))
             || signature.get(fn_at + 2) != Some(&Token::Sym("("))
@@ -996,21 +1070,21 @@ impl ClosedOwner {
         }
         let range = range_of(parameter_type.as_deref()?)?;
         let pointer_sized = matches!(parameter_type.as_deref(), Some("isize" | "usize"));
-        // Only `-> <type>` may follow the parameter list: no generics, no
-        // `where`, no lifetimes.
         if signature.get(at + 1) != Some(&Token::Sym("->")) {
             return None;
         }
-        let returns = match (signature.get(at + 2), signature.len() == at + 3) {
-            (Some(Token::Ident(returned)), true) => Some(returned.clone()),
-            _ => None,
-        };
-        let body = lex(&masked[open + 1..close])?;
+        let return_text = masked.get(..open)?.trim().split("->").nth(1)?.trim();
+        let returns = Self::int_subset_return_type(return_text);
+        let compact_return: String = return_text.chars().filter(|c| !c.is_whitespace()).collect();
+        let generic_result_err =
+            selected_err.is_none() && returns.is_none() && compact_return.starts_with("Result<");
+        let body = lex_range(&masked_full, Some(&source), item + open + 1..item + close)?;
         let mut parser = Parser {
             tokens: &body,
             at: 0,
             parameters: &parameters,
             selected_err,
+            generic_result_err,
         };
         let mut guards = Vec::new();
         let mut tail = None;
@@ -1122,6 +1196,7 @@ impl ClosedOwner {
             at: 0,
             parameters: &parameters,
             selected_err: None,
+            generic_result_err: false,
         };
         // #19534 residual: the exact rebuild `let`s may precede the guards;
         // only a parameter they rebuild may take a `ParamEq` guard.
@@ -1289,6 +1364,7 @@ impl ClosedOwner {
             at: 0,
             parameters: &parameters,
             selected_err: None,
+            generic_result_err: false,
         };
         let guards = Self::leading_guards(&mut parser, body.len(), Parser::int_guard)?;
         let fits = |ret: &Ret| match ret {
@@ -1846,6 +1922,20 @@ impl ClosedChange {
         Some(Self { after, before })
     }
 
+    /// Before/after owners when `before_definition` already restores every
+    /// diff-touched line in the probe prefix (for example
+    /// [`crate::analysis::classifier::owner_old_body`]). Fail closed on opaque
+    /// owners the closed evaluator does not read.
+    pub(super) fn from_owner_versions(
+        before_definition: &str,
+        after_definition: &str,
+        name: &str,
+    ) -> Option<Self> {
+        let before = ClosedOwner::read(before_definition, name)?;
+        let after = ClosedOwner::read_current(after_definition, name)?;
+        (!before.opaque() && !after.opaque()).then_some(Self { before, after })
+    }
+
     /// Whether this is the `&str` reading (RIPR-SPEC-0197 early-return literal
     /// guards), whose owner-level declaration checks the caller owes.
     pub(super) fn reads_strings(&self) -> bool {
@@ -2248,6 +2338,24 @@ impl ClosedChange {
     /// passes on one version and fails on the other. `false` is "no
     /// evidence": an argument or the pinned value outside the subset, an
     /// unevaluated `Err(..)` payload, or versions that agree.
+    /// Whether `call`'s literal arguments reach `Ok(..)` on one version and
+    /// `Err(..)` on the other. "No evidence" answers `false`.
+    pub(super) fn ok_err_discriminant_flips(&self, name: &str, call: &str) -> bool {
+        let Some(arguments) = self.after.call_arguments(call, name) else {
+            return false;
+        };
+        let Some((_, before)) = self.before.run_with_exit(&arguments) else {
+            return false;
+        };
+        let Some((_, after)) = self.after.run_with_exit(&arguments) else {
+            return false;
+        };
+        matches!(
+            (&before, &after),
+            (Outcome::Ok(_), Outcome::Err) | (Outcome::Err, Outcome::Ok(_))
+        )
+    }
+
     pub(super) fn pin_discriminates(&self, name: &str, call: &str, expected: &str) -> bool {
         // #19534 residual: an owner with any rebuilt parameter runs on the
         // call's literal contents (rebuilt where its `let`s spell), not
@@ -3103,6 +3211,7 @@ fn literal_outcome_str(expected: &str) -> Option<Outcome> {
             at: 0,
             parameters: &[],
             selected_err: None,
+            generic_result_err: false,
         };
         if !(parser.eat_sym(".") && parser.owning_method() && parser.at == rest.len()) {
             return None;
@@ -3139,6 +3248,7 @@ pub(super) fn is_str_reading_literal(text: &str) -> bool {
             at: 0,
             parameters: &[],
             selected_err: None,
+            generic_result_err: false,
         };
         parser.str_literal().is_some() && parser.at == tokens.len()
     })

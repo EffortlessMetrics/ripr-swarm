@@ -941,6 +941,30 @@ wrong credits.
      `an_out_of_line_super_glob_pins_past_the_declaring_parent`,
      `an_out_of_line_super_use_pins_past_the_declaring_parent`,
      `an_out_of_line_super_glob_refuses_past_a_parent_twin`).
+     A same-package integration test can call a public function at the
+     library root through `use ::fx::scale;` even beside a local `mod fx`
+     or an import of that module (#22022). In Rust 2018 and later, the
+     leading `::` selects the extern prelude. This reading needs a single
+     unconditional import in the test's module or outer block, a known
+     library name and edition, and no closer binding of `scale`. A root
+     `extern crate` alias can redirect the name. An uncertain root, an
+     edition override or a diff that might redirect the import leaves
+     the ordinary checks in force. In Rust 2015 the path starts at the
+     crate root. Changing the edition can therefore change the binding
+     of an unchanged import, even by adding `edition.workspace = true`.
+     The additional reading accepts unchanged manifests and simple
+     one-line version bumps.
+     For this additional diff reading, a direct `assert_eq!` comparison
+     must pin an integer literal that exactly one version returns at that
+     call. Both versions must evaluate there. A body import, a discarded
+     path, a dead assertion or a call in another function cannot supply
+     the input. A test that checks only `scale(0)` misses the change from
+     `n * 2` to `n * 3`. A live check of `scale(2)` can distinguish them
+     (`absolute_imports_beside_a_local_module`,
+     `an_absolute_import_needs_a_live_library_binding`,
+     `an_absolute_import_is_not_a_second_call`,
+     `an_absolute_import_needs_a_distinguishing_assertion`,
+     `owner_pin_absolute_import`, `owner_pin_absolute_import_equal`).
      The library's name at the head of a `use` may be bound to
      something the scope table does not show (#21514). The reading
      withholds only on what this workspace's source spells, and leaves
@@ -3037,6 +3061,14 @@ a parenthesised `(a == b)`; a condition split across lines; a guard
 inside a closure, nested `fn` or async block, whose `return` leaves only
 that body; a second guard or assertion after a guard's `return`; and a
 guard in a file that binds the value name `Err`.
+
+For a changed condition no return pin is needed (#21408): there a plain
+`assert!(owner(..) == v)` or its guard twin, also over a `let` bound from
+that call, is graded as `assert_eq!(owner(..), v)`, under the same macro
+admission and rule 5. It is graded so only when a call of that test is read and
+answers the old and the new condition differently. Where the condition is not
+read (`x > 0.5`, `i.abs() > 2`), the check keeps the grade of a comparison. New
+code has no old version to compare with and is graded as that assertion.
 
 ### Literal `matches!` pins
 
@@ -6659,6 +6691,19 @@ owner would already make condition 2 fail. The reading only downgrades; a
 fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
+
+#### A bare `bool` result (#21148)
+
+An owner that returns `bool` without a wrapping constructor is folded at each
+asserted input the same way as a wrapped boolean payload (#16400): only when
+every parameter declares one shared integer width, which every intermediate
+of the comparison must fit. `n % 10 == 0` changed to `n % 5 == 0` with
+`for (input, want) in [(9, false), (10, true)] { assert_eq!(f(input), want); }`
+passes on both versions and reads `weakly_exposed`; so do `for input in
+[11, 6]`, `assert!(f(11) == false)` and `||` changed to `&&` tested at inputs
+where both agree. One row at which the versions differ (`f(15)`) keeps
+`exposed`. Parameters of two widths, a `bool` parameter, or no parameter
+leave the result unread as before.
 
 #### A returned struct or array literal (#20262)
 

@@ -210,7 +210,10 @@ fn a_chained_callee_is_named_by_its_last_member() {
             CHANGED,
         )
     });
-    assert_eq!(passed.map(|passed| passed.callee), Some(".tap".to_string()));
+    assert_eq!(
+        passed.and_then(|passed| passed.callee),
+        Some(".tap".to_string())
+    );
 }
 
 #[test]
@@ -251,7 +254,7 @@ fn the_reader_places_the_closure_and_its_callee() {
     });
     assert_eq!(
         passed.map(|passed| (passed.closure, passed.callee)),
-        Some(("a callback".to_string(), "each".to_string()))
+        Some(("a callback".to_string(), Some("each".to_string())))
     );
     // A line the file does not hold (another revision) places nothing.
     let stale = changed.and_then(|line| {
@@ -294,6 +297,66 @@ fn only_the_callback_position_of_an_invoking_member_keeps_exposed() -> Result<()
     ] {
         let finding = finding(&format!("position-{label}"), &source(body))?;
         assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inner_function_nothing_uses_is_no_exposed_credit() -> Result<(), String> {
+    for (label, body, named) in [
+        (
+            "closure",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  sum = 3;\n",
+            "the closure `add`, which nothing in `total` uses",
+        ),
+        (
+            "declaration",
+            "  function add(x: number) {\n    sum = sum + x;\n  }\n  sum = 3;\n",
+            "the inner function `add`, which nothing in `total` uses",
+        ),
+        (
+            "recursion only",
+            "  function add(x: number) {\n    sum = sum + x;\n    if (x > 0) add(x - 1);\n  }\n  sum = 3;\n",
+            "the inner function `add`, which nothing in `total` uses",
+        ),
+    ] {
+        let finding = finding(&format!("unused-{label}"), &source(body))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|missing| missing.contains(named)),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_inner_function_something_uses_keeps_exposed() -> Result<(), String> {
+    for (label, body) in [
+        (
+            "called before its declaration",
+            "  xs.forEach((x) => add(x));\n  function add(x: number) {\n    sum = sum + x;\n  }\n",
+        ),
+        (
+            "passed on",
+            "  function add(x: number) {\n    sum = sum + x;\n  }\n  each(xs, add);\n",
+        ),
+        (
+            "stored",
+            "  function add(x: number) {\n    sum = sum + x;\n  }\n  const ops = { add };\n  xs.forEach((x) => ops.add(x));\n",
+        ),
+    ] {
+        let finding = finding(&format!("used-{label}"), &source(body))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
     }
     Ok(())
 }
