@@ -20,8 +20,12 @@
 //! be placed. Any other call stays as written.
 //!
 //! A helper defined in another file is never inlined (#9419 owns that case),
-//! nor is one that returns a value: `value_helpers` relates those (#15350).
+//! nor is one that returns a value: `value_helpers` relates those (#15350). The
+//! one exception is a helper that only hands back what one call gives it, whose
+//! call is written out first, in any expression of a test (`handed_back`,
+//! #23136).
 
+mod handed_back;
 mod helpers;
 
 use super::module_constants::{visit_statement_exprs, visit_statements, walk_expr};
@@ -52,6 +56,18 @@ pub(super) fn inline_outside(
     body: &[Stmt],
     mixins: &BTreeSet<String>,
 ) -> Option<String> {
+    let Some(written) = handed_back::write_out(source, body) else {
+        return inline_asserting(source, body, mixins);
+    };
+    let inlined = match parse_module_result(Path::new("written.py"), &written) {
+        Ok(Mod::Module(module)) => inline_asserting(&written, &module.body, mixins),
+        _ => return None,
+    };
+    inlined.or(Some(written))
+}
+
+/// Replaces the calls of helpers that assert.
+fn inline_asserting(source: &str, body: &[Stmt], mixins: &BTreeSet<String>) -> Option<String> {
     // Tests that a helper is read into rest on inputs that its other calls may
     // widen, so a helper with a call that stays is read in its simplest call
     // alone, everywhere.
@@ -104,11 +120,16 @@ pub(super) fn helpers_read_whole(
     (written, written_body): (&str, &[Stmt]),
     (inlined, inlined_body): (&str, &[Stmt]),
 ) -> BTreeSet<String> {
-    helpers::no_longer_called(
+    let mut read = helpers::no_longer_called(
         &collect_helpers(written, written_body, &BTreeSet::new()),
         inlined,
         inlined_body,
-    )
+    );
+    read.extend(handed_back::no_longer_called(
+        (written, written_body),
+        (inlined, inlined_body),
+    ));
+    read
 }
 
 struct Pass {
@@ -141,10 +162,18 @@ fn inline_once(
             inline_test(source, &helpers, None, stmt, &mut edits);
         }
     }
+    let calls_helpers = edits.iter().any(|edit| edit.calls_helpers);
+    Some(Pass {
+        source: apply(source, edits)?,
+        calls_helpers,
+    })
+}
+
+/// `source` with its `edits` made, or `None` without one.
+fn apply(source: &str, mut edits: Vec<Edit>) -> Option<String> {
     if edits.is_empty() {
         return None;
     }
-    let calls_helpers = edits.iter().any(|edit| edit.calls_helpers);
     edits.sort_by_key(|edit| edit.start);
     let mut rewritten = String::with_capacity(source.len());
     let mut from = 0;
@@ -154,10 +183,7 @@ fn inline_once(
         from = edit.end;
     }
     rewritten.push_str(source.get(from..)?);
-    Some(Pass {
-        source: rewritten,
-        calls_helpers,
-    })
+    Some(rewritten)
 }
 
 /// Test-only seam: a source carrying the marker gets a rewrite that cannot

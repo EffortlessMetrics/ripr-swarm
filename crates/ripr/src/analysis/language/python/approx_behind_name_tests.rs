@@ -63,7 +63,8 @@ fn extract_records_module_approx_bands_and_value_helpers() -> Result<(), String>
         "    assert f(2) == WANT\n",
     );
     let helper_source = test_module(
-        "def near(x):\n    return pytest.approx(x, abs=1)\n",
+        // The second call keeps the helper from being written out (#23136).
+        "def near(x):\n    return pytest.approx(x, abs=1)\n\n\nSPARE = near(1)\n",
         "    assert f(2) == near(6.5)\n",
     );
     let module_tests = extract_tests(Path::new("tests/test_score.py"), &module_source);

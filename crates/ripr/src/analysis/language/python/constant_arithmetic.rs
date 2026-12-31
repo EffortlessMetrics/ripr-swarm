@@ -162,6 +162,59 @@ pub(super) fn python_constant_arithmetic_evidence(
     })
 }
 
+/// Parameters by name, each with the value a call gives it.
+type Inputs = [(String, Value)];
+
+/// The value of the old and of the new version.
+type BothValues = Option<(Value, Value)>;
+
+/// What the owner returns on the old and the new version for one input, when
+/// every call runs the edited `return` of such an expression and nothing else
+/// gives its parameters a value.
+pub(super) fn returned_values<'a>(
+    old_line: &str,
+    new_line: &str,
+    line: usize,
+    owner: &'a PythonOwner,
+    owner_source: Option<&str>,
+) -> Option<impl Fn(&Inputs) -> BothValues + 'a> {
+    let (target, ..) = statement_expression(new_line)?;
+    let (old, new, ..) = changed_expression(old_line, new_line)?;
+    let mut names = Vec::new();
+    if target.is_some()
+        || owner.owner_kind != Some(OwnerKind::Function)
+        || !owner.decorators.is_empty()
+        || !readable(&old, &mut names)
+        || !readable(&new, &mut names)
+        || !names
+            .iter()
+            .all(|name| owner.term_facts.is_stable_parameter(name))
+        || !owner_source.is_some_and(|source| {
+            runs_on_every_call(source, owner, line)
+                && builtin_names_intact(owner, source, &["round"])
+        })
+    {
+        return None;
+    }
+    Some(move |given: &[(String, Value)]| {
+        let bindings: Vec<(String, Value)> = names
+            .iter()
+            .map(|name| {
+                let value = given
+                    .iter()
+                    .find(|(known, _)| known == name)
+                    .map(|(_, value)| value.clone())
+                    .or_else(|| {
+                        let parameter = owner.parameters.iter().find(|it| &it.name == name)?;
+                        literal(parameter.default.as_deref()?)
+                    })?;
+                Some((name.clone(), value))
+            })
+            .collect::<Option<_>>()?;
+        Some((run(&old, &bindings)?, run(&new, &bindings)?))
+    })
+}
+
 /// Whether `line` starts a statement of the owner's own body that every
 /// call reaches; see [`straight_prefix`].
 pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize) -> bool {
@@ -421,6 +474,21 @@ pub(super) fn owner_calls_all_read(
                     .any(|candidate| candidate.test.file == file)
             },
         )
+}
+
+/// Whether the rows of a reader of direct calls hold every input that reaches
+/// the owner. A class in the owner's module, or a test of another function in
+/// the test's file, is no way to the owner by itself. The callable form of
+/// `raises` is one such a reader does not see.
+pub(super) fn rows_show_every_call(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    run: RunOwnersAndTests<'_>,
+) -> bool {
+    owner_paths_enumerated(owner, owner_source, related_candidates, run)
+        || !owner.used_otherwise
+            && owner_calls_all_read(owner, owner_source, related_candidates, run)
 }
 
 fn paths_enumerated(

@@ -2899,15 +2899,23 @@ fn strong_candidates<'c, 'a>(
 ) -> Vec<&'c PythonRelatedCandidate<'a>> {
     related_candidates
         .iter()
-        .filter(|candidate| {
-            candidate.relation.uses_oracle()
-                && select_relevant_assertion(&candidate.test.assertions, Some(focus))
-                    .assertion()
-                    .is_some_and(|assertion| {
-                        assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                    })
-        })
+        .filter(|candidate| is_strong(candidate, focus))
         .collect()
+}
+
+/// Whether the family-selected assertion of a related test is strong, or
+/// `focus` reads the calls of a test whatever it asserts.
+pub(super) fn is_strong(
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> bool {
+    candidate.relation.uses_oracle()
+        && (focus.any_strength()
+            || select_relevant_assertion(&candidate.test.assertions, Some(focus))
+                .assertion()
+                .is_some_and(|assertion| {
+                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                }))
 }
 
 /// Whether the owner is called on a receiver, and how many leading parameters
