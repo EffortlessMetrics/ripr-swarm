@@ -370,4 +370,13 @@ fn a_file_that_may_declare_a_trait_is_never_ruled_out() {
     ] {
         assert!(!may_declare_trait(source, "Area"), "{source}");
     }
+    // A combining mark and a vowel sign belong to the name, as in the scan
+    // behind this check.
+    for name in [
+        "Za\u{308}hler",
+        "\u{938}\u{902}\u{916}\u{94D}\u{92F}\u{93E}",
+    ] {
+        assert!(may_declare_trait(&format!("trait {name} {{}}"), name));
+        assert!(!may_declare_trait(&format!("trait {name}s {{}}"), name));
+    }
 }

@@ -688,7 +688,7 @@ fn trait_is_shadowed(
 /// comments and strings are masked. A comment or a literal between the two is
 /// not followed, so it counts as may.
 fn may_declare_trait(source: &str, name: &str) -> bool {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     source.contains(name)
         && source.match_indices("trait").any(|(at, keyword)| {
             let rest = &source[at + keyword.len()..];
