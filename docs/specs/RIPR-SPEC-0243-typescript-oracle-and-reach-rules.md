@@ -5743,7 +5743,8 @@ line. The finding reads `weakly_exposed` when all of these hold:
   a later one may read: made outside the tests (`const menu = new Menu()`) or in
   `beforeAll`. An object that `beforeEach` makes anew is not shared;
 - its file names the owner only in calls inside tests, no string of the file
-  spells the owner's name (`vi.spyOn(menu, "add")`), no pattern takes it from an
+  spells the owner's name (`vi.spyOn(menu, "add")`) other than the title of a
+  test or suite (`describe("add", ..)`, #23519), no pattern takes it from an
   object (`const { add: put } = menu`), and the file loads no
   module by a call (`require(..)`, `jest.requireActual(..)`, `import(..)`);
 - no other code names the owner, since that code may call it with other
