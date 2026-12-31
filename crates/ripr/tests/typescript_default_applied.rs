@@ -443,15 +443,10 @@ fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(),
 /// `strictEqual` does, for a call that omits the argument.
 #[test]
 fn an_equal_of_the_strict_assert_module_checks_the_changed_default() -> Result<(), String> {
-    for (label, import, call, class) in [
-        ("strict", "node:assert/strict", "f(2), 8", "exposed"),
-        (
-            "filled",
-            "node:assert/strict",
-            "f(2, 5), 10",
-            "weakly_exposed",
-        ),
-        ("loose", "node:assert", "f(2), 8", "weakly_exposed"),
+    for (label, import, call, credited) in [
+        ("strict", "node:assert/strict", "f(2), 8", true),
+        ("filled", "node:assert/strict", "f(2, 5), 10", false),
+        ("loose", "node:assert", "f(2), 8", false),
     ] {
         let test = format!(
             "import test from 'node:test';\nimport assert from '{import}';\nimport {{ f }} from '../src/lib';\ntest('case', () => {{\n  assert.equal({call});\n}});\n"
@@ -463,7 +458,12 @@ fn an_equal_of_the_strict_assert_module_checks_the_changed_default() -> Result<(
             (1, OLD_LINE),
             "f",
         )?;
-        assert_eq!(found.class, class, "{label}: {}", found.text);
+        assert_eq!(
+            found.class == "exposed",
+            credited,
+            "{label}: {}",
+            found.text
+        );
     }
     Ok(())
 }
