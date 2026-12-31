@@ -7797,10 +7797,7 @@ fn line_is_only_owner_free_call_statement(line: &str, name: &str) -> bool {
         return false;
     }
     let sites = call_sites(body, name, true);
-    if sites.is_empty() || sites.iter().any(|(_, is_method)| *is_method) {
-        return false;
-    }
-    true
+    !sites.is_empty() && sites.iter().all(|(_, is_method)| !*is_method)
 }
 
 /// Whether a resolved owner call on this line is discarded (`let _ = tag(1);`,
