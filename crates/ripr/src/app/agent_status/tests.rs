@@ -3885,7 +3885,8 @@ fn pilot_routing_messages_name_the_commit_before_a_start_on_a_dirty_tree() -> Re
     // single-quoted on Unix, the #10833 expectation pattern), so the
     // anchored commit step stays discriminated on both hosts (#10996).
     let anchored = PilotGapStart::from_route("/repo root", &route(&["src/[ab].py"]));
-    let anchored_message = pilot_routed_to_check_message(&routes, "/repo root", Some(&anchored));
+    let anchored_message =
+        pilot_routed_to_check_message(&routes, "/repo root", "/repo root", Some(&anchored));
     let anchored_commit = format!(
         "git -C {} --literal-pathspecs commit -m \"<message>\" -- {}",
         shell_arg("/repo root"),
@@ -3896,13 +3897,13 @@ fn pilot_routing_messages_name_the_commit_before_a_start_on_a_dirty_tree() -> Re
         "Expected message to contain:\n{anchored_commit}\n\nActual message:\n{anchored_message}"
     );
 
-    let clean_routed = pilot_routed_to_check_message(&routes, ".", Some(&clean));
+    let clean_routed = pilot_routed_to_check_message(&routes, ".", ".", Some(&clean));
     let clean_card = pilot_python_repair_card_message(&card, ".", Some(&clean));
     for message in [&clean_routed, &clean_card] {
         assert!(message.contains(&format!("`{start}`")), "{message}");
         assert!(!message.contains("git commit"), "{message}");
     }
-    let dirty_routed = pilot_routed_to_check_message(&routes, ".", Some(&dirty));
+    let dirty_routed = pilot_routed_to_check_message(&routes, ".", ".", Some(&dirty));
     let dirty_card = pilot_python_repair_card_message(&card, ".", Some(&dirty));
     for message in [&dirty_routed, &dirty_card] {
         let start_at = message

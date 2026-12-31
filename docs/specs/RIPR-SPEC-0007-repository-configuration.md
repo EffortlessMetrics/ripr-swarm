@@ -681,12 +681,12 @@ the `--root` route, and `doctor` and `init` recommend the root plain
 `ripr.toml` where it was asked to and says that directory is not the analysis
 root; `doctor` says when the recommended command does not load that file.
 Without a verified Git top-level nothing is adopted. `status` given such a
-directory, when no repair gap is known or the last pilot analyzed nothing,
-prints `ripr pilot` for the root plain `ripr check` resolves; in the first case
-it also names the `ripr status --root` that reads what that pilot writes. The
-commands under `missing_commands` in `ripr status --json`, the rerun in the
-warning for a pilot that routed other-language code to `ripr check`, its other
-routes and other commands are not covered yet.
+directory prints its `ripr pilot` commands (when no repair gap is known, after
+a pilot that analyzed nothing, and in the routed-to-check warning) and the
+commands under `missing_commands` in `ripr status --json` for the root plain
+`ripr check` resolves. The no-gap reason and each missing command's reason
+name the `ripr status --root` that reads what they write. Commands status repeats from a recorded pilot or repair attempt, and
+other commands, are not covered yet.
 
 ### Doctor enable tip produces a loadable configuration
 
