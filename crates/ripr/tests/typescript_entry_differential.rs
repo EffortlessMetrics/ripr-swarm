@@ -212,7 +212,7 @@ fn withheld(label: &str, findings: &[(u64, String, bool)]) {
 #[test]
 fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), String> {
     let exact = test_of(AT_BOUNDARY);
-    let cases: [(&str, String); 35] = [
+    let cases: [(&str, String); 36] = [
         (
             "another branch of the caller",
             test_of("expect(show(100, true)).toBe('100 units');"),
@@ -337,6 +337,12 @@ fn a_test_that_does_not_discriminate_the_edit_earns_nothing() -> Result<(), Stri
             "a computed key on an aliased import",
             format!("{exact}it('z', () => {{ test['on' + 'ly']('y', () => {{}}); }});\n")
                 .replace("{ expect, it }", "{ expect, it, test }"),
+        ),
+        (
+            "an alias of a context expect",
+            format!(
+                "{exact}it('z', (context) => {{ const e = context.expect; e['extend']({{}}); }});\n"
+            ),
         ),
         (
             "the exported alias of vi",

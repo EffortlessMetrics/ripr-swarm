@@ -3219,9 +3219,9 @@ the module evaluates and no assertion tells the versions apart.
   `jest`, `stubGlobal`, `stubEnv`, `before*`, `only`, `skip`, `skipIf`, `runIf`, `extend` and the like),
   `process` or reflective global; writes or deletes no member of `Math` or
   `Number`; uses `expect`, `assert`, `vi`, `vitest`, `jest` and every other name
-  imported from a runner or assertion module only as a call or as the object of
-  a written-out member (never through a computed key, an alias or a renaming
-  binding pattern); and declares none of the names the case is read through. A related
+  imported from a runner or assertion module only as the root of a call through
+  written-out members (never through a computed key, an alias, an assignment or
+  a renaming binding pattern); and declares none of the names the case is read through. A related
   test with a module or setup-file mock refuses. A `vitest.config`,
   `vite.config`, `vitest.workspace` or `jest.config` file, or a `package.json`
   `jest` section, in the test file's directory or above refuses when it names

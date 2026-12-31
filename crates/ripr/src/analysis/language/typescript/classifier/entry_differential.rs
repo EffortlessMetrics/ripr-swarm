@@ -652,73 +652,47 @@ fn test_text_is_closed(source: &str) -> bool {
 const RUNNER_OBJECTS: [&str; 5] = ["expect", "assert", "vi", "vitest", "jest"];
 
 /// Whether every use of a runner object, and of any name a test module exports,
-/// reads a member written out: each reference is called or has a static member
-/// read from it, and no computed key is applied to one. A computed or aliased
-/// reach would patch a matcher or a module under a name the token scan above
-/// cannot see.
+/// is the root of a call through members written out. A computed key, an alias,
+/// an assignment or a renaming binding would change a matcher or a module under
+/// a name the token scan above cannot see.
 fn runner_members_are_written(program: &oxc_ast::ast::Program<'_>, imports: &TestImports) -> bool {
     struct Reach<'n> {
         guarded: BTreeSet<&'n str>,
-        references: usize,
-        written: usize,
-        hidden: bool,
+        named: usize,
+        called: usize,
+        renamed: bool,
     }
     impl Reach<'_> {
         fn guards(&self, name: &str) -> bool {
             self.guarded.contains(name)
         }
-        /// Whether the chain `expression` reads from passes a runner object.
-        fn through_runner(&self, mut expression: &Expression<'_>) -> bool {
-            loop {
-                expression = expression.get_inner_expression();
-                expression = match expression {
-                    Expression::Identifier(id) => return self.guards(&id.name),
-                    Expression::StaticMemberExpression(member) => {
-                        if self.guards(&member.property.name) {
-                            return true;
-                        }
-                        &member.object
-                    }
-                    Expression::ComputedMemberExpression(member) => &member.object,
-                    _ => return false,
-                };
-            }
-        }
-        fn uses(&mut self, expression: &Expression<'_>) {
-            if let Expression::Identifier(id) = expression.get_inner_expression()
-                && self.guards(&id.name)
-            {
-                self.written += 1;
-            }
-        }
     }
     impl<'a> Visit<'a> for Reach<'_> {
         fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
-            if self.guards(&id.name) {
-                self.references += 1;
-            }
+            self.named += usize::from(self.guards(&id.name));
         }
-        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-            self.uses(&call.callee);
-            walk::walk_call_expression(self, call);
-        }
+        // `context.expect` names the object as well as the bare identifier.
         fn visit_static_member_expression(
             &mut self,
             member: &oxc_ast::ast::StaticMemberExpression<'a>,
         ) {
-            self.uses(&member.object);
+            self.named += usize::from(self.guards(&member.property.name));
             walk::walk_static_member_expression(self, member);
         }
-        fn visit_computed_member_expression(
-            &mut self,
-            member: &oxc_ast::ast::ComputedMemberExpression<'a>,
-        ) {
-            self.hidden |= self.through_runner(&member.object);
-            walk::walk_computed_member_expression(self, member);
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            let mut callee = call.callee.get_inner_expression();
+            while let Expression::StaticMemberExpression(member) = callee {
+                self.called += usize::from(self.guards(&member.property.name));
+                callee = member.object.get_inner_expression();
+            }
+            if let Expression::Identifier(id) = callee {
+                self.called += usize::from(self.guards(&id.name));
+            }
+            walk::walk_call_expression(self, call);
         }
         // `({ expect: e }) => e['extend']` renames a runner object.
         fn visit_binding_property(&mut self, property: &oxc_ast::ast::BindingProperty<'a>) {
-            self.hidden |= property.computed
+            self.renamed |= property.computed
                 || (!property.shorthand
                     && property
                         .key
@@ -727,23 +701,19 @@ fn runner_members_are_written(program: &oxc_ast::ast::Program<'_>, imports: &Tes
             walk::walk_binding_property(self, property);
         }
     }
+    let exported = imports
+        .bound
+        .iter()
+        .filter(|name| !imports.entries.contains_key(*name))
+        .map(String::as_str);
     let mut reach = Reach {
-        guarded: RUNNER_OBJECTS
-            .into_iter()
-            .chain(
-                imports
-                    .bound
-                    .iter()
-                    .filter(|name| !imports.entries.contains_key(*name))
-                    .map(String::as_str),
-            )
-            .collect(),
-        references: 0,
-        written: 0,
-        hidden: false,
+        guarded: RUNNER_OBJECTS.into_iter().chain(exported).collect(),
+        named: 0,
+        called: 0,
+        renamed: false,
     };
     reach.visit_program(program);
-    !reach.hidden && reach.references == reach.written
+    !reach.renamed && reach.named == reach.called
 }
 
 /// The one workspace file a relative `specifier` written in `from` can name.
