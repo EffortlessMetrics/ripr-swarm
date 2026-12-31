@@ -547,6 +547,40 @@ fn rule_4_string_payload_must_match_exactly_one_message() {
 }
 
 #[test]
+fn rule_4a_a_new_throw_needs_a_payload_that_its_message_meets() {
+    use TypeScriptErrorPayloadKind as Kind;
+    let line = "throw new RangeError('negative');";
+    let facts = ErrorChangeFacts::read(None, line).with_owner_source(
+        Some("function f (a) {\nthrow new RangeError('negative');\n}"),
+        &[],
+        line,
+        None,
+        None,
+    );
+    for (kind, expected, credits) in [
+        (Kind::ThrowsLiteral, "'negative'", true),
+        (Kind::ThrowsLiteral, "'nega'", true),
+        (Kind::ThrowsLiteral, "'closed'", false),
+        (Kind::RejectsThrowLiteral, "'closed'", false),
+        (Kind::ChaiThrowLiteral, "'closed'", false),
+        // A value that is not a literal is not compared.
+        (Kind::ThrowsLiteral, "text", true),
+        (Kind::ThrowsRegex, "/nega/", true),
+        (Kind::ThrowsRegex, "/^negative$/", true),
+        (Kind::ThrowsRegex, "/^nega$/", false),
+        (Kind::RejectsThrowRegex, "/closed/", false),
+        (Kind::ThrowsRegex, "/clo.*/", true),
+    ] {
+        let payload = payload(kind, expected);
+        assert_eq!(
+            error_payload_credits(&payload, &facts),
+            credits,
+            "{expected}"
+        );
+    }
+}
+
+#[test]
 fn rule_4_class_payloads_on_message_and_other_changes() {
     use TypeScriptErrorPayloadKind as Kind;
     let message = ErrorChangeFacts::read(
@@ -1074,15 +1108,17 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         harmless_spies_in_file: Default::default(),
-        spy_may_replace_unnamed_member_in_file: false,
         require_rebound_in_file: false,
         testing_module_receivers: Vec::new(),
         dynamic_load_specifiers_in_file: Default::default(),
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
         conditional_registration: None,
+        file_body_text: None,
         factory_call_line: None,
+        runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
+        masked_file_text: Default::default(),
         imports_in_file: vec![TypeScriptImport {
             source: "../index.js".into(),
             imported: Some("parseStrict".into()),
@@ -1121,4 +1157,27 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         "parse",
         &[],
     ));
+}
+
+#[test]
+fn the_word_before_a_position_is_read_back_across_whitespace() {
+    let before = |text: &str, word: &str| {
+        let chars = text.chars().collect::<Vec<_>>();
+        word_before_is(&chars, chars.len(), word)
+    };
+    assert!(before("const m = new", "new"));
+    assert!(before("const m = new \n ", "new"));
+    assert!(!before("const m = ", "new"));
+    assert!(!before("ew", "new"));
+    assert!(!before("", "new"));
+}
+
+#[test]
+fn only_a_try_keyword_opens_a_try_block() {
+    let inside = |text: &str| inside_try_block(&text.chars().collect::<Vec<_>>(), text.len());
+    assert!(inside("{ try { a("));
+    assert!(inside("try{ if (b) { a("));
+    assert!(!inside("{ try { } a("));
+    assert!(!inside("{ retry { a("));
+    assert!(!inside("{ x.try { a("));
 }

@@ -39,6 +39,7 @@ pub(in crate::analysis) use assoc_entry_name::enters_chain_by_name_alone;
 mod callback_closure;
 mod dependent_test_hosts;
 mod dispatch_target;
+mod doctest_file_route;
 mod doctest_method;
 pub(in crate::analysis::classify) use dispatch_target::{
     declared_unrestricted_pub, path_may_be_alias,
@@ -60,6 +61,7 @@ pub(in crate::analysis::classify) use module_helper::{
 pub(in crate::analysis) mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
+pub(in crate::analysis::classify) use parse_dispatch::ParseAssertionPrep;
 mod path_arg;
 mod root_rebinding;
 mod root_type_rival;
@@ -1160,6 +1162,45 @@ pub(in crate::analysis) fn find_related_tests_with_candidate_index<'a>(
     )
 }
 
+/// [`find_related_tests_with_candidate_index`] that also names the tests only
+/// a helper-built value connects to the change (#5334).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the related-test finder's explicit inputs and the route switch"
+)]
+pub(in crate::analysis) fn find_related_tests_marking_helper_values<'a>(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &'a RustIndex,
+    workspace_complete: bool,
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidate_index: &RelatedTestCandidateIndex,
+    helper_values: bool,
+) -> RelatedWithHelperValues<'a> {
+    let mut helper_value_only = Vec::new();
+    let related = collect_related_tests(
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        helper_chain,
+        dependency_edges,
+        RelatedTestCandidates::Indexed(candidate_index),
+        helper_values.then_some(&mut helper_value_only),
+    );
+    RelatedWithHelperValues {
+        related,
+        helper_value_only,
+    }
+}
+
+/// Related tests, and which of them are related only by a helper-built value.
+pub(in crate::analysis) struct RelatedWithHelperValues<'a> {
+    pub(in crate::analysis) related: Vec<(&'a TestSummary, RelationReason)>,
+    pub(in crate::analysis) helper_value_only: Vec<&'a TestSummary>,
+}
+
 /// A helper-chain hop whose caller is a `Display`/`Debug` `fmt` owner (#8999):
 /// the caller, the indexed functions named like it (the exactly-one-impl gate)
 /// and its memoized dispatch context.
@@ -1226,6 +1267,33 @@ fn find_related_tests_with_candidates<'a>(
     dependency_edges: Option<&DependencyEdgeContext<'_>>,
     candidates: RelatedTestCandidates<'_>,
 ) -> Vec<(&'a TestSummary, RelationReason)> {
+    collect_related_tests(
+        probe,
+        owner_fn,
+        index,
+        workspace_complete,
+        helper_chain,
+        dependency_edges,
+        candidates,
+        None,
+    )
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the related-test finder's explicit inputs and its one mark list"
+)]
+fn collect_related_tests<'a>(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+    index: &'a RustIndex,
+    workspace_complete: bool,
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    candidates: RelatedTestCandidates<'_>,
+    mut helper_value_only: Option<&mut Vec<&'a TestSummary>>,
+) -> Vec<(&'a TestSummary, RelationReason)> {
+    let reads_helper_values = helper_value_only.is_some();
     let mut related: Vec<(&TestSummary, RelationReason)> = Vec::new();
     let owner_name = owner_fn.map(|f| f.name.as_str()).unwrap_or("");
     // A language keyword (`return`, `while`) names no behavior: relating a
@@ -1475,6 +1543,7 @@ fn find_related_tests_with_candidates<'a>(
     // for an owner that may be reached unseen (trait method, named caller).
     let mut substring_only_fallback = Vec::new();
     let owner_name_lc = owner_name.to_ascii_lowercase();
+    let doctest_reaching = std::cell::OnceCell::new();
     // #13843: for a module-level probe (no named owner), a word found only
     // inside a string literal is prose; a test name that shares it (`status`,
     // `language`) is no tie, so it does not seed the name-token relation.
@@ -2146,15 +2215,27 @@ fn find_related_tests_with_candidates<'a>(
         // #9982: a doctest is named for the item it documents and runs only
         // that item's example. Sharing a name token (`ready` from
         // `Poll::Ready`) with the changed expression relates it to nothing;
-        // outside the owner's own file only a call, a helper or seam route,
-        // or an equality dispatch may. Every other relation is unchanged.
-        if !same_test_file
-            && !calls_owner
+        // only a call, a helper or seam route, or an equality dispatch may.
+        // The owner's own file adds nothing either: a library keeps the
+        // examples of hundreds of functions in one file (#20306). There an
+        // example stays when it documents or names a function that runs the
+        // owner, and every example stays when the change has no resolved owner
+        // to compare with. The route is read last: it is the one lookup here.
+        let runs_owner_in_this_file = || {
+            same_test_file
+                && owner_fn.is_none_or(|owner| {
+                    let reaching = doctest_reaching
+                        .get_or_init(|| doctest_file_route::functions_reaching(index, owner));
+                    doctest_file_route::doctest_runs_owner(index, owner, test, reaching)
+                })
+        };
+        if !calls_owner
             && !equality_asserts_owner
             && !assertions_reference_owner
             && !calls_helper_entry
             && !calls_seam_callee
             && index.doctest_source(test).is_some()
+            && !runs_owner_in_this_file()
         {
             continue;
         }
@@ -2246,6 +2327,40 @@ fn find_related_tests_with_candidates<'a>(
                         index,
                     )
             });
+        // #5334: the same entry read with test-side helper values typed too.
+        // Asked only where the rules above give no relation or only a
+        // `weak_token_substring` one. It counts only below `fmt`: a changed
+        // `fmt` (called by another `fmt`) is not related through a helper
+        // value. The classifier keeps what it adds out of every finding these
+        // rules relate to some test without it; callers that pass no mark list
+        // never read it.
+        let formats_a_helper_value = || {
+            reads_helper_values
+                && !calls_helper_entry
+                && !property_only_owner_call
+                && test_in_owner_package
+                && !owner_fn.is_some_and(fmt_dispatch::is_fmt_dispatch_owner)
+                && fmt_entry_hops.iter().any(|entry| {
+                    Option::as_ref(&entry.context).is_some_and(|context| {
+                        fmt_dispatch::test_dispatches_to_fmt_with_helpers(
+                            test,
+                            entry.caller,
+                            &entry.same_name_ids,
+                            context,
+                            index,
+                        )
+                    }) && !impl_identity_is_shadowed(
+                        test,
+                        entry.caller,
+                        &entry.self_type,
+                        index
+                            .files()
+                            .get(&test.file)
+                            .map(|facts| facts.data().source.as_ref()),
+                        index,
+                    )
+                })
+        };
         // #8999: a plain inherent method entry is judged separately too, on
         // the same in-package terms. The receiver must be bound to the impl's
         // self type by the established receiver rules, and the test must not
@@ -2378,6 +2493,13 @@ fn find_related_tests_with_candidates<'a>(
             && !helper_chain_reaches
             && !calls_seam_callee
         {
+            if formats_a_helper_value()
+                && let Some(marks) = helper_value_only.as_deref_mut()
+            {
+                marks.push(test);
+                related.push((test, RelationReason::HelperOwnerCall));
+                continue;
+            }
             let substring_named = (!file_name.is_empty()
                 && normalize_path(&test.file).contains(&file_name))
                 || probe_tokens
@@ -2467,6 +2589,15 @@ fn find_related_tests_with_candidates<'a>(
             // precise match branch. `same_file_or_named` guarantees that one
             // of those weak signals is present here.
             RelationReason::WeakTokenSubstring
+        };
+        let reason = match helper_value_only.as_deref_mut() {
+            Some(marks)
+                if reason == RelationReason::WeakTokenSubstring && formats_a_helper_value() =>
+            {
+                marks.push(test);
+                RelationReason::HelperOwnerCall
+            }
+            _ => reason,
         };
 
         related.push((test, reason));
@@ -3558,8 +3689,20 @@ pub(super) fn own_crate_qualified_entry_path(
     if !super::call_identity::under_tests_dir(&test.file)
         || path_is_absolute_form(&test.file)
         || path_is_absolute_form(&caller.file)
-        || package_prefix(&test.file) != package_prefix(&caller.file)
     {
+        return None;
+    }
+    let test_package = package_prefix(&test.file);
+    let caller_package = package_prefix(&caller.file);
+    let library_root = super::call_identity::library_root_path(caller_package.as_deref());
+    let cross_member_qualified = test_package != caller_package
+        && caller_package.is_some()
+        && index
+            .member_crates
+            .import_names(&test.file, &library_root)
+            .len()
+            == 1;
+    if test_package != caller_package && !cross_member_qualified {
         return None;
     }
     // The entry is an item of its package's library: at the crate root,
@@ -3567,8 +3710,6 @@ pub(super) fn own_crate_qualified_entry_path(
     // from the layout with no `#[path]` remap in the package and no binary
     // sharing the module. #20001: the package may be a workspace member, so
     // the library root is that member's own `src/lib.rs`.
-    let caller_package = package_prefix(&caller.file);
-    let library_root = super::call_identity::library_root_path(caller_package.as_deref());
     let composes_under_library_root =
         super::owner_pin::target_root(&caller.file, index, &BTreeSet::new())
             .is_some_and(|root| root == library_root);
@@ -3744,15 +3885,24 @@ fn library_root_names_owner_type(
     let Some(root) = index.files().get(&lib_root) else {
         return false;
     };
-    if !owner_impl_is_top_level_item(index, owner) {
-        return false;
-    }
-    let root_count = super::owner_pin::source_type_declaration_count(&root.source, name);
-    if owner.file == lib_root {
+    owner_impl_is_top_level_item(index, owner)
+        && library_root_names_type_of_file(index, &root.source, &owner.file, package, name)
+}
+
+/// [`library_root_names_owner_type`] for the type `name` of the library file
+/// `file`, which the caller knows holds it at top level.
+fn library_root_names_type_of_file(
+    index: &RustIndex,
+    root_source: &str,
+    file: &Path,
+    package: &Path,
+    name: &str,
+) -> bool {
+    let root_count = super::owner_pin::source_type_declaration_count(root_source, name);
+    if file == package.join("src/lib.rs") {
         return root_count == 1;
     }
-    let Some(module) = owner
-        .file
+    let Some(module) = file
         .strip_prefix(package)
         .ok()
         .and_then(|relative| indexed_library_module_path(index, relative))
@@ -3760,11 +3910,11 @@ fn library_root_names_owner_type(
     else {
         return false;
     };
-    let Some(owner_facts) = index.files().get(&owner.file) else {
+    let Some(owner_facts) = index.files().get(file) else {
         return false;
     };
     let target = format!("{}::{name}", module.join("::"));
-    let reexports = super::reveal::flattened_pub_use_paths(&root.source)
+    let reexports = super::reveal::flattened_pub_use_paths(root_source)
         .into_iter()
         .filter(|item| {
             item.alias
@@ -3807,6 +3957,10 @@ pub(in crate::analysis) fn library_root_binds_type_name(index: &RustIndex, name:
 /// crate-qualified struct literal head (`krate::Ty { .. }`): no associated
 /// function can be spelled `{`, so it never collides with a constructor name.
 const CRATE_QUALIFIED_STRUCT_LITERAL: &str = "{";
+
+/// The factory name for a crate-qualified annotation (`let x: krate::Ty`).
+/// Like the literal's, no associated function can be spelled so.
+const CRATE_QUALIFIED_ANNOTATION: &str = ":";
 
 /// The root package's library name when `test` may spell the owner's impl type
 /// through it (`krate::Ty`): the owner is a top-level item of a file of the
@@ -6196,6 +6350,25 @@ fn unqualified_annotation_type_name(ty: &str) -> Option<String> {
         return None;
     }
     compact_impl_type_name(ty)
+}
+
+/// The path of an annotation written `krate::Type`, `&krate::Type` or
+/// `krate::Type<..>` (#22588). `crate`, `self` and `super` name a module, and
+/// a longer path names one the caller does not read.
+fn crate_qualified_annotation(ty: &str) -> Option<&str> {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix('&').unwrap_or(ty).trim_start();
+    let ty = ty.strip_prefix("mut ").unwrap_or(ty);
+    let path = ty.split('<').next()?.trim();
+    let (krate, name) = path.split_once("::")?;
+    let plain = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+    };
+    (plain(krate) && plain(name) && !matches!(krate, "crate" | "self" | "super" | "Self"))
+        .then_some(path)
 }
 
 fn compact_impl_type_name(ty: &str) -> Option<String> {
@@ -8594,7 +8767,11 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             if ty.is_empty() {
                 let head = name;
                 if test_module_rebinds_free_function(index, test, head) {
-                    return false;
+                    // #20447: `mod tests { use crate::test_util::version; .. }`,
+                    // where the import itself leads to the one function.
+                    return super::owner_pin::factory_receiver::called_function_builds(
+                        head, impl_type, test, index, true,
+                    );
                 }
                 // #18914: `use super::Name;` names this file's own tuple
                 // struct, which is the owner's type only when the owner's
@@ -8610,7 +8787,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                 // settled by the call's own binding in this test.
                 if free_fn_returns_type(index, head, impl_type)
                     || super::owner_pin::factory_receiver::called_function_builds(
-                        head, impl_type, test, index,
+                        head, impl_type, test, index, false,
                     )
                 {
                     return true;
@@ -8629,6 +8806,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                             .is_some_and(|tree| {
                                 root_type_rival::root_declares_rival_type(&tree, impl_type)
                             }))
+            } else if name == CRATE_QUALIFIED_ANNOTATION {
+                // #22588: the annotation states the type, so only the path's
+                // meaning is asked: the workspace's one type of that name,
+                // through its library, read where the test stands.
+                ty.split_once("::").is_some_and(|(krate, ty)| {
+                    super::owner_pin::factory_receiver::test_path_names_type(krate, ty, test, index)
+                })
             } else if let Some((krate, ty)) = ty.split_once("::") {
                 // A crate-qualified constructor head (`krate::Ty::new()`,
                 // #14036) or struct literal (`krate::Ty { .. }`, #14407): the
@@ -8735,6 +8919,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             &factory,
             (&owner_unrebound, &callback_typed, literal_self),
             method_return,
+            index,
         ) || (ast::MethodCallExpr::cast(node.clone())
             .and_then(|call| call.name_ref())
             .is_some_and(|name| name.text() == method)
@@ -9268,6 +9453,7 @@ fn inherent_call_node_resolves(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     if !ast::MethodCallExpr::can_cast(node.kind()) && !ast::CallExpr::can_cast(node.kind()) {
         return false;
@@ -9296,6 +9482,7 @@ fn inherent_call_node_resolves(
                     factory,
                     param_typing,
                     method_return,
+                    receiver_index,
                 )
             });
     }
@@ -9322,6 +9509,7 @@ fn inherent_call_node_resolves(
                     factory,
                     param_typing,
                     method_return,
+                    receiver_index,
                 )
             })
 }
@@ -9366,6 +9554,7 @@ fn deref_wrapper_call_resolves(
             &constructor,
             (&|| false, &|_, _| false, false),
             None,
+            Some(index),
         )
 }
 
@@ -9590,6 +9779,7 @@ fn scoped_receiver_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     // Parentheses and borrows preserve this bounded receiver identity.
     for _ in 0..32 {
@@ -9624,6 +9814,7 @@ fn scoped_receiver_names_type(
                     factory,
                     param_typing,
                     method_return,
+                    receiver_index,
                 );
             }
             // #20378: `super::NAME.method(..)`.
@@ -9665,7 +9856,7 @@ fn scoped_receiver_names_type(
                 && (ty.is_empty() || !enclosing_fn_rebinds_type_name(call, impl_type))
                 && (!ty.is_empty()
                     || (!enclosing_fn_binds(call, name, factory)
-                        && !enclosing_module_binds(call, name)))
+                        && !enclosing_module_binds(call, name, receiver_index)))
         })
 }
 
@@ -10186,6 +10377,7 @@ fn method_return_initializer_names_type(
                 factory,
                 candidate_param_typing,
                 nested,
+                Some(context.index),
             ) {
                 matched_types.insert(ty.clone());
             }
@@ -11375,8 +11567,13 @@ const BODY_PLAIN_MACROS: [&str; 20] = [
 
 /// Like [`use_item_binds`], but ignores `use self::*` / `use super::*` that
 /// only reach the immediate parent module (#8917 free-fixture rebind), and a
-/// `use super::Name;` that names the file root's tuple struct (#18914).
-fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
+/// `use super::Name;` that names the file root's tuple struct (#18914), and a
+/// `use` that binds the workspace's only tuple-struct constructor (#21219).
+fn use_item_rebinds_free_function_head(
+    item: &ast::Use,
+    name: &str,
+    index: Option<&RustIndex>,
+) -> bool {
     if !use_item_binds(item, name) {
         return false;
     }
@@ -11387,7 +11584,7 @@ fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
         .split_whitespace()
         .collect();
     !matches!(compact.as_str(), "useself::*;" | "usesuper::*;")
-        && !parent_tuple_import::imports_parent_tuple_struct(item, name)
+        && !parent_tuple_import::import_may_bind_unique_tuple_constructor(item, name, index)
 }
 
 /// Whether the function enclosing `call` binds `name` by pattern or `use`, so
@@ -11427,7 +11624,11 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
-fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+pub(super) fn test_module_rebinds_free_function(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+) -> bool {
     // #17874: the file root's own imports, which no inline `mod` holds.
     if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
         return true;
@@ -11435,13 +11636,15 @@ fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name
     match parent_tuple_import::test_function_node(index, test) {
         Err(()) => true,
         Ok(None) => false,
-        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name),
+        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name, Some(index)),
     }
 }
 
 /// Whether a parent module item list imports or globs `name` before the call
 /// is resolved, so a crate-root free function of the same name may not run.
-fn enclosing_module_binds(call: &SyntaxNode, name: &str) -> bool {
+/// [`use_item_rebinds_free_function_head`] fails closed on a missing index only
+/// when a `use` item actually binds `name`.
+fn enclosing_module_binds(call: &SyntaxNode, name: &str, index: Option<&RustIndex>) -> bool {
     let Some(function) = call.ancestors().find_map(ast::Fn::cast) else {
         return false;
     };
@@ -11450,7 +11653,7 @@ fn enclosing_module_binds(call: &SyntaxNode, name: &str) -> bool {
             module.item_list().is_some_and(|list| {
                 list.syntax().children().any(|node| {
                     ast::Use::cast(node)
-                        .is_some_and(|item| use_item_rebinds_free_function_head(&item, name))
+                        .is_some_and(|item| use_item_rebinds_free_function_head(&item, name, index))
                 })
             })
         })
@@ -11470,6 +11673,7 @@ fn visible_receiver_binding_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     let (owner_unrebound, callback_typed, _) = param_typing;
     for ancestor in call.ancestors().skip(1) {
@@ -11617,7 +11821,13 @@ fn visible_receiver_binding_names_type(
                 // #17397: one element of a flat tuple pattern.
                 if let Some(ast::Pat::TuplePat(pattern)) = binding.pat() {
                     return tuple_binding_names_type(
-                        &binding, &pattern, name, call, impl_type, factory,
+                        &binding,
+                        &pattern,
+                        name,
+                        call,
+                        impl_type,
+                        factory,
+                        receiver_index,
                     );
                 }
                 let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
@@ -11627,10 +11837,12 @@ fn visible_receiver_binding_names_type(
                     return false;
                 }
                 if let Some(annotation) = binding.ty() {
-                    return unqualified_annotation_type_name(
-                        &annotation.syntax().text().to_string(),
-                    )
-                    .as_deref()
+                    let annotation = annotation.syntax().text().to_string();
+                    if let Some(path) = crate_qualified_annotation(&annotation) {
+                        return path.rsplit("::").next() == Some(impl_type)
+                            && factory(path, CRATE_QUALIFIED_ANNOTATION);
+                    }
+                    return unqualified_annotation_type_name(&annotation).as_deref()
                         == Some(impl_type)
                         && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }
@@ -11661,7 +11873,7 @@ fn visible_receiver_binding_names_type(
                                     || !enclosing_fn_rebinds_type_name(call, impl_type))
                                 && (!ty.is_empty()
                                     || (!enclosing_fn_binds(call, name, factory)
-                                        && !enclosing_module_binds(call, name)))
+                                        && !enclosing_module_binds(call, name, receiver_index)))
                         })
                             // A bare type name is a value only for a verified
                             // unit struct, not a same-spelled constant/import.
@@ -11698,6 +11910,7 @@ fn tuple_binding_names_type(
     call: &SyntaxNode,
     impl_type: &str,
     factory: &dyn Fn(&str, &str) -> bool,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     if binding.let_else().is_some() {
         return false;
@@ -11721,7 +11934,7 @@ fn tuple_binding_names_type(
         return false;
     };
     !enclosing_fn_binds(call, &head, factory)
-        && !enclosing_module_binds(call, &head)
+        && !enclosing_module_binds(call, &head, receiver_index)
         && factory(
             &tuple_receiver::tuple_element_request(position, arity),
             &head,

@@ -16,7 +16,9 @@
 //! or spies on (`vi.spyOn(Devtools.prototype, 'setPosition')`).
 
 mod absent_value;
+mod mock_binding;
 mod module_scan;
+mod settled_effect;
 mod sole_caller;
 
 pub(crate) use self::sole_caller::{Changes, Modules};
@@ -31,6 +33,9 @@ use super::{identifier_offsets, is_identifier_part, is_identifier_start};
 use crate::analysis::diff::reconstruct_old_source;
 use std::path::{Path, PathBuf};
 
+/// The packages whose `render` runs every effect before it returns.
+const RENDERERS: [&str; 2] = ["@testing-library/react", "@testing-library/preact"];
+
 /// The changed call and the mocks that stand for its method.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct NewDefault {
@@ -43,6 +48,9 @@ pub(super) struct NewDefault {
     input: Input,
     /// Both versions make the call before the owner's own call or render ends.
     runs_at_once: bool,
+    /// In both versions, a mounted component calls again only with another
+    /// value.
+    settled: bool,
     /// The class whose instance the owner calls.
     class: Export,
     /// What the owner's module loads.
@@ -131,6 +139,7 @@ impl NewDefault {
             operator,
             input: call.input,
             runs_at_once: call.runs_at_once && old_call.runs_at_once,
+            settled: call.settled && old_call.settled,
             class,
             owner_loads,
             files: Vec::new(),
@@ -223,6 +232,19 @@ impl NewDefault {
             nullish: self.operator == "??",
             default: &self.literal,
             runs_at_once: self.runs_at_once,
+            settled: self.settled,
+            renders: scan.bound_once("render")
+                && scan.loads.iter().any(|load| {
+                    RENDERERS.contains(&load.specifier.as_str())
+                        && !scan
+                            .replaced
+                            .iter()
+                            .any(|(module, _)| *module == load.specifier)
+                        && load
+                            .names
+                            .iter()
+                            .any(|(export, local)| export == "render" && local == "render")
+                }),
         };
         let mut uses = OwnerUses::read(file, source, known, &reading)?;
         uses.clears.clone_from(&scan.clears);
@@ -257,7 +279,7 @@ impl NewDefault {
                     .count()
                     == 1;
                 if once && walk.is_closed(file, &roots(None), &self.class, None) {
-                    mock = self.only_mock(&scan, module, source);
+                    mock = self.only_mock(file, &scan, module, source);
                 }
             }
             [] => {
@@ -325,7 +347,13 @@ impl NewDefault {
 
     /// The `const mock = vi.fn(..)` that the replaced class holds as the
     /// method and that the file otherwise only checks or resets.
-    fn only_mock(&self, scan: &ModuleScan, module: &str, source: &str) -> Option<String> {
+    fn only_mock(
+        &self,
+        file: &Path,
+        scan: &ModuleScan,
+        module: &str,
+        source: &str,
+    ) -> Option<String> {
         let mut bound = scan.mentions.iter().filter_map(|mention| match mention {
             Mention::Bound {
                 mock,
@@ -341,11 +369,14 @@ impl NewDefault {
             Use::Member(member) => member.starts_with("mock"),
             _ => false,
         });
+        let ast_mock = scan.file_mocks.iter().filter(|name| *name == mock).count() == 1;
+        let text_mock = mock_binding::is_file_mock_binding(file, source, mock);
         (only_checked
             && scan.uses_of(mock).filter(|how| **how == Use::Bound).count() == 1
             && scan.bound_once(mock)
-            && is_mock_function(&ts_mask_literals_and_comments(source), mock))
-        .then(|| mock.clone())
+            && ast_mock
+            && text_mock)
+            .then(|| mock.clone())
     }
 
     pub(super) fn credits(&self, payload: &TypeScriptMockPayload, test: &TypeScriptTest) -> bool {
@@ -462,23 +493,6 @@ fn is_name(text: &str) -> bool {
 fn is_path(text: &str) -> bool {
     text.split('.')
         .all(|part| is_name(part.trim_end_matches(['?', '!'])))
-}
-
-/// `const mock = vi.fn(..)` or `jest.fn(..)`, with or without type arguments.
-fn is_mock_function(masked: &str, mock: &str) -> bool {
-    identifier_offsets(masked, mock).into_iter().any(|at| {
-        masked[..at].trim_end().ends_with("const")
-            && masked[at + mock.len()..]
-                .trim_start()
-                .strip_prefix('=')
-                .map(str::trim_start)
-                .is_some_and(|made| {
-                    ["vi.fn", "jest.fn"]
-                        .iter()
-                        .filter_map(|factory| made.strip_prefix(factory))
-                        .any(|rest| rest.starts_with(['(', '<']))
-                })
-    })
 }
 
 /// `const mock = vi.spyOn(Devtools.prototype, 'method')` in the test body.

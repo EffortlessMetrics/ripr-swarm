@@ -80,7 +80,7 @@ fn changed_rows_share_the_module_parse_but_keep_individual_edits() -> Result<(),
 
     let tests = extract_tests(
         Path::new(TEST_FILE),
-        &format!("{IMPORTS}\n\n{}", truthy_cases("11")),
+        &format!("{IMPORTS}\n\n{}", truthy_cases("14")),
     );
     assert!(!tests.is_empty());
     for (source, membership) in [
@@ -260,15 +260,23 @@ fn an_added_member_needs_a_case_that_passes_it() -> Result<(), String> {
 }
 
 #[test]
-fn a_changed_member_needs_a_case_for_each_side() -> Result<(), String> {
+fn a_changed_member_needs_a_case_for_one_side() -> Result<(), String> {
     let old = "    if val in (True, \"yes\", \"y\"):";
-    // Only the removed `"y"` is passed; the added `"on"` is not.
-    let half = truthy_cases("\"yes\", \"y\"");
-    let finding = finding_at(PLAIN, 2, old, &half)?;
+    // Neither the removed `"y"` nor the added `"on"` is passed.
+    let neither = truthy_cases("True, \"yes\"");
+    let finding = finding_at(PLAIN, 2, old, &neither)?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    assert_eq!(discriminators(&finding), vec!["val == \"on\"".to_string()]);
-    let both = truthy_cases("\"y\", \"on\"");
-    assert_eq!(class_at(PLAIN, 2, old, &both)?, ExposureClass::Exposed);
+    assert_eq!(discriminators(&finding), vec!["val == \"y\"".to_string()]);
+    // Either one gets another result from the edit (#21441).
+    for passed in ["\"yes\", \"y\"", "\"yes\", \"on\"", "\"y\", \"on\""] {
+        let class = class_at(PLAIN, 2, old, &truthy_cases(passed))?;
+        assert_eq!(class, ExposureClass::Exposed, "{passed}");
+    }
+    // Two members changed at once are two edits: each needs its own case.
+    let two = "    if val in (True, \"n\", \"y\"):";
+    let half = truthy_cases("\"yes\", \"n\"");
+    let finding = finding_at(PLAIN, 2, two, &half)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     Ok(())
 }
 
@@ -496,7 +504,7 @@ fn a_member_line_inside_a_multi_line_display_reads_the_same_way() -> Result<(), 
         owner,
         4,
         "        \"y\",",
-        ("\"on\", \"yes\"", "\"y\", \"yes\""),
+        ("\"on\", True", "\"y\", True"),
         "val == \"y\"",
     )
 }

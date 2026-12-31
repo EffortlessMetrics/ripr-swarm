@@ -12,7 +12,7 @@ value is a `row.key` read from a table that is NOT provably a never-touched
 - `pushedTable`: `cases.push(...)` adds a row after the declaration;
 - `missingKey`: the boundary row has no `out` key;
 - `identifierCell`: the boundary row's `out` is an identifier (`gold`);
-- `letTable`: the table is declared with `let`;
+- `letTable`: the table is declared with `let` and never written again;
 - `derivedTable`: the loop iterates `cases.map(...)`, a derived table;
 - `exportedTable`: the table is an exported module-level `const` another
   module could mutate;
@@ -37,9 +37,11 @@ ripr check \
 
 ## Then
 
-None is `exposed`. `pushedTable`, `missingKey`, `identifierCell`, `mutatedContainer`, `titleMutation` and `aliasedKeys` keep the
+None is `exposed`. `pushedTable`, `missingKey`, `identifierCell`, `mutatedContainer`, `titleMutation`, `aliasedKeys` and `letTable` keep the
 dynamic-assertion refusal ("compares against a variable or computed value,
-not a literal"); `letTable`, `derivedTable` and `exportedTable` are loops
+not a literal"): the loop over a `let` table the file never writes again runs
+its rows (#22658), but only a `const` row's cell is read as an expected
+value; `derivedTable` and `exportedTable` are loops
 over data static analysis cannot enumerate, so their registrations stay
 `static_unknown` with a conditional-registration limit (unchanged);
 `offBoundary` resolves its literals but is only `weakly_exposed` because no
