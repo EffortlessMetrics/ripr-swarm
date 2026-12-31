@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/tests/rust_exit_in_another_closure.rs",
+  "crates/ripr/tests/rust_inner_closure_exit.rs",
 ]
 code = [
   "crates/ripr/src/analysis/syntax/owner_pin.rs",
