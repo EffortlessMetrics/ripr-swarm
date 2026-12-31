@@ -356,6 +356,7 @@ mod call_chain;
 mod call_failure;
 mod caller_rows;
 mod caplog_text;
+mod cast_only;
 mod chosen_return_lists;
 mod class_attr_pin;
 mod class_attr_reader;
@@ -402,6 +403,7 @@ mod math_infinity;
 // The may-reach graph is built and measured by tests and the corpus report
 // only; no verdict reads it yet (#11425), so it is not part of the shipped
 // build.
+mod class_constant;
 #[cfg(test)]
 mod may_reach;
 mod membership_activation;
@@ -479,6 +481,7 @@ mod plain_case_bases;
 mod positional_only_marker;
 mod print_readers;
 mod probe_shape;
+mod project_case_bases;
 mod property_read;
 mod raised_local;
 mod raised_message;
@@ -2077,6 +2080,8 @@ impl PythonAdapter {
             BTreeMap::new();
         let mut imported_mixin_uses: Vec<(PathBuf, Vec<imported_mixins::PythonImportedMixinUse>)> =
             Vec::new();
+        let mut imported_base_tests: Vec<(PathBuf, project_case_bases::ImportedBaseTests)> =
+            Vec::new();
         let mut generated_machines_by_file: BTreeMap<
             PathBuf,
             Vec<generated_machine::PythonGeneratedMachine>,
@@ -2229,6 +2234,9 @@ impl PythonAdapter {
                             },
                         );
                     }
+                    if !facts.imported_base_tests.tests.is_empty() {
+                        imported_base_tests.push((relative.clone(), facts.imported_base_tests));
+                    }
                     if !facts.imported_mixin_uses.is_empty() {
                         imported_mixin_uses.push((relative.clone(), facts.imported_mixin_uses));
                     }
@@ -2246,6 +2254,13 @@ impl PythonAdapter {
             // A module that exists but was not read still makes the name
             // ambiguous.
             |path| workspace_read.sources.contains_key(path) || exists_at(&options.root.join(path)),
+        );
+        // A class whose imported base is a unittest case has tests too
+        // (#21496).
+        project_case_bases::attach_imported_base_tests(
+            &mut all_tests,
+            imported_base_tests,
+            &workspace_read.sources,
         );
         // Before every reader of the test list: a class that no runner
         // collects contributes no test (#17880).
@@ -3150,6 +3165,21 @@ impl PythonAdapter {
                     ranges
                 })
                 .unwrap_or_default();
+            // A statement that only gains, drops or retypes a `typing.cast`
+            // runs as it did, so no test can notice the edit (#21934).
+            let cast_only = workspace_read
+                .sources
+                .get(&changed.path)
+                .filter(|_| !typing_shadowed)
+                .map(|source| {
+                    cast_only::cast_only_lines(
+                        &changed.path,
+                        (source, old_source.as_deref()),
+                        (&changed.added_lines, &changed.removed_lines),
+                        &counterparts,
+                    )
+                })
+                .unwrap_or_default();
             // Type-only literals never override the run's normal coverage.
             literal_edits
                 .added
@@ -3242,6 +3272,7 @@ impl PythonAdapter {
                     && annotation_readers.is_none())
                     || is_added_import(added)
                     || renamed_lines.contains(&added.line)
+                    || cast_only.added.contains(&added.line)
                 {
                     continue;
                 }
@@ -3596,6 +3627,7 @@ impl PythonAdapter {
                     docstrings: &old_docstring_ranges,
                     imports: &old_import_ranges,
                     type_checking_only: &old_type_checking_ranges,
+                    cast_only: &cast_only.removed,
                     literal_edits: &literal_edits.removed,
                     brackets: brackets.old_ranges_for_deleted(),
                     source: old_source.as_deref(),
@@ -4014,6 +4046,8 @@ mod imported_call_operator_tests;
 mod may_reach_tests;
 #[cfg(test)]
 mod module_value_tests;
+#[cfg(test)]
+mod project_case_bases_tests;
 
 #[cfg(test)]
 pub(crate) use module_value_tests::{

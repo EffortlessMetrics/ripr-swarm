@@ -674,6 +674,10 @@ Calibrated gates must not:
   when no acknowledgement applies.
 - A configured-off or suppressed seam does not block and is counted as
   suppressed or not applicable.
+- A PR-guidance `static_limitation` row (a withheld changed seam, or a
+  `ripr check` finding with no guidance entry) is a `suppressed` decision and
+  never blocks. Rows carrying a check finding `id` also add a warning naming
+  their count (#20315).
 - A change that adds a boundary gap and switches its class off in `ripr.toml`
   exits 0 with status `advisory`, one suppressed decision for the gap and a
   warning that the range changes `ripr.toml`.
