@@ -1,0 +1,10 @@
+# A receiver type or constructor that only another crate can supply is not the workspace's (#21579), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_use_of_another_glob.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/foreign_glob_type.rs",
+]
