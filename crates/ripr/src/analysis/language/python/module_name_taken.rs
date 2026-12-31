@@ -26,7 +26,7 @@ use super::reexports::{
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonTest};
 use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Mod, Ranged, Stmt};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -320,7 +320,7 @@ impl Reader<'_> {
             depth,
         );
         let mut held = run;
-        if run != Some(Held::Other) || self.may_fail(body, file, changed, depth) {
+        if run != Some(Held::Other) || self.may_fail(body, file, changed) {
             for handler in handlers {
                 let ast::ExceptHandler::ExceptHandler(handler) = handler;
                 let handled = self.after(&handler.body, before, file, name, changed, depth);
@@ -336,10 +336,38 @@ impl Reader<'_> {
     /// Whether an import among `statements`, or in a file they import, may
     /// fail: it names a package or a compiled part that the workspace does not
     /// hold, or the file raises an error itself (`_speedups`, a version check).
-    fn may_fail(&mut self, statements: &[Stmt], file: &Path, changed: &Path, depth: usize) -> bool {
-        if depth > MAX_DEPTH {
-            return false;
+    /// Each file is read once, nearest first: packages import in circles.
+    fn may_fail(&mut self, statements: &[Stmt], file: &Path, changed: &Path) -> bool {
+        let mut open = Vec::new();
+        if self.fails_or_imports(statements, file, changed, &mut open) {
+            return true;
         }
+        let mut read = HashSet::from([changed.to_path_buf()]);
+        for _ in 0..MAX_DEPTH {
+            for found in std::mem::take(&mut open) {
+                if read.contains(&found) {
+                    continue;
+                }
+                if let Some(body) = self.body(&found)
+                    && self.fails_or_imports(&body, &found, changed, &mut open)
+                {
+                    return true;
+                }
+                read.insert(found);
+            }
+        }
+        false
+    }
+
+    /// Whether `statements` of `file` themselves may fail; the files of the
+    /// workspace that they import go to `open`.
+    fn fails_or_imports(
+        &self,
+        statements: &[Stmt],
+        file: &Path,
+        changed: &Path,
+        open: &mut Vec<PathBuf>,
+    ) -> bool {
         statements.iter().any(|statement| {
             let (level, modules) = match statement {
                 Stmt::Raise(_) => return true,
@@ -355,17 +383,19 @@ impl Reader<'_> {
                     let blocks = blocks(statement);
                     return blocks
                         .into_iter()
-                        .any(|block| self.may_fail(block, file, changed, depth));
+                        .any(|block| self.fails_or_imports(block, file, changed, open));
                 }
                 _ => return false,
             };
             modules.into_iter().any(|module| {
                 let head = module.split('.').next().unwrap_or(module);
                 match self.resolve(file, level, module, changed) {
-                    Some(found) if found == file || found == changed => false,
-                    Some(found) => self
-                        .body(&found)
-                        .is_some_and(|body| self.may_fail(&body, &found, changed, depth + 1)),
+                    Some(found) => {
+                        if found != file {
+                            open.push(found);
+                        }
+                        false
+                    }
                     None => level > 0 || !is_stdlib_module(head),
                 }
             })

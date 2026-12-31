@@ -352,3 +352,43 @@ fn the_word_import_in_a_test_brings_no_credit_back() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Whether an import may fail is asked of what it imports in turn. The modules
+/// of a package that import each other are each read once.
+#[test]
+fn modules_that_import_each_other_are_read_once() -> Result<(), String> {
+    let count = 40;
+    let ring: Vec<_> = (0..count)
+        .map(|own| {
+            let others = (0..count).filter(|other| *other != own);
+            let source: String = others.map(|it| format!("import ring.m{it}\n")).collect();
+            (format!("ring/m{own}.py"), source)
+        })
+        .collect();
+    let class = |first: &str, last: &str| {
+        let fakes = format!("{first}\n{FAKES}");
+        let package =
+            "try:\n    from fakes import core\nexcept ImportError:\n    from . import core\n";
+        let test = format!(
+            "{MODULE}\n\n\ndef test_limit():\n    assert core.limit(10) == True\n    assert core.limit(3) == False\n"
+        );
+        let mut files = vec![
+            ("pkg/__init__.py", package),
+            ("pkg/core.py", "def limit(n):\n    return n >= 10\n"),
+            ("ring/__init__.py", ""),
+            ("ring/last.py", last),
+            ("fakes.py", &fakes),
+            ("tests/test_core.py", &test),
+            ("change.diff", DIFF),
+        ];
+        files.extend(ring.iter().map(|(file, text)| (file.as_str(), &**text)));
+        class_in(&files)
+    };
+    let plain = class("import json", "")?;
+    assert_ne!(plain, "exposed");
+    assert_eq!(class("import ring.m0", "")?, plain);
+    // One that needs a package the project does not hold may fail.
+    let fails = class("import ring.m0\nimport ring.last", "import _speedups\n")?;
+    assert_eq!(fails, "exposed");
+    Ok(())
+}
