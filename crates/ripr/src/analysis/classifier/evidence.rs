@@ -2012,23 +2012,24 @@ impl ClassifiedProbeEvidence {
         // (#6778). Keep this owner walk local to the probe; unused proximity
         // gates still do not build the graph.
         let owner_reach = std::cell::OnceCell::new();
+        // #23280: the old value that a changed `fetch_add(n)` hands back does
+        // not show the change either; the walk answers that with #17875.
+        if let Some(owner) = context.owner_fn
+            && let Some(returned) =
+                crate::analysis::classify::OldValueReturned::of(context.probe, owner, context.index)
+        {
+            owner_reach.get_or_init(|| {
+                proximity_reach
+                    .owner_reach(&owner.name)
+                    .handing_back_the_old_value(returned)
+            });
+        }
+
         // #17875: an assertion whose every owner-named call runs another
         // type's own method. #21039: it also cannot pair a boundary input
         // with the oracle, so it is refused by the same-test pairing too.
-        // #23280: nor does the old value that a changed `fetch_add(n)` hands
-        // back show the change.
-        let old_value_returned = context.owner_fn.and_then(|owner| {
-            crate::analysis::classify::OldValueReturned::of(context.probe, owner, context.index)
-        });
         let reads_other_receiver_method = |test: &TestSummary, assertion: &OracleFact| {
             context.owner_fn.is_some_and(|owner| {
-                if let Some(returned) = &old_value_returned
-                    && owner_reach
-                        .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                        .test_reads_only_the_old_value(returned, test)
-                {
-                    return true;
-                }
                 let text = assertion_text_with_local_initializers(
                     context.index,
                     test,
