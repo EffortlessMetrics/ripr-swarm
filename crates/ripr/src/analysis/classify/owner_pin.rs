@@ -44,6 +44,7 @@
 mod aliased_exit;
 mod beside_owner_type;
 mod block_tail;
+mod build_output;
 mod call_term_fold;
 mod display_field;
 mod loop_range_bound;
@@ -86,6 +87,7 @@ mod unseen_glob_twin;
 mod unseen_member;
 mod unseen_rebinding;
 mod value_collapse;
+use build_output::BuildOutput;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -4229,11 +4231,14 @@ struct TargetRoots {
     /// ([`placement_include_explains`]).
     workspace_include: Option<RustIncludeLimitation>,
     /// #14116: integration test, bench and example roots holding an
-    /// `include!` whose inert fragment may bind an assertion macro. The
-    /// binding lands in that crate only and nothing imports it, so files
+    /// `include!` whose inert fragment may bind an assertion macro, and every
+    /// root of a package that includes its build output
+    /// ([`build_output_roots`]). The binding lands there only, so files
     /// under these roots are unplaced while every other crate keeps
     /// placement.
     tainted: BTreeSet<PathBuf>,
+    /// #14116: the roots in `tainted` whose package includes its build output.
+    built: BTreeSet<PathBuf>,
     /// #14116: indexed files, relative to the workspace root, that an
     /// unindexed member mounts through `#[path]`. Each is also compiled in a
     /// crate the index does not hold, so it is unplaced while every other
@@ -4404,6 +4409,34 @@ fn include_limitation_reach(
     IncludeReach::Roots(reach)
 }
 
+/// #14116: every crate root of the package whose file `parent` includes its
+/// build output, or `None` when a crate of another package compiles `parent`,
+/// no known crate does, or a source of the package may write a mount. The
+/// output may define any macro for its own crate, so the whole package loses
+/// placement and no other does.
+fn build_output_roots(index: &RustIndex, parent: &Path) -> Option<BTreeSet<PathBuf>> {
+    use crate::analysis::workspace::package_root;
+    let package = package_root(parent)?;
+    let in_package = |path: &Path| package_root(path).as_ref() == Some(&package);
+    let compiled_by = index.execution_context(parent)?.roots;
+    if compiled_by.is_empty() || !compiled_by.iter().all(|root| in_package(root)) {
+        return None;
+    }
+    let workspace = &index.workspace_authority.as_ref()?.root;
+    if unseen_member::package_may_write_mounts(&workspace.join(&package)) {
+        return None;
+    }
+    Some(
+        index
+            .files()
+            .iter()
+            .filter(|(path, _)| in_package(path))
+            .filter_map(|(path, _)| index.execution_context(path))
+            .flat_map(|context| context.roots)
+            .collect(),
+    )
+}
+
 /// The text of a fragment the index does not hold, when it resolves inside
 /// the repository and is readable, bounded, UTF-8 and mounts nothing.
 fn unindexed_inert_fragment(index: &RustIndex, fragment: &Path) -> Option<String> {
@@ -4527,9 +4560,32 @@ impl TargetRoots {
         // children get no edge either.
         let src_dirs = package_src_dirs(index);
         let mut tainted = BTreeSet::new();
+        let mut built = BTreeSet::new();
         let mut include_reaches_workspace = false;
         let mut workspace_include = None;
+        // #14116: an unindexed member that mounts indexed files withholds
+        // only those files; one whose effect is unbounded disables all.
+        let mut output = BuildOutput::default();
+        let mounted = unseen_member::unseen_member_mounts(index, &mut output);
+        // Build output stays in its own package unless a source may write a
+        // mount into it.
+        let own_output = |limitation: &RustIncludeLimitation| {
+            build_output::includes_build_output(&limitation.expression)
+        };
+        let output_confined = (output.read || index.include_limitations.iter().any(own_output))
+            && !output.writes_mounts
+            && !index
+                .files()
+                .iter()
+                .any(|(_, facts)| build_output::may_write_mounts(&facts.source));
         for limitation in &index.include_limitations {
+            if output_confined
+                && own_output(limitation)
+                && let Some(roots) = build_output_roots(index, &limitation.parent)
+            {
+                built.extend(roots);
+                continue;
+            }
             match include_limitation_reach(index, limitation, &src_dirs) {
                 IncludeReach::Workspace => {
                     include_reaches_workspace = true;
@@ -4538,10 +4594,9 @@ impl TargetRoots {
                 IncludeReach::Roots(roots) => tainted.extend(roots),
             }
         }
-        // #14116: an unindexed member that mounts indexed files withholds
-        // only those files; one whose effect is unbounded disables all.
-        let mounted = unseen_member::unseen_member_mounts(index);
+        tainted.extend(built.iter().cloned());
         let non_include_disabled = mounted.is_none()
+            || (output.read && !output_confined)
             || index.files().iter().any(|(_, facts)| {
                 facts.used_lexical_fallback
                     || facts
@@ -4572,6 +4627,7 @@ impl TargetRoots {
             non_include_disabled,
             workspace_include,
             tainted,
+            built,
             mounted: mounted.unwrap_or_default(),
             src_dirs,
             memo: SyncMemo::default(),
@@ -4640,6 +4696,24 @@ impl TargetRoots {
             }
         }
         self.binary_roots(file, index)
+    }
+
+    /// Whether `site` binds `name` only through an expansion that may not
+    /// rebind it silently ([`expansion_prelude_site`]), in a package whose
+    /// build output withheld its placement (#14116). It is routed by the test
+    /// it could reach, as it is with placement off, not charged to the crate.
+    fn routes_as_expansion(
+        &self,
+        file: &Path,
+        name: &str,
+        site: &MacroBindingSite,
+        index: &RustIndex,
+    ) -> bool {
+        !self.built.is_empty()
+            && expansion_prelude_site(name, site)
+            && index
+                .execution_context(file)
+                .is_some_and(|context| !context.roots.is_disjoint(&self.built))
     }
 
     /// The roots of a file whose every crate is one nothing can depend on: a
@@ -6288,7 +6362,10 @@ fn retain_macro_sites(
                 .absorb(path, *position, site);
             continue;
         }
-        if let Some(contexts) = roots.binding_roots(path, site, index) {
+        let contexts = (!roots.routes_as_expansion(path, name, site, index))
+            .then(|| roots.binding_roots(path, site, index))
+            .flatten();
+        if let Some(contexts) = contexts {
             for root in contexts {
                 retained
                     .by_root
@@ -6433,7 +6510,10 @@ fn absorb_macro_sites(
             binding.names.insert(name.clone());
             continue;
         }
-        if let Some(contexts) = roots.binding_roots(path, site, index) {
+        let contexts = (!roots.routes_as_expansion(path, name, site, index))
+            .then(|| roots.binding_roots(path, site, index))
+            .flatten();
+        if let Some(contexts) = contexts {
             for root in contexts {
                 by_root.entry(root).or_default().insert(name.clone());
             }
