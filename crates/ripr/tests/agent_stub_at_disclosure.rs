@@ -374,6 +374,48 @@ fn rust_paths_keep_ready_missing_and_malformed_results() -> Result<(), String> {
     Ok(())
 }
 
+/// #22726: `cargo test` compiles a file behind a default feature, so a test
+/// written there runs. A feature outside the default set still refuses.
+#[test]
+fn a_file_behind_a_default_feature_gets_its_stub() -> Result<(), String> {
+    for (default, expected) in [("text", true), ("other", false)] {
+        let repo = Scratch::create(
+            "behind_feature",
+            "#[cfg(feature = \"text\")]\npub mod merge;\n",
+        )?;
+        let write = |path: &str, text: &str| {
+            std::fs::write(repo.0.join(path), text).map_err(|error| error.to_string())
+        };
+        write(
+            "Cargo.toml",
+            &format!(
+                "[package]\nname = \"behind_feature\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[features]\ndefault = [\"{default}\"]\ntext = []\nother = []\n"
+            ),
+        )?;
+        write(
+            "src/merge.rs",
+            "pub fn covers(position: usize, end: usize) -> bool {\n    position < end\n}\n",
+        )?;
+        let output = stub(&repo.0, "src/merge.rs:2", None, false)?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            text.contains("covers_boundary_test"),
+            expected,
+            "default {default}: {text}"
+        );
+        assert_eq!(
+            text.contains("(owner_unsupported)"),
+            !expected,
+            "default {default}: {text}"
+        );
+    }
+    Ok(())
+}
+
 /// #17996 (#6689 item 7): the parse-failure diagnostic reads the path the seam
 /// lookup scoped to. A raw `--at` spelling with a backslash separator names
 /// `src/broken.rs` after scoping but no file under the root as written.
@@ -844,5 +886,22 @@ fn a_bare_location_keeps_the_refusal_of_its_own_condition() -> Result<(), String
         let text = format!("{output:?}");
         assert!(text.contains(said), "{at}: {text}");
     }
+    Ok(())
+}
+
+/// Cut down from fd `cli.rs`, whose long help got a new sentence (#22540).
+#[test]
+fn a_line_of_help_text_gets_a_reason_and_no_stub() -> Result<(), String> {
+    let source = "pub struct Arg(pub String);\nimpl Arg {\n    pub fn long_help(self, text: &str) -> Self {\n        Arg(self.0 + text)\n    }\n    pub fn named(self, text: &str) -> Self {\n        Arg(self.0 + text)\n    }\n}\npub fn exec(arg: Arg) -> Arg {\n    arg.long_help(\n        \"Execute a command.\\n\\\n         '{}': path\",\n    )\n}\npub fn exec_name(arg: Arg) -> Arg {\n    arg.named(\n        \"exec\",\n    )\n}\n#[cfg(test)]\nmod tests {\n}\n";
+    let scratch = Scratch::create("help_text", source)?;
+    let help = stub(&scratch.0, "src/lib.rs:13", Some("return_value"), false)?;
+    let said = String::from_utf8_lossy(&help.stderr).to_string();
+    assert!(!help.status.success(), "{said}");
+    assert!(said.contains("holds only help text"), "{said}");
+    // The same text handed to another method is a value like any other.
+    let name = stub(&scratch.0, "src/lib.rs:18", Some("return_value"), false)?;
+    let said = String::from_utf8_lossy(&name.stdout).to_string();
+    assert!(name.status.success(), "{said}");
+    assert!(said.contains("exec_name("), "{said}");
     Ok(())
 }

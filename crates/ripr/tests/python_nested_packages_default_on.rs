@@ -2,8 +2,10 @@
 //! (`libs/*/pyproject.toml`, as in langgraph) has nothing at the top that
 //! names Python. `ripr check` there used to report no findings and ask for a
 //! `ripr.toml`. It now reads the packages together, so a test in one package
-//! counts for code in another. A root that Rust or TypeScript claims, and an
-//! explicit language list, keep their own reading.
+//! counts for code in another. #22769: the same holds below a Rust or
+//! TypeScript root (`Cargo.toml` with `python/pyproject.toml`), except for
+//! packages in sample, test or documentation directories. An explicit
+//! language list always wins.
 
 #![cfg(feature = "lang-python")]
 
@@ -28,6 +30,11 @@ impl Drop for Repo {
 impl Repo {
     /// `libs/a` holds the changed function; its only test is in `libs/b`.
     fn with(extra: &[(&str, &str)]) -> Result<Self, String> {
+        Self::below("libs", extra)
+    }
+
+    /// The same two packages below another directory than `libs`.
+    fn below(dir: &str, extra: &[(&str, &str)]) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let repo = Self(std::env::temp_dir().join(format!(
             "ripr-py-nested-default-{}-{}",
@@ -36,21 +43,21 @@ impl Repo {
         )));
         let project = "[project]\nname = \"lib\"\nversion = \"0.0.0\"\n";
         for (path, text) in [
-            ("libs/a/pyproject.toml", project),
-            ("libs/a/liba/__init__.py", ""),
-            ("libs/a/liba/rules.py", RULE),
-            ("libs/b/pyproject.toml", project),
-            ("libs/b/tests/test_rules.py", SIBLING_TEST),
-        ]
-        .iter()
-        .chain(extra)
-        {
+            ("a/pyproject.toml", project),
+            ("a/liba/__init__.py", ""),
+            ("a/liba/rules.py", RULE),
+            ("b/pyproject.toml", project),
+            ("b/tests/test_rules.py", SIBLING_TEST),
+        ] {
+            repo.write(&format!("{dir}/{path}"), text)?;
+        }
+        for (path, text) in extra {
             repo.write(path, text)?;
         }
         repo.git(&["init", "-q", "-b", "main"])?;
         repo.git(&["add", "-A"])?;
         repo.git(&["commit", "-q", "-m", "init"])?;
-        repo.write("libs/a/liba/rules.py", RULE_CHANGED)?;
+        repo.write(&format!("{dir}/a/liba/rules.py"), RULE_CHANGED)?;
         Ok(repo)
     }
 
@@ -92,7 +99,11 @@ fn python_findings(report: &Value) -> usize {
     report["findings"].as_array().map_or(0, |findings| {
         findings
             .iter()
-            .filter(|finding| finding["probe"]["file"] == "libs/a/liba/rules.py")
+            .filter(|finding| {
+                finding["probe"]["file"]
+                    .as_str()
+                    .is_some_and(|file| file.ends_with("a/liba/rules.py"))
+            })
             .count()
     })
 }
@@ -110,22 +121,51 @@ fn packages_below_a_bare_root_are_read_together() -> Result<(), String> {
     Ok(())
 }
 
+const CARGO: (&str, &str) = (
+    "Cargo.toml",
+    "[package]\nname = \"host\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+);
+const TSCONFIG: (&str, &str) = ("tsconfig.json", "{}\n");
+const PACKAGE: (&str, &str) = ("package.json", "{\"name\": \"host\"}\n");
+
+/// #22769: polars and delta-rs keep a Python package below a `Cargo.toml`,
+/// codex below a `package.json`.
 #[test]
-fn a_claimed_root_or_an_explicit_list_keeps_python_off() -> Result<(), String> {
-    for (path, text) in [
-        ("ripr.toml", "[languages]\nenabled = [\"rust\"]\n"),
-        (
-            "Cargo.toml",
-            "[package]\nname = \"host\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-        ),
-        ("tsconfig.json", "{}\n"),
-    ] {
-        let report = Repo::with(&[(path, text)])?.check()?;
-        assert_eq!(python_findings(&report), 0, "{path}: {report:#}");
+fn packages_below_a_rust_or_web_root_are_read_too() -> Result<(), String> {
+    for root_file in [CARGO, TSCONFIG, PACKAGE] {
+        let report = Repo::with(&[root_file])?.check()?;
+        assert_eq!(python_findings(&report), 1, "{root_file:?}: {report:#}");
+        assert_eq!(report["preview_languages"][0]["enabled"], true);
         assert_eq!(
-            report["preview_languages"][0]["enabled"], false,
-            "{path} must still say Python was not read"
+            report["findings"][0]["related_tests"][0]["file"], "libs/b/tests/test_rules.py",
+            "{root_file:?}"
         );
     }
+    Ok(())
+}
+
+/// A sample project below a Rust or web root says nothing about the root's own
+/// languages, and an explicit list decides alone. Both still say that Python
+/// was not read.
+#[test]
+fn sample_packages_or_an_explicit_list_keep_python_off() -> Result<(), String> {
+    let rust_only = ("ripr.toml", "[languages]\nenabled = [\"rust\"]\n");
+    for (dir, root_file) in [
+        ("examples", CARGO),
+        ("crates/host/tests/fixtures", CARGO),
+        ("Docs", TSCONFIG),
+        ("libs", rust_only),
+    ] {
+        let report = Repo::below(dir, &[root_file])?.check()?;
+        assert_eq!(python_findings(&report), 0, "{dir}: {report:#}");
+        assert_eq!(
+            report["preview_languages"][0]["enabled"], false,
+            "{dir} must still say Python was not read"
+        );
+    }
+    // The control: with no other language at the root, the same sample
+    // packages are all the Python there is, and they are read as before.
+    let bare = Repo::below("examples", &[("README.md", "docs\n")])?.check()?;
+    assert_eq!(python_findings(&bare), 1, "{bare:#}");
     Ok(())
 }

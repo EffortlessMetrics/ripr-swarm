@@ -27,7 +27,7 @@ impl ItemFilter {
         // Do not credit an earlier definition after a visible rebind. Strings
         // and comments containing the hook name do not change its binding.
         if lex(source, Mode::Module)
-            .flatten()
+            .map_while(Result::ok)
             .filter(|(token, _)| matches!(token, Tok::Name { name } if name == HOOK))
             .take(2)
             .count()

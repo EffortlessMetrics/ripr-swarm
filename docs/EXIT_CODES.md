@@ -36,6 +36,11 @@ across functions usually brings each diff under the cap. One changed function
 with more seams than the cap, or a change inside a nested function, cannot be
 judged in full yet, so it stays blocked in `calibrated-gate` (#21204).
 
+`calibrated-gate` also blocks (exit `3`) when the review read files that are
+not the head commit's: another commit is checked out, or tracked files have
+uncommitted changes. A gap in the head commit can be missing from such a
+review. The other modes warn (#21184).
+
 ## Why codes 2 and 3?
 
 ripr uses exit code `2` for all could-not-complete conditions (not `1`) to

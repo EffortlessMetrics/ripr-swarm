@@ -72,6 +72,8 @@ mod mcp_stdio;
 mod mcp_workspace_config;
 #[path = "member_reexport_owner_call.rs"]
 mod member_reexport_owner_call;
+#[path = "member_relative_reexport.rs"]
+mod member_relative_reexport;
 #[path = "metamorphic_relations.rs"]
 mod metamorphic_relations;
 #[path = "method_entry_shared_name_reach.rs"]

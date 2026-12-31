@@ -716,6 +716,25 @@ sibling field, bound to one operand of the changed initializer, at the same
 value, the finding is at most `weakly_exposed` and names
 `field_pinned_equal_to_operand` (#7077, RIPR-SPEC-0197 rule 7).
 
+Each part is read as an integer when its operand stands for one (#21394): a
+field of a record argument (`&Point { a: 1, n: 50 }`), the variant of an enum
+argument compared with `Kind::Paid`, a `bool`, the `len()` or `is_empty()` of a
+string or list, and the `is_some()` or `is_none()` of an `Option`. An argument
+that does not spell the value, another method, arithmetic beside a field, and an
+enum whose `PartialEq` the workspace writes by hand are not read. When the whole
+owner is read too and returns the same value on both versions, the call does not
+separate them, whichever branch it takes. When the owner is not read, the
+branches of the changed `if` are: a call whose old branch returns the value that
+its check expects separates the versions only when the new branch is known to
+return another one, as `2` for `1` or `Err("no")` for `Ok(3)`. The check is an
+`assert_eq!`, an `assert!(a == b)` or a guard `if a != b { return Err(..) }` in
+the test itself, on the bare call or on the local that holds it. A branch that
+computes an integer from the parameters (`n - 50`) is evaluated for the call. This
+reading gives no answer, and the finding keeps the one it had, when the value of
+the old branch is not read (`fee(n)`), when no such check is on the result
+(`f(k, 50).min(1)`), or when the owner is a method and the workspace defines
+another function of its name.
+
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is
 `relational_check` / `weak`, so it cannot establish exact discrimination or
@@ -1142,6 +1161,14 @@ owner's own source file through the shared named-constant lookup in
 - a constant declared exactly once as an integer literal resolves to that
   value, so a related test input equal to it (`discounted_total(10_000)`)
   observes the equality boundary;
+- the declaration counts only where the changed function reads it (#20577):
+  an item of its own module or of its body, an item of a module beside it
+  imported as `use m::NAME;`, or one of the module around it imported as
+  `use super::NAME;`. Without a named import, `use m::*;` brings in the public
+  one and `use super::*;` any one. `Self::NAME` is read from the function's own `impl` or
+  from an inherent `impl` of the same type. Any other declaration of the name
+  (another module, a trait's default) leaves the boundary unresolved, because
+  the function may import a different constant of that name;
 - a test argument that names the constant itself
   (`discounted_total(DISCOUNT_THRESHOLD)`, `pricing::DISCOUNT_THRESHOLD`)
   observes the boundary by identity when the owner's file declares that
@@ -1609,6 +1636,11 @@ appended item's identical closer as context. All of the following must hold:
 
 Any other function-end closer keeps its probe. That includes an indented
 method closer followed by its `impl`'s closer, and a closer whose run has a gap.
+
+`ripr pilot` and `ripr agent brief` read the changed lines of a Rust file the
+same way as the next paragraph says for `check` (#16230), from the file in the
+tree, and keep the diff as Git wrote it when that file is not the diff's new
+side.
 
 Before probes are seeded, `check` also re-pairs the unchanged end of an edited
 function (#21997). When code is appended after the function, Git may match the

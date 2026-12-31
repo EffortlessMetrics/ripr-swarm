@@ -27,16 +27,19 @@ fn requests() -> Vec<PrefetchRequest<'static>> {
             relative: Path::new("src/price.ts"),
             source: OWNER,
             tests: false,
+            store: None,
         },
         PrefetchRequest {
             relative: Path::new("test/price.test.ts"),
             source: TEST,
             tests: true,
+            store: None,
         },
         PrefetchRequest {
             relative: Path::new("src/broken.ts"),
             source: BROKEN,
             tests: false,
+            store: None,
         },
     ]
 }
@@ -133,7 +136,8 @@ fn the_window_scales_with_workers_and_never_reaches_zero() {
 const EXTRA_MODULES: usize = 20;
 const WORKSPACE_FILES: usize = 4 + 2 * EXTRA_MODULES;
 
-/// Build one fixture workspace: several owners, their tests, and one file
+/// Build one fixture workspace; every extra module is a candidate of the
+/// prototype-write pass and of the search for a replaced `Math`. It holds several owners, their tests, and one file
 /// with a parse error, so the window holds more than one uncached file.
 fn build_workspace(label: &str) -> Result<std::path::PathBuf, String> {
     use super::tests::{ts_unique_tempdir, ts_write_file};
@@ -149,7 +153,7 @@ fn build_workspace(label: &str) -> Result<std::path::PathBuf, String> {
         ts_write_file(
             &root.join(format!("src/extra{index}.ts")),
             &format!(
-                "export function extra{index}(value: number): number {{\n  return value + {index};\n}}\n"
+                "// Taken from the prototype.\nexport function extra{index}(value: number): number {{\n  return value + Math.abs({index});\n}}\n"
             ),
         )?;
         ts_write_file(
@@ -164,10 +168,30 @@ fn build_workspace(label: &str) -> Result<std::path::PathBuf, String> {
     Ok(root)
 }
 
-fn analyze_workspace(root: &Path, workers: usize) -> Result<(String, String, usize), String> {
-    use super::fact_prefetch::{SEEDED_FOR_TEST, with_workers};
+/// What the lookahead threads did for one run.
+#[derive(Debug, PartialEq, Eq)]
+struct Lookahead {
+    /// Files whose derived facts the loop took.
+    derived: usize,
+    /// Files whose persisted envelope a worker read for the loop.
+    loaded: usize,
+    /// Modules the prototype-write pass and the search for a replaced `Math`
+    /// read on the workers.
+    modules: usize,
+}
+
+const NO_LOOKAHEAD: Lookahead = Lookahead {
+    derived: 0,
+    loaded: 0,
+    modules: 0,
+};
+
+fn analyze_workspace(root: &Path, workers: usize) -> Result<(String, String, Lookahead), String> {
+    use super::fact_prefetch::{LOADED_FOR_TEST, MAPPED_FOR_TEST, SEEDED_FOR_TEST, with_workers};
     reset_caches_for_test();
-    SEEDED_FOR_TEST.with(|seeded| seeded.set(0));
+    for counter in [&SEEDED_FOR_TEST, &LOADED_FOR_TEST, &MAPPED_FOR_TEST] {
+        counter.with(|count| count.set(0));
+    }
     let changed = super::ChangedFile {
         path: std::path::PathBuf::from("src/price.ts"),
         added_lines: vec![crate::analysis::diff::ChangedLine {
@@ -186,19 +210,23 @@ fn analyze_workspace(root: &Path, workers: usize) -> Result<(String, String, usi
             67_108_864,
         )
     });
-    let seeded = SEEDED_FOR_TEST.with(std::cell::Cell::get);
+    let lookahead = Lookahead {
+        derived: SEEDED_FOR_TEST.with(std::cell::Cell::get),
+        loaded: LOADED_FOR_TEST.with(std::cell::Cell::get),
+        modules: MAPPED_FOR_TEST.with(std::cell::Cell::get),
+    };
     reset_caches_for_test();
     let result = result?;
     let root_text = root.to_string_lossy().into_owned();
     let findings = format!("{:?}", result.findings).replace(&root_text, "<root>");
     let stats = format!("{:?}", result.preview_fact_cache).replace(&root_text, "<root>");
-    Ok((findings, stats, seeded))
+    Ok((findings, stats, lookahead))
 }
 
 /// The whole adapter run is identical with and without the lookahead, across
 /// a window boundary, and the lookahead really served the loop (a no-op
-/// prefetch would seed nothing). A second run after two edits mixes persisted
-/// hits (left to the loop) with the recomputed files (prefetched).
+/// prefetch would serve nothing). The warm runs mix envelopes the workers
+/// read, recomputed files, and one corrupt envelope the loop discloses.
 #[test]
 fn the_adapter_run_is_identical_with_and_without_the_lookahead() -> Result<(), String> {
     let serial_root = build_workspace("prefetch-serial")?;
@@ -209,26 +237,38 @@ fn the_adapter_run_is_identical_with_and_without_the_lookahead() -> Result<(), S
     result
 }
 
-fn compare_cold_then_warm(serial_root: &Path, parallel_root: &Path) -> Result<(), String> {
-    use super::tests::ts_write_file;
-    let (serial_findings, serial_stats, serial_seeded) = analyze_workspace(serial_root, 1)?;
-    let (parallel_findings, parallel_stats, parallel_seeded) = analyze_workspace(parallel_root, 2)?;
+/// Analyze both workspaces, one worker against two; the findings and cache
+/// statistics must agree. Returns the statistics and the two-worker lookahead.
+fn compare_runs(serial_root: &Path, parallel_root: &Path) -> Result<(String, Lookahead), String> {
+    let (serial_findings, serial_stats, serial_lookahead) = analyze_workspace(serial_root, 1)?;
+    let (findings, stats, lookahead) = analyze_workspace(parallel_root, 2)?;
     assert!(
         serial_findings.contains("price.ts"),
         "fixture must classify the edit"
     );
-    assert_eq!(serial_seeded, 0, "one worker never prefetches");
-    // Every cleanly or erroneously parsed workspace file was prefetched.
     assert_eq!(
-        parallel_seeded, WORKSPACE_FILES,
-        "the lookahead must serve the loop"
+        serial_lookahead, NO_LOOKAHEAD,
+        "one worker looks nothing up"
     );
-    assert_eq!(parallel_findings, serial_findings);
-    assert_eq!(parallel_stats, serial_stats);
+    assert_eq!(findings, serial_findings);
+    assert_eq!(stats, serial_stats);
+    Ok((stats, lookahead))
+}
 
-    // Warm rerun after two edits: the persisted envelopes serve every other
-    // file, so only the two edited files are prefetched (a window with a
-    // single uncached file is left to the loop).
+fn compare_cold_then_warm(serial_root: &Path, parallel_root: &Path) -> Result<(), String> {
+    use super::tests::ts_write_file;
+    // Cold: every workspace file, cleanly parsed or not, is derived ahead.
+    let (_, lookahead) = compare_runs(serial_root, parallel_root)?;
+    assert_eq!(
+        lookahead,
+        Lookahead {
+            derived: WORKSPACE_FILES,
+            loaded: 0,
+            modules: 2 * EXTRA_MODULES,
+        }
+    );
+
+    // Warm rerun after two edits: the workers read every other envelope.
     for index in [3, 4] {
         let edited = format!(
             "export function extra{index}(value: number): number {{\n  return value + {};\n}}\n",
@@ -238,14 +278,65 @@ fn compare_cold_then_warm(serial_root: &Path, parallel_root: &Path) -> Result<()
             ts_write_file(&root.join(format!("src/extra{index}.ts")), &edited)?;
         }
     }
-    let (serial_findings, serial_stats, _) = analyze_workspace(serial_root, 1)?;
-    let (parallel_findings, parallel_stats, parallel_seeded) = analyze_workspace(parallel_root, 2)?;
+    let (stats, lookahead) = compare_runs(serial_root, parallel_root)?;
     assert!(
-        serial_stats.contains("hits: 42"),
-        "the warm run must serve persisted facts, got {serial_stats}"
+        stats.contains("hits: 42"),
+        "the warm run must serve persisted facts, got {stats}"
     );
-    assert_eq!(parallel_seeded, 2, "only the edited files are prefetched");
-    assert_eq!(parallel_findings, serial_findings);
-    assert_eq!(parallel_stats, serial_stats);
+    assert_eq!(
+        lookahead,
+        Lookahead {
+            derived: 2,
+            loaded: WORKSPACE_FILES - 2,
+            modules: 2 * (EXTRA_MODULES - 2),
+        }
+    );
+
+    // A corrupt envelope is not taken from a worker: the loop reads it again,
+    // counts it and derives the file, as the serial run does.
+    for root in [serial_root, parallel_root] {
+        let store = super::fact_store::TypeScriptFileFactStore::at(root);
+        let entry = store.entry_path(Path::new("src/price.ts"), OWNER);
+        assert!(entry.is_file(), "the run must have stored {entry:?}");
+        std::fs::write(&entry, "{").map_err(|err| err.to_string())?;
+    }
+    let (stats, lookahead) = compare_runs(serial_root, parallel_root)?;
+    assert!(
+        stats.contains("corrupt_ignored: 1"),
+        "the corrupt entry must be counted, got {stats}"
+    );
+    assert_eq!(lookahead.loaded, WORKSPACE_FILES - 1);
     Ok(())
+}
+
+#[test]
+fn mapping_in_parallel_keeps_the_order_and_a_small_batch_stays_on_the_caller() {
+    use super::fact_prefetch::{MAPPED_FOR_TEST, map_in_parallel};
+    let mapped = |count: usize, workers: usize| {
+        MAPPED_FOR_TEST.with(|mapped| mapped.set(0));
+        let items: Vec<usize> = (0..count).collect();
+        let doubled = map_in_parallel(&items, workers, |item| item * 2);
+        assert_eq!(
+            doubled,
+            items.iter().map(|item| item * 2).collect::<Vec<_>>()
+        );
+        MAPPED_FOR_TEST.with(std::cell::Cell::get)
+    };
+    assert_eq!(mapped(100, 4), 100);
+    assert_eq!(mapped(100, 1), 0);
+    assert_eq!(mapped(7, 4), 0);
+    assert_eq!(mapped(0, 4), 0);
+}
+
+#[test]
+fn a_parallel_search_finds_one_hit_anywhere_and_no_more() {
+    use super::fact_prefetch::any_in_parallel;
+    let items: Vec<usize> = (0..100).collect();
+    for workers in [1, 4] {
+        for hit in [0, 57, 99] {
+            assert!(any_in_parallel(&items, workers, |item| *item == hit));
+        }
+        assert!(!any_in_parallel(&items, workers, |item| *item == 100));
+        assert!(!any_in_parallel(&[], workers, |_: &usize| true));
+    }
 }

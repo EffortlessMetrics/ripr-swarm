@@ -1,0 +1,6 @@
+# RIPR-SPEC-0014: a test edit that adds no code gives no waiver (#21177).
+[[extend]]
+id = "RIPR-SPEC-0014"
+tests = [
+  "crates/ripr/src/analysis/test_changes/tests.rs::an_edit_that_adds_no_code_to_a_test_does_not_name_it",
+]
