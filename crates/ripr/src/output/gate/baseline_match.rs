@@ -5,6 +5,10 @@
 //! because one reviewed entry covers one gap: a second gap that shares the
 //! identity of a baselined one is new (#20365).
 
+mod moved_file;
+
+pub(super) use moved_file::follow_moved_files;
+
 use super::model::GateCandidate;
 use crate::output::baseline_delta::{canonical_gap_id_from_value, canonical_identity_divergence};
 use serde_json::Value;
@@ -19,6 +23,8 @@ pub(super) struct BaselineIndex {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct BaselineEntry {
     pub(super) canonical_gap_id: Option<String>,
+    /// The function the gap was in, to follow it to another file (#20369).
+    changed_owner: Option<String>,
     /// Seam, source, item and dedupe ids. A seam id is minted from the file,
     /// owner, kind and byte offset, so it can name different code after an
     /// edit; these join only while no canonical disagreement exists (#20364).
@@ -44,6 +50,10 @@ pub(super) enum BaselineMatch {
     Identity,
     /// Only the legacy `path:line:static_class` selector matched.
     LegacyFallback,
+    /// A baseline entry names this gap in the file its function moved from.
+    MovedFile {
+        gap_id: String,
+    },
     New(NewGap),
 }
 
@@ -63,6 +73,14 @@ impl BaselineMatch {
         matches!(self, Self::New(_))
     }
 
+    /// The baseline entry's own id when the gap moved here from another file.
+    pub(super) fn moved_from_gap_id(&self) -> Option<&str> {
+        match self {
+            Self::MovedFile { gap_id } => Some(gap_id),
+            Self::Identity | Self::LegacyFallback | Self::New(_) => None,
+        }
+    }
+
     /// The clause a new-gap reason adds when the baseline holds a near match.
     pub(super) fn reason_suffix(&self) -> Option<String> {
         match self {
@@ -72,7 +90,10 @@ impl BaselineMatch {
             Self::New(NewGap::ExceedsBaseline { entries, present }) => Some(format!(
                 "; {present} gaps share this identity and the baseline covers {entries}"
             )),
-            Self::New(NewGap::Unlisted) | Self::Identity | Self::LegacyFallback => None,
+            Self::New(NewGap::Unlisted)
+            | Self::Identity
+            | Self::LegacyFallback
+            | Self::MovedFile { .. } => None,
         }
     }
 }
@@ -305,6 +326,8 @@ pub(super) fn baseline_index_from_value(value: &Value) -> BaselineIndex {
             .flatten()
         {
             let entry = BaselineEntry {
+                changed_owner: identity_text(item, "/changed_owner")
+                    .or_else(|| identity_text(item, "/repair_route/changed_owner")),
                 // Same lookup and precedence as `ripr baseline diff` (#1964).
                 canonical_gap_id: canonical_gap_id_from_value(item),
                 selectors: selectors

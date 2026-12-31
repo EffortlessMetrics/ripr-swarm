@@ -322,6 +322,23 @@ as `check_gap_id`, and treats it as a second spelling of the canonical gap id
 for these rules (issue #20363). `ripr baseline diff` and `ripr baseline update`
 apply the same divergence, one-entry-one-gap and `check_gap_id` rules.
 
+A canonical gap id holds the file of the gap's function, so a function that moves
+to another file gets a new id (issue #20369). A candidate that is still new after
+the rules above is compared once more with the entries whose canonical gap id no
+candidate carries. It takes such an entry, and is not new, when all of these hold:
+
+- the id computed from the candidate's own facts, with the entry's recorded
+  owner in place of its own, equals the entry's id. The owners name the same
+  function in different files;
+- the candidate's file declares a function of that name;
+- the entry's file no longer does, or is gone. The gate sees gaps on changed
+  lines only, so the reviewed gap of a function that was copied may still be
+  there unseen.
+
+One entry still covers one gap. The decision records the entry's id as
+`moved_from_gap_id`; `ripr baseline diff` and `ripr baseline update` join the
+entry through that field and leave its id unchanged.
+
 Rule 5 is the legacy fallback selector. It is the least stable identity: a
 stale entry left behind by a source edit, or a genuinely different gap that
 shares the anchor, collides with it. A baseline match that succeeds only via
