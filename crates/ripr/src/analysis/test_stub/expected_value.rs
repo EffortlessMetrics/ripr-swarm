@@ -1084,7 +1084,8 @@ impl Context<'_> {
             // their type from context this evaluator does not read.
             // A parameter whose written type is not an integer primitive
             // (`type Id = u8`) hides its range, and a later cast would
-            // stand in for it: no value is named.
+            // stand in for it: no value is named. A backstop: no stub writes
+            // a value for such a parameter today.
             ast::Expr::BinExpr(_) | ast::Expr::CastExpr(_) => {
                 let (_, signature) = self.owner?;
                 let hidden = expr

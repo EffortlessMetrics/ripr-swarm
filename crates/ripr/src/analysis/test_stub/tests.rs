@@ -4504,13 +4504,15 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             boundary("n == -128"),
             None,
         ),
+        // An aliased parameter beside the boundary one. Today no stub
+        // writes a value for an alias-typed parameter (it stays a fill-in
+        // even with a donor call), so the alias guard is a backstop this
+        // row does not exercise; the row pins that no value is named.
         (
-            format!(
-                "type Id = u8;\npub fn tax(n: Id) -> u32 {{\n    if n >= 10 {{ (n + 250) as u32 }} else {{ 0 }}\n}}\n{module}"
-            ),
-            "n >= 10",
+            "type Id = u8;\npub fn tax(k: u32, n: Id) -> u32 {\n    if k >= 10 { (n + 250) as u32 } else { 0 }\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn low() {\n        assert_eq!(tax(3, 10), 0);\n    }\n}\n".to_string(),
+            "k >= 10",
             SeamKind::PredicateBoundary,
-            boundary("n == 10"),
+            boundary("k == 10"),
             None,
         ),
         (
