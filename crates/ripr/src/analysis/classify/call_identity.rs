@@ -48,7 +48,7 @@
 //! off for its definitions and leaves its tests outside the owner's crate. Macro-generated items are a documented
 //! residual that reads unsettled or mismatched, never as a new grant.
 
-use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
+use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::extract::stringify_ranges;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
@@ -6026,7 +6026,7 @@ fn assertion_ufcs_path_calls_a_rival_impl(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
-    assertion: &OracleFact,
+    assertion: &super::super::rust_index::OracleFact,
     rival_paths: &[Vec<String>],
     self_type: &str,
 ) -> bool {
@@ -6095,7 +6095,7 @@ pub(in crate::analysis) fn assertion_observes_owner_type_path_call(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
-    assertion: &OracleFact,
+    assertion: &super::super::rust_index::OracleFact,
     self_type: &str,
 ) -> bool {
     let body_lines: Vec<&str> = test.body.lines().collect();
@@ -6130,7 +6130,7 @@ pub(in crate::analysis) fn assertion_settles_on_rival_inherent_method(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
-    assertion: &OracleFact,
+    assertion: &super::super::rust_index::OracleFact,
 ) -> bool {
     if assertion_exercises_rival_function_item_binding(index, owner, test, assertion) {
         return true;
@@ -6158,7 +6158,7 @@ pub(in crate::analysis) fn assertions_settle_only_on_rival_impl(
         return false;
     };
     if rival_impl_module_paths(index, owner, self_type).is_none() {
-        let rival_binding = |assertion: &OracleFact| {
+        let rival_binding = |assertion: &super::super::rust_index::OracleFact| {
             assertion_exercises_rival_function_item_binding(index, owner, test, assertion)
         };
         return test.assertions.iter().any(rival_binding)
@@ -6263,7 +6263,7 @@ fn function_item_init_names_non_owner_method(
 
 fn assertion_text_invokes_binding(
     test: &TestSummary,
-    assertion: &OracleFact,
+    assertion: &super::super::rust_index::OracleFact,
     read_as: &str,
     binding_name: &str,
 ) -> bool {
@@ -6287,7 +6287,7 @@ pub(in crate::analysis) fn assertion_exercises_rival_function_item_binding(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
-    assertion: &OracleFact,
+    assertion: &super::super::rust_index::OracleFact,
 ) -> bool {
     let FunctionImplContext::Impl { .. } = &owner.impl_context else {
         return false;
@@ -7782,69 +7782,60 @@ fn source_spells_rename_to(source: &str, name: &str) -> bool {
 /// function and never the owner. A qualified
 /// spelling (`super::discount(..)`) or a value mention that may still reach
 /// the owner keeps the prior relation.
-fn free_fn_initializer_calls_owner(
-    index: &RustIndex,
-    _owner: &FunctionSummary,
-    test: &TestSummary,
-    identity: &OwnerCallIdentity,
-    name: &str,
-    init: &str,
-) -> bool {
-    let as_call = if init.ends_with(')') {
-        init.to_string()
-    } else {
-        format!("{init}()")
-    };
-    call_sites(&as_call, name, true)
-        .into_iter()
-        .any(|(qualifier, is_method)| {
-            !is_method
-                && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
-                    == CallTarget::Owner
-        })
-}
-
-fn ident_appears_in_text(text: &str, ident: &str) -> bool {
-    if ident.is_empty() {
+/// Whether a test-body line with a resolved owner call keeps that call's value
+/// rather than discarding it (`tag(1);`, `let _ = tag(1);`) (#22216).
+fn free_fn_line_retains_owner_call_value(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.starts_with("let ") {
+        let rest = trimmed.strip_prefix("let ").unwrap_or(trimmed).trim();
+        let rest = rest.strip_prefix("mut ").unwrap_or(rest);
+        let name_part = rest.split('=').next().unwrap_or(rest).trim();
+        let binding = name_part
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches(':');
+        if binding == "_" {
+            return false;
+        }
+        return name_part.contains('=') || rest.contains('=');
+    }
+    if trimmed.contains('=') {
+        return true;
+    }
+    if trimmed.contains("assert") {
+        return true;
+    }
+    if trimmed.ends_with(';') {
         return false;
     }
-    text.match_indices(ident)
-        .any(|(at, _)| !ident_char_before(text, at) && !ident_char_at(text, at + ident.len()))
+    true
 }
 
-fn assertion_reads_owner_free_fn_binding(
+/// Whether the test retains the value of any production owner free call (so a
+/// rival assertion must not demote the relation to token-only) (#22216).
+fn free_fn_test_retains_any_owner_call_value(
     index: &RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
-    assertion: &OracleFact,
-    identity: &OwnerCallIdentity,
-    name: &str,
 ) -> bool {
-    let body_lines: Vec<&str> = test.body.lines().collect();
-    let Some(assertion_offset) = assertion.line.checked_sub(test.start_line + 1) else {
+    let Some(identity) = shared_owner_call_identity(index, owner) else {
         return false;
     };
-    let read_as = body_lines
-        .get(assertion_offset)
-        .copied()
-        .unwrap_or(assertion.text.as_ref());
-    for (offset, line) in body_lines.iter().enumerate() {
-        if offset >= assertion_offset {
-            break;
+    let name = &owner.name;
+    test.body.lines().any(|line| {
+        if !line.contains(name) {
+            return false;
         }
-        let Some((binding_name, init)) = simple_let_initializer_binding(line) else {
-            continue;
-        };
-        if !free_fn_initializer_calls_owner(index, owner, test, identity, name, &init) {
-            continue;
-        }
-        if ident_appears_in_text(read_as, &binding_name)
-            || ident_appears_in_text(assertion.text.as_ref(), &binding_name)
-        {
-            return true;
-        }
-    }
-    false
+        let names_owner = call_sites(line, name, true)
+            .into_iter()
+            .any(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Owner
+            });
+        names_owner && free_fn_line_retains_owner_call_value(line)
+    })
 }
 
 /// Whether an assertion line's owner-name calls (including alias-expanded
@@ -7859,20 +7850,15 @@ pub(in crate::analysis) fn test_assertion_observes_free_owner_call(
     };
     let name = &owner.name;
     test.assertions.iter().any(|assertion| {
-        assertion_reads_owner_free_fn_binding(index, owner, test, assertion, &identity, name)
-            || test
-                .calls
-                .iter()
-                .filter(|call| call.line == assertion.line && call.name == *name)
-                .flat_map(|call| call_sites(&call.text, name, true))
-                .any(|(qualifier, is_method)| {
-                    !is_method
-                        && identity.resolve_call(
-                            test,
-                            index,
-                            qualifier.as_deref().unwrap_or_default(),
-                        ) == CallTarget::Owner
-                })
+        test.calls
+            .iter()
+            .filter(|call| call.line == assertion.line && call.name == *name)
+            .flat_map(|call| call_sites(&call.text, name, true))
+            .any(|(qualifier, is_method)| {
+                !is_method
+                    && identity.resolve_call(test, index, qualifier.as_deref().unwrap_or_default())
+                        == CallTarget::Owner
+            })
     })
 }
 
@@ -7883,7 +7869,9 @@ pub(in crate::analysis) fn test_assertion_settles_only_on_rival_free_fn(
     owner: &FunctionSummary,
     test: &TestSummary,
 ) -> bool {
-    if test_assertion_observes_free_owner_call(index, owner, test) {
+    if free_fn_test_retains_any_owner_call_value(index, owner, test)
+        || test_assertion_observes_free_owner_call(index, owner, test)
+    {
         return false;
     }
     let Some(identity) = shared_owner_call_identity(index, owner) else {

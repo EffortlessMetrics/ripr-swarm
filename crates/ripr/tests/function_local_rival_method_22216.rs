@@ -59,6 +59,27 @@ const TAG_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs
  }
 ";
 
+const TAG_LIB_V2: &str = "pub fn tag(n: u32) -> u32 {
+    n + 2
+}
+
+pub mod p {
+    pub fn tag(n: u32) -> u32 {
+        n + 2
+    }
+}
+";
+
+const TAG_DIFF_V2: &str = "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn tag(n: u32) -> u32 {
+-    n + 2
++    n + 3
+ }
+";
+
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
@@ -111,7 +132,7 @@ fn finding(
     lib: &str,
     diff: &str,
     body: &str,
-    mut select: impl FnMut(&ripr::domain::Finding) -> bool,
+    select: impl Fn(&ripr::domain::Finding) -> bool,
 ) -> Result<(ExposureClass, RelationReason), String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root = Scratch(std::env::temp_dir().join(format!(
@@ -275,5 +296,39 @@ fn rival_free_fn_alias_assertion_stays_unrevealed() -> Result<(), String> {
         ExposureClass::Exposed,
         "rival free-fn alias must not credit the root owner (#22216)"
     );
+    Ok(())
+}
+
+#[test]
+fn owner_free_fn_type_annot_binding_stays_credited_beside_rival() -> Result<(), String> {
+    let body = "let got: u64 = tag(1);
+    assert_eq!(got, 4);
+    assert_eq!(p::tag(1), 3);";
+    let (class, reason) = finding_root_tag(TAG_LIB_V2, TAG_DIFF_V2, body)?;
+    assert_eq!(reason, RelationReason::DirectOwnerCall);
+    assert_ne!(class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}
+
+#[test]
+fn owner_free_fn_binding_stays_credited_when_rival_assertion_is_first() -> Result<(), String> {
+    let body = "assert_eq!(p::tag(1), 3);
+    let got = tag(1);
+    assert_eq!(got, 4);";
+    let (class, reason) = finding_root_tag(TAG_LIB_V2, TAG_DIFF_V2, body)?;
+    assert_eq!(reason, RelationReason::DirectOwnerCall);
+    assert_ne!(class, ExposureClass::ReachableUnrevealed);
+    Ok(())
+}
+
+#[test]
+fn owner_free_fn_split_let_and_assign_stays_credited_beside_rival() -> Result<(), String> {
+    let body = "let got;
+    got = tag(1);
+    assert_eq!(got, 4);
+    assert_eq!(p::tag(1), 3);";
+    let (class, reason) = finding_root_tag(TAG_LIB_V2, TAG_DIFF_V2, body)?;
+    assert_eq!(reason, RelationReason::DirectOwnerCall);
+    assert_ne!(class, ExposureClass::ReachableUnrevealed);
     Ok(())
 }
