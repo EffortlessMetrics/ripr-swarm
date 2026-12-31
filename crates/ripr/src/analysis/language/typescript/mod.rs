@@ -135,6 +135,7 @@ mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
 mod computed_module_loads;
+mod constant_key_guard;
 mod constructor_message;
 mod custom_matcher_guard;
 mod declaration_bindings;
@@ -164,6 +165,7 @@ mod fact_store;
 mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
+mod handed_object_writes;
 mod named_object_calls;
 mod one_value_check;
 mod parameter_stored_field_witness;
@@ -1738,6 +1740,20 @@ impl TypeScriptAdapter {
             &options.root,
             &workspace_files,
             &source_cache,
+            &all_owners,
+            &changed_paths,
+            &mut all_tests,
+        );
+        // The same for one that an imported helper replaces on the object it
+        // is handed (#23001). Only its import resolution is read.
+        handed_object_writes::apply_handed_object_writes(
+            &offpath_mocks::ModuleGraphInputs {
+                workspace_files: &workspace_files,
+                sources: &source_cache,
+                alias_map: alias_map_ref,
+                workspace_root: Some(&options.root),
+                aliases_modeled: false,
+            },
             &all_owners,
             &changed_paths,
             &mut all_tests,

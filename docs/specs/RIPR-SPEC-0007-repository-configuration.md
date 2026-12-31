@@ -167,8 +167,22 @@ When `ripr check` and `ripr pilot` would refuse the default output location,
 because `target` is a regular file or a link that dangles, loops or leaves the
 workspace, doctor fails an `output_location` check with the guard's reason,
 recommends no analysis command, including whole-repository pilot, and drops its
-`✓ Cache` line. `RIPR_CACHE_DIR` waives the check exactly as it waives the guard,
-and a usable output location adds no check. While any `!` check blocks, the
+`✓ Cache` line. `RIPR_CACHE_DIR` waives the check exactly as it waives the cache
+guard, and a usable output location adds no check.
+
+That variable moves only the cache. `ripr pilot` whose report directory is under
+the workspace's `target/ripr` (the default, or an `--out` there, as ripr's printed
+pilot command does), however the path to the workspace is spelled, still refuses
+a linked report location that leaves the workspace: `target`, `target/ripr`, any
+direct child of it, `target/ci`, or any existing component of the report
+directory. That includes a linked `target/ripr/cache` it would not write once the
+cache has moved. It also refuses such a path with a `..` below the workspace
+root. A refusal of a link or `..` names both settings that move its output,
+`RIPR_CACHE_DIR` and an `--out` outside `target/`, in an example bound to the
+workspace with `--root`. When only pilot would refuse its default directory,
+doctor adds a `pilot_output_location` advisory and does not recommend pilot
+(#9365); outside Git that leaves no command, so the safe next action is the
+repair. While any `!` check blocks, the
 verbose start-here block gives that recovery instead of packet refresh advice,
 as the compact screen already does.
 

@@ -2,7 +2,8 @@
 //! on the test's path unless a row exits the process first. Only execution
 //! is admitted: an expected value read from rows that are not constant (a
 //! call of the owner, or a `const` holding its output) is never credited as
-//! a discriminator.
+//! a discriminator. #21476: the rows may also stand in a `vec!`, a slice or an
+//! item of the test and be read with `iter`.
 
 use super::{Scratch, source_runtime_control};
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
@@ -85,12 +86,82 @@ const CASES: &[(&str, &str, ExposureClass, Option<bool>)] = &[
         ExposureClass::ReachableUnrevealed,
         None,
     ),
-    // An iterable whose length is not visible may be empty.
+    // #21476: the same rows in a `vec!`, a slice or an item, read with `iter`.
     (
         "vec_rows",
         "for x in vec![FOUR] { assert_eq!(weight(x), 12); }",
+        ExposureClass::Exposed,
+        Some(true),
+    ),
+    (
+        "bound_vec_rows",
+        "let rows: Vec<(i32, i32)> = vec![(4, 12), (0, 0)];\n        for (x, want) in rows { assert_eq!(weight(x), want); }",
+        ExposureClass::Exposed,
+        Some(true),
+    ),
+    (
+        "bound_slice_rows",
+        "let rows: &[(i32, i32)] = &[(4, 12)];\n        for &(x, want) in rows { assert_eq!(weight(x), want); }",
+        ExposureClass::Exposed,
+        Some(true),
+    ),
+    (
+        "iter_rows",
+        "let rows = [(4, 12)];\n        for &(x, want) in rows.iter() { assert_eq!(weight(x), want); }",
+        ExposureClass::Exposed,
+        Some(true),
+    ),
+    (
+        "const_rows",
+        "const ROWS: [(i32, i32); 1] = [(4, 12)];\n        for (x, want) in ROWS { assert_eq!(weight(x), want); }",
+        ExposureClass::Exposed,
+        Some(true),
+    ),
+    (
+        "owner_call_vec_row",
+        "for (x, want) in vec![(4, weight(4))] { assert_eq!(weight(x), want); }",
+        ExposureClass::WeaklyExposed,
+        Some(false),
+    ),
+    (
+        "owner_output_const_rows",
+        "const ROWS: &[(i32, i32)] = &[(4, weight(4))];\n        for &(x, want) in ROWS.iter() { assert_eq!(weight(x), want); }",
+        ExposureClass::WeaklyExposed,
+        Some(false),
+    ),
+    // Rows read by reference that agree on both versions show nothing.
+    (
+        "borrowed_rows_without_a_difference",
+        "for &(x, want) in &[(4, weight(4)), (0, weight(0))] { assert_eq!(weight(x), want); }",
+        ExposureClass::WeaklyExposed,
+        Some(false),
+    ),
+    // A `vec!` whose loop may stop early, or hands on only a part of a row,
+    // is not read.
+    (
+        "vec_rows_left_early",
+        "for (x, want) in vec![(4, weight(4)), (0, 0)] { assert_eq!(weight(x), want); break; }",
+        ExposureClass::ReachableUnrevealed,
+        Some(false),
+    ),
+    (
+        "vec_row_fields",
+        "for row in vec![(4, 12)] { assert_eq!(weight(row.0), row.1); }",
         ExposureClass::ReachableUnrevealed,
         Some(true),
+    ),
+    // An iterable whose length is not visible may be empty.
+    (
+        "empty_vec_repeat",
+        "for x in vec![FOUR; 0] { assert_eq!(weight(x), 12); }",
+        ExposureClass::ReachableUnrevealed,
+        Some(false),
+    ),
+    (
+        "skipped_rows",
+        "for x in [FOUR].iter().skip(1) { assert_eq!(weight(*x), 12); }",
+        ExposureClass::ReachableUnrevealed,
+        Some(false),
     ),
     (
         "empty_repeat",
