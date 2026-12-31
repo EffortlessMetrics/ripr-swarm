@@ -22376,6 +22376,7 @@ tests = [
   "crates/ripr/src/cli/commands/cache_tests.rs::export_parser_requires_one_destination_and_keeps_its_flags_separate",
   "crates/ripr/src/cli/commands/cache_tests.rs::run_help_and_subcommand_routing_are_non_destructive",
   "crates/ripr/src/cli/commands/cache_tests.rs::export_preserves_relative_analysis_root_identity",
+  "crates/ripr/src/cli/commands/cache_tests.rs::a_short_removal_refusal_is_waited_out_on_windows",
   "crates/ripr/src/analysis/seam_cache/export/tests.rs::snapshot_keeps_current_manifest_references_and_file_facts_without_history",
   "crates/ripr/src/analysis/seam_cache/export/tests.rs::snapshot_refuses_missing_corrupt_wrong_key_and_escaping_shards",
   "crates/ripr/src/analysis/seam_cache/export/tests.rs::snapshot_counts_missing_optional_facts_and_refuses_corrupt_present_facts",
