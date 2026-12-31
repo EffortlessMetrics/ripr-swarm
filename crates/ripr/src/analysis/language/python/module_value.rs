@@ -990,10 +990,10 @@ pub(super) fn names_may_differ(source: &str) -> bool {
         .enumerate()
         .any(|(at, byte)| *byte == 0 || (*byte == b'\r' && bytes.get(at + 1) != Some(&b'\n')))
         || declares_foreign_encoding(source)
-        || spells_folding_name(source)
+        || spells_non_ascii_name(source)
 }
 
-fn spells_folding_name(source: &str) -> bool {
+fn spells_non_ascii_name(source: &str) -> bool {
     use rustpython_parser::{Mode, Tok, lexer::lex};
     !source.is_ascii()
         && lex(source, Mode::Module).any(|token| match token {
