@@ -162,6 +162,12 @@ pub(super) fn python_constant_arithmetic_evidence(
     })
 }
 
+/// Parameters by name, each with the value a call gives it.
+type Inputs = [(String, Value)];
+
+/// The value of the old and of the new version.
+type BothValues = Option<(Value, Value)>;
+
 /// What the owner returns on the old and the new version for one input, when
 /// every call runs the edited `return` of such an expression and nothing else
 /// gives its parameters a value.
@@ -171,7 +177,7 @@ pub(super) fn returned_values<'a>(
     line: usize,
     owner: &'a PythonOwner,
     owner_source: Option<&str>,
-) -> Option<impl Fn(&[(String, Value)]) -> Option<(Value, Value)> + 'a> {
+) -> Option<impl Fn(&Inputs) -> BothValues + 'a> {
     let (target, ..) = statement_expression(new_line)?;
     let (old, new, ..) = changed_expression(old_line, new_line)?;
     let mut names = Vec::new();
