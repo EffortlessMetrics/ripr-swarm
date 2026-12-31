@@ -3440,16 +3440,21 @@ read the call's arguments see them. The test must establish the reading:
   spells `testing-library` inside the value of a `moduleNameMapper`, `alias`
   or `paths` key (a whole key; a package name such as `tsconfig-paths` is
   not one). A mapping value that is not a literal object or array there (a
-  variable, a call, a value another file exports), or a literal one with a
-  spread in it, cannot be read and refuses (#23026). This is a text read of those names only: a pattern that matches the
+  variable, a call, a value another file exports, a shorthand property),
+  a literal with a spread in it, an array whose entries are not objects or
+  strings (`[lib]`), a literal that is built on (`[].concat(more)`) and a
+  member written through the key (`config.alias[..] = ..`) cannot be read
+  and refuse (#23026). This is a text read of those names only: a pattern that matches the
   package without spelling it, or a config under another name, is not seen.
 - Only assertions follow the render: the declaration binds the result alone
   (`const { result } = ..`, `const { result: hook } = ..` or `const view =
   ..`), the `renderHook` call ends its line, and every later line starts with
   `expect(` with an argument that makes no call, continues a matcher chain
   or closes one, holds one statement, and has no callback, no assignment,
-  no `++`, `--` or `delete`, no comma that joins a second expression and no
-  call inside a matcher's argument (`.toBe((act(flush), 1))`, #23026; an
+  no `++`, `--`, `delete`, `await`, `new` or template literal, and after the
+  `expect(..)` nothing but members and calls that close on the same line
+  with no call inside their arguments (`.toBe((act(flush), 1))`,
+  `.toBe(1) || act(flush)` and `.toBe(1), act(flush)` refuse, #23026; an
   asymmetric matcher such as `expect.any(Number)` is such a call too). A returned function called
   (`result.current.open()`), `act`, a rerender, a store written, a timer
   advance or a wait can change the hook's state between the render and the

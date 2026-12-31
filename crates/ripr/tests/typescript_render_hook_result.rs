@@ -283,6 +283,14 @@ fn a_value_the_test_can_change_after_the_render_keeps_its_reading() -> Result<()
         // A call inside a matcher's argument can drive it too (#23026).
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe((act(useOther), 1));\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(1)\n    .toBe((act(useOther), 1));\n  expect(result.current.label).toBe('yes');",
+        // The same call with its chain split over lines, and code that
+        // runs with no call parentheses of its own.
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBeDefined(jest\n    .runAllTimers());\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1)\n    .toBeDefined(act\n    .call(null, useOther));\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1) || act(useOther);\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1) && useOther();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBeDefined(new useOther);\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBeDefined(useOther`x`);\n  expect(result.current.label).toBe('yes');",
         // No asserted read of the value at all.
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1);",
     ] {
@@ -521,6 +529,18 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "import { mappings } from './aliases';\nexport default { resolve: { alias: { ...mappings } } };\n",
         ),
         (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nexport default { resolve: { alias: [lib] } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { more } from './aliases';\nexport default { resolve: { alias: [].concat(more) } };\n",
+        ),
+        (
+            "jest.config.js",
+            "const config = { moduleNameMapper: {} };\nconfig.moduleNameMapper['^@testing-library/react$'] = './src/test-utils';\nmodule.exports = config;\n",
+        ),
+        (
             "test/setup.ts",
             "jest.spyOn(require('@testing-library/react'), 'renderHook');\n",
         ),
@@ -547,6 +567,19 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         (
             "package.json",
             r#"{"scripts":{"build":"tsc && tsc-alias"},"devDependencies":{"jest":"*","@testing-library/react":"*","tsconfig-paths":"*","vite-tsconfig-paths":"*"}}"#,
+        ),
+        // Literal mappings that name other things, and the word in a comment.
+        (
+            "vite.config.ts",
+            "import path from 'path';\n// see the path alias, documented elsewhere\nexport default { resolve: { alias: { '@': path.resolve(__dirname, 'src') } } };\n",
+        ),
+        (
+            "vite.config.ts",
+            "export default { resolve: { alias: [{ find: '@', replacement: '/src' }] } };\n",
+        ),
+        (
+            "tsconfig.json",
+            "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
         ),
         (
             "vite.config.ts",
@@ -626,6 +659,9 @@ fn a_title_or_a_similar_name_does_not_cost_the_reading() -> Result<(), String> {
     );
     // A comment between `expect(` and the read.
     let body = "  const { result } = renderHook(() => useLabel());\n  expect(/* actual */ result.current.label).toBe('yes');";
+    assert_eq!(class_for(MEMBER, body)?, "exposed", "{body}");
+    // Matcher chains with literal arguments keep the reading.
+    let body = "  const { result } = renderHook(() => useLabel());\n  expect(result.current.count).not.toBeCloseTo(7.5, 2);\n  expect([1, 2]).toEqual([1, 2]);\n  expect(result.current.label)\n    .toBe('yes');";
     assert_eq!(class_for(MEMBER, body)?, "exposed", "{body}");
     // The same with text beyond ASCII in the comment: every accepted read
     // is rewritten, not only the ones after it (#23026).

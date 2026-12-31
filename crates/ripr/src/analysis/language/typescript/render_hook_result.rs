@@ -107,8 +107,13 @@ fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
             && !line.contains("--")
             && bare_occurrences(line, "function").is_empty()
             && bare_occurrences(line, "delete").is_empty()
+            // A wait, a construction or a tagged template runs code with
+            // no call parentheses of its own.
+            && bare_occurrences(line, "await").is_empty()
+            && bare_occurrences(line, "new").is_empty()
+            && !line.contains('`')
             && (plain_assertion_line(line)
-                || line.starts_with('.') && no_top_level_comma(line) && no_nested_call(line)
+                || line.starts_with('.') && matcher_chain(line)
                 || line
                     .chars()
                     .all(|c| matches!(c, ')' | '}' | ']' | ';' | ',')))
@@ -145,39 +150,60 @@ fn plain_assertion_line(line: &str) -> bool {
         return false;
     };
     let chain = &argument[close + 1..];
-    (chain.is_empty() || chain.starts_with('.') || chain == ";")
-        && no_top_level_comma(chain)
-        && no_nested_call(chain)
+    matcher_chain(chain)
 }
 
-/// `true` when no call of `text` sits inside another call's parentheses: a
-/// matcher chain calls its matchers, and a call in a matcher's argument
-/// (`.toBe((act(flush), 1))`) can drive the hook before the next read.
-fn no_nested_call(text: &str) -> bool {
-    let mut depth = 0usize;
-    for c in text.chars() {
-        match c {
-            '(' if depth > 0 => return false,
-            '(' => depth += 1,
-            ')' => depth = depth.saturating_sub(1),
-            _ => {}
+/// `true` when `chain` is nothing but members and calls (`.not.toBe(1)`)
+/// with an optional closing `;`: each call closes on this line, no call sits
+/// inside a call's argument (`.toBe((act(flush), 1))` can drive the hook
+/// before the next read), and nothing joins another expression to the chain
+/// (`.toBe(1) || act(flush)`).
+fn matcher_chain(chain: &str) -> bool {
+    let mut rest = chain.trim();
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() || rest == ";" {
+            return true;
+        }
+        if let Some(member) = rest.strip_prefix('.') {
+            let member = member.trim_start();
+            let name_len = member
+                .find(|c: char| !is_ident_char(c))
+                .unwrap_or(member.len());
+            if name_len == 0 {
+                return false;
+            }
+            rest = &member[name_len..];
+        } else if let Some(arguments) = rest.strip_prefix('(') {
+            let Some(close) = arguments.find(')') else {
+                return false;
+            };
+            // The first `)` closes the call only when no `(` precedes it.
+            if arguments[..close].contains('(') || !brackets_balance(arguments, close) {
+                return false;
+            }
+            rest = &arguments[close + 1..];
+        } else {
+            return false;
         }
     }
-    true
 }
 
-/// `true` when no comma of `text` sits outside every bracket.
-fn no_top_level_comma(text: &str) -> bool {
-    let mut depth = 0usize;
-    for c in text.chars() {
+/// `true` when the brackets of `arguments[..close]` balance, so `close` is
+/// the end of the call's own argument list.
+fn brackets_balance(arguments: &str, close: usize) -> bool {
+    let mut depth = 0i32;
+    for c in arguments[..close].chars() {
         match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return false,
+            '[' | '{' => depth += 1,
+            ']' | '}' => depth -= 1,
             _ => {}
         }
+        if depth < 0 {
+            return false;
+        }
     }
-    true
+    depth == 0
 }
 
 /// The masked form of `text` with every byte in its place, so an offset
@@ -688,7 +714,23 @@ fn mapping_names_library(text: &str) -> bool {
                 .next_back()
                 .is_none_or(|c| !is_ident_char(c) && !matches!(c, '-' | '/' | '.' | '@'));
             let after_key = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start();
-            if !starts_word || !after_key.starts_with([':', '=', ',', '}']) {
+            // A member written through the key (`config.alias[..] = ..`,
+            // `config.alias = more`) is a mapping this text cannot read.
+            let member = text[..at].ends_with('.')
+                && text[..at].trim_end_matches('.').ends_with(is_ident_char);
+            if (member || starts_word) && after_key.starts_with('[')
+                || member && after_key.starts_with('=') && !after_key.starts_with("==")
+            {
+                return true;
+            }
+            if !starts_word {
+                return false;
+            }
+            // A shorthand property (`{ alias }`, `{ alias, plugins }`), not
+            // the word in a sentence.
+            let shorthand =
+                after_key.starts_with([',', '}']) && text[..at].trim_end().ends_with(['{', ',']);
+            if !shorthand && !after_key.starts_with([':', '=']) {
                 return false;
             }
             // A value that is not a literal object or array here (a
@@ -718,8 +760,20 @@ fn mapping_names_library(text: &str) -> bool {
                     _ => {}
                 }
             }
-            // A spread brings in entries this text does not hold.
-            rest[open..end].contains("testing-library") || rest[open..end].contains("...")
+            let literal = &rest[open..end];
+            // An array of anything but object or string entries (`[lib]`)
+            // and a value built on from the literal (`[].concat(more)`)
+            // hold entries this text does not show; so does a spread.
+            let opaque_array = literal.starts_with('[')
+                && !literal[1..].trim_start().starts_with(['{', '"', '\''])
+                && !literal[1..].trim().is_empty();
+            let built_on = rest[(end + 1).min(rest.len())..]
+                .trim_start()
+                .starts_with('.');
+            literal.contains("testing-library")
+                || literal.contains("...")
+                || opaque_array
+                || built_on
         })
     })
 }
