@@ -1044,8 +1044,8 @@ impl WithheldMacroBindings {
         self.by_root.keys()
     }
 
-    /// A withheld unparsable file disables crate-root routing the way
-    /// `used_lexical_fallback` does in the full index (#6919).
+    /// A withheld unparsable file that may mount another one disables
+    /// crate-root routing the way it does in the full index (#6919).
     pub(in crate::analysis) fn disable_crate_root_routing(&mut self) {
         if self.any_name {
             self.by_root.clear();
@@ -4669,7 +4669,8 @@ pub(super) fn lexical_file_module_count(source: &str) -> usize {
 impl TargetRoots {
     fn new(index: &RustIndex) -> Self {
         // A lexical-fallback file records no module declarations, so its
-        // children get no edge either.
+        // children get no edge either. One that can have none leaves placement
+        // on (#23182).
         let src_dirs = package_src_dirs(index);
         let mut tainted = BTreeSet::new();
         let mut built = BTreeSet::new();
@@ -4710,7 +4711,8 @@ impl TargetRoots {
         let non_include_disabled = mounted.is_none()
             || (output.read && !output_confined)
             || index.files().iter().any(|(_, facts)| {
-                facts.used_lexical_fallback
+                (facts.used_lexical_fallback
+                    && crate::analysis::workspace::unparsed_file_may_mount(&facts.source))
                     || facts
                         .module_declarations
                         .iter()
@@ -4803,6 +4805,15 @@ impl TargetRoots {
             if !self.tainted.is_empty()
                 && let Some(roots) = target_context_roots(file, index, &self.src_dirs)
                 && !roots.is_disjoint(&self.tainted)
+            {
+                return Some(roots);
+            }
+            // #23182: a file that does not parse is compiled where the files
+            // that mount it are.
+            if matches!(site.kind, MacroBindingKind::Unparsed)
+                && let Some(roots) = index
+                    .unparsed_file_roots(file)
+                    .and_then(|roots| recognized_target_roots(file, roots, index, &self.src_dirs))
             {
                 return Some(roots);
             }
@@ -4932,9 +4943,19 @@ fn target_context_roots(
     index: &RustIndex,
     src_dirs: &BTreeSet<PathBuf>,
 ) -> Option<BTreeSet<PathBuf>> {
-    let context = index.execution_context(file)?;
-    if context.roots.is_empty()
-        || context.roots.iter().any(|root| {
+    recognized_target_roots(file, index.execution_context(file)?.roots, index, src_dirs)
+}
+
+/// `roots`, the crate roots that compile `file`, when each is one ripr
+/// recognizes.
+fn recognized_target_roots(
+    file: &Path,
+    roots: BTreeSet<PathBuf>,
+    index: &RustIndex,
+    src_dirs: &BTreeSet<PathBuf>,
+) -> Option<BTreeSet<PathBuf>> {
+    if roots.is_empty()
+        || roots.iter().any(|root| {
             // Preserve the existing conservative integration-helper boundary.
             (root != file
                 && root
@@ -4948,7 +4969,7 @@ fn target_context_roots(
     {
         return None;
     }
-    Some(context.roots)
+    Some(roots)
 }
 
 fn recognized_target_root(root: &Path, src_dirs: &BTreeSet<PathBuf>) -> bool {

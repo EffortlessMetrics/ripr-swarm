@@ -26,19 +26,25 @@ fn composes_modules_skips_comments_and_unicode_gap_whitespace() {
 
 #[test]
 fn withheld_unparsable_source_disables_crate_root_routing() {
-    let path = Path::new("e/src/broken.rs");
-    assert!(withheld_source_disables_crate_root_routing(
-        path,
-        b"fn oops( {"
-    ));
-    assert!(!withheld_source_disables_crate_root_routing(
-        path,
-        b"fn ok() {}"
-    ));
-    assert!(withheld_source_disables_crate_root_routing(
-        path,
-        b"\xff not utf8"
-    ));
+    // Only a file that may mount another one leaves that one without a place
+    // (#23182).
+    for (source, may_mount) in [
+        ("fn ok() { mod_x(); }", None),
+        ("fn oops( {", Some(false)),
+        ("fn oops( { mod inner { fn f() {} }", Some(false)),
+        ("fn oops( {\nfn model_mod_x(); struct Amod;", Some(false)),
+        ("fn oops( {\nmod other;", Some(true)),
+        ("fn oops( {\nmod last", Some(true)),
+        ("fn oops( {\ninclude!(\"other.rs\");", Some(true)),
+        ("fn oops( {\n#[path = \"o.rs\"] mod other {}", Some(true)),
+    ] {
+        assert_eq!(
+            unparsed_source_may_mount(source.as_bytes()),
+            may_mount,
+            "{source}"
+        );
+    }
+    assert_eq!(unparsed_source_may_mount(b"\xff not utf8"), Some(true));
 }
 
 #[test]
