@@ -1543,6 +1543,38 @@ pub(super) fn oracle_reads_result_local(
     })
 }
 
+/// The selector of the member access `text` spells (`["K"]`, `[0]`, `.attr`).
+pub(super) fn member_selector(text: &str) -> Option<String> {
+    match member_step(text, &blank_quoted_strings(text), 0).0 {
+        MemberStep::Member(key) => Some(key),
+        MemberStep::Opaque | MemberStep::Call | MemberStep::End => None,
+    }
+}
+
+/// The literal member an assertion reads first of the value that ends at byte
+/// `at`: a local's name, or with `called` a callee whose argument list opens
+/// there. `None` when it reads the value whole or in a way this module cannot
+/// name.
+pub(super) fn first_member_read(
+    text: &str,
+    blank: &str,
+    at: usize,
+    called: bool,
+) -> Option<String> {
+    let at = if called {
+        if !blank[at..].starts_with('(') {
+            return None;
+        }
+        closing_paren(blank, at)? + 1
+    } else {
+        at
+    };
+    match member_step(text, blank, at).0 {
+        MemberStep::Member(key) => Some(key),
+        MemberStep::Opaque | MemberStep::Call | MemberStep::End => None,
+    }
+}
+
 /// One member access after a value in an assertion.
 enum MemberStep {
     /// `["K"]`, `[0]`, `.get("K")` or `.attr` (not called).
@@ -1805,9 +1837,9 @@ fn local_may_change(
     builtin_shadowed: &dyn Fn(&str) -> bool,
     depth: usize,
 ) -> Option<bool> {
+    use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
     use rustpython_parser::ast::{Expr, ExprContext, Mod, Ranged, Stmt, UnaryOp};
     use rustpython_parser::text_size::TextRange;
-    use rustpython_parser::{Mode, parse};
     let wrapped = format!("if True:\n{body}");
     let (module, parsed_text) = match parse(body, Mode::Module, "<python-test-body>") {
         Ok(module) => (module, body),
@@ -2024,7 +2056,7 @@ fn local_may_change(
 /// names after a `.`. Strings and comments are separate tokens, so text in
 /// them does not count. `None` when the body does not lex.
 fn local_name_tokens(body: &str, local: &str) -> Option<usize> {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let mut count = 0usize;
     let mut after_dot = false;
     for token in lex(body, Mode::Module) {

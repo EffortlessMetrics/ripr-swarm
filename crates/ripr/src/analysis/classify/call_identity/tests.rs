@@ -192,6 +192,55 @@ fn a_body_glob_shadows_the_module_rival_import() {
     );
 }
 
+/// #22064: a body-local glob of the owner's dependency shadows a file-root
+/// rival `fn`, so the production owner keeps its relation.
+#[test]
+fn a_body_glob_shadows_a_file_root_rival_function() {
+    let prod =
+        "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn eq_boundary() {\n    use discount_lib::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "eq_boundary"),
+        Some(false),
+        "a body glob of the dependency beats a file-root rival function"
+    );
+}
+
+#[test]
+fn a_body_glob_does_not_override_a_file_root_rival_from_a_nested_test_module() {
+    let prod =
+        "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\nmod tests {\n    use super::*;\n\n    #[test]\n    fn nested() {\n        assert_eq!(discounted_total(100, 100), 90);\n    }\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "nested"),
+        Some(true),
+        "#20795: `use super::*` reaches the file-root rival without a body glob override"
+    );
+}
+
+#[test]
+fn a_body_glob_over_an_unrelated_module_is_not_settled_here() {
+    let prod = "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n\npub mod unrelated {\n    pub fn other() {}\n}\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn wrong_module() {\n    use discount_lib::unrelated::*;\n    assert_eq!(discounted_total(100, 100), 777);\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "wrong_module"),
+        Some(false),
+        "this reading cannot tell what a glob of another crate brings in"
+    );
+}
+
+#[test]
+fn two_body_globs_leave_a_file_root_rival_unsettled() {
+    let prod =
+        "pub fn discounted_total(a: i32, t: i32) -> i32 { if a >= t { a - 10 } else { a } }\n";
+    let tests = "fn discounted_total(_a: i32, _t: i32) -> i32 { 777 }\n\n#[test]\nfn ambiguous() {\n    use discount_lib::*;\n    use other_dep::*;\n    assert_eq!(discounted_total(100, 100), 90);\n}\n";
+    assert_eq!(
+        withheld_local_rival(prod, tests, "ambiguous"),
+        Some(false),
+        "either glob may supply the name, so the test is not set aside"
+    );
+}
+
 /// #14744 review: a `#[cfg(..)]` on a rival import decides whether it
 /// binds. A definitely-disabled one binds nothing and an unevaluable one
 /// is not settled, so either way a genuine production call keeps its
@@ -247,7 +296,9 @@ fn a_cfg_decides_whether_a_rival_import_binds() {
 
 fn withheld_local_rival(prod: &str, test_source: &str, test_name: &str) -> Option<bool> {
     let files = [("src/lib.rs", prod), ("tests/boundary.rs", test_source)];
-    let idx = index(&files);
+    let mut idx = index(&files);
+    // The tests name the owner's crate `discount_lib`, as its manifest would.
+    idx.package_names.insert("discount_lib".to_string());
     let owner = idx
         .functions()
         .iter()

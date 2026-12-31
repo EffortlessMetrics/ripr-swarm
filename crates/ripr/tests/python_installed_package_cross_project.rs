@@ -190,3 +190,187 @@ fn a_test_of_its_own_projects_differently_named_module_is_not_related() -> Resul
     }
     Ok(())
 }
+
+const PLAN: &str = "class Plan:\n    def scale(self, n):\n        return n + 2\n\n\ndef scale(n):\n    return n + 2\n";
+
+/// The class of one changed line of `libs/a/liba/mathx.py`, whose names
+/// `libs/a/liba/__init__.py` re-exports.
+fn reexported(label: &str, line: usize, extra: &[(&str, &str)]) -> Result<Vec<String>, String> {
+    let mut files = vec![
+        ("libs/a/pyproject.toml", PROJECT),
+        (
+            "libs/a/liba/__init__.py",
+            "from .mathx import Plan, scale\n",
+        ),
+        ("libs/a/liba/mathx.py", PLAN),
+        ("libs/b/pyproject.toml", PROJECT),
+    ];
+    files.extend_from_slice(extra);
+    let root = workspace(label, &files)?;
+    let indent = if line == 3 { "        " } else { "    " };
+    classes(
+        &root,
+        &format!(
+            "diff --git a/libs/a/liba/mathx.py b/libs/a/liba/mathx.py\n--- a/libs/a/liba/mathx.py\n+++ b/libs/a/liba/mathx.py\n@@ -{line} +{line} @@\n-{indent}return n + 1\n+{indent}return n + 2\n"
+        ),
+    )
+}
+
+const FUNCTION_TEST: (&str, &str) = (
+    "libs/b/tests/test_b.py",
+    "from liba import scale\n\n\ndef test_scale():\n    assert scale(1) == 3\n",
+);
+const METHOD_TEST: (&str, &str) = (
+    "libs/b/tests/test_b.py",
+    "from liba import Plan\n\n\ndef test_scale():\n    plan = Plan()\n    assert plan.scale(1) == 3\n",
+);
+
+#[test]
+fn a_sibling_project_test_through_the_packages_reexport_is_credited() -> Result<(), String> {
+    // #22751: `liba` is the installed name of `libs/a/liba/`.
+    let inner = ("libs/a/liba/liba.py", "");
+    for (label, line, extra) in [
+        ("function", 7, vec![FUNCTION_TEST]),
+        ("method", 3, vec![METHOD_TEST]),
+        ("inner-module", 7, vec![FUNCTION_TEST, inner]),
+    ] {
+        let found = reexported(label, line, &extra)?;
+        if found != ["exposed"] {
+            return Err(format!(
+                "{label}: expected one exposed finding, got {found:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_package_name_something_else_answers_to_gives_no_credit() -> Result<(), String> {
+    for (label, rival) in [
+        (
+            "own-module",
+            ("libs/b/liba.py", "def scale(n):\n    return n + 2\n"),
+        ),
+        (
+            "path-entry",
+            (
+                "libs/b/lib/liba/__init__.py",
+                "def scale(n):\n    return n + 2\n",
+            ),
+        ),
+        ("third-project", ("tools/x/liba.py", "scale = None\n")),
+    ] {
+        let found = reexported(label, 7, &[FUNCTION_TEST, rival])?;
+        if found.iter().any(|class| class == "exposed") {
+            return Err(format!("{label}: credited {found:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// `libs/a/<package>/__init__.py` re-exports the changed function, and the test
+/// in `libs/b` imports it with `<import>`.
+fn named(label: &str, package: &str, import: &str) -> Result<Vec<String>, String> {
+    let init = format!("libs/a/{package}/__init__.py");
+    let module = format!("libs/a/{package}/clock.py");
+    let test = format!("{import}\n\n\ndef test_floor():\n    assert floor(1) == 1\n");
+    let root = workspace(
+        label,
+        &[
+            ("libs/a/pyproject.toml", PROJECT),
+            (&init, "from .clock import floor\n"),
+            (&module, "def floor(n):\n    return n * 1\n"),
+            ("libs/b/pyproject.toml", PROJECT),
+            ("libs/b/tests/test_b.py", &test),
+        ],
+    )?;
+    classes(
+        &root,
+        &format!(
+            "diff --git a/{module} b/{module}\n--- a/{module}\n+++ b/{module}\n@@ -2 +2 @@\n-    return n * 2\n+    return n * 1\n"
+        ),
+    )
+}
+
+/// `from math import floor` loads Python's own `math`, whatever a sibling
+/// project calls its package.
+#[test]
+fn a_package_named_like_the_standard_library_gives_no_credit() -> Result<(), String> {
+    for (label, package, import, credited) in [
+        ("control", "maths", "from maths import floor", true),
+        (
+            "control-module",
+            "maths",
+            "from maths.clock import floor",
+            true,
+        ),
+        ("package", "math", "from math import floor", false),
+        ("module", "math", "from math.clock import floor", false),
+    ] {
+        let found = named(label, package, import)?;
+        if found.iter().any(|class| class == "exposed") != credited {
+            return Err(format!(
+                "{label}: expected credit {credited}, got {found:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// #22752: `libs/b/libb/__init__.py` hands on what `liba` defines.
+fn handed_on(label: &str, line: usize, init: &str, test: &str) -> Result<Vec<String>, String> {
+    reexported(
+        label,
+        line,
+        &[
+            ("libs/b/libb/__init__.py", init),
+            (
+                "libs/b/libb/own.py",
+                "class Plan:\n    def scale(self, n):\n        return n + 2\n\n\ndef scale(n):\n    return n + 2\n",
+            ),
+            ("libs/b/tests/test_b.py", test),
+        ],
+    )
+}
+
+#[test]
+fn a_test_through_another_projects_reexport_is_credited() -> Result<(), String> {
+    let function = FUNCTION_TEST.1.replace("liba", "libb");
+    let method = METHOD_TEST.1.replace("liba", "libb");
+    for (label, line, init, test) in [
+        ("by-module", 7, "from liba.mathx import scale\n", &function),
+        ("by-package", 7, "from liba import scale\n", &function),
+        ("class", 3, "from liba.mathx import Plan\n", &method),
+    ] {
+        let found = handed_on(label, line, init, test)?;
+        if found != ["exposed"] {
+            return Err(format!(
+                "{label}: expected one exposed finding, got {found:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn another_projects_own_function_gives_no_credit() -> Result<(), String> {
+    let function = FUNCTION_TEST.1.replace("liba", "libb");
+    for (label, init) in [
+        ("own-module", "from .own import scale\n"),
+        (
+            "later-binding",
+            "from liba import scale\nfrom .own import scale\n",
+        ),
+        (
+            "definition",
+            "from liba import scale\n\n\ndef scale(n):\n    return n + 2\n",
+        ),
+        ("renamed", "from liba import Plan as scale\n"),
+    ] {
+        let found = handed_on(label, 7, init, &function)?;
+        if found.iter().any(|class| class == "exposed") {
+            return Err(format!("{label}: credited {found:?}"));
+        }
+    }
+    Ok(())
+}

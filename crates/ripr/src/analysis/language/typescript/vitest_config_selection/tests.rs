@@ -500,7 +500,10 @@ fn a_manifest_names_another_runner_by_script_dependency_or_key() {
         r#"{"scripts":{"test":"vitest run","ci":"npm run build && npm run test"}}"#,
         r#"{"scripts":{"test":"vitest run","start":"node dist/server.js"}}"#,
     ] {
-        assert!(!manifest_names_other_runner(only_vitest), "{only_vitest}");
+        assert!(
+            !manifest_names_other_runner(only_vitest, "vitest"),
+            "{only_vitest}"
+        );
     }
     for other in [
         r#"{"scripts":{"test":"vitest run","test:legacy":"jest"}}"#,
@@ -529,7 +532,7 @@ fn a_manifest_names_another_runner_by_script_dependency_or_key() {
         "[]",
         "{",
     ] {
-        assert!(manifest_names_other_runner(other), "{other}");
+        assert!(manifest_names_other_runner(other, "vitest"), "{other}");
     }
 }
 

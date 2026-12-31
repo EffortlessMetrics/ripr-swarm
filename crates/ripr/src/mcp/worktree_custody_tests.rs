@@ -286,6 +286,38 @@ fn source_movement_between_findings_and_inventory_withholds_the_card() -> Result
     Ok(())
 }
 
+/// A root deleted between the findings and the inventory fails the attempt
+/// with the restart route (#20434): the inventory's first Git read meets the
+/// missing root. The case where every remaining step finishes (#21582) is
+/// pinned on `settle_against_root` in `workspace/tests.rs`.
+#[test]
+fn a_root_deleted_during_the_refresh_fails_with_the_restart_route() -> Result<(), String> {
+    let fixture = install_fixture("deleted-root")?;
+    let root = fixture.root.clone();
+    after_worktree_findings_hook::install(move || {
+        let _ = std::fs::remove_dir_all(&root);
+    });
+    let failure = match run_check(
+        &fixture.root,
+        Some(ROOT_IDENTITY),
+        None,
+        RefreshSource::Worktree,
+    ) {
+        Ok(_snapshot) => return Err("a refresh over a deleted root reported success".to_string()),
+        Err(failure) => failure,
+    };
+    if fixture.root.join(".git").exists() {
+        return Err("the hook did not delete the fixture repository".to_string());
+    }
+    if failure.recovery != super::workspace::RESTART_ROOT_GONE_RECOVERY {
+        return Err(format!(
+            "expected the restart route: {} / {}",
+            failure.detail, failure.recovery
+        ));
+    }
+    Ok(())
+}
+
 /// The same control for a consumed test file (the oracle side of the card).
 #[test]
 fn test_oracle_movement_between_findings_and_inventory_withholds_the_card() -> Result<(), String> {
@@ -790,11 +822,10 @@ fn committed_refresh_over_untracked_rust_file_withholds_with_a_commit_remedy() -
     Ok(())
 }
 
-/// Workspace discovery does not apply `.gitignore`, so the seam inventory reads
-/// a gitignored Rust file the committed findings never read (#21936), an
-/// uncaptured observation: the owner refuses with that path named and the card
-/// is withheld (this over-withholds a clean checkout with an ignored vendored
-/// Rust tree). Negative control: a gitignored non-Rust file keeps the card.
+/// A `mod` declaration or path dependency keeps gitignored Rust in the
+/// inventory even when #20757 prunes unrelated ignored trees. The committed
+/// findings carrier does not capture those bytes, so custody is withheld
+/// with the path named.
 #[test]
 fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Result<(), String> {
     for (tag, relative) in [
@@ -802,6 +833,29 @@ fn committed_refresh_over_gitignored_rust_file_withholds_naming_the_path() -> Re
         ("ignored-vendor", "vendor/dep/lib.rs"),
     ] {
         let fixture = install_fixture(tag)?;
+        if tag == "ignored-scratch" {
+            write(
+                &fixture.root,
+                "src/lib.rs",
+                &format!("{CLOSED_LIB}\nmod scratch;\n"),
+            )?;
+            write(&fixture.root, "src/scratch/mod.rs", "pub mod local_mod;\n")?;
+            commit(&fixture.root, "declare scratch module")?;
+        } else {
+            write(
+                &fixture.root,
+                "Cargo.toml",
+                "[package]\nname = \"custody-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n\
+                 [lib]\nname = \"custody_fixture\"\npath = \"src/lib.rs\"\n\n\
+                 [workspace]\n\n[dependencies.dep]\npath = \"vendor/dep\"\nversion = \"0.0.0\"\n",
+            )?;
+            write(
+                &fixture.root,
+                "vendor/dep/Cargo.toml",
+                "[package]\nname = \"dep\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+            )?;
+            commit(&fixture.root, "declare vendor path dependency")?;
+        }
         write(
             &fixture.root,
             ".gitignore",

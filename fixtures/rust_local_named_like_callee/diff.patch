@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -12,3 +12,3 @@ impl Cache {
+     pub fn insert(&mut self, key: &str, value: u32) {
+-        store(&mut self.rows, key, value);
++        store(&mut self.rows, key, value + 1);
+     }

@@ -282,6 +282,9 @@ pub struct RustIndex {
     /// Named trybuild pass-selection limits (#6646). Rebuilt on every pass
     /// registration; never serialized.
     pub(crate) trybuild_pass_limitations: Vec<super::trybuild_pass::TrybuildPassLimitation>,
+    /// Each pass file registered as trybuild test evidence, with the runner
+    /// files that select it (#6979). Rebuilt on every pass registration.
+    pub(crate) trybuild_pass_runners: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     pub(super) proptest_receipts:
         BTreeMap<(PathBuf, usize, String), super::proptest::ProptestReceipt>,
     /// Analysis-local failed verification, never part of raw FileFacts or a

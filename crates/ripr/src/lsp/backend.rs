@@ -844,6 +844,12 @@ impl Backend {
         })
     }
 
+    /// The thread that owns every refresh analysis, and with it any Git child
+    /// an analysis is waiting on.
+    pub(super) fn analysis_thread(&self) -> Arc<super::analysis_thread::AnalysisThread> {
+        self.refresh.scheduler.analysis_thread()
+    }
+
     #[cfg(test)]
     pub(super) fn refresh_scheduler_for_test(&self) -> &RefreshScheduler {
         &self.refresh.scheduler
@@ -2057,6 +2063,34 @@ impl Backend {
         self.client.show_message(MessageType::INFO, message).await;
     }
 
+    /// A workspace-folder event that moved the root authority cleared what
+    /// every open document showed. No open or save follows such an event, so
+    /// without this a file already open kept an empty list, which reads as a
+    /// clean result, until the user happened to save. The interactive refresh
+    /// path analyzes the newly selected root, and for a root that still blocks
+    /// analysis (for example `root_changed` or `workspace_ambiguous`) it only
+    /// publishes the pending marker naming the route back. With no document
+    /// open the first open starts the analysis, as before.
+    async fn refresh_open_documents_after_root_transition(
+        &self,
+        previous: &WorkspaceRootAuthority,
+    ) {
+        let current = self.workspace_root_authority();
+        if current.state == previous.state && current.effective_root == previous.effective_root {
+            return;
+        }
+        let document_open = self
+            .quarantine
+            .documents
+            .lock()
+            .is_ok_and(|documents| !documents.documents.is_empty());
+        if !document_open {
+            return;
+        }
+        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidOpen)
+            .await;
+    }
+
     /// Warn when a workspace-folder change moves the root into a blocked
     /// state the client has not been told about. Startup is covered by
     /// [`Self::disclose_blocked_startup_root`]; an unchanged blocked state is
@@ -2490,7 +2524,10 @@ impl Backend {
     }
 
     pub(super) fn set_configuration_failure(&self, message: impl Into<String>) {
-        self.record_blocking_failure(AnalysisFailureKind::ConfigInvalid, message);
+        self.record_blocking_failure(
+            AnalysisFailureKind::ConfigInvalid,
+            configuration_failure_detail(&message.into()),
+        );
     }
 
     /// Record a failure that pauses analysis until the session state is
@@ -2547,8 +2584,8 @@ impl Backend {
     /// The latch holds while a retry is queued or running, so the retained
     /// findings do not reappear between two failures.
     fn retained_evidence_withdrawal(&self) -> Option<AnalysisPendingRecovery> {
-        if self.configuration_failure().is_some() {
-            return Some(AnalysisPendingRecovery::FixConfiguration);
+        if let Some(failure) = self.configuration_failure() {
+            return Some(fix_configuration(&failure));
         }
         self.base_withdrawal
             .lock()
@@ -5481,6 +5518,27 @@ fn refresh_deadline_ms(deadline: Duration) -> u64 {
     u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// The configuration error as the paused notice and the status name it
+/// (#21100): without the parser's source excerpt (RIPR-SPEC-0007), and without
+/// the leading absolute path, which redaction would turn into `<path>`.
+fn configuration_failure_detail(error: &str) -> String {
+    const FILE: &str = "invalid ripr.toml:";
+    let summary = crate::config::config_error_summary(error);
+    match summary.find(FILE) {
+        Some(at) => summary[at..].to_string(),
+        None => summary,
+    }
+}
+
+/// The recovery for a latched blocking failure. Only a configuration error is
+/// one the user can find in the file, so only that one is named.
+fn fix_configuration(failure: &AnalysisFailure) -> AnalysisPendingRecovery {
+    AnalysisPendingRecovery::FixConfiguration {
+        detail: (failure.kind == AnalysisFailureKind::ConfigInvalid)
+            .then(|| failure.message.clone()),
+    }
+}
+
 /// The on-screen config failure notice (#4532): the source-free summary, not
 /// the parser's source excerpt, which stays in the local log
 /// (RIPR-SPEC-0007).
@@ -6392,6 +6450,8 @@ impl LanguageServer for Backend {
                 let previous = self.workspace_root_authority();
                 self.reject_workspace_folder_update(rejection).await;
                 self.disclose_blocked_root_transition(&previous).await;
+                self.refresh_open_documents_after_root_transition(&previous)
+                    .await;
                 return;
             }
         };
@@ -6454,6 +6514,8 @@ impl LanguageServer for Backend {
                 let previous = self.workspace_root_authority();
                 self.reject_workspace_folder_update(rejection).await;
                 self.disclose_blocked_root_transition(&previous).await;
+                self.refresh_open_documents_after_root_transition(&previous)
+                    .await;
                 return;
             }
             Some(Ok(folder_set_epoch)) => folder_set_epoch,
@@ -6530,6 +6592,8 @@ impl LanguageServer for Backend {
             }
         }
         self.reload_repository_config().await;
+        self.refresh_open_documents_after_root_transition(&previous)
+            .await;
     }
 
     async fn shutdown(&self) -> LspResult<()> {
@@ -8564,8 +8628,8 @@ fn analysis_pending_recovery_for(
     configuration_failure: Option<&AnalysisFailure>,
     authority: &WorkspaceRootAuthority,
 ) -> AnalysisPendingRecovery {
-    if configuration_failure.is_some() {
-        return AnalysisPendingRecovery::FixConfiguration;
+    if let Some(failure) = configuration_failure {
+        return fix_configuration(failure);
     }
     if authority.effective_root.is_none() || !authority.allows_analysis() {
         return AnalysisPendingRecovery::RootBlocked(root_recovery_route(&authority.state));

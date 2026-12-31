@@ -20,9 +20,18 @@
 //! Rust fact extraction behind this trait, and add the preview adapters
 //! per RIPR-SPEC-0027 and RIPR-SPEC-0028.
 
+#[cfg(feature = "lang-go")]
+mod go;
+
 pub(crate) mod adapter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 mod first_test;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test_admission;
+#[cfg(feature = "lang-python")]
+mod first_test_pytest_hints;
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+mod first_test_workspace;
 mod id;
 #[cfg(feature = "lang-perl")]
 mod perl;
@@ -36,10 +45,13 @@ pub(crate) mod registered_edge_evidence;
 pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
 use ripr_contract::analysis::router;
 mod rust;
+pub(in crate::analysis) use rust::is_test_support_path;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
 pub(crate) use rust::{
-    RUST_LEXICAL_TEST_INDEX_PARTIAL, producer_gap_names_seam_shape, rust_gap_id_for_seam_shape,
+    RUST_LEXICAL_TEST_INDEX_PARTIAL, producer_gap_names_seam_shape,
+    rust_check_gap_file_agnostic_key, rust_check_gap_location, rust_gap_id_for_seam_shape,
+    rust_gap_qualified_owner_for_function,
 };
 #[cfg(feature = "lang-typescript")]
 mod typescript;
@@ -94,6 +106,7 @@ pub(crate) use router::{
 };
 #[cfg(test)]
 pub(crate) use rust::with_forced_diff_limit_env;
+pub(in crate::analysis) use rust::withhold_unreached_tests;
 pub(crate) use rust::{
     DiffCoverage, GeneratedRustSources, RustAdapter, changed_let_binding,
     diff_changed_rust_line_limit, diff_limit_env, is_generated_rust_file_with_patterns,
@@ -113,9 +126,9 @@ pub(crate) fn presence_input(_name: &str) -> bool {
 }
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
-    TsPackageConfidence, WorkspaceVitest, detect_framework_for_root, file_has_direct_vitest,
-    file_has_node_test_registration, file_names_node_test, is_test_file, resolve_package_discovery,
-    verify_command_for_test_file,
+    PnpmRootVitest, TestRunnerImport, TsPackageConfidence, WorkspaceVitest,
+    detect_framework_for_root, file_has_direct_vitest, file_has_node_test_registration,
+    file_names_node_test, is_test_file, resolve_package_discovery, verify_command_for_test_file,
 };
 
 #[cfg(test)]

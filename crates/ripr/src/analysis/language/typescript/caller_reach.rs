@@ -67,6 +67,13 @@ struct ModuleNames {
     forwards: Vec<(String, Option<String>, String)>,
     /// `export * from "source"`.
     stars: Vec<String>,
+    /// It assigns `module.exports`, so its default export is the object
+    /// `require` returns and `{ a }` takes a member of it.
+    commonjs: bool,
+    /// It has an ES `export`, so `exports` is a name like any other.
+    esm: bool,
+    /// `exports` is still that object, as in `exports = module.exports = {}`.
+    exports_kept: bool,
     /// The imports and re-exports above by the module they come from.
     from: HashMap<String, Vec<Link>>,
 }
@@ -228,6 +235,8 @@ struct Place {
     member: Option<String>,
     /// Still the changed function itself, under an exported name.
     owner: bool,
+    /// Another name of the changed function, as in `export default { f }`.
+    alias: bool,
     /// A function under this name, which a use has to call or hand on.
     function: bool,
     /// It leads to the owner only through a `throw`, so only a test that
@@ -278,6 +287,17 @@ const GLOBALS: [&str; 34] = [
 
 /// The default export of a module, as `import x from` names it.
 const DEFAULT: &str = "default";
+/// Stands among the properties for an element, `<App />`.
+const JSX: &str = "<>";
+/// The member of a class component that React calls: what its methods use.
+/// `<App />` takes it of `App`, and `<m.App />` takes `App</>` of `m`. A value
+/// made from the class, as `const { Item } = App`, has none.
+const RENDERED: &str = "</>";
+
+/// `App` of `App</>`, and any other member as it is.
+fn plain(member: &str) -> &str {
+    member.strip_suffix(RENDERED).unwrap_or(member)
+}
 
 /// The member a `new` uses.
 const CONSTRUCTOR: &str = "constructor";
@@ -285,8 +305,9 @@ const CONSTRUCTOR: &str = "constructor";
 /// The reading for one run. Nothing is read before the first owner asks.
 pub(crate) struct CallerReachIndex<'a> {
     graph: ModuleGraph<'a>,
-    /// Test files with a test that asserts something, and the modules each
-    /// one mocks.
+    /// Test files with a test that asserts something, or that may do so
+    /// through a helper ([`may_check_through_a_helper`]), and the modules
+    /// each one mocks.
     asserting: HashMap<String, Vec<String>>,
     /// Module path to the files that name it in a specifier.
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
@@ -299,19 +320,40 @@ pub(crate) struct CallerReachIndex<'a> {
 
 impl<'a> CallerReachIndex<'a> {
     pub(crate) fn for_tests(inputs: &'a ModuleGraphInputs<'a>, tests: &[TypeScriptTest]) -> Self {
+        let graph = ModuleGraph::new(inputs);
         let mut asserting: HashMap<String, Vec<String>> = HashMap::new();
+        let mocks = |test: &TypeScriptTest| {
+            let mocks = test.mocks_in_file.iter();
+            mocks.map(|mock| mock.specifier().to_string()).collect()
+        };
         for test in tests.iter().filter(|test| !test.assertions.is_empty()) {
             asserting
                 .entry(normalized_path(&test.file))
-                .or_insert_with(|| {
-                    test.mocks_in_file
-                        .iter()
-                        .map(|mock| mock.specifier().to_string())
-                        .collect()
-                });
+                .or_insert_with(|| mocks(test));
+        }
+        // The text ripr read as the tests of each file without an assertion.
+        let mut bodies: HashMap<String, BTreeSet<&str>> = HashMap::new();
+        for test in tests {
+            let file = normalized_path(&test.file);
+            if !asserting.contains_key(&file) {
+                bodies.entry(file).or_default().insert(&test.body_text);
+            }
+        }
+        let mut silent = BTreeSet::new();
+        for test in tests {
+            let file = normalized_path(&test.file);
+            if asserting.contains_key(&file) || silent.contains(&file) {
+                continue;
+            }
+            let read = bodies.remove(&file).unwrap_or_default();
+            if may_check_through_a_helper(&graph, &test.file, &read) {
+                asserting.insert(file, mocks(test));
+            } else {
+                silent.insert(file);
+            }
         }
         Self {
-            graph: ModuleGraph::new(inputs),
+            graph,
             asserting,
             importers: OnceCell::new(),
             modules: RefCell::default(),
@@ -489,18 +531,20 @@ impl<'a> CallerReachIndex<'a> {
         if self.asserting.is_empty() {
             return None;
         }
+        let module = self.names_of(&owner.file)?;
         // A method starts from its class.
         let (name, member) = match &owner.class_name {
-            Some(class) => (class.clone(), Some(owner.name.clone())),
-            None => (owner.name.clone(), None),
+            Some(class) => (module.declared_as(class), Some(owner.name.clone())),
+            None => (module.declared_as(&owner.name), None),
         };
         let start = Place {
             module: normalized_module_path(&owner.file),
             exported: false,
-            thrown: self.names_of(&owner.file)?.throws(&name),
+            thrown: module.throws(&name),
             name,
             member,
             owner: true,
+            alias: false,
             function: true,
         };
         // Each place with the one it was reached from.
@@ -582,7 +626,7 @@ impl<'a> CallerReachIndex<'a> {
     /// every test of such a package starts there (`ky(url)`), so the use says
     /// nothing about one function deep inside.
     fn far_below_an_entry(&self, place: &Place, seen: &HashMap<Place, Option<Place>>) -> bool {
-        if place.name != DEFAULT || place.member.is_some() {
+        if place.name != DEFAULT || !matches!(place.member.as_deref(), None | Some(RENDERED)) {
             return false;
         }
         let Some(file) = self.graph.files.get(&place.module) else {
@@ -645,8 +689,22 @@ impl<'a> CallerReachIndex<'a> {
             };
             // A computed name may be any that the file quotes.
             let spies = |name: &str| spied.contains(name) || spied.contains("*") && quoted(name);
-            if spies(&place.name) || place.member.as_deref().is_some_and(spies) {
+            if spies(&place.name) || place.member.as_deref().map(plain).is_some_and(spies) {
                 return true;
+            }
+            // Which of a component's methods React calls is not known.
+            if !place.exported
+                && place.member.as_deref() == Some(RENDERED)
+                && let Some(module) = self.graph.files.get(&place.module)
+                && let Some(module) = self.names_of(module)
+            {
+                let mut class = module
+                    .declarations
+                    .iter()
+                    .filter(|it| it.name == place.name);
+                if class.any(|it| it.members.iter().any(|(key, _)| spies(key))) {
+                    return true;
+                }
             }
             at = seen.get(place).and_then(Option::as_ref);
         }
@@ -746,6 +804,26 @@ impl<'a> CallerReachIndex<'a> {
         for importer in named {
             self.link_users(place, importer, place.member.clone(), &mut users);
         }
+        // `const { a } = require("./m")` of `module.exports = { a }`. The
+        // default export of an ES module gives its members to nobody that way.
+        let commonjs = place.name == DEFAULT
+            && match self.graph.files.get(&place.module) {
+                Some(file) => self.names_of(file)?.commonjs,
+                None => false,
+            };
+        // Which value `import m from` takes beside a `default` is not known.
+        if commonjs && let Some(member) = place.member.as_ref().filter(|it| *it != DEFAULT) {
+            let rendered = member.ends_with(RENDERED).then(|| RENDERED.to_string());
+            for importer in links.named.get(plain(member)).into_iter().flatten() {
+                self.link_users(place, importer, rendered.clone(), &mut users);
+            }
+        }
+        // What `m` of `import * as m` has to give: `<m.App />` for a component.
+        let of_namespace = match place.member.as_deref() {
+            Some(RENDERED) => format!("{}{RENDERED}", place.name),
+            Some(member) if member.ends_with(RENDERED) => format!("{}.{member}", place.name),
+            _ => place.name.clone(),
+        };
         for importer in &links.whole {
             let default_import = match importer.link {
                 Link::Import(at) => importer.module.imports.get(at)?.imported.is_some(),
@@ -754,9 +832,11 @@ impl<'a> CallerReachIndex<'a> {
             let member = match importer.link {
                 Link::Star if place.name == DEFAULT => continue,
                 Link::Star => place.member.clone(),
-                Link::Forward(_) => Some(place.name.clone()),
+                Link::Forward(_) => Some(of_namespace.clone()),
                 // Among the named ones.
                 Link::Import(_) if place.name == DEFAULT && default_import => continue,
+                // `const m = require("./m")` is the object itself.
+                Link::Import(_) if commonjs => place.member.clone(),
                 // `lib.default()` of `import * as lib`, not `lib.other()`.
                 Link::Import(at) if place.name == DEFAULT => {
                     let member = place.member.clone();
@@ -776,11 +856,12 @@ impl<'a> CallerReachIndex<'a> {
                     if place
                         .member
                         .as_deref()
+                        .filter(|member| !member.ends_with(RENDERED))
                         .is_some_and(|member| !importer.module.names_member(member)) =>
                 {
                     continue;
                 }
-                Link::Import(_) => Some(place.name.clone()),
+                Link::Import(_) => Some(of_namespace.clone()),
             };
             self.link_users(place, importer, member, &mut users);
         }
@@ -808,6 +889,7 @@ impl<'a> CallerReachIndex<'a> {
                 name: name.to_string(),
                 member: member.clone(),
                 owner: place.owner,
+                alias: place.alias,
                 function: place.function,
                 thrown: place.thrown,
             })
@@ -847,7 +929,7 @@ impl<'a> CallerReachIndex<'a> {
                 return;
             }
             // `const r = width(1)` is the related-test graph's to read too.
-            if place.owner {
+            if place.owner || place.alias {
                 found.retain(|user| !module.called_for(user, &import.local));
             }
             if place.owner && module.calls_as_setup(locals, member.as_deref()) {
@@ -870,6 +952,30 @@ impl<'a> CallerReachIndex<'a> {
                 .map(|(name, _)| exported(name, &member)),
         );
     }
+}
+
+/// Whether a test file whose tests hold no assertion ripr reads has one all
+/// the same (#23070): in a function of its own, `function check(..) {
+/// expect(..) }`, or in a project module it imports. Which test runs it is
+/// decided for each use ([`ModuleNames::tests_use`]). An `expect(` in `read`,
+/// the bodies of those tests, is no such function: ripr read it and found that
+/// it does not run.
+fn may_check_through_a_helper(graph: &ModuleGraph<'_>, file: &Path, read: &BTreeSet<&str>) -> bool {
+    let Some(source) = graph.sources.get(&normalized_path(file)) else {
+        return false;
+    };
+    let checks = |text: &str| text.matches("expect(").count();
+    let outside_tests = checks(source) > read.iter().map(|body| checks(body)).sum::<usize>();
+    outside_tests
+        || source.contains("assert")
+        || import_specifiers(source).iter().any(|specifier| {
+            let Edge::Module(module) = graph.resolve(file, specifier) else {
+                return false;
+            };
+            let helper = graph.files.get(&module);
+            let helper = helper.and_then(|file| graph.sources.get(&normalized_path(file)));
+            helper.is_some_and(|source| source.contains("expect("))
+        })
 }
 
 fn file_stem(file: &Path) -> String {
@@ -916,9 +1022,10 @@ fn used_by_a_test(module: &ModuleNames, path: &str, found: Vec<User>) -> Option<
 
 /// `name`, or `name.member`, for the message.
 fn shown(place: &Place) -> String {
-    match &place.member {
-        Some(member) if member == CONSTRUCTOR => format!("new {}", place.name),
-        Some(member) if place.name == DEFAULT => member.clone(),
+    let member = place.member.as_deref().map(plain);
+    match member.filter(|member| !member.is_empty()) {
+        Some(CONSTRUCTOR) => format!("new {}", place.name),
+        Some(member) if place.name == DEFAULT => member.to_string(),
         Some(member) => format!("{}.{member}", place.name),
         None if place.name == DEFAULT => format!("the default export of {}", place.module),
         None => place.name.clone(),
@@ -935,8 +1042,8 @@ fn declarations_using(
     used: &Place,
 ) -> Vec<User> {
     let made = match member {
-        Some(_) => module.made_from(locals, false),
-        None => BTreeSet::new(),
+        Some(member) if !member.ends_with(RENDERED) => module.made_from(locals, false),
+        _ => BTreeSet::new(),
     };
     let uses = |uses: &Uses| {
         uses.has(locals, used.function)
@@ -965,6 +1072,7 @@ fn declarations_using(
                         name: declared.name.clone(),
                         member: Some(CONSTRUCTOR.to_string()),
                         owner: false,
+                        alias: false,
                         function: true,
                     }));
                 }
@@ -983,6 +1091,7 @@ fn declarations_using(
                                 name: declared.name.clone(),
                                 member: Some(key.clone()),
                                 owner: false,
+                                alias: false,
                                 function: declared.is_function(key, false),
                             })
                         }),
@@ -1001,6 +1110,11 @@ fn declarations_using(
                     // One taken out of an object is what it is there.
                     None => declared.function || declared.is_function("", used.function),
                 },
+                alias: (used.owner || used.alias)
+                    && (declared
+                        .functions
+                        .get(member.as_deref().unwrap_or_default()))
+                    .is_some_and(|itself| !itself),
                 member,
                 owner: false,
             })
@@ -1008,9 +1122,10 @@ fn declarations_using(
         if uses(&declared.uses) {
             users.push(place(None, thrown(declared, &declared.uses)));
         }
-        // A private member is not inherited.
+        // A private member is not inherited, and a subclass renders its own.
         if let Some(name) = member
             && !name.starts_with('#')
+            && name != RENDERED
             && !declared.replaced.contains(name)
             && (declared.extends.as_ref()).is_some_and(|parent| locals.contains(parent))
             && let User::Place(mut place) = place(Some(name.to_string()), used.thrown)
@@ -1035,7 +1150,17 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
         if ret.panicked || !ret.errors.is_empty() {
             return None;
         }
-        let mut module = ModuleNames::default();
+        let mut module = ModuleNames {
+            esm: ret.program.body.iter().any(|statement| {
+                matches!(
+                    statement,
+                    Statement::ExportAllDeclaration(_)
+                        | Statement::ExportDefaultDeclaration(_)
+                        | Statement::ExportNamedDeclaration(_)
+                )
+            }),
+            ..ModuleNames::default()
+        };
         for statement in &ret.program.body {
             module.read_statement(statement);
         }
@@ -1089,6 +1214,17 @@ impl ModuleNames {
             || (self.all_uses()).any(|uses| uses.properties.contains_key(member))
     }
 
+    /// The declaration of the changed function `name`: `exports.width` for
+    /// `exports.width = (n) => n + 1` when nothing else has the name.
+    fn declared_as(&self, name: &str) -> String {
+        let written = format!("exports.{name}");
+        let declares = |name: &str| self.declarations.iter().any(|it| it.name == name);
+        if !declares(name) && declares(&written) {
+            return written;
+        }
+        name.to_string()
+    }
+
     /// Whether the declaration `name` does nothing but throw.
     fn throws(&self, name: &str) -> bool {
         let mut named = self.declarations.iter().filter(|it| it.name == name);
@@ -1133,14 +1269,23 @@ impl ModuleNames {
     fn tests_use(&self, locals: &[String], member: Option<&str>, place: &Place) -> bool {
         let names = |uses: &Uses| uses.has(locals, place.function);
         let around = names(&self.loose);
-        let made = match member {
-            Some(_) => self.made_from(locals, around),
-            None => BTreeSet::new(),
+        let instance = member.is_some_and(|member| !member.ends_with(RENDERED));
+        let made = match instance {
+            true => self.made_from(locals, around),
+            false => BTreeSet::new(),
         };
         let has = |uses: &Uses| {
             member.map_or_else(
                 || names(uses),
-                |it| uses.takes(it, locals, &made, place.function, around || names(uses)),
+                |it| {
+                    uses.takes(
+                        it,
+                        locals,
+                        &made,
+                        place.function,
+                        instance && (around || names(uses)),
+                    )
+                },
             )
         };
         has(&self.loose)
@@ -1266,6 +1411,7 @@ impl ModuleNames {
                 };
                 self.declarations.push(declared);
             }
+            Statement::ExpressionStatement(statement) if self.assign(&statement.expression) => {}
             statement => {
                 if let Some(declaration) = statement.as_declaration() {
                     self.declare(declaration);
@@ -1292,7 +1438,7 @@ impl ModuleNames {
                 if let Some(target) = it.left.as_member_expression()
                     && let Some(member) = target.static_property_name()
                 {
-                    self.replace_member(target.object(), member, &it.right);
+                    self.replace_member(written_name(target.object()), member, &it.right);
                 }
             }
             Expression::CallExpression(call) => {
@@ -1306,7 +1452,16 @@ impl ModuleNames {
                         if let ObjectPropertyKind::ObjectProperty(property) = property
                             && let Some(member) = property.key.static_name()
                         {
-                            self.replace_member(target, &member, &property.value);
+                            match self.exports_object(target) {
+                                Some(kept) => self.export_member(kept, &member, &property.value),
+                                None => {
+                                    self.replace_member(
+                                        written_name(target),
+                                        &member,
+                                        &property.value,
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -1315,28 +1470,28 @@ impl ModuleNames {
         }
     }
 
-    fn replace_member(&mut self, target: &Expression<'_>, member: &str, value: &Expression<'_>) {
-        let Some((name, [] | ["prototype"])) = looked(target).as_ref().map(|(n, of)| (*n, &of[..]))
-        else {
-            return;
-        };
+    fn replace_member(&mut self, name: &str, member: &str, value: &Expression<'_>) {
         let uses = uses_of(|uses| uses.visit_expression(value));
         // `f` calls the one before it, or `const old = util.width` does.
         let before = |uses: &Uses| {
             let mut takes = uses.takes.get(member).into_iter().flatten();
-            takes.any(|take| take.root == name)
+            takes.any(|take| take.root == name || matches!(&*take.root, "module" | "exports"))
         };
         let mut loaded = self.declarations.iter().filter(|it| !it.function);
         if before(&uses) || loaded.any(|it| before(&it.uses)) {
             return;
         }
         for declared in self.declarations.iter_mut().filter(|it| it.name == name) {
-            if let Some((_, old)) = declared.members.iter_mut().find(|(key, _)| key == member) {
-                *old = uses.clone();
-                declared.functions.remove(member);
-                let kind = function_kind(value);
-                (declared.functions).extend(kind.map(|kind| (member.to_string(), kind)));
-            }
+            // One it did not have is a member from now on.
+            let had = declared.members.iter().any(|(key, _)| key == member);
+            // React may call the one it had.
+            (declared.members).retain(|(key, _)| plain(key) != member && !(had && key == RENDERED));
+            declared.members.push((member.to_string(), uses.clone()));
+            // A subclass no longer inherits it.
+            declared.replaced.insert(member.to_string());
+            declared.functions.remove(member);
+            let kind = function_kind(value);
+            (declared.functions).extend(kind.map(|kind| (member.to_string(), kind)));
         }
     }
 
@@ -1347,12 +1502,23 @@ impl ModuleNames {
                     let Some(init) = &declarator.init else {
                         continue;
                     };
+                    if let Some(source) = required(init) {
+                        self.require(&declarator.id, source);
+                        continue;
+                    }
                     let names = declarator.id.get_binding_identifiers();
                     let names = names.iter().map(|name| name.name.to_string());
                     self.loose.makes(names, init);
+                    let first = self.declarations.len();
                     for name in declarator.id.get_binding_identifiers() {
                         self.declarations
                             .push(declared_value(name.name.to_string(), init));
+                    }
+                    // `const { Item } = App` is no component `App`.
+                    if !matches!(declarator.id, BindingPattern::BindingIdentifier(_)) {
+                        for declared in &mut self.declarations[first..] {
+                            declared.members.retain(|(key, _)| key != RENDERED);
+                        }
                     }
                     // `const { persist } = api` reads `persist` of it.
                     if let BindingPattern::ObjectPattern(object) = &declarator.id {
@@ -1396,6 +1562,201 @@ impl ModuleNames {
             _ => {}
         }
     }
+
+    /// `const m = require("./m")` and `const { a } = require("./m")`.
+    fn require(&mut self, pattern: &BindingPattern<'_>, source: &str) {
+        let mut import = |local: String, imported: Option<String>| {
+            self.imports.push(Imported {
+                local,
+                imported,
+                source: source.to_string(),
+            });
+        };
+        match pattern {
+            BindingPattern::BindingIdentifier(name) => import(name.name.to_string(), None),
+            BindingPattern::ObjectPattern(object) => {
+                for property in &object.properties {
+                    if let Some(key) = property.key.static_name()
+                        && let Some(local) = property.value.get_binding_identifier()
+                    {
+                        import(local.name.to_string(), Some(key.to_string()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Reads `module.exports = f` and `exports.a = f`; `false` for another
+    /// statement.
+    fn assign(&mut self, expression: &Expression<'_>) -> bool {
+        let Expression::AssignmentExpression(assignment) = expression else {
+            return false;
+        };
+        if self.esm || !assignment.operator.is_assign() {
+            return false;
+        }
+        // `exports = module.exports = f` and `exports.a = exports.b = f`.
+        let is_exports = |target: &AssignmentTarget<'_>| matches!(target, AssignmentTarget::AssignmentTargetIdentifier(it) if it.name == "exports");
+        let mut value = &assignment.right;
+        let mut exports_too = false;
+        while let Expression::AssignmentExpression(inner) = value {
+            exports_too |= is_exports(&inner.left);
+            value = &inner.right;
+        }
+        let chained = matches!(assignment.right, Expression::AssignmentExpression(_));
+        if is_exports(&assignment.left) {
+            self.exports_kept = false;
+            let read = chained && self.assign(&assignment.right);
+            self.exports_kept = read && self.commonjs;
+            return read;
+        }
+        let Some(target) = assignment.left.as_member_expression() else {
+            return false;
+        };
+        let named = |name: &str| matches!(value, Expression::Identifier(it) if it.name == name);
+        if target.is_specific_member_access("module", "exports") {
+            if named("exports") {
+                // Back to an object that is no longer followed.
+                if self.commonjs && !self.exports_kept {
+                    self.exports.clear();
+                }
+                return true;
+            }
+            self.commonjs = true;
+            // It takes the place of the object that `exports.a` was set on.
+            self.exports.retain(|(name, _)| name == DEFAULT);
+            let local = match value {
+                // Which of two values the file exports depends on what runs.
+                _ if !self.exports.is_empty() => {
+                    self.exports.clear();
+                    String::new()
+                }
+                Expression::Identifier(name) => name.name.to_string(),
+                value => {
+                    self.declarations
+                        .push(declared_value(DEFAULT.to_string(), value));
+                    DEFAULT.to_string()
+                }
+            };
+            self.exports.push((DEFAULT.to_string(), local));
+            self.exports_kept = exports_too;
+            return true;
+        }
+        let Some(property) = target.static_property_name() else {
+            return false;
+        };
+        let Some(kept) = self.exports_object(target.object()) else {
+            return self.assign_below(target.object(), property, value);
+        };
+        if chained {
+            self.assign(&assignment.right);
+        }
+        self.export_member(kept, property, value);
+        true
+    }
+
+    /// Reads `exports.a.b = f`, where `target` is `exports.a`.
+    fn assign_below(
+        &mut self,
+        target: &Expression<'_>,
+        property: &str,
+        value: &Expression<'_>,
+    ) -> bool {
+        let Some(target) = target.as_member_expression() else {
+            return false;
+        };
+        let Some(name) = target.static_property_name() else {
+            return false;
+        };
+        let Some(kept) = self.exports_object(target.object()) else {
+            return false;
+        };
+        let of = if self.commonjs { DEFAULT } else { name };
+        let local = self.exports.iter().find(|(exported, _)| exported == of);
+        if let Some((_, local)) = local.cloned().filter(|_| kept) {
+            if self.commonjs {
+                // What `a` leads to is no longer known.
+                for declared in self.declarations.iter_mut().filter(|it| it.name == local) {
+                    declared.members.retain(|(key, _)| plain(key) != name);
+                }
+            } else {
+                self.replace_member(&local, property, value);
+            }
+        }
+        true
+    }
+
+    /// Whether `target` is `module.exports` or `exports`, and then whether the
+    /// file exports that object.
+    fn exports_object(&self, target: &Expression<'_>) -> Option<bool> {
+        match target {
+            Expression::Identifier(it) => {
+                (it.name == "exports" && !self.esm).then_some(!self.commonjs || self.exports_kept)
+            }
+            target => (target.as_member_expression())
+                .is_some_and(|it| !self.esm && it.is_specific_member_access("module", "exports"))
+                .then_some(true),
+        }
+    }
+
+    /// Sets `property` of what the file exports, if that is `kept`.
+    fn export_member(&mut self, kept: bool, property: &str, value: &Expression<'_>) {
+        if self.commonjs {
+            // `exports` alone may no longer be what the file exports.
+            let default = self.exports.iter().find(|(name, _)| name == DEFAULT);
+            if let Some((_, local)) = default.cloned().filter(|_| kept) {
+                if self.declarations.iter().any(|it| it.name == local) {
+                    self.replace_member(&local, property, value);
+                } else {
+                    // A member of another module's object is not replaced here.
+                    self.exports.clear();
+                }
+            }
+            return;
+        }
+        let before = |(exported, _): &(String, String)| exported == property;
+        if let Expression::Identifier(name) = value {
+            self.exports.retain(|it| !before(it));
+            self.exports
+                .push((property.to_string(), name.name.to_string()));
+            return;
+        }
+        // The last value counts, unless it is made from the one before it.
+        let name = format!("exports.{property}");
+        let mut declared = declared_value(name.clone(), value);
+        self.declarations.retain(|it| it.name != name);
+        if declared.uses.takes.contains_key(property)
+            && let Some((_, local)) = self.exports.iter().find(|it| before(it))
+        {
+            declared.uses.use_name(local, true, true);
+        }
+        self.declarations.push(declared);
+        self.exports.retain(|it| !before(it));
+        self.exports.push((property.to_string(), name));
+    }
+}
+
+/// `S` of `S` and `S.prototype`, nothing for a longer path.
+fn written_name<'e>(target: &'e Expression<'_>) -> &'e str {
+    match looked(target) {
+        Some((name, of)) if of.is_empty() || of == ["prototype"] => name,
+        _ => "",
+    }
+}
+
+fn required<'e>(init: &'e Expression<'_>) -> Option<&'e str> {
+    let Expression::CallExpression(call) = init.get_inner_expression() else {
+        return None;
+    };
+    match (&call.callee, call.arguments.as_slice()) {
+        (Expression::Identifier(callee), [Argument::StringLiteral(source)])
+            if callee.name == "require" =>
+        {
+            Some(source.value.as_str())
+        }
+        _ => None,
+    }
 }
 
 fn declared_value(name: String, value: &Expression<'_>) -> Declared {
@@ -1419,6 +1780,16 @@ fn declared_value(name: String, value: &Expression<'_>) -> Declared {
             };
             let accessor = matches!(property, ObjectPropertyKind::ObjectProperty(it)
                 if it.kind != PropertyKind::Init);
+            if let ObjectPropertyKind::ObjectProperty(property) = property
+                && let Some(key) = &key
+            {
+                let key = format!("{key}{RENDERED}");
+                members.remove(&key);
+                if let Some(uses) = rendered(&property.value) {
+                    functions.insert(key.clone(), true);
+                    members.insert(key, uses);
+                }
+            }
             match key {
                 // The last of two wins; a getter and a setter are one.
                 Some(key) if !accessor => drop(members.insert(key.to_string(), uses)),
@@ -1437,13 +1808,16 @@ fn declared_value(name: String, value: &Expression<'_>) -> Declared {
     if let Expression::ClassExpression(class) = value {
         return declared_class(name, class);
     }
+    let rendered = rendered(value).map(|uses| (RENDERED.to_string(), uses));
     Declared {
         name,
         uses: uses_of(|uses| uses.visit_expression(value)),
         function: is_function(value),
         functions: (function_kind(value).into_iter())
             .map(|kind| (String::new(), kind))
+            .chain(rendered.iter().map(|(key, _)| (key.clone(), true)))
             .collect(),
+        members: rendered.into_iter().collect(),
         throws: match value {
             Expression::ArrowFunctionExpression(arrow) => only_throws(Some(&arrow.body)),
             Expression::FunctionExpression(function) => only_throws(function.body.as_deref()),
@@ -1451,6 +1825,22 @@ fn declared_value(name: String, value: &Expression<'_>) -> Declared {
         },
         ..Declared::default()
     }
+}
+
+/// What rendering `value` renders: `App` of `App`, `memo(App)` and
+/// `withRouter(connect(f)(App))`.
+fn rendered(value: &Expression<'_>) -> Option<Uses> {
+    fn read_rendered(value: &Expression<'_>, uses: &mut Uses) {
+        match value.get_inner_expression() {
+            Expression::CallExpression(call) => {
+                let arguments = call.arguments.iter().filter_map(Argument::as_expression);
+                arguments.for_each(|argument| read_rendered(argument, uses));
+            }
+            value => uses.renders(value),
+        }
+    }
+    let uses = uses_of(|uses| read_rendered(value, uses));
+    (!uses.takes.is_empty()).then_some(uses)
 }
 
 /// Whether `value` is a function itself, or only when what it names is one.
@@ -1514,6 +1904,23 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         }
         None => None,
     };
+    // React calls the methods of `class App extends React.Component`.
+    let component = class.super_class.as_ref().is_some_and(|parent| {
+        let parent = parent.get_inner_expression();
+        let called = match parent {
+            Expression::Identifier(name) => Some(name.name.as_str()),
+            parent => parent
+                .as_member_expression()
+                .and_then(MemberExpression::static_property_name),
+        };
+        called.is_some_and(|name| matches!(name, "Component" | "PureComponent"))
+            || class.body.body.iter().any(|element| {
+                element.static_name().as_deref() == Some("render")
+                    && uses_of(|uses| uses.visit_class_element(element))
+                        .properties
+                        .contains_key(JSX)
+            })
+    });
     for element in &class.body.body {
         let key = match element {
             ClassElement::MethodDefinition(method) if !method.kind.is_constructor() => {
@@ -1527,6 +1934,11 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
             _ => None,
         };
         let uses = uses_of(|uses| uses.visit_class_element(element));
+        if component && !element.r#static() {
+            let rendered = members.entry(RENDERED.to_string()).or_default();
+            rendered.merge_uses(uses.clone());
+            functions.insert(RENDERED.to_string(), true);
+        }
         let given = match element {
             ClassElement::MethodDefinition(method) => method.value.body.is_some(),
             ClassElement::PropertyDefinition(field) => field.value.is_some(),
@@ -1764,6 +2176,15 @@ impl Uses {
                 result,
                 run,
             });
+    }
+
+    /// `<App />`, `<m.App />` and `createElement(App)`.
+    fn renders(&mut self, component: &Expression<'_>) {
+        if let Some((name, members)) = looked(component) {
+            let member = format!("{}{RENDERED}", members.join("."));
+            self.use_name(name, members.is_empty(), true);
+            self.use_member(&member, (name.to_string(), Vec::new(), false), true);
+        }
     }
 
     /// Notes that `names` get their value from `value`.
@@ -2371,6 +2792,11 @@ impl<'a> Visit<'a> for Uses {
             self.use_name(name.name.as_str(), false, true);
             return;
         }
+        if matches!(names.first(), Some(&"createElement"))
+            && let Some(component) = call.arguments.first().and_then(Argument::as_expression)
+        {
+            self.renders(component);
+        }
         if names.len() > 1 {
             self.given = names_in(&call.arguments);
         }
@@ -2513,6 +2939,33 @@ impl<'a> Visit<'a> for Uses {
             }
             _ => walk::walk_member_expression(self, member),
         }
+    }
+
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        self.property(JSX, true);
+        let (root, path) = match &element.opening_element.name {
+            JSXElementName::IdentifierReference(name) => (Some(&**name), String::new()),
+            JSXElementName::MemberExpression(member) => {
+                let mut path = member.property.name.to_string();
+                let mut at = &member.object;
+                while let JSXMemberExpressionObject::MemberExpression(member) = at {
+                    path = format!("{}.{path}", member.property.name);
+                    at = &member.object;
+                }
+                (member.get_identifier(), path)
+            }
+            _ => (None, String::new()),
+        };
+        if let Some(root) = root {
+            let root = (root.name.to_string(), Vec::new(), false);
+            self.use_member(&format!("{path}{RENDERED}"), root, true);
+        }
+        walk::walk_jsx_element(self, element);
+    }
+
+    fn visit_jsx_fragment(&mut self, fragment: &JSXFragment<'a>) {
+        self.property(JSX, true);
+        walk::walk_jsx_fragment(self, fragment);
     }
 
     fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {

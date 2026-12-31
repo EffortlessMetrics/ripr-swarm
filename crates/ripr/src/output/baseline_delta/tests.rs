@@ -14,8 +14,8 @@ fn canonical_identity_divergence_matrix_is_pinned_for_gate_and_delta() {
 
 use super::{
     BaselineDeltaInput, PreparedAnalysisScope, absence_not_evaluated_reason,
-    build_baseline_delta_report, render_baseline_delta_json, render_baseline_delta_markdown,
-    reported_gap_absence_not_evaluated_reason,
+    build_baseline_delta_report, is_open_ledger_gap, render_baseline_delta_json,
+    render_baseline_delta_markdown, reported_gap_absence_not_evaluated_reason,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1333,6 +1333,39 @@ fn zero_status_withholds_achieved_over_self_produced_limited_delta() -> Result<(
         status_rendered.contains("bounded denominator can never yield achieved"),
         "{status_rendered}"
     );
+    Ok(())
+}
+
+/// #21195: a failed gate run has no `analysis_scope`, and the entries said to
+/// regenerate it with a current build.
+#[test]
+fn a_failed_gate_run_is_the_reason_its_entries_were_not_judged() -> Result<(), String> {
+    let baseline = r#"{"schema_version": "0.1", "subject": {"analyzer_version": "0.10.0"},
+        "entries": [{"identity": {"canonical_gap_id": "gap:a"}, "path": "src/lib.rs"},
+            {"identity": {"canonical_gap_id": "gap:b"}, "path": "src/lib.rs", "source": "whole_repo_check"}]}"#;
+    for (status, failed) in [("config_error", true), ("advisory", false)] {
+        let current = format!(
+            r#"{{"schema_version": "0.1", "tool": "ripr", "status": "{status}", "decisions": [],
+                "subject": {{"analyzer_version": "0.11.0"}}}}"#
+        );
+        let report = build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(baseline.to_string()),
+            current_gate_decision_json: Ok(current),
+        });
+        let markdown = render_baseline_delta_markdown(&report);
+        assert_eq!(
+            markdown
+                .matches("Reason: the current gate run did not complete")
+                .count(),
+            if failed { 2 } else { 0 },
+            "{markdown}"
+        );
+        assert!(!failed || !markdown.contains("current build"), "{markdown}");
+        assert!(!render_baseline_delta_json(&report)?.contains("\"resolved\": 1"));
+    }
     Ok(())
 }
 
@@ -2665,6 +2698,84 @@ fn baseline_update_reports_preserved_not_evaluated_entries() -> Result<(), Strin
     Ok(())
 }
 
+/// #21191: only an open gap of a ledger counts; every other `not_applicable`
+/// decision stays out of the baseline.
+#[test]
+fn only_an_open_ledger_gap_is_read_as_an_open_gap() {
+    let decision = |key: &str, value: Value| {
+        let mut decision = json!({
+            "decision": "not_applicable",
+            "source": "gap_decision_ledger",
+            "gap_state": "actionable",
+            "severity": "warning",
+        });
+        decision[key] = value;
+        decision
+    };
+    for state in ["actionable", "static_limitation", "unknown"] {
+        assert!(
+            is_open_ledger_gap(&decision("gap_state", json!(state))),
+            "{state}"
+        );
+    }
+    for (key, value) in [
+        ("gap_state", json!("already_observed")),
+        ("gap_state", json!("internal_only")),
+        ("gap_state", Value::Null),
+        ("source", json!("pr_guidance")),
+        ("severity", json!("off")),
+        ("decision", json!("suppressed")),
+        ("evidence", json!({"suppressed": true})),
+        ("evidence", json!({"configured_off": true})),
+    ] {
+        assert!(
+            !is_open_ledger_gap(&decision(key, value.clone())),
+            "{key} {value}"
+        );
+    }
+}
+
+/// #21191: a reviewed gap the ledger still lists as open is present, not
+/// suppressed. One that is switched off stays suppressed.
+#[test]
+fn a_reviewed_gap_a_ledger_lists_as_open_is_still_present() -> Result<(), String> {
+    for (gap_state, severity, bucket) in [
+        ("actionable", "warning", "still_present"),
+        ("static_limitation", "warning", "still_present"),
+        ("actionable", "off", "suppressed"),
+    ] {
+        let mut current: Value = serde_json::from_str(&scoped_gate_decision(&["src/fixed.rs"]))
+            .map_err(|err| err.to_string())?;
+        current["decisions"] = serde_json::json!([{
+            "decision": "not_applicable",
+            "canonical_gap_id": "gap:debt",
+            "gap_state": gap_state,
+            "severity": severity,
+            "source": "gap_decision_ledger",
+            "placement": {"path": "src/fixed.rs", "line": 3},
+        }]);
+        let report = build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(r#"{
+                "schema_version": "0.1",
+                "kind": "gate_baseline",
+                "entries": [
+                  {"identity": {"canonical_gap_id": "gap:debt"}, "path": "src/fixed.rs", "line": 3, "static_class": "weakly_gripped", "decision": "advisory"}
+                ]
+            }"#
+            .to_string()),
+            current_gate_decision_json: Ok(current.to_string()),
+        });
+        let delta: Value = serde_json::from_str(&render_baseline_delta_json(&report)?)
+            .map_err(|err| err.to_string())?;
+        assert_eq!(delta["delta"][bucket], 1, "{gap_state} {severity}: {delta}");
+        assert_eq!(delta["items"].as_array().map(Vec::len), Some(1), "{delta}");
+    }
+    Ok(())
+}
+
 /// #20367: the whole-workspace ledger lists every seam, so a closed gap leaves
 /// an `already_observed` row on the same seam. That row must not keep the entry
 /// alive; any other state on the seam must.
@@ -2690,6 +2801,7 @@ fn an_already_observed_row_resolves_its_entry_only_inside_the_scope() -> Result<
             "canonical_gap_id": "gap:rust:seam-1",
             "seam_id": "seam-1",
             "gap_state": gap_state,
+            "source": "gap_decision_ledger",
             "placement": {"path": "src/fixed.rs", "line": 3},
         }]);
         let current = current.to_string();

@@ -78,6 +78,20 @@ impl TypeOnlyLines {
             && !self.old.has_unrecorded_change_near(old_line)
     }
 
+    /// Drops from `erased` the lines of a statement in which other code changed
+    /// without a finding of its own.
+    pub(super) fn keep_lines_beside_unrecorded_code(
+        &self,
+        erased: &mut super::erased_type_lines::ErasedTypeLines,
+    ) {
+        erased
+            .added
+            .retain(|line| !self.new.has_unrecorded_change_near(*line));
+        erased
+            .removed
+            .retain(|line| !self.old.has_unrecorded_change_near(*line));
+    }
+
     fn find_unrecorded(
         &mut self,
         changed: &ChangedFile,

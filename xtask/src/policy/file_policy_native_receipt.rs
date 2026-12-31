@@ -149,6 +149,7 @@ fn rows(
             || observation.host != FilePolicyHost::Linux
             || observation.resolved_in_source
             || observation.package_unreached
+            || observation.left_to_test_shards
             || observation.listing.is_some() != observation.selected.is_some()
             || observation.selected.is_some()
                 != selector

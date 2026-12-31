@@ -11,6 +11,8 @@ mod caller_loop_selector;
 mod changed_span;
 mod const_flow;
 mod constant_tail_change;
+#[cfg(test)]
+mod import_redirect_reach_tests;
 pub(in crate::analysis) use constant_tail_change::{
     ConstantTailChange, DeletedGuardAgreement, base_side_may_rebind_trusted_macros,
     constant_tail_change, deleted_guard_agreement, distinct_local_unit_variants,
@@ -30,7 +32,7 @@ pub(in crate::analysis) use arm_value_flow::{ArmValueFlow, evaluate_arm_value_fl
 mod compile_time_guard;
 mod const_readers;
 mod context;
-mod custom_eq;
+pub(in crate::analysis) mod custom_eq;
 mod decision;
 mod derived_value;
 mod diff_touched;
@@ -38,14 +40,15 @@ mod discarded_owner_value;
 mod display_text_flow;
 mod from_str_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
-pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
-mod disjunction_boundary;
+pub(in crate::analysis) mod disjunction_boundary;
 pub(in crate::analysis) use disjunction_boundary::{
     refine_changed_guard, seam_boundary_no_call_decides,
 };
+pub(in crate::analysis) use from_str_flow::{FromStrFlow, evaluate_from_str_flow};
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
+pub(in crate::analysis) mod equality_twin;
 mod field_reach;
 mod field_read_tail;
 mod flow;
@@ -103,11 +106,13 @@ mod owner_prelude;
 mod owner_shape;
 mod owner_value;
 mod owner_value_sink;
+mod panic_guard;
 mod panic_text_change;
 mod pinned_shape;
 mod poll_helper;
 mod propagation_witness;
 mod reach;
+mod receiver_state;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
@@ -117,9 +122,12 @@ mod self_copy_comparison;
 mod shared_owner_value;
 mod tolerance_macro;
 pub(in crate::analysis) use activation::MovedConstant;
+pub(in crate::analysis) use activation::further_method_call_rows;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 pub(in crate::analysis) use shared_owner_value::both_sides_read_one_owner_value;
+pub(in crate::analysis) use skipped_error_return::SkippedErrorReturn;
 mod scanner_transfer;
+mod skipped_error_return;
 mod slice_boundary;
 mod slice_counter_boundary;
 #[cfg(test)]
@@ -133,6 +141,8 @@ mod uncalled_chain;
 mod unpolled_future;
 mod untouched_comparison;
 pub(in crate::analysis) use untouched_comparison::ChangedWrite;
+#[cfg(test)]
+mod early_exit_format_literal_brace_tests;
 mod value_transfer;
 mod variant_field_pattern;
 mod written_field_read;
@@ -174,6 +184,10 @@ pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, binding_return_assertion_runs,
     evaluate_binding_return_flow, same_file_binding_helpers, same_file_functions_named,
 };
+
+pub(in crate::analysis) use activation::{are_one_literal, are_two_literals};
+pub(in crate::analysis) use argument_fold::constant_of_owner;
+
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
     every_owner_call_casts_an_argument, has_same_test_boundary_oracle_pairing,
@@ -192,7 +206,8 @@ pub(in crate::analysis) use call_identity::{
     bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
     gap_caller_reaches_owner, integration_test_root, owner_or_solo_call_identity,
     prime_call_identity_shapes, qualified_owner_calls_resolve, root_library_item_module_path,
-    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
+    shared_owner_call_identity, test_body_glob_overrides_file_root_fn_rival,
+    test_call_settles_on_owner, test_calls_only_a_local_binding,
     test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
     test_calls_only_through_local_rival_module, text_calls_owner,
 };
@@ -208,8 +223,9 @@ pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
 pub(in crate::analysis) use decision::{
     WRAPPER_ERROR_BINDING_NEXT_STEP, asserted_error_next_step, bool_owner_exact_result_next_step,
     carry_enclosing_unsafe_obligation, classify, confidence_score, ensure_unknown_stop_reason,
-    exact_oracle_gap_next_step, is_unsafe_obligation, missing_evidence, recommended_next_step,
-    recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
+    error_path_step_for_listed_tests, exact_oracle_gap_next_step, is_unsafe_obligation,
+    missing_evidence, recommended_next_step, recommended_next_step_with_boundary,
+    self_comparison_next_step, stop_reasons,
 };
 pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
 pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
@@ -294,6 +310,9 @@ pub(in crate::analysis) use owner_baseline::{
 pub(in crate::analysis) use owner_pin::OldOwner;
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
+pub(in crate::analysis) use owner_pin::constant_body::{
+    changes_whole_boolean_body, returned_call_became_a_constant,
+};
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
@@ -316,6 +335,7 @@ pub(in crate::analysis) use owner_value_sink::{
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
     owner_value_masked_by_wrapping_helper, same_file_super_glob, use_may_rebind_owner,
 };
+pub(in crate::analysis) use panic_guard::{paired_panic_guard, panic_guard_summary};
 pub(in crate::analysis) use panic_text_change::{
     PANIC_TEXT_NEXT_STEP, PanicTextChange, panic_text_change,
 };
@@ -354,6 +374,7 @@ pub(in crate::analysis) use reach::{
     owner_tested_through_production_caller, owner_unreferenced_in_workspace,
     reach_evidence_reading_macros, relation_establishes_reach, skipped_source_names_any,
 };
+pub(in crate::analysis) use receiver_state::withhold_receiver_state_gap;
 pub(in crate::analysis) use receiver_unestablished::{
     mark_receiver_unestablished, withhold_receiver_unestablished_gap,
 };
@@ -398,8 +419,8 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{
-    MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
-    owner_returns_record, predicate_initialized_field,
+    MovedExpectations, OwnerGuardChange, RecordFieldLine, ReturnOracleAdmission,
+    contains_as_whole_word, owner_returns_record, predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
     NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,
@@ -419,7 +440,9 @@ pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_
 pub(in crate::analysis) use text::{
     changed_error_variant, enclosing_err_construction, enum_variant_values,
     error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
-    exact_error_variant, is_wildcard_discard_binding, one_line_call_text, rust_string_literals,
+    error_result_payload_numeric_literals, exact_error_variant, is_wildcard_discard_binding,
+    numeric_err_literal_parseable, numeric_err_literals_differ, numeric_err_literals_equal,
+    one_line_call_text, rust_string_literals,
 };
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the
@@ -435,6 +458,7 @@ pub(in crate::analysis) use transitive_reach::{
 };
 
 pub(in crate::analysis) use arm_selection::test_shadows_owner;
+pub(in crate::analysis) use helper_transfer::namesake_delegation_chain;
 pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};

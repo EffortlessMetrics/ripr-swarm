@@ -1,0 +1,17 @@
+# A table passed as `f(*args)` is not every call of the function when another
+# test reaches it (#21949) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_table_names_another_test_that_runs_the_function_by_another_way",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::a_table_names_a_test_beside_a_helper_imported_by_its_bare_name",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::no_input_is_asked_for_when_another_test_may_already_pass_it",
+  "crates/ripr/tests/python_length_and_later_rebinding_boundary.rs::the_functions_own_module_is_no_helper_for_a_changed_divisor",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/fixtures.rs",
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+  "crates/ripr/src/analysis/language/python/boundary/setup_side.rs",
+  "crates/ripr/src/analysis/language/python/constant_arithmetic.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+]
