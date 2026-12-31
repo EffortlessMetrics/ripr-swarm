@@ -625,6 +625,19 @@ function nearestFindingDiagnostic(editor: vscode.TextEditor): vscode.Diagnostic 
   return nearestDiagnostic(editor, isRiprFindingDiagnostic);
 }
 
+function rangeCoversLine(range: vscode.Range, line: number): boolean {
+  return range.start.line <= line && line <= range.end.line;
+}
+
+/** The finding diagnostic whose range covers the cursor line, if any. */
+function findingOnCursorLine(editor: vscode.TextEditor): vscode.Diagnostic | undefined {
+  const line = editor.selection.active.line;
+  return nearestDiagnostic(
+    editor,
+    (diagnostic) => isRiprFindingDiagnostic(diagnostic) && rangeCoversLine(diagnostic.range, line)
+  );
+}
+
 /**
  * The related test a finding diagnostic names as its fix site: the server's
  * related-information row "Fix site: related test `name` ...". `undefined`
@@ -1320,6 +1333,16 @@ export class AgentHandoffController {
       return;
     }
     const diagnostic = nearestRepairDiagnostic(editor);
+    // #23060: a gap or seam record on another line must not take the command
+    // away from a finding on the cursor line that has a start of its own.
+    // A record on the cursor line keeps priority, and so does the nearest
+    // record when the finding has nothing to offer.
+    if (diagnostic && !rangeCoversLine(diagnostic.range, editor.selection.active.line)) {
+      const cursorFinding = findingOnCursorLine(editor);
+      if (cursorFinding && await this.tryStartFromCursorFinding(editor, cursorFinding)) {
+        return;
+      }
+    }
     if (!diagnostic) {
       // #13636: a finding with no gap or seam record may still have a start
       // the server withholds (for example after a save that ran the quick
@@ -1445,6 +1468,28 @@ export class AgentHandoffController {
       // refused open has already said why, so it gets no note.
       this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
     }
+  }
+
+  /**
+   * The starts a finding on the cursor line owns without a gap or seam
+   * record (#23060): its ready repair instructions (#21612), or its fix-site
+   * test when the settings offer no guided start (#21633). `true` when one
+   * of them ran, or when the workspace changed under the request and the
+   * command must stop; `false` leaves the caller on the nearest gap or seam.
+   */
+  private async tryStartFromCursorFinding(editor: vscode.TextEditor, finding: vscode.Diagnostic): Promise<boolean> {
+    const uri = editor.document.uri;
+    if (await this.tryCopyFindingRepairInstructions(uri, finding.range)) {
+      return true;
+    }
+    const generation = this.host.getStartGeneration();
+    const blocked = await this.serverBlockedStart(uri, finding.range, finding);
+    if (!this.host.actionRootStillCurrent(generation, uri, (target) => this.host.copyActionRootBlocker(target))) {
+      return true;
+    }
+    return blocked?.actionName === REPAIR_START_ACTION_NAME
+      && blocked.reasonCode === REPAIR_START_NEEDS_SETTINGS_REASON
+      && await this.tryOpenFindingRelatedTest(uri, finding);
   }
 
   /**
