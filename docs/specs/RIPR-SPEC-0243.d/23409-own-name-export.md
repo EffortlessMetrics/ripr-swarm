@@ -14,7 +14,10 @@ not the owner when the property may hold something else:
 - `module.exports.parse = parse` stands before `module.exports = parse`, which
   throws that object away;
 - the file writes `exports[..]` or `parse[..]`, or hands either object to
-  `Object.assign`, `defineProperty` or `defineProperties`.
+  `Object.assign`, `defineProperty` or `defineProperties`;
+- outside its write, the file names the property other than to call it (it can
+  be the target of a destructuring), deletes it, sets `__proto__` on the
+  function, or uses `Reflect`.
 
 The file gate of rule 19 reads the text of a regular expression as blank:
 `/\\u005f|module/` spells no name.

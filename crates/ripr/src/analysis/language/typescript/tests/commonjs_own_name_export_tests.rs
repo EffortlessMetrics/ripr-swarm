@@ -105,6 +105,22 @@ fn a_name_that_may_hold_another_value_is_not_the_owner() -> Result<(), String> {
             "written-later",
             "module.exports = triple;\nmodule.exports.triple = triple;\nfunction swap() {\n  triple.triple = other;\n}\nswap();\n",
         ),
+        (
+            "reflected",
+            "module.exports = triple;\nmodule.exports.triple = triple;\nReflect.set(module.exports, 'triple', other);\n",
+        ),
+        (
+            "destructured",
+            "module.exports = triple;\nmodule.exports.triple = triple;\n({ a: module.exports.triple } = { a: other });\n",
+        ),
+        (
+            "listed",
+            "module.exports = triple;\nmodule.exports.triple = triple;\n[module.exports.triple] = [other];\n",
+        ),
+        (
+            "removed",
+            "module.exports = triple;\nmodule.exports.triple = triple;\ndelete module.exports.triple;\nmodule.exports.__proto__ = { triple: other };\n",
+        ),
     ] {
         for (read, test) in &READS[..2] {
             let label = format!("{label}-{read}");

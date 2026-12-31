@@ -65,7 +65,23 @@ pub(super) fn own_name_writes(
         || [name, "module.exports", "exports"]
             .iter()
             .any(|target| object_call_on_binding(&compact, target));
-    (!named_again && !written_whole).then(|| writes.into_iter().map(|(_, write)| write).collect())
+    // The property itself may be called and nothing else: it can be the target
+    // of a destructuring (`({ a: module.exports.parse } = ..)`) or a loop.
+    let handled = [name, "module.exports", "exports"].iter().any(|target| {
+        let property = format!("{target}.{name}");
+        compact.match_indices(&property).any(|(at, _)| {
+            let after = &compact[at + property.len()..];
+            !compact[..at].ends_with(word) && !after.starts_with(word) && !after.starts_with('(')
+        })
+    });
+    let removed = compact.contains("Reflect.")
+        || compact.contains("delete(")
+        || [name, "module.exports", "exports"].iter().any(|target| {
+            compact.contains(&format!("delete{target}"))
+                || compact.contains(&format!("{target}.__proto__"))
+        });
+    (!named_again && !written_whole && !handled && !removed)
+        .then(|| writes.into_iter().map(|(_, write)| write).collect())
 }
 
 /// Whether `assign` (or a write further right in its chain) is
