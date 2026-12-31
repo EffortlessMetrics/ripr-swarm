@@ -66,6 +66,7 @@ pub(super) mod float_tail;
 mod followed_diff;
 pub(in crate::analysis) use followed_diff::EditedFiles;
 mod free_module_path;
+mod handed_on_type;
 mod helper_arguments;
 mod member_type_import;
 pub(super) use member_type_import::library_names as member_library_names;

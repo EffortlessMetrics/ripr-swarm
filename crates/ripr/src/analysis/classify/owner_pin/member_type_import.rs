@@ -5,12 +5,13 @@
 //! of member `a` writes `use a::Cap;`, so the names under which the test's
 //! package imports the library of the changed method count as its own too.
 //! They come from the manifests, as for every other reader of a member's
-//! import; without them the answer is the one for the root package.
+//! import; without them the answer is the one for the root package. A second
+//! workspace library that hands the type on counts too ([`handed_on_type`]).
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use super::{OwnerScope, RustIndex, target_root};
+use super::{OwnerScope, RustIndex, handed_on_type, target_root};
 use crate::analysis::classify::reveal::indexed_file_imports_foreign_callee_name;
 
 /// Whether `file` with the text `source` imports `name` from a crate that is
@@ -25,7 +26,10 @@ pub(super) fn is_foreign(
     if !indexed_file_imports_foreign_callee_name(file, source, name, &index.package_names) {
         return false;
     }
-    let members = library_names(file, owner.file, index);
+    let mut members = library_names(file, owner.file, index);
+    members.extend(handed_on_type::library_names(
+        file, source, name, owner.file, index,
+    ));
     if members.is_empty() {
         return true;
     }
