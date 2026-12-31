@@ -44,6 +44,8 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
         OperandFiles {
             helper_ignores_argument: &|name| name == "konst",
             rebind_a_read_name: &|returned| rebinds_a_read_name(&source, returned),
+            returned_value_change: false,
+            old_owner: None,
         },
     ))
 }
@@ -325,4 +327,12 @@ fn text_after_an_operand_is_no_operand() -> Result<(), String> {
         "assert_eq!(checkout(50).min(1), 1);"
     )?);
     Ok(())
+}
+
+#[test]
+fn a_constant_is_not_another_variant() {
+    for (right, another) in [("T::Low", true), ("T::High", false), ("T::LOW", false)] {
+        let [left, right] = ["T::High", right].map(|path| Operand::Path(path.to_string()));
+        assert_eq!(left.is_another_variant(&right), another);
+    }
 }

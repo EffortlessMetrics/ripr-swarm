@@ -289,9 +289,13 @@ fn shared_refusals_keep_the_exposed_reading_for_error_returns() -> Result<(), St
     ];
     for (label, tweak, expected) in rows {
         let found = readings_with(MISSING_TESTS, 12, &tweak)?;
-        if found
+        // #20831 may still withhold the returned value's credit by running the
+        // function: the tests of an `exposed` row pass on both versions there.
+        // The guard reading itself answers for no finding.
+        let credited = found
             .iter()
-            .any(|(class, named)| *named || *class != expected)
+            .any(|(class, _)| *class == ExposureClass::Exposed);
+        if found.iter().any(|(_, named)| *named) || credited != (expected == ExposureClass::Exposed)
         {
             return Err(format!(
                 "{label} must read {expected:?} and unnamed: {found:?}"
