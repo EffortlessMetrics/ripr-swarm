@@ -407,6 +407,9 @@ impl ReExportIndex {
             for (exported, local) in file_facts.commonjs_class_aliases {
                 commonjs_class_aliases.insert((module.clone(), exported), local);
             }
+            if let Some(class) = file_facts.named_default_class {
+                commonjs_class_aliases.insert((module.clone(), "default".to_string()), class);
+            }
             if file_facts.commonjs_names_complete {
                 complete_commonjs_files.insert(relative.clone());
             }
@@ -2549,7 +2552,6 @@ impl ReExportIndex {
                 let target = (!import.namespace)
                     .then_some(import.imported.as_deref())
                     .flatten()
-                    .filter(|imported| *imported != "default")
                     .and_then(|imported| {
                         let module = normalized_relative_import_module(
                             &test.file,
@@ -2567,6 +2569,10 @@ impl ReExportIndex {
                                 return None;
                             }
                             return Some((import.source.clone(), local.clone()));
+                        }
+                        // A module's own default export needs no rewrite.
+                        if imported == "default" {
+                            return None;
                         }
                         let ExportResolution::Found(target_module, target_name) =
                             self.resolve_export(&module, imported, 0, &mut Vec::new(), &mocked)
@@ -2916,6 +2922,10 @@ pub(crate) struct ModuleExportFacts {
     pub(crate) commonjs_names_complete: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) commonjs_class_aliases: Vec<(String, String)>,
+    /// The class the module exports under its own name and as `default` too
+    /// (#23428).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) named_default_class: Option<String>,
     /// Unique first-statement const binding from a direct, single-key require destructure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) plain_require_local: Option<String>,
@@ -2976,6 +2986,7 @@ impl ModuleExportFacts {
         string_pair_bytes(&self.entries)
             .saturating_add(self.symbol_exports.iter().map(String::len).sum::<usize>())
             .saturating_add(self.plain_require_local.as_ref().map_or(0, String::len))
+            .saturating_add(self.named_default_class.as_ref().map_or(0, String::len))
             .saturating_add(string_pair_bytes(&self.commonjs_entries))
             .saturating_add(string_pair_bytes(&self.import_forwards))
             .saturating_add(
@@ -3071,6 +3082,7 @@ pub(crate) fn module_export_facts(
         enum_imports,
         plain_require_local: plain_require_local.filter(|name| uses.binds_once(name)),
         class_heritage: super::class_heritage::class_heritage_facts(body, source),
+        named_default_class: super::owners::class_exported_as_default_too(body),
         prototype_writes: super::class_heritage::rewires_prototypes(source),
         rebound_classes: super::class_heritage::rebound_class_names(body, source),
         ..ModuleExportFacts::default()
