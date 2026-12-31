@@ -265,3 +265,174 @@ fn a_whole_module_import_that_hides_the_edit_earns_nothing() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// A test file whose `beforeEach` stores what `total` gives, with more file
+/// level code below it, around the test `body`.
+fn of_a_hook(label: &str, rest: &str, below: &str, body: &str) -> Result<ExposureClass, String> {
+    let test = format!(
+        "import {{ beforeEach, expect, it }} from 'vitest';\nimport {{ total }} from './m';\nlet seen: any;\nbeforeEach(() => {{\n  seen = total(1);\n}});\n{below}\nit('sizes', () => {{\n  {body}\n}});\n"
+    );
+    verdict(
+        label,
+        &[("src/m.ts", &below_clamp(rest)), ("src/m.test.ts", &test)],
+    )
+}
+
+#[test]
+fn a_value_that_a_hook_computes_notices_the_edit() -> Result<(), String> {
+    for (label, rest, body) in [
+        ("hook-plain", TOTAL, "expect(seen).toBe('small');"),
+        (
+            "hook-member",
+            "export const total = (n: number) => ({ size: clamp(n) });",
+            "expect(seen.size).toBe('small');",
+        ),
+    ] {
+        assert_eq!(
+            of_a_hook(label, rest, "", body)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_hook_value_that_hides_the_edit_earns_nothing() -> Result<(), String> {
+    for (label, rest, below, body) in [
+        (
+            "hook-second-write",
+            TOTAL,
+            "beforeEach(() => {\n  seen = 'small';\n});",
+            "expect(seen).toBe('small');",
+        ),
+        (
+            "hook-test-write",
+            TOTAL,
+            "",
+            "seen = 'small';\n  expect(seen).toBe('small');",
+        ),
+        (
+            "hook-member-write",
+            "export const total = (n: number) => ({ size: clamp(n) });",
+            "beforeEach(() => {\n  seen.size = 'small';\n});",
+            "expect(seen.size).toBe('small');",
+        ),
+        (
+            "hook-shadowed",
+            TOTAL,
+            "",
+            "const seen = 'small';\n  expect(seen).toBe('small');",
+        ),
+        ("hook-unchecked", TOTAL, "", "expect(1).toBe(1);"),
+        (
+            "hook-weak-check",
+            TOTAL,
+            "",
+            "expect(typeof seen).toBe('string');",
+        ),
+        (
+            "hook-caught",
+            TOTAL,
+            "",
+            "try {\n    expect(seen).toBe('small');\n  } catch {}",
+        ),
+    ] {
+        assert_ne!(
+            of_a_hook(label, rest, below, body)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_table_of_functions_leads_a_test_to_the_edit() -> Result<(), String> {
+    for (label, rest) in [
+        (
+            "table-object",
+            "const table = { size: clamp };\nexport const total = (n: number): string => table.size(n);",
+        ),
+        (
+            "table-list",
+            "const steps = [clamp];\nexport const total = (n: number): string => steps.map((step) => step(n))[0];",
+        ),
+    ] {
+        assert_eq!(
+            of_a_test(label, rest, "total", "expect(total(1)).toBe('small');")?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// `turn` makes `total` answer without `clamp`, so the test passes on both
+/// versions.
+#[test]
+fn a_table_that_other_code_changes_earns_nothing() -> Result<(), String> {
+    let by_flag = "export const total = (n: number): string => (table.off ? 'small' : clamp(n));";
+    let by_member = "export const total = (n: number): string => table.size(n);";
+    for (label, table, total) in [
+        (
+            "table-this",
+            "const table: any = { off: false, turn() { this.off = true; } };\nexport const turn = () => table.turn();",
+            by_flag,
+        ),
+        (
+            "table-this-borrowed",
+            "function flip(this: any) { this.off = true; }\nconst table: any = { off: false, turn: flip };\nexport const turn = () => table.turn();",
+            by_flag,
+        ),
+        (
+            "table-member",
+            "const table: any = { size: clamp };\nexport const turn = () => { table.size = () => 'small'; };",
+            by_member,
+        ),
+        (
+            "table-handed-on",
+            "const table: any = { size: clamp };\nconst patch = (it: any) => { it.size = () => 'small'; };\nexport const turn = () => patch(table);",
+            by_member,
+        ),
+        (
+            "table-returned",
+            "const table: any = { size: clamp };\nexport const turn = () => { const own = () => table; own().size = () => 'small'; };",
+            by_member,
+        ),
+    ] {
+        assert_ne!(
+            of_a_test(
+                label,
+                &format!("{table}\n{total}"),
+                "total, turn",
+                "turn();\n  expect(total(1)).toBe('small');",
+            )?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// Vitest loads `k.js` here, which gives the same on both versions.
+#[test]
+fn an_import_that_two_files_answer_earns_nothing() -> Result<(), String> {
+    let twins = verdict(
+        "import-twins",
+        &[
+            ("src/m.ts", &below_clamp("")),
+            (
+                "src/k.ts",
+                "import { clamp } from './m';\nexport const total = (n: number): string => clamp(n);\n",
+            ),
+            ("src/k.js", "export const total = () => 'small';\n"),
+            (
+                "src/k.test.ts",
+                "import { expect, it } from 'vitest';\nimport { total } from './k.js';\nit('sizes', () => {\n  expect(total(1)).toBe('small');\n});\n",
+            ),
+        ],
+    )?;
+    assert_ne!(twins, ExposureClass::Exposed);
+    Ok(())
+}

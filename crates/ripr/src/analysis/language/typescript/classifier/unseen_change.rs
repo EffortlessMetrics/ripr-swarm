@@ -8,12 +8,13 @@
 //! [`ts_call_tells_versions_apart`] asks the same of one written call.
 
 use super::super::{
+    TypeScriptOwnerPathDisposition, TypeScriptRelationKind,
     discovery::{is_test_file, resolve_relative_specifier},
     paths::normalized_path,
 };
 use super::{
-    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
-    TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
+    OracleKind, OracleStrength, OwnerKind, OwnerLineContext, Path, PathBuf, TsAliasMap,
+    TypeScriptAssertion, TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
         Read, another_test_may_run_owner, built_in_members, calls_only_the_owner,
         expected_moves_with_owner, identifier_offsets, other_names_of_owner,
@@ -560,7 +561,7 @@ pub(super) fn ts_test_that_notices(
         }
     }
     let texts: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
-    let versions = owner_versions(
+    let mut versions = owner_versions(
         line.number,
         line.text,
         line.old_text?,
@@ -568,6 +569,12 @@ pub(super) fn ts_test_that_notices(
         root,
         changed_paths,
     )?;
+    versions.load = imported_file(
+        root.to_path_buf(),
+        &owner.file,
+        changed_paths,
+        Twins::Refused,
+    );
     let (at, place, globals) = assertion_that_notices(versions, files)?;
     let source = texts.get(at)?;
     globals
@@ -575,6 +582,61 @@ pub(super) fn ts_test_that_notices(
         .all(|global| source_only_reads_global(source, global))
         .then(|| origin.get(at)?.get(place).copied())
         .flatten()
+}
+
+/// The test that notices the replaced line when no test is related to `owner`
+/// but the code of one leads to it (`caller_reach`, #23218): through a value
+/// that `beforeEach` computes, or a table of functions.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the inputs of one classification, passed on as they are"
+)]
+pub(super) fn ts_test_behind_a_caller<'t>(
+    number: usize,
+    text: &str,
+    old_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    context: &OwnerLineContext<'_>,
+    tests: &'t [TypeScriptTest],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    sources: Option<&HashMap<PathBuf, String>>,
+) -> Option<TypeScriptRelatedCandidate<'t>> {
+    let reach = context.caller_reach.as_ref()?;
+    if !context.related_candidates.is_empty()
+        || !context.single_line_replacement
+        || context.builtins_patched_elsewhere
+    {
+        return None;
+    }
+    let candidates: Vec<TypeScriptRelatedCandidate<'t>> = tests
+        .iter()
+        .filter(|test| test.file == reach.test_file)
+        .map(|test| {
+            TypeScriptRelatedCandidate::with_owner_path(
+                test,
+                TypeScriptRelationKind::ModuleEntryCall,
+                TypeScriptOwnerPathDisposition::ModuleEntryPath,
+            )
+        })
+        .collect();
+    let line = ReplacedLine {
+        number,
+        text,
+        old_text,
+        left_out: None,
+        before_edit: None,
+    };
+    let noticed = ts_test_that_notices(
+        &line,
+        owner,
+        &candidates,
+        alias_map,
+        workspace_root,
+        sources,
+        &context.changed_paths,
+    )?;
+    candidates.get(noticed).copied()
 }
 
 /// A strong equality with its expected side as the test writes it.
@@ -999,15 +1061,30 @@ fn owner_versions(
         old_source,
         new_source,
         before_edit: None,
-        load: imported_file(root.to_path_buf(), &owner.file, changed_paths),
+        load: imported_file(
+            root.to_path_buf(),
+            &owner.file,
+            changed_paths,
+            Twins::SourceFirst,
+        ),
     })
+}
+
+/// What an import gives when more than one file answers to it (`./k.js` beside
+/// `./k.ts`). Runners differ in which one they load.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Twins {
+    /// The TypeScript source, taken for the source of the other.
+    SourceFirst,
+    /// Nothing, for an answer that grants credit.
+    Refused,
 }
 
 /// Finds the project file a relative import names, as the resolver of the
 /// workspace does: the written file, its TypeScript twin, or an index file.
 /// The old text of another file of the change is not known here, so an import
 /// of one is not followed.
-fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load {
+fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf], twins: Twins) -> Load {
     let known = !changed_paths.is_empty();
     let changed: Vec<String> = changed_paths
         .iter()
@@ -1041,7 +1118,14 @@ fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load
         for ending in ["ts", "tsx", "js", "jsx"] {
             candidates.push(named.join(format!("index.{ending}")));
         }
-        candidates.into_iter().find_map(|file| {
+        if twins == Twins::Refused
+            && candidates
+                .iter()
+                .any(|file| changed.contains(&normalized_path(file)))
+        {
+            return None;
+        }
+        let mut found = candidates.into_iter().filter_map(|file| {
             if !matches!(
                 file.extension()?.to_str()?,
                 "ts" | "tsx" | "js" | "jsx" | "mts" | "mjs" | "cts" | "cjs"
@@ -1053,7 +1137,9 @@ fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load
             }
             let source = analyzed_source(&root, &file)?;
             Some((file, source))
-        })
+        });
+        let first = found.next()?;
+        (twins == Twins::SourceFirst || found.next().is_none()).then_some(first)
     })
 }
 

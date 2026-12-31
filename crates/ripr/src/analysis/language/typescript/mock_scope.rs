@@ -90,7 +90,7 @@ pub(crate) fn classify_with_file_scoped_mocks<'a>(
 
 /// `context` with other related candidates and no mock paths: the candidates
 /// given either mock nothing, or are read with the mocks left out.
-fn with_candidates<'a>(
+pub(super) fn with_candidates<'a>(
     context: &OwnerLineContext<'a>,
     related_candidates: Vec<TypeScriptRelatedCandidate<'a>>,
 ) -> OwnerLineContext<'a> {
