@@ -663,6 +663,45 @@ fn metadata_registers_pure_rename_under_new_path() {
     );
 }
 
+/// #18014: the old path is read from a stated rename only. Two differing path
+/// markers, a copy, a rename its header contradicts, and two sections that
+/// name different old paths for one file all leave it unnamed.
+#[test]
+fn only_a_stated_rename_names_the_old_path() {
+    let old_of_new = |diff: &str| {
+        super::stated_old_paths(&parse_unified_diff_with_metadata(diff).renames)
+            .get(std::path::Path::new("src/new.rs"))
+            .cloned()
+    };
+    let hunk = "--- a/src/old.rs\n+++ b/src/new.rs\n@@ -1 +1 @@\n-old\n+new\n";
+    let head = "diff --git a/src/old.rs b/src/new.rs\n";
+    let stated =
+        format!("{head}similarity index 80%\nrename from src/old.rs\nrename to src/new.rs\n{hunk}");
+    assert_eq!(old_of_new(&stated), Some(PathBuf::from("src/old.rs")));
+
+    assert_eq!(old_of_new(&format!("{head}{hunk}")), None);
+    assert_eq!(old_of_new(hunk), None);
+    assert_eq!(
+        old_of_new(&format!(
+            "{head}similarity index 80%\ncopy from src/old.rs\ncopy to src/new.rs\n{hunk}"
+        )),
+        None
+    );
+    assert_eq!(
+        old_of_new(&format!(
+            "{head}similarity index 80%\nrename from src/other.rs\nrename to src/new.rs\n{hunk}"
+        )),
+        None
+    );
+    assert_eq!(
+        old_of_new(&format!(
+            "{stated}{}",
+            stated.replace("src/old.rs", "src/older.rs")
+        )),
+        None
+    );
+}
+
 #[test]
 fn metadata_registers_edited_rename_and_rejects_unconfined_paths() {
     let edited = "diff --git a/src/old.rs b/src/new.rs\nsimilarity index 80%\nrename from src/old.rs\nrename to src/new.rs\n--- a/src/old.rs\n+++ b/src/new.rs\n@@ -1 +1 @@\n-old\n+new\n";

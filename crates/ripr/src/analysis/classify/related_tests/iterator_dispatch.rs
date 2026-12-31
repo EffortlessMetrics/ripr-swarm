@@ -232,7 +232,10 @@ fn path_with_group_end(masked: &str, start: usize) -> Option<usize> {
     while end < bytes.len() && (is_ident_byte(bytes[end]) || bytes[end] == b':') {
         end += 1;
     }
-    if end == start || !(bytes[start].is_ascii_alphabetic() || bytes[start] == b'_') {
+    if end == start
+        || !((bytes[start].is_ascii_alphabetic() || !bytes[start].is_ascii())
+            || bytes[start] == b'_')
+    {
         return None;
     }
     if bytes.get(end) == Some(&b'(') {

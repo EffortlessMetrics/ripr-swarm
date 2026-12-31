@@ -156,8 +156,9 @@ fn named_outside(owner: &FunctionSummary, tests: &[&TestSummary], index: &RustIn
     })
 }
 
-/// The fields whose value is written differently in the old and the new literal that
-/// `line` of `body` belongs to, when everything around it is the same.
+/// The fields whose value (`spelling`) differs between the old and the new
+/// literal that `line` of `body` belongs to, when everything around it is the
+/// same.
 fn changed_fields(body: &str, line: usize, old_line: &str) -> Option<(Vec<ChangedField>, Wrapper)> {
     let start = body
         .split_inclusive('\n')
