@@ -1,0 +1,5 @@
+# Registers the ask for an input beside the changed condition (#22540).
+[[extend]]
+id = "RIPR-SPEC-0288"
+tests = ["crates/ripr/src/analysis/test_stub/tests.rs::an_input_beside_the_changed_condition_must_not_decide"]
+code = ["crates/ripr/src/analysis/test_stub/beside.rs"]

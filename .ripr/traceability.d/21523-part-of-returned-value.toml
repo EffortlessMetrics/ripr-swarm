@@ -1,9 +1,12 @@
-# An assertion on a part both versions return (#21523).
+# An assertion on a part both versions return (#21523), and branches that
+# give one value at the boundary (#22524).
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/tests/part_read_21523.rs::a_part_both_versions_return_does_not_credit_the_change",
   "crates/ripr/tests/part_read_21523.rs::a_part_only_one_version_returns_keeps_the_credit",
+  "crates/ripr/tests/part_read_21523.rs::a_value_both_branches_give_does_not_credit_the_change",
+  "crates/ripr/tests/part_read_21523.rs::a_value_only_one_branch_gives_keeps_the_credit",
 ]
 code = [
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/operand_change/part_read.rs",

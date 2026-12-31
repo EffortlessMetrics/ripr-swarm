@@ -9,8 +9,6 @@
 //! table — reads as no rows, and the caller keeps treating the arguments as
 //! unreadable.
 
-use super::*;
-
 const MAX_LOOP_ROWS: usize = 32;
 
 /// The destructured names of a loop header and one cell per name for every
@@ -60,7 +58,7 @@ fn is_identifier(text: &str) -> bool {
     text.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '$'))
         && text
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
 }
 
 /// The offset of the bracket closing the one at `open`, in masked text.
@@ -108,16 +106,29 @@ fn whole_word_count(masked: &str, word: &str) -> usize {
         .filter(|(at, _)| {
             let before = masked[..*at].chars().next_back();
             let after = masked[at + word.len()..].chars().next();
-            !before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
-                && !after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            !before
+                .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
+                && !after
+                    .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
         })
         .count()
 }
 
 /// The `for (const [..] of <table>) {` loop whose block contains `body_at`,
 /// innermost first, resolved to its literal rows.
+#[cfg(test)]
 pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<LoopRows> {
-    let masked = ts_mask_literals_and_comments(source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
+    enclosing_loop_rows_in(source, &masked, body_text)
+}
+
+/// [`ts_enclosing_loop_rows`] over `masked`, the mask of `source`, for a
+/// reader that asks about many bodies of one file.
+pub(crate) fn enclosing_loop_rows_in(
+    source: &str,
+    masked: &str,
+    body_text: &str,
+) -> Option<LoopRows> {
     if masked.len() != source.len() {
         return None;
     }
@@ -127,7 +138,7 @@ pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<Lo
         if masked[..at]
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
         {
             continue;
         }
@@ -136,7 +147,7 @@ pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<Lo
         if !after.starts_with('(') {
             continue;
         }
-        let Some(paren_end) = matching_close(&masked, paren_at) else {
+        let Some(paren_end) = matching_close(masked, paren_at) else {
             continue;
         };
         let block_at = masked[paren_end + 1..]
@@ -145,7 +156,7 @@ pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<Lo
         if masked.as_bytes()[block_at] != b'{' {
             continue;
         }
-        let Some(block_end) = matching_close(&masked, block_at) else {
+        let Some(block_end) = matching_close(masked, block_at) else {
             continue;
         };
         if block_at < body_at
@@ -176,7 +187,7 @@ pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<Lo
         })
         .collect::<Option<_>>()?;
     // The table is declared once, and referenced only there and by the loop.
-    if whole_word_count(&masked, table) != 2 {
+    if whole_word_count(masked, table) != 2 {
         return None;
     }
     let declaration = format!("const {table}");
@@ -184,7 +195,7 @@ pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<Lo
     if masked[..declared_at]
         .chars()
         .next_back()
-        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'))
     {
         return None;
     }
@@ -203,9 +214,9 @@ pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<Lo
     if masked.as_bytes()[value_at] != b'[' {
         return None;
     }
-    let value_end = matching_close(&masked, value_at)?;
+    let value_end = matching_close(masked, value_at)?;
     let mut rows = Vec::new();
-    for (start, end) in split_top_level(&masked, value_at + 1, value_end) {
+    for (start, end) in split_top_level(masked, value_at + 1, value_end) {
         let element = masked[start..end].trim();
         if element.is_empty() {
             // A trailing comma leaves one empty piece.
@@ -216,11 +227,11 @@ pub(crate) fn ts_enclosing_loop_rows(source: &str, body_text: &str) -> Option<Lo
         if !element.starts_with('[') {
             return None;
         }
-        let row_end = matching_close(&masked, row_at)?;
+        let row_end = matching_close(masked, row_at)?;
         if row_at + element.len() != row_end + 1 {
             return None;
         }
-        let cells: Vec<String> = split_top_level(&masked, row_at + 1, row_end)
+        let cells: Vec<String> = split_top_level(masked, row_at + 1, row_end)
             .into_iter()
             .filter(|(s, e)| !masked[*s..*e].trim().is_empty())
             .map(|(s, e)| source[s..e].trim().to_string())

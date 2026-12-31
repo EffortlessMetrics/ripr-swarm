@@ -1230,3 +1230,208 @@ fn an_unwrapped_call_that_builds_another_type_is_not_credited() -> Result<(), St
     }
     Ok(())
 }
+
+/// The library as a root file, the module `clock` with the type and its tests,
+/// and the helper's own file, `src/test_util.rs`.
+fn class_beside_test_util(
+    root: &str,
+    util: &str,
+    uses: &str,
+    body: &str,
+    more: &[(&str, &str)],
+) -> Result<ExposureClass, String> {
+    let as_duration = |text: &str| {
+        text.replace("Version", "Duration")
+            .replace("is_prerelease", "is_zero")
+    };
+    let tests = format!(
+        "\n#[cfg(test)]\nmod tests {{\n    use super::{{Duration, version_of}};\n    {uses}\n\n    #[test]\n    fn reads_the_answer() {{\n        let _ = version_of(\"\").is_zero();\n        {body}\n    }}\n}}\n"
+    );
+    let mut files = vec![("src/lib.rs", root), ("src/test_util.rs", util)];
+    files.extend_from_slice(more);
+    TempRepo::create_named("src/clock.rs", &as_duration, &tests, &files)?.class()
+}
+
+const BUILT: &str = "use crate::clock::{Duration, version_of};\n\npub(crate) fn built() -> Duration {\n    version_of(\"\")\n}\n";
+const ASSERTED: &str = "assert_eq!(built().is_zero(), true);";
+const NAMED: &str = "use crate::test_util::built;";
+
+/// `#[cfg(test)] mod test_util;`: the helper has a file of its own, which only
+/// the crate's own tests compile.
+#[test]
+fn a_helper_in_a_file_only_tests_compile_types_its_receiver() -> Result<(), String> {
+    let gated = "pub mod clock;\n#[cfg(test)]\nmod test_util;\n";
+    let on_the_function = BUILT.replace("pub(crate)", "#[cfg(test)]\npub(crate)");
+    let inner = format!("//! Builders.\n#![cfg(test)]\n#![warn(dead_code)]\n{BUILT}");
+    let moved = "mod build;\npub(crate) use build::built;\n";
+    let mut missed = Vec::new();
+    for (root, util, uses, body, more) in [
+        // The control: the annotated binding.
+        (
+            gated,
+            BUILT,
+            NAMED,
+            "let it: Duration = built();\n        assert_eq!(it.is_zero(), true);",
+            None,
+        ),
+        (gated, BUILT, NAMED, ASSERTED, None),
+        (
+            gated,
+            BUILT,
+            NAMED,
+            "let it = built();\n        assert!(it.is_zero());",
+            None,
+        ),
+        (gated, BUILT, "use crate::test_util::*;", ASSERTED, None),
+        // Nothing here can write a second `built`.
+        (
+            gated,
+            BUILT,
+            "use crate::test_util::*;\n    #[derive(Debug, Clone)]\n    struct Made;\n    macro_rules! make {\n        ($name:ident) => {\n            struct $name;\n        };\n    }\n    make!(Other);\n    #[tokio::test]\n    async fn waits() {}",
+            ASSERTED,
+            None,
+        ),
+        (
+            "pub mod clock;\npub mod test_util;\n",
+            BUILT,
+            NAMED,
+            ASSERTED,
+            None,
+        ),
+        // The gates of a crate root and a feature that adds the module.
+        (
+            "#![cfg_attr(not(test), no_std)]\npub mod clock;\n#[cfg(any(test, feature = \"kit\"))]\n#[warn(dead_code)]\npub mod test_util;\n",
+            BUILT,
+            NAMED,
+            ASSERTED,
+            None,
+        ),
+        (
+            "pub mod clock;\nmod test_util;\n",
+            &inner,
+            NAMED,
+            ASSERTED,
+            None,
+        ),
+        (
+            "pub mod clock;\nmod test_util;\n",
+            &on_the_function,
+            NAMED,
+            ASSERTED,
+            None,
+        ),
+        (
+            gated,
+            moved,
+            NAMED,
+            ASSERTED,
+            Some(("src/test_util/build.rs", BUILT)),
+        ),
+    ] {
+        let class = class_beside_test_util(
+            root,
+            util,
+            uses,
+            body,
+            &more.into_iter().collect::<Vec<_>>(),
+        )?;
+        if class != ExposureClass::Exposed {
+            missed.push(format!("{class:?}: {root}{util}{uses}{body}"));
+        }
+    }
+    assert_eq!(missed, Vec::<String>::new());
+    Ok(())
+}
+
+/// A build of the tests that leaves the helper's file out finds another
+/// `built`, or another crate's tests do.
+#[test]
+fn a_helper_file_the_tests_may_leave_out_is_not_credited() -> Result<(), String> {
+    // A module of the same name that a glob supplies once the file is gone.
+    let beside = |gate: &str| {
+        format!(
+            "pub mod clock;\n{gate}\npub mod test_util;\npub mod other {{\n    pub mod test_util {{\n        pub static built: fn() -> std::time::Duration = || std::time::Duration::ZERO;\n    }}\n}}\npub use other::*;\n"
+        )
+    };
+    let mut credited = Vec::new();
+    for gate in [
+        "#[cfg(feature = \"kit\")]",
+        "#[cfg(all(test, feature = \"kit\"))]",
+        "#[cfg(test)]\n#[cfg(feature = \"kit\")]",
+        "#[cfg(test)]\n#[r#cfg(feature = \"kit\")]",
+        "#[cfg(test)]\n#[cfg_attr(test, cfg(feature = \"kit\"))]",
+        "#[cfg(not(test))]",
+    ] {
+        if class_beside_test_util(&beside(gate), BUILT, NAMED, ASSERTED, &[])?
+            == ExposureClass::Exposed
+        {
+            credited.push(gate.to_string());
+        }
+    }
+    for first in ["#![cfg(feature = \"kit\")]", "#! [cfg(feature = \"kit\")]"] {
+        let util = format!("{first}\n{BUILT}");
+        if class_beside_test_util(&beside("#[cfg(test)]"), &util, NAMED, ASSERTED, &[])?
+            == ExposureClass::Exposed
+        {
+            credited.push(first.to_string());
+        }
+    }
+    // The control of the rows above: nothing but `#[cfg(test)]`.
+    assert_eq!(
+        class_beside_test_util(&beside("#[cfg(test)]"), BUILT, NAMED, ASSERTED, &[])?,
+        ExposureClass::Exposed
+    );
+    // The function's own gate leaves the name to a glob of its module.
+    let root = "pub mod clock;\nmod far {\n    pub static built: fn() -> std::time::Duration = || std::time::Duration::ZERO;\n}\n#[cfg(test)]\nmod test_util;\n";
+    let util = format!(
+        "pub(crate) use crate::far::*;\n{}",
+        BUILT.replace("pub(crate) fn", "#[cfg(feature = \"kit\")]\npub(crate) fn")
+    );
+    if class_beside_test_util(root, &util, NAMED, ASSERTED, &[])? == ExposureClass::Exposed {
+        credited.push("a gate on the function".to_string());
+    }
+    // A macro that ripr cannot read may write a `static built`.
+    for root in [
+        "pub mod clock;\n#[cfg(test)]\nmod test_util;\n",
+        "pub mod clock;\npub mod test_util;\n",
+    ] {
+        for (uses, before) in [
+            (
+                "use crate::test_util::*;\n    #[derive(maker::Emit)]\n    struct Made;",
+                "",
+            ),
+            ("use crate::test_util::*;\n    maker::emit!();", ""),
+            (
+                NAMED,
+                "#[derive(maker::Emit)]\n        struct Made;\n        ",
+            ),
+        ] {
+            let body = format!("{before}{ASSERTED}");
+            if class_beside_test_util(root, BUILT, uses, &body, &[])? == ExposureClass::Exposed {
+                credited.push(format!("{root}{uses}{body}"));
+            }
+        }
+    }
+    let emitting = format!("#[derive(maker::Emit)]\n        struct Made;\n        {ASSERTED}");
+    let beside_the_tests = "use super::*;\n    #[cfg(test)]\n    fn built() -> Duration {\n        version_of(\"\")\n    }";
+    for (body, expected) in [(ASSERTED, true), (&*emitting, false)] {
+        let class = class_beside_test_util("pub mod clock;\n", "", beside_the_tests, body, &[])?;
+        if (class == ExposureClass::Exposed) != expected {
+            credited.push(format!("{class:?}: {beside_the_tests}{body}"));
+        }
+    }
+    // An integration test links the library without its test modules.
+    let answer = "use factory_receiver::clock::version_of;\nuse factory_receiver::test_util::built;\n\n#[test]\nfn answers() {\n    let _ = version_of(\"\").is_zero();\n    assert_eq!(built().is_zero(), true);\n}\n";
+    if class_beside_test_util(
+        &beside("#[cfg(test)]"),
+        BUILT,
+        "",
+        "",
+        &[("tests/answer.rs", answer)],
+    )? == ExposureClass::Exposed
+    {
+        credited.push("an integration test".to_string());
+    }
+    assert_eq!(credited, Vec::<String>::new());
+    Ok(())
+}

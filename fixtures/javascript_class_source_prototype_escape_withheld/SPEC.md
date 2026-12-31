@@ -12,10 +12,10 @@ Spec: RIPR-SPEC-0243
 
 ## Then
 
-`first` is owned, but the file hands a prototype to a call that may write any member of it, so the call under test may run the written value: the class-method relation is withheld and the finding stays `no_static_path` (rule 29).
+`first` is owned, but the file hands a prototype to a call that may write any member of it, so the call under test may run the written value: the related test stays listed but earns no credit, so the finding reads `static_unknown` (rule 29, #20492).
 
 ```expected-classes
-probe:lib_negotiator.js:typescript_preview:354178fa -> no_static_path
+probe:lib_negotiator.js:typescript_preview:354178fa -> static_unknown
 ```
 
 ## Must Not

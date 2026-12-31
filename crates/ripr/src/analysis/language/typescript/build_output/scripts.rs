@@ -6,7 +6,10 @@
 //! or known to write output of its own choice, stands against that unless its
 //! text names another place.
 
-use super::{UnmappedCause, join, read_json, under};
+use super::{
+    UnmappedCause, join, normalize_project_file, project_builds_references,
+    project_emits_javascript, project_layout_unreadable, project_out_dir, project_root_dir, under,
+};
 use crate::analysis::language::typescript::bounded_read::read_config_capped;
 use crate::analysis::language::typescript::related_tests::strip_typescript_module_extension;
 use crate::analysis::language::typescript::tsconfig::normalize_config_dir;
@@ -94,11 +97,24 @@ struct Writer {
     reach: Reach,
 }
 
+/// A `tsc` run the package's build or test scripts perform.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TscTarget {
+    /// Workspace-relative project file, usually `tsconfig.json`.
+    project: String,
+    /// Merged `outDir`, relative to the package, when it was readable.
+    out_dir: Option<String>,
+}
+
 /// Which commands that a package runs by itself can write build output.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct BuildScripts {
     /// A build or test script runs `tsc` on the package's tsconfig.json.
     runs_tsc: bool,
+    /// Each plain `tsc` run from a build or test script that emits JavaScript.
+    tsc_targets: Vec<TscTarget>,
+    /// A named project file's `extends` bases could not be read for layout.
+    layout_refused: bool,
     others: Vec<Writer>,
 }
 
@@ -107,10 +123,14 @@ enum Effect {
     ChangesDirectory,
     /// `tsc` on the package's own tsconfig.json, or `tshy`.
     Tsc,
+    /// `tsc -p`, `tsc -b`, or `tsc` whose CLI output options match the project.
+    TscTarget(TscTarget),
     Writes {
         bundler: bool,
         reach: Reach,
     },
+    /// `tsc -p` / `tsc -b` named a project file ripr cannot read for layout.
+    UnreadableProject,
     /// Not known here. Names the script file it runs, if it does.
     Unknown(Option<String>),
 }
@@ -154,9 +174,38 @@ impl BuildScripts {
                         Effect::Tsc if !elsewhere => {
                             compiled = true;
                             found.runs_tsc |= is_build || is_test;
+                            if is_build || is_test {
+                                found.note_tsc(
+                                    workspace,
+                                    directory,
+                                    TscTarget {
+                                        project: "tsconfig.json".to_string(),
+                                        out_dir: None,
+                                    },
+                                );
+                            }
                             continue;
                         }
-                        Effect::Tsc => (false, Reach::Anywhere),
+                        Effect::UnreadableProject if !elsewhere && (is_build || is_test) => {
+                            found.layout_refused = true;
+                            found.others.push(Writer {
+                                script: script.clone(),
+                                shown: shown(words),
+                                bundler: false,
+                                reach: Reach::Anywhere,
+                            });
+                            continue;
+                        }
+                        Effect::TscTarget(target) if !elsewhere => {
+                            compiled = true;
+                            found.runs_tsc |= is_build || is_test;
+                            if is_build || is_test {
+                                found.note_tsc(workspace, directory, target);
+                            }
+                            continue;
+                        }
+                        Effect::UnreadableProject => (false, Reach::Anywhere),
+                        Effect::Tsc | Effect::TscTarget(_) => (false, Reach::Anywhere),
                         Effect::Writes { bundler, .. } if elsewhere => (bundler, Reach::Anywhere),
                         Effect::Writes { bundler, reach } => (bundler, reach),
                         // A test script also runs the tests, which is no build.
@@ -201,31 +250,167 @@ impl BuildScripts {
         found
     }
 
+    /// Each plain-`tsc` project file whose layout may be loaded.
+    pub(super) fn layout_projects(&self) -> Vec<String> {
+        let mut projects: std::collections::BTreeSet<String> = self
+            .tsc_targets
+            .iter()
+            .map(|target| target.project.clone())
+            .collect();
+        if projects.is_empty() {
+            projects.insert("tsconfig.json".to_string());
+        }
+        projects.into_iter().collect()
+    }
+
+    /// Which project layout applies to `joined`, when that is unambiguous.
+    pub(super) fn resolved_layout_project(
+        &self,
+        workspace: &Path,
+        directory: &str,
+        joined: &str,
+    ) -> Option<String> {
+        if self.layout_refused {
+            return None;
+        }
+        let projects: std::collections::BTreeSet<&str> = self
+            .tsc_targets
+            .iter()
+            .map(|target| target.project.as_str())
+            .collect();
+        if projects.is_empty() {
+            return Some("tsconfig.json".to_string());
+        }
+        let covering = self.covering_targets(workspace, directory, joined);
+        let unique_covering: std::collections::BTreeSet<&str> = covering
+            .iter()
+            .map(|target| target.project.as_str())
+            .collect();
+        if unique_covering.len() == 1 {
+            return unique_covering.into_iter().next().map(str::to_string);
+        }
+        if projects.len() == 1 {
+            return projects.into_iter().next().map(str::to_string);
+        }
+        None
+    }
+
+    fn covering_targets<'a>(
+        &'a self,
+        workspace: &Path,
+        directory: &str,
+        joined: &str,
+    ) -> Vec<&'a TscTarget> {
+        self.tsc_targets
+            .iter()
+            .filter(|target| target_covers(workspace, directory, target, joined))
+            .collect()
+    }
+
     /// Why `joined`, an import relative to the package, may not be what `tsc`
     /// (or, with `tshy`, tshy) wrote.
-    pub(super) fn refusal(&self, joined: &str, tshy: bool) -> Option<UnmappedCause> {
-        self.other(joined)
+    /// Another command, or more than one project file, may have built `joined`.
+    pub(super) fn layout_refused(&self) -> bool {
+        self.layout_refused
+    }
+
+    pub(super) fn writer_refusal(
+        &self,
+        workspace: &Path,
+        directory: &str,
+        joined: &str,
+    ) -> Option<UnmappedCause> {
+        self.tsc_conflict(workspace, directory, joined)
+            .or_else(|| self.other(joined))
+    }
+
+    pub(super) fn writer_refusal_stated(
+        &self,
+        workspace: &Path,
+        directory: &str,
+        joined: &str,
+    ) -> Option<UnmappedCause> {
+        self.tsc_conflict(workspace, directory, joined)
+            .or_else(|| self.writer(joined, false, true))
+    }
+
+    pub(super) fn refusal(
+        &self,
+        workspace: &Path,
+        directory: &str,
+        joined: &str,
+        tshy: bool,
+    ) -> Option<UnmappedCause> {
+        self.writer_refusal(workspace, directory, joined)
             // A `tshy` block in package.json is already the build's own word.
             .or_else(|| (!tshy && !self.runs_tsc).then_some(UnmappedCause::NotBuilt))
     }
 
+    fn note_tsc(&mut self, workspace: &Path, directory: &str, mut target: TscTarget) {
+        if target.out_dir.is_none() {
+            target.out_dir = known_out_dir(workspace, directory, &target.project);
+        }
+        if self.tsc_targets.iter().any(|existing| {
+            existing.project == target.project && existing.out_dir == target.out_dir
+        }) {
+            return;
+        }
+        self.tsc_targets.push(target);
+    }
+
+    fn tsc_conflict(
+        &self,
+        workspace: &Path,
+        directory: &str,
+        joined: &str,
+    ) -> Option<UnmappedCause> {
+        let projects: std::collections::BTreeSet<&str> = self
+            .covering_targets(workspace, directory, joined)
+            .iter()
+            .map(|target| target.project.as_str())
+            .collect();
+        if projects.len() <= 1 {
+            return None;
+        }
+        let mut names = projects.into_iter();
+        let first = names.next().unwrap_or_default();
+        let second = names.next().unwrap_or_default();
+        Some(UnmappedCause::OtherBuild {
+            script: "build".to_string(),
+            tool: format!("tsc -p {first} and tsc -p {second}"),
+        })
+    }
+
     /// The bundler that builds `joined` in a package that never runs `tsc`.
     pub(super) fn bundled(&self, joined: &str) -> Option<UnmappedCause> {
-        (!self.runs_tsc).then(|| self.writer(joined, true))?
+        (!self.runs_tsc).then(|| self.writer(joined, true, false))?
     }
 
     /// The command that may have built `joined` where no config names it.
     pub(super) fn other(&self, joined: &str) -> Option<UnmappedCause> {
-        self.writer(joined, false)
+        self.writer(joined, false, false)
     }
 
-    fn writer(&self, joined: &str, bundler: bool) -> Option<UnmappedCause> {
+    fn writer(&self, joined: &str, bundler: bool, stated_layout: bool) -> Option<UnmappedCause> {
         let mut writers = self.others.iter();
-        let found = writers.find(|writer| writer.reach.covers(joined) && writer.bundler >= bundler);
+        let found = writers.find(|writer| {
+            writer.reach.covers(joined)
+                && writer.bundler >= bundler
+                && (!stated_layout || Self::may_block_stated_layout(joined, writer))
+        });
         found.map(|writer| UnmappedCause::OtherBuild {
             script: writer.script.clone(),
             tool: writer.shown.clone(),
         })
+    }
+
+    /// Whether a script line can have written `joined` against a root project's
+    /// own stated `outDir`/`rootDir` layout (#21707).
+    fn may_block_stated_layout(joined: &str, writer: &Writer) -> bool {
+        if !writer.reach.covers(joined) {
+            return false;
+        }
+        !(writer.bundler && matches!(writer.reach, Reach::Anywhere))
     }
 }
 
@@ -536,8 +721,11 @@ fn bundler_effect(tool: &str, arguments: &[&str], directories: &[&str], files: &
 fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Option<Effect> {
     let other = |reach| Some(writes(reach));
     let mut project = None;
+    let mut named_project = false;
+    let mut root_dir = None;
     let mut out_dir = None;
     let mut builds_references = false;
+    let mut build_projects: Vec<String> = Vec::new();
     let mut words = arguments.iter().peekable();
     while let Some(word) = words.next() {
         // Compiler options are read in any case, with one dash or two.
@@ -550,23 +738,40 @@ fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Opt
                 words.next_if(|value| **value == "false")?;
             }
             "--version" | "--help" | "--init" | "--showconfig" | "-v" | "-h" => return None,
-            // These move the output, or change which file writes it.
-            "--rootdir" | "--outfile" | "--composite" | "--allowjs" | "--checkjs" => {
+            // These change which file writes it, or alter inputs in ways ripr
+            // does not model as a single layout.
+            "--outfile" | "--composite" | "--allowjs" | "--checkjs" => {
                 return other(Reach::Anywhere);
             }
+            "--rootdir" => match words.next().and_then(|path| literal(path)) {
+                Some(path) => root_dir = Some(path),
+                None => return other(Reach::Anywhere),
+            },
             "--outdir" => match words.next().and_then(|path| literal(path)) {
                 Some(path) => out_dir = Some(path),
                 None => return other(Reach::Anywhere),
             },
             "-b" | "--build" => builds_references = true,
             "-p" | "--project" => {
-                project = words.next().filter(|name| !is_root_config(name)).copied();
+                let Some(name) = words.next().copied() else {
+                    return other(Reach::Anywhere);
+                };
+                if literal(name).is_none() {
+                    return other(Reach::Anywhere);
+                }
+                named_project = true;
+                project = Some(normalize_project_file(name));
             }
             option if option.starts_with('-') => {}
             _ if builds_references => {
-                if !is_root_config(word) {
+                let Some(path) = literal(word) else {
                     return other(Reach::Anywhere);
-                }
+                };
+                build_projects.push(if is_root_config(&path) {
+                    "tsconfig.json".to_string()
+                } else {
+                    normalize_project_file(&path)
+                });
             }
             // `tsc a.ts` reads no config.
             file if [".ts", ".tsx", ".mts", ".cts", ".js"]
@@ -578,42 +783,80 @@ fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Opt
             _ => {}
         }
     }
-    match (out_dir, project) {
-        (Some(path), _) => other(Reach::Below(path)),
-        (None, None) => Some(Effect::Tsc),
-        (None, Some(project)) => project_effect(workspace, directory, project),
+    if !build_projects.is_empty() {
+        if build_projects.len() > 1 {
+            return other(Reach::Anywhere);
+        }
+        named_project = true;
+        project = Some(build_projects[0].clone());
+    }
+    let project_path = project
+        .clone()
+        .unwrap_or_else(|| "tsconfig.json".to_string());
+    if let Some(cli_root) = &root_dir {
+        match project_root_dir(workspace, directory, &project_path) {
+            Some(Some(configured)) if configured == *cli_root => {}
+            _ => return other(Reach::Anywhere),
+        }
+    }
+    if let Some(cli_out) = &out_dir {
+        match project_out_dir(workspace, directory, &project_path) {
+            Some(Some(configured)) if configured == *cli_out => {}
+            _ => return other(Reach::Anywhere),
+        }
+    }
+    if named_project && project_layout_unreadable(workspace, directory, &project_path) {
+        return Some(Effect::UnreadableProject);
+    }
+    match project_emits_javascript(workspace, directory, &project_path) {
+        None => return other(Reach::Anywhere),
+        Some(false) => return None,
+        Some(true) => {}
+    }
+    if named_project || !build_projects.is_empty() || builds_references {
+        match project_out_dir(workspace, directory, &project_path) {
+            None | Some(None) => return other(Reach::Anywhere),
+            Some(Some(_)) => {}
+        }
+        if project_builds_references(workspace, directory, &project_path) {
+            return other(Reach::Anywhere);
+        }
+    }
+    let target = TscTarget {
+        out_dir: known_out_dir(workspace, directory, &project_path),
+        project: project_path,
+    };
+    if named_project
+        || !build_projects.is_empty()
+        || out_dir.is_some()
+        || root_dir.is_some()
+        || project.as_deref() != Some("tsconfig.json")
+    {
+        return Some(Effect::TscTarget(target));
+    }
+    Some(Effect::Tsc)
+}
+
+fn known_out_dir(workspace: &Path, directory: &str, project_path: &str) -> Option<String> {
+    match project_out_dir(workspace, directory, project_path) {
+        Some(Some(out_dir)) => Some(out_dir),
+        _ => None,
     }
 }
 
-/// `tsc -p other.json`, by what that file itself says.
-fn project_effect(workspace: &Path, directory: &str, project: &str) -> Option<Effect> {
-    let mut reach = Reach::Anywhere;
-    if let Some(path) = literal(project) {
-        let path = if path.ends_with(".json") {
-            path
-        } else {
-            join(&path, "tsconfig.json")
-        };
-        let config = read_json(workspace, &join(directory, &path));
-        if let Some(options) = config
-            .as_ref()
-            .and_then(|config| config.get("compilerOptions"))
-        {
-            let on = |name: &str| options.get(name) == Some(&serde_json::Value::Bool(true));
-            if on("noEmit") || on("emitDeclarationOnly") {
-                return None;
-            }
-            let home = path.rsplit_once('/').map_or("", |(home, _)| home);
-            if let Some(out_dir) = options
-                .get("outDir")
-                .and_then(serde_json::Value::as_str)
-                .and_then(normalize_config_dir)
-            {
-                reach = Reach::Below(join(home, &out_dir));
-            }
-        }
-    }
-    Some(writes(reach))
+fn target_covers(workspace: &Path, directory: &str, target: &TscTarget, joined: &str) -> bool {
+    target
+        .out_dir
+        .as_deref()
+        .is_some_and(|out_dir| out_dir_covers(out_dir, joined))
+        || (target.out_dir.is_none()
+            && known_out_dir(workspace, directory, &target.project)
+                .as_deref()
+                .is_some_and(|out_dir| out_dir_covers(out_dir, joined)))
+}
+
+fn out_dir_covers(out_dir: &str, joined: &str) -> bool {
+    joined == out_dir || under(out_dir, joined).is_some() || under(joined, out_dir).is_some()
 }
 
 /// A copy of files that are not JavaScript changes nothing a test runs as

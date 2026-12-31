@@ -98,3 +98,18 @@ fn a_class_member_owner_is_located_through_the_class_wrapper() -> Result<(), Str
     assert!(old.starts_with("flag &&"));
     Ok(())
 }
+
+/// The last line of a `return` counts when it ends in a letter such as `é`
+/// with no `;` after it, and the lines around the statement do not (#11738).
+#[test]
+fn a_return_that_ends_in_a_non_ascii_name_is_located_on_its_own_lines() -> Result<(), String> {
+    let owner = "function f(a: boolean, é: boolean) {\n  g(a)\n  return a &&\n    é\n}\n";
+    let (old, new) = pair(owner, 3, "    !é").ok_or("last line not located")?;
+    assert_eq!(
+        (old.as_str(), new.as_str()),
+        ("a &&\n    !é", "a &&\n    é")
+    );
+    assert_eq!(pair(owner, 1, "  g(!a)"), None);
+    assert_eq!(pair(owner, 0, "function f(a: string, é: boolean) {"), None);
+    Ok(())
+}

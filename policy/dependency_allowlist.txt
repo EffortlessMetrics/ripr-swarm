@@ -56,13 +56,14 @@ editors/vscode/test-fixtures/**/Cargo.toml|fixture_input|lsp/editor|VS Code exte
 editors/zed/Cargo.lock|editor_extension_lockfile|lsp/editor|Pinned Cargo dependency graph for the Zed extension (#4460).
 editors/zed/Cargo.toml|editor_extension_manifest|lsp/editor|Zed extension crate manifest; depends only on zed_extension_api (#4460).
 fixtures/**/Cargo.toml|fixture_input|analysis-fixtures|Fixture workspaces may contain Cargo manifests as analyzed inputs.
+fixtures/go_*/input/go.mod|fixture_input|analysis-fixtures|Go owner fixture module markers (#6373) are analyzed inputs; no require lines and no go.sum, never built by repository checks.
 benchmarks/stub_quality/cases/**/Cargo.toml|fixture_input|analysis-fixtures|Stub quality corpus crates are analyzed inputs for judging suggested tests (#8361).
 fixtures/**/package-lock.json|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: npm lockfile is intentional discovery input.
 fixtures/**/package.json|fixture_input|analysis-fixtures|TypeScript adapter package-discovery fixtures: package.json is intentional discovery input.
 fixtures/**/pnpm-lock.yaml|fixture_input|analysis-fixtures|TypeScript adapter runner-detection fixtures: pnpm lockfile is intentional discovery input.
 fixtures/go-judged-corpus/input/*/go.mod|fixture_input|analysis-fixtures|Go judged-corpus case module markers (#6545) are analyzed inputs; never built, no go.sum, and their require lines exist only as test-framework detection input.
-fixtures/go_*/input/go.mod|fixture_input|analysis-fixtures|Go admission fixture module markers (#6370) are analyzed inputs; never built, no go.sum.
 fixtures/go_workspace_*/input/**/go.mod|fixture_input|analysis-fixtures|Go workspace admission fixture member and nested module markers (#6370) are analyzed inputs; never built, no go.sum.
+fixtures/go-judged-corpus/upstream/masterminds-semver-less-equal/input/go.mod|fixture_input|analysis-fixtures|Verbatim upstream Masterminds/semver module file (#6547) retained as a content-pinned input; never built by repository checks.
 fixtures/blind_journey_installed_python/**/pyproject.toml|fixture_input|analysis-fixtures|Installed-Python blind journey fixture needs a project marker as analyzed input (#4518).
 fixtures/first_successful_pr/python-preview-gap/pyproject.toml|fixture_input|analysis-fixtures|First successful PR Python preview fixture needs a project marker as analyzed input.
 fixtures/python/basic/pyproject.toml|fixture_input|analysis-fixtures|Python project detection fixture needs a project marker as analyzed input.
@@ -107,6 +108,8 @@ fixtures/python_protocol_entry_both_sides_relational/input/pyproject.toml|fixtur
 fixtures/python_protocol_entry_literal_expectation_control/input/pyproject.toml|fixture_input|analysis-fixtures|Python protocol-entry literal-expectation control needs a dependency-free project marker with a src pythonpath as analyzed input (#17849).
 fixtures/rust-verdict-corpus/subjects/**/Cargo.lock|fixture_input|verdict-corpus|Authored subjects that pin registry crates retain a hash-checked Cargo.lock so relabel can replay with --locked (#7000).
 fixtures/python-verdict-corpus/subjects/**/pyproject.toml|fixture_input|analysis-fixtures|Python verdict corpus subjects need a project marker so ripr enables Python the way a new user's repository does (RIPR-SPEC-0245).
+fixtures/python_pytest_addopts_marker_deselected/input/pyproject.toml|fixture_input|analysis-fixtures|Python addopts -m deselection honesty case needs a dependency-free pytest config with addopts as analyzed input (#17966).
+fixtures/python_pytest_addopts_marker_selected/input/pyproject.toml|fixture_input|analysis-fixtures|Python addopts -m selection control needs a dependency-free pytest config with addopts as analyzed input (#17966).
 metrics/rust-judged-behavior-panel/subjects/**/Cargo.lock|fixture_input|rust-judged-panel|Governed replay subjects pin their empty Cargo dependency graphs for deterministic offline materialization.
 metrics/rust-judged-behavior-panel/subjects/**/Cargo.toml|fixture_input|rust-judged-panel|Governed replay subjects carry analyzed Cargo package manifests for issue #3198.
 packaging/npm/launcher/package.json|npm_distribution_manifest|release/distribution|Source manifest for the script-free scoped npm launcher; dependencies are exact platform payload identities governed by policy/distribution.toml.
