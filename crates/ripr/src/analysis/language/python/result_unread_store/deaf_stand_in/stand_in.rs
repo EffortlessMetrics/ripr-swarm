@@ -1,11 +1,13 @@
 //! Whether an object a test passes ignores the arguments of one call (#23305).
 //!
-//! Read as such are, written out in the test itself:
+//! Read as such are, written out in the test or its file:
 //!
 //! - a `Mock`, `MagicMock` or `AsyncMock` that answers with a set
 //!   `return_value`, a list of answers or a raised built-in exception;
 //! - a `lambda` or a local function that names none of its parameters;
-//! - a `SimpleNamespace` holding one of these.
+//! - a `SimpleNamespace` holding one of these;
+//! - an instance of a plain class of the test or its file whose method names none of
+//!   its parameters (`local_receivers.rs`).
 //!
 //! A mock and a namespace are followed through the test: any use that may read
 //! the argument (`assert_called_with`, `call_args`, a helper that takes the
@@ -14,6 +16,7 @@
 use super::super::super::exception_variant::builtin_exception_parent;
 use super::super::dotted;
 use crate::analysis::language::python::bool_oracle::count_bindings;
+use crate::analysis::language::python::local_receivers::{TestModuleClass, plain_module_classes};
 use crate::analysis::language::python::module_constants::{
     visit_exprs_in_statements, visit_statements, walk_expr,
 };
@@ -74,6 +77,9 @@ impl StandIns<'_> {
                         {
                             ignores = match assign.value.as_ref() {
                                 value @ Expr::Lambda(_) => self.ignores(value, &path),
+                                value if self.is_deaf_instance(value, &path) => {
+                                    self.stays_as_built(local, &path, given)
+                                }
                                 value => {
                                     self.ignores(value, &path)
                                         && self.shows_nothing(local, &path, given)
@@ -85,7 +91,7 @@ impl StandIns<'_> {
                         ignores = self.same_shape
                             && path.is_empty()
                             && function.decorator_list.is_empty()
-                            && names_none_of(&argument_names(&function.args), |visit| {
+                            && names_none_of(&all_argument_names(&function.args), |visit| {
                                 visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
                             });
                     }
@@ -93,7 +99,7 @@ impl StandIns<'_> {
                         ignores = self.same_shape
                             && path.is_empty()
                             && function.decorator_list.is_empty()
-                            && names_none_of(&argument_names(&function.args), |visit| {
+                            && names_none_of(&all_argument_names(&function.args), |visit| {
                                 visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
                             });
                     }
@@ -110,7 +116,7 @@ impl StandIns<'_> {
             Expr::Lambda(lambda) => {
                 self.same_shape
                     && path.is_empty()
-                    && names_none_of(&argument_names(&lambda.args), |visit| {
+                    && names_none_of(&all_argument_names(&lambda.args), |visit| {
                         walk_expr(&lambda.body, &mut |expr| visit(expr));
                     })
             }
@@ -134,8 +140,53 @@ impl StandIns<'_> {
                         .find(|keyword| keyword.arg.as_deref() == Some(first))
                         .is_some_and(|keyword| self.ignores(&keyword.value, rest))
             }
-            _ => false,
+            value => self.is_deaf_instance(value, path),
         }
+    }
+
+    /// `Stub()`, where the method the owner calls names none of its
+    /// parameters. The fact covers every place of the test file that may put
+    /// another function there.
+    fn is_deaf_instance(&self, value: &Expr, path: &[&str]) -> bool {
+        let Expr::Call(call) = value else {
+            return false;
+        };
+        let Expr::Name(class) = call.func.as_ref() else {
+            return false;
+        };
+        let class = class.id.as_str();
+        let method = match path {
+            [] => "__call__",
+            [method] => method,
+            _ => return false,
+        };
+        let deaf = |classes: &[TestModuleClass]| {
+            classes
+                .iter()
+                .any(|known| known.name == class && known.deaf.iter().any(|name| name == method))
+        };
+        self.same_shape
+            && !self.parameters.iter().any(|parameter| parameter == class)
+            && match count_bindings(self.body, class) {
+                0 => deaf(&self.test.module_classes),
+                _ => deaf(&plain_module_classes(self.body)),
+            }
+    }
+
+    /// Whether the test hands `local` to the owner only, and leaves the method
+    /// at `path` and the object's own slots (`__class__`) alone.
+    fn stays_as_built(&self, local: &str, path: &[&str], given: &[Expr]) -> bool {
+        self.chains_of(local).iter().all(|(range, chain, load)| {
+            let chain: Vec<&str> = chain.split('.').skip(1).collect();
+            if chain.is_empty() {
+                !load || given.iter().any(|value| value.range() == *range)
+            } else {
+                shared_steps(&chain, path) == 0
+                    && chain
+                        .first()
+                        .is_some_and(|member| !member.starts_with("__"))
+            }
+        })
     }
 
     /// `Mock(**{"get.return_value": 5})`.
@@ -169,31 +220,8 @@ impl StandIns<'_> {
     /// Whether no use of `local` in the test shows the arguments of the call
     /// at `path`.
     fn shows_nothing(&self, local: &str, path: &[&str], given: &[Expr]) -> bool {
-        // The longest attribute chain that starts at each mention.
-        let mut chains: Vec<(TextRange, String, bool)> = Vec::new();
         let mut silent = true;
-        visit_exprs_in_statements(self.body, &mut |expr| {
-            let load = match expr {
-                Expr::Name(name) if name.id.as_str() == local => name.ctx.is_load(),
-                Expr::Attribute(attribute) => attribute.ctx.is_load(),
-                _ => return,
-            };
-            let Some(chain) = dotted(expr) else {
-                return;
-            };
-            if chain != local && !chain.starts_with(&format!("{local}.")) {
-                return;
-            }
-            let start = expr.range().start();
-            match chains.iter_mut().find(|(range, ..)| range.start() == start) {
-                Some(longest) if longest.0.len() < expr.range().len() => {
-                    *longest = (expr.range(), chain, load);
-                }
-                Some(_) => {}
-                None => chains.push((expr.range(), chain, load)),
-            }
-        });
-        for (range, chain, load) in &chains {
+        for (range, chain, load) in &self.chains_of(local) {
             let chain: Vec<&str> = chain.split('.').skip(1).collect();
             if chain.is_empty() {
                 silent &= !load || given.iter().any(|value| value.range() == *range);
@@ -225,6 +253,34 @@ impl StandIns<'_> {
             }
         }
         silent
+    }
+
+    /// The longest attribute chain at each mention of `local`, and whether it is
+    /// read there.
+    fn chains_of(&self, local: &str) -> Vec<(TextRange, String, bool)> {
+        let mut chains: Vec<(TextRange, String, bool)> = Vec::new();
+        visit_exprs_in_statements(self.body, &mut |expr| {
+            let load = match expr {
+                Expr::Name(name) if name.id.as_str() == local => name.ctx.is_load(),
+                Expr::Attribute(attribute) => attribute.ctx.is_load(),
+                _ => return,
+            };
+            let Some(chain) = dotted(expr) else {
+                return;
+            };
+            if chain != local && !chain.starts_with(&format!("{local}.")) {
+                return;
+            }
+            let start = expr.range().start();
+            match chains.iter_mut().find(|(range, ..)| range.start() == start) {
+                Some(longest) if longest.0.len() < expr.range().len() => {
+                    *longest = (expr.range(), chain, load);
+                }
+                Some(_) => {}
+                None => chains.push((expr.range(), chain, load)),
+            }
+        });
+        chains
     }
 
     /// The value a plain assignment stores in the target at `range`.
@@ -271,15 +327,25 @@ fn shared_steps(chain: &[&str], path: &[&str]) -> usize {
         .count()
 }
 
+/// [`argument_names`] leaves out what looks like an instance.
+fn all_argument_names(args: &ast::Arguments) -> Vec<String> {
+    let mut names = argument_names(args);
+    names.extend(["self".to_string(), "cls".to_string()]);
+    names
+}
+
 /// Whether what `walk` visits names none of `parameters`, and no builtin that
 /// could look them up.
-fn names_none_of(parameters: &[String], walk: impl FnOnce(&mut dyn FnMut(&Expr))) -> bool {
+pub(in crate::analysis::language::python) fn names_none_of(
+    parameters: &[String],
+    walk: impl FnOnce(&mut dyn FnMut(&Expr)),
+) -> bool {
     let mut named = false;
     walk(&mut |expr| {
         if let Expr::Name(name) = expr {
             let name = name.id.as_str();
             named |= parameters.iter().any(|parameter| parameter == name)
-                || matches!(name, "locals" | "vars" | "eval" | "exec" | "self");
+                || matches!(name, "locals" | "vars" | "eval" | "exec");
         }
     });
     !named

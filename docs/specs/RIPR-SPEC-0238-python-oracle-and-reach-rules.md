@@ -1836,14 +1836,20 @@ written out in that test:
 - a `Mock`, `MagicMock` or `AsyncMock` of `unittest.mock` whose called function
   has no `side_effect` but a list of answers or a built-in exception;
 - a `lambda` or local function that names none of its parameters, when both
-  versions pass as many arguments under the same names; or
+  versions pass as many arguments under the same names;
+- an object of a class that the test or its file defines, under the same
+  condition, when the called method names no parameter but `self`; or
 - a `SimpleNamespace` that holds one of these.
+
+The class has no base but `object` and no hook such as `__getattribute__`, and
+nothing in the file may put another function in the method's place
+(`stub.get = ..`, `monkeypatch.setattr(Stub, "get", ..)`, a decorator). The
+test hands the object to the owner only.
 
 Of a mock the test may read `called`, `call_count`, `assert_called()`,
 `assert_called_once()`, `assert_not_called()` and `return_value`. One whose
 arguments it may read (`assert_called_with`, `call_args`, `mock_calls`, a helper
-that takes it) keeps the credit, as does any other
-object, a fixture, and a class of the test file.
+that takes it) keeps the credit, as does any other object and a fixture.
 
 A name, alias or changed-sink credit also requires that the asserted value can
 depend on the owner's result (#6585). When every call of the owner in the

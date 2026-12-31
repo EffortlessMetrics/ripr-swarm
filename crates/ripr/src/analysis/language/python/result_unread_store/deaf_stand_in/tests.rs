@@ -9,7 +9,7 @@ use std::path::Path;
 
 /// The class of the line `new`, once `old`, of `source` when the test file
 /// holds `head` and one test with `body`.
-fn class_of(
+pub(super) fn class_of(
     source: &str,
     (old, new): (&str, &str),
     head: &str,

@@ -22,7 +22,7 @@
 //! pass the same number of arguments under the same names unless a mock takes
 //! them. Anything else keeps the credit.
 
-mod stand_in;
+pub(in crate::analysis::language::python) mod stand_in;
 
 use super::super::bool_oracle::count_bindings;
 use super::super::sink_alignment::field_apart::with_old_line;
@@ -709,5 +709,7 @@ fn function_of<'a>(
 
 #[cfg(test)]
 mod called_tests;
+#[cfg(test)]
+mod class_tests;
 #[cfg(test)]
 mod tests;

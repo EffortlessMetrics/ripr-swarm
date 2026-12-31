@@ -27,6 +27,8 @@ use super::module_callees::{own_scope_bindings, own_scope_binds};
 use super::module_constants::{
     assigned_attribute_names, visit_exprs_in_statements, visit_statements, walk_expr,
 };
+use super::result_unread_store::deaf_stand_in::stand_in::names_none_of;
+use super::sink_alignment::argument_names;
 use rustpython_parser::ast::{
     Arguments, Constant, Expr, ExprCall, ExprContext, Ranged, Stmt, StmtClassDef,
 };
@@ -42,6 +44,10 @@ pub(super) struct TestModuleClass {
     /// ([`intercepted_attributes`]).
     #[serde(default)]
     pub(super) intercepted: Vec<String>,
+    /// Methods that never name what they are called with (`def get(self,
+    /// key): return 5`), whatever else they do ([`deaf_methods`]).
+    #[serde(default)]
+    pub(super) deaf: Vec<String>,
 }
 
 impl TestModuleClass {
@@ -169,9 +175,82 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
             name: class.name.to_string(),
             methods,
             intercepted: intercepted_attributes(&class.body),
+            deaf: deaf_methods(class, &members, &builtin_decorators, |method| {
+                writes
+                    .iter()
+                    .any(|(_, written)| written.may_replace(method))
+            }),
         });
     }
     classes
+}
+
+/// The methods of `class` that name none of their parameters but the instance,
+/// so that a call on an instance runs the same whatever it is given (#23305).
+/// `replaced` is asked whether some code of the module may put another function
+/// in the method's place.
+fn deaf_methods(
+    class: &StmtClassDef,
+    members: &HashMap<String, usize>,
+    builtin_decorators: &[&str],
+    replaced: impl Fn(&str) -> bool,
+) -> Vec<String> {
+    if DISPATCH_HOOKS
+        .iter()
+        .any(|hook| *hook != "__init__" && members.contains_key(*hook))
+    {
+        return Vec::new();
+    }
+    let builtin = |decorator: &Expr, wanted: &str| {
+        matches!(decorator, Expr::Name(name) if name.id.as_str() == wanted)
+            && builtin_decorators.contains(&wanted)
+            && !members.contains_key(wanted)
+    };
+    class
+        .body
+        .iter()
+        .filter_map(|member| match member {
+            Stmt::FunctionDef(function) => Some((
+                &function.name,
+                &function.body,
+                &function.decorator_list,
+                &function.args,
+            )),
+            Stmt::AsyncFunctionDef(function) => Some((
+                &function.name,
+                &function.body,
+                &function.decorator_list,
+                &function.args,
+            )),
+            _ => None,
+        })
+        .filter(|(name, body, decorators, args)| {
+            let first = args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .next()
+                .map(|arg| arg.def.arg.as_str());
+            // `def get(*args)` holds the instance and the rest.
+            let Some(first) = first else {
+                return false;
+            };
+            let instance = match decorators.as_slice() {
+                [] => Some(first),
+                [only] if builtin(only, "classmethod") => Some(first),
+                [only] if builtin(only, "staticmethod") && !matches!(first, "self" | "cls") => None,
+                _ => return false,
+            };
+            let mut parameters = argument_names(args);
+            parameters.retain(|parameter| Some(parameter.as_str()) != instance);
+            members.get(name.as_str()) == Some(&1)
+                && names_none_of(&parameters, |visit| {
+                    visit_exprs_in_statements(body, &mut |expr| visit(expr));
+                })
+                && !replaced(name.as_str())
+        })
+        .map(|(name, ..)| name.to_string())
+        .collect()
 }
 
 /// Whether `decorator` is the standard library's `dataclass`, bare or called
