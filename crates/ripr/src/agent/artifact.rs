@@ -1240,8 +1240,7 @@ fn check_findings_run_is_whole(
     Ok(())
 }
 
-/// The completeness and shape rules a validated findings document must meet
-/// before its gaps can be compared.
+/// Without a target gap every id must be comparable, so none may stand twice.
 fn refuse_any_gap_id_listed_more_than_once(
     label: &str,
     gaps: &[CheckFindingsGap],
@@ -1270,6 +1269,8 @@ fn refuse_focus_gap_listed_more_than_once(
     Ok(())
 }
 
+/// The completeness and shape rules a validated findings document must meet
+/// before its gaps can be compared.
 fn check_findings_gaps(
     label: &str,
     analysis_outcome: Option<CheckFindingsOutcome>,
