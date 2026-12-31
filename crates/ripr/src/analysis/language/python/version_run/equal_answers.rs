@@ -12,7 +12,8 @@
 //! The exact assertion reads the changed value, and it passes on both lines.
 //! The reading runs each call the tests make on both versions. It speaks only
 //! when it has read every one of them: a call it cannot run, an argument it
-//! cannot read, or one call with two answers leaves the credit as it is.
+//! cannot read, or one call with two answers leaves the credit as it is. Two
+//! answers that the test cannot tell apart count as one (`unread.rs`, #23542).
 //!
 //! It also needs an input that does tell the versions apart, or that no call
 //! came to the changed line. `a * b` made `b * a` has none: there is nothing
@@ -37,6 +38,10 @@ use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, parse};
+
+mod unread;
+
+use unread::{ApartCall, Reads, bound_and_unread};
 
 /// Calls run per finding. A test with more keeps the credit.
 const MAX_CALLS: usize = 256;
@@ -64,12 +69,13 @@ pub(in super::super) fn equal_answers(
     if integer_equivalent_rewrite(new_line, site.old_line_text) {
         return None;
     }
-    let (seen, raises, telling, idle) = with_versions(owner, site, |old, new| {
+    let (seen, raises, telling, idle, apart) = with_versions(owner, site, |old, new| {
         let calls = tests.iter().map(|test| (*test, owner));
         let Alike {
             seen,
             given,
             raises,
+            apart,
         } = answers_alike(owner, (old, new), calls, owners)?;
         // The line of a parameter's default stands in no statement.
         let in_body = |module: &Module<'_>| {
@@ -82,6 +88,9 @@ pub(in super::super) fn equal_answers(
         let idle = [old, new]
             .iter()
             .all(|module| in_body(module) && !module.ran_change.get());
+        if !apart.is_empty() {
+            return Some((seen, raises, None, false, apart));
+        }
         let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line]);
         // Without an input that tells the versions apart, the edit may change
         // no result, unless no call came to it.
@@ -90,7 +99,7 @@ pub(in super::super) fn equal_answers(
             None if idle => None,
             None => return None,
         };
-        Some((seen, raises, shown, idle))
+        Some((seen, raises, shown, idle, apart))
     })?;
     // The calls read are all there are.
     let enumerated = if owner.class_path.is_empty() {
@@ -118,6 +127,16 @@ pub(in super::super) fn equal_answers(
         Some((input, results)) => (Some(input), format!("; {results}")),
         None => (None, String::new()),
     };
+    if let Some(call) = apart
+        .iter()
+        .find(|call| call.shown.is_some())
+        .or(apart.first())
+    {
+        // `assert sorted(f(3)) == [1, 3]` may be the only check (#23593).
+        let alike = (!observed_values.is_empty())
+            .then(|| format!("{same} with the old line and with the new one{shown}"));
+        return Some(call.evidence(owner, alike.as_deref(), observed_values));
+    }
     let (reason, infection) = if idle {
         (
             format!(
@@ -174,6 +193,7 @@ fn answers_alike<'t>(
         seen: Vec::new(),
         given: Vec::new(),
         raises: false,
+        apart: Vec::new(),
     };
     for (test, called) in calls.clone() {
         reader.called = called;
@@ -188,13 +208,14 @@ fn answers_alike<'t>(
         module.foreign_writes.may_rebind(name, &owner.file)
             || calls.clone().any(|(test, _)| may_replace(test, name))
     };
-    if reader.seen.is_empty() || reader.read.iter().any(replaced) {
+    if reader.seen.is_empty() && reader.apart.is_empty() || reader.read.iter().any(replaced) {
         return None;
     }
     Some(Alike {
         seen: reader.seen,
         given: reader.given,
         raises: reader.raises,
+        apart: reader.apart,
     })
 }
 
@@ -205,6 +226,8 @@ struct Alike {
     given: Vec<Given>,
     /// Whether one of them raises.
     raises: bool,
+    /// The other calls, whose two answers no test tells apart.
+    apart: Vec<ApartCall>,
 }
 
 struct Reader<'r, 'a> {
@@ -220,6 +243,7 @@ struct Reader<'r, 'a> {
     /// The arguments of each call.
     given: Vec<Given>,
     raises: bool,
+    apart: Vec<ApartCall>,
 }
 
 /// One test whose body is read statement by statement.
@@ -350,7 +374,7 @@ impl Reader<'_, '_> {
         for statement in body {
             match statement {
                 Stmt::For(each) => {
-                    self.calls(&each.iter, within, rows)?;
+                    self.calls(&each.iter, Reads::All, within, rows)?;
                     // A later pass sees what an earlier one bound.
                     forget(&each.body, rows)?;
                     let mut passes = Vec::new();
@@ -386,7 +410,7 @@ impl Reader<'_, '_> {
                 }
                 Stmt::With(with) => {
                     for item in &with.items {
-                        self.calls(&item.context_expr, within, rows)?;
+                        self.calls(&item.context_expr, Reads::All, within, rows)?;
                         if let Some(target) = &item.optional_vars {
                             forget_target(target, rows);
                         }
@@ -394,7 +418,7 @@ impl Reader<'_, '_> {
                     self.block(&with.body, within, rows)?;
                 }
                 Stmt::If(branch) => {
-                    self.calls(&branch.test, within, rows)?;
+                    self.calls(&branch.test, Reads::All, within, rows)?;
                     for body in [&branch.body, &branch.orelse] {
                         self.block(body, within, &mut rows.clone())?;
                     }
@@ -402,7 +426,11 @@ impl Reader<'_, '_> {
                     forget(&branch.orelse, rows)?;
                 }
                 Stmt::Assign(assign) => {
-                    self.calls(&assign.value, within, rows)?;
+                    let reads = match bound_and_unread(assign, within.text) {
+                        true => Reads::Nothing(&assign.value),
+                        false => Reads::All,
+                    };
+                    self.calls(&assign.value, reads, within, rows)?;
                     for row in rows.iter_mut() {
                         let value = self
                             .value(&assign.value, row)
@@ -417,12 +445,21 @@ impl Reader<'_, '_> {
                     }
                 }
                 Stmt::Assert(assertion) => {
-                    self.calls(&assertion.test, within, rows)?;
+                    self.calls(&assertion.test, Reads::Truth(&assertion.test), within, rows)?;
                     if let Some(message) = &assertion.msg {
-                        self.calls(message, within, rows)?;
+                        self.calls(message, Reads::Unread, within, rows)?;
                     }
                 }
-                Stmt::Expr(expression) => self.calls(&expression.value, within, rows)?,
+                Stmt::Expr(expression) => {
+                    let reads = match expression.value.as_ref() {
+                        Expr::Call(call) if asserts(call) => Reads::Assertion(call),
+                        Expr::Call(call) if unread::prints(call, within.test, within.text) => {
+                            Reads::Unread
+                        }
+                        value => Reads::Nothing(value),
+                    };
+                    self.calls(&expression.value, reads, within, rows)?;
+                }
                 Stmt::Pass(_) => {}
                 // The count of read calls refuses a test whose owner calls
                 // stand in a statement that is not followed.
@@ -442,7 +479,13 @@ impl Reader<'_, '_> {
     }
 
     /// Runs every owner call in `expression` on both versions, once per row.
-    fn calls(&mut self, expression: &Expr, within: &mut Body<'_>, rows: &[Names]) -> Option<()> {
+    fn calls(
+        &mut self,
+        expression: &Expr,
+        reads: Reads<'_>,
+        within: &mut Body<'_>,
+        rows: &[Names],
+    ) -> Option<()> {
         let mut found = Vec::new();
         walk_expr(expression, &mut |part| {
             if let Expr::Call(call) = part
@@ -451,13 +494,54 @@ impl Reader<'_, '_> {
                 found.push(call.clone());
             }
         });
+        let mut ran: Vec<Vec<Ran>> = rows.iter().map(|_| Vec::new()).collect();
         for call in &found {
             within.calls += 1;
-            for row in rows {
-                if self.seen.len() >= MAX_CALLS {
+            for (row, ran) in rows.iter().zip(&mut ran) {
+                if self.seen.len() + self.apart.len() >= MAX_CALLS {
                     return None;
                 }
-                self.call(call, within, row)?;
+                ran.push(self.call(call, within, row)?);
+            }
+        }
+        for (row, ran) in rows.iter().zip(ran) {
+            if ran.iter().any(|call| call.given.is_some()) {
+                self.passes_with_both(&found, ran, reads, within, row)?;
+            }
+        }
+        Some(())
+    }
+
+    /// Whether the test passes this expression with the answers `ran` of both
+    /// versions, so that it cannot tell them apart (`unread.rs`).
+    fn passes_with_both(
+        &mut self,
+        calls: &[ast::ExprCall],
+        ran: Vec<Ran>,
+        reads: Reads<'_>,
+        within: &Body<'_>,
+        row: &Names,
+    ) -> Option<()> {
+        if let Some(check) = reads.check(calls, within.text)? {
+            for version in [|ran: &Ran| ran.old.clone(), |ran: &Ran| ran.new.clone()] {
+                let mut names = row.clone();
+                names.extend(
+                    ran.iter()
+                        .enumerate()
+                        .map(|(at, ran)| (unread::result_name(at), version(ran))),
+                );
+                if !self.value(&check, &names)?.truth() {
+                    return None;
+                }
+            }
+        }
+        for Ran { old, new, given } in ran {
+            // `2` and `2.0`: no `==` asks which one it is.
+            if let Some(given) = given
+                && old.equals(&new) == Some(false)
+            {
+                let spelled = given.text(self.owner);
+                self.apart.push(ApartCall::new(spelled, &old, &new));
             }
         }
         Some(())
@@ -562,8 +646,9 @@ impl Reader<'_, '_> {
         only_calls.then_some(objects)
     }
 
-    /// `None` when the call has two answers or none that is read.
-    fn call(&mut self, call: &ast::ExprCall, within: &Body<'_>, row: &Names) -> Option<()> {
+    /// `None` when an answer of the call is not read, or one version raises and
+    /// the other does not.
+    fn call(&mut self, call: &ast::ExprCall, within: &Body<'_>, row: &Names) -> Option<Ran> {
         let object = if self.owner.class_path.is_empty() {
             None
         } else {
@@ -628,7 +713,26 @@ impl Reader<'_, '_> {
             old.alike(&new, same) && (within.only_compares || !new.holds_container())
         };
         if !alike {
-            return None;
+            let (Answer::Returned(old), Answer::Returned(new)) = (old, new) else {
+                return None;
+            };
+            let mut held = positional
+                .iter()
+                .chain(keywords.iter().map(|(_, value)| value));
+            // The function may change what it is given.
+            if object.is_some() || held.any(Value::holds_container) {
+                return None;
+            }
+            old.equals(&new)?;
+            let given = Given {
+                object,
+                call: (positional, keywords),
+            };
+            return Some(Ran {
+                old,
+                new,
+                given: Some(given),
+            });
         }
         let line = within.text.get(..at)?.matches('\n').count() + within.test.line;
         let written = within.text.get(at..usize::from(call.range().end()))?;
@@ -651,8 +755,25 @@ impl Reader<'_, '_> {
             },
             context: ValueContext::FunctionArgument,
         });
-        Some(())
+        let value = |answer| match answer {
+            Answer::Returned(value) => value,
+            // Nothing reads the value of a call that raises.
+            Answer::Raised(_) => Value::None,
+        };
+        Some(Ran {
+            old: value(old),
+            new: value(new),
+            given: None,
+        })
     }
+}
+
+/// The values a call returns in the old and in the new version.
+struct Ran {
+    old: Value,
+    new: Value,
+    /// The arguments, when the two values are not one.
+    given: Option<Given>,
 }
 
 /// The same value of the same type. `2 == 2.0` in Python, yet a test can tell

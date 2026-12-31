@@ -4002,7 +4002,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     that no tested call comes to is `weakly_exposed` all the same, also when ripr
     cannot read the line (#21521). So `max(n, 0)` made `max(n, 1)` is not credited by
     `assert f(5) == 5` alone, and is by `assert f(-1) == 0` beside it, in the
-    same test or another. The same holds for a comparison of a computed value
+    same test or another. Two different answers count as one when the test cannot
+    tell them apart (#23542): the result is thrown away, bound to a name that nothing
+    else in the test spells, or read by one `assert` (or a `unittest` check such as
+    `assertGreater`) that ripr runs with both answers and that holds with each, as
+    `assert f(5) > 3` does for 10 and 15. That may be the test's only check, as in
+    `sorted(f(3)) == [1, 3]` for `[3, 1]` and `[1, 3]` (#23593). The message then names that call and the
+    exact check to add. The same holds for a comparison of a computed value
     (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
     changed default. The message names one call with its value, and asks for a
     nearby input that returned two different values. The search varies one

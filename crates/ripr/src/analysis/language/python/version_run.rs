@@ -754,6 +754,9 @@ impl<'m, 'a> Run<'m, 'a> {
                 builtins::arithmetic(&binary.op, left, right)
             }
             Expr::Compare(compare) => {
+                if let Some(same) = self.sets_equal(compare, names) {
+                    return same.map(Value::Bool);
+                }
                 let mut left = self.value(&compare.left, names)?;
                 for (op, right) in compare.ops.iter().zip(&compare.comparators) {
                     // `in {1, 2}`: a set is read only where it is searched.
@@ -943,8 +946,83 @@ impl<'m, 'a> Run<'m, 'a> {
                 self.read.insert(name.to_string());
                 builtins::paired(name, walked).map(Value::List)
             }
-            other => self.value(other, names),
+            // A dictionary is walked by its keys.
+            other => match self.value(other, names)? {
+                Value::Dict(entries) => Some(Value::List(
+                    entries.into_iter().map(|(key, _)| key).collect(),
+                )),
+                value => Some(value),
+            },
         }
+    }
+
+    /// `set(a) == {1, 2}`: a set is no value here, so two are read only where
+    /// they are compared. The outer `None` is another comparison.
+    fn sets_equal(&mut self, compare: &ast::ExprCompare, names: &Names) -> Option<Option<bool>> {
+        let equal = match compare.ops.as_slice() {
+            [ast::CmpOp::Eq] => true,
+            [ast::CmpOp::NotEq] => false,
+            _ => return None,
+        };
+        let right = compare.comparators.first()?;
+        if !self.is_set(&compare.left, names) || !self.is_set(right, names) {
+            return None;
+        }
+        let within = |one: &[Value], other: &[Value]| {
+            for item in one {
+                let mut found = false;
+                for known in other {
+                    found |= item.equals(known)?;
+                }
+                if !found {
+                    return Some(false);
+                }
+            }
+            Some(true)
+        };
+        let mut same = || {
+            let (left, right) = (
+                self.set_items(&compare.left, names)?,
+                self.set_items(right, names)?,
+            );
+            Some((within(&left, &right)? && within(&right, &left)?) == equal)
+        };
+        Some(same())
+    }
+
+    fn is_set(&self, expression: &Expr, names: &Names) -> bool {
+        match expression {
+            Expr::Set(_) => true,
+            Expr::Call(call) => {
+                matches!(call.func.as_ref(), Expr::Name(name)
+                    if name.id.as_str() == "set"
+                        && !names.contains_key("set")
+                        && !self.module.functions.contains_key("set")
+                        && self.module.names.unbound("set"))
+                    && call.keywords.is_empty()
+                    && call.args.len() <= 1
+            }
+            _ => false,
+        }
+    }
+
+    fn set_items(&mut self, expression: &Expr, names: &Names) -> Option<Vec<Value>> {
+        let items = match expression {
+            Expr::Set(set) => self.values(&set.elts, names)?,
+            Expr::Call(call) => {
+                self.read.insert("set".to_string());
+                match call.args.first() {
+                    None => Vec::new(),
+                    Some(walked) => match self.items(walked, names)? {
+                        Value::List(items) | Value::Tuple(items) => items,
+                        _ => return None,
+                    },
+                }
+            }
+            _ => return None,
+        };
+        // Python hashes each, and raises for a list.
+        (!items.iter().any(Value::holds_container)).then_some(items)
     }
 
     /// Whether `call` is `enumerate(...)`, `zip(...)` or `reversed(...)`.
