@@ -711,6 +711,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
             fold_helpers: None,
             moved_constant: None,
             index: &crate::analysis::RustIndex::default(),
+            old_owner: None,
         },
         true,
         InputAssertionRebinding::default(),
@@ -762,6 +763,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// same diff moves, read with each version's own value per test row.
     pub(in crate::analysis) moved_constant: Option<&'a super::MovedConstant>,
     pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
+    /// #19793: the owner's whole text before the diff, when the diff changes
+    /// more than the probe's line and shows every old line.
+    pub(in crate::analysis) old_owner: Option<&'a str>,
 }
 
 /// #17347: the owner's indexed file, read lazily. The index read is traced
@@ -1053,6 +1057,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         receiver_constructors,
         moved_constant,
         index,
+        old_owner,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
     // discriminator reads the predicate lens's gap, never a better reading:
@@ -1531,6 +1536,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             discriminants: receiver_discriminants,
                             constructors: receiver_constructors,
                             helpers: fold_helpers,
+                            old_owner,
                         },
                         !integer_names_rebound,
                         Some(index),
@@ -1541,7 +1547,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         let file = owner_file_source?;
                         crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
                             owner,
-                            (before, &probe.expression),
+                            (before, &probe.expression, old_owner),
                             related_tests,
                             || file.source(),
                             file.changed_lines,
