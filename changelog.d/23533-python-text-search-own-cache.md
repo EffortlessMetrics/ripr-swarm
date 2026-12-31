@@ -1,5 +1,4 @@
 <!-- section: Fixed -->
-- Python: a tested message keeps its credit on the second run. ripr found the
-  changed text in its own cache, in a saved ripr report, in a diff saved in the
-  project root, in coverage's `htmlcov` or in a virtual environment, and no
-  longer credited the test that requires it (#23533).
+- Python: a tested message keeps its credit when a saved ripr report, a diff in
+  the project root, coverage's `htmlcov` or a virtual environment repeats the
+  changed text. ripr no longer takes these for data files of the project (#23533).

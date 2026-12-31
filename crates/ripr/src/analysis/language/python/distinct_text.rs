@@ -29,6 +29,8 @@ use super::module_constants::assigned_attribute_names;
 use super::source_facts::parse_module_result;
 use super::static_limits::test_has_mocked_module;
 use super::{PythonAssertion, PythonTest};
+use crate::analysis::diff::ripr_artifact_roots;
+use crate::analysis::seam_cache::cache_base_dir;
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::{Mode, StringKind, Tok, lexer::lex};
 use std::cell::RefCell;
@@ -442,21 +444,19 @@ const NO_DATA_FOLDERS: [&str; 8] = [
 /// project. A message catalog, a template or recorded output can print it
 /// without the changed line. A folder too large to search counts as one that
 /// holds it. Prose, such as `docs` or a `README.md`, is not searched, and
-/// neither is what ripr wrote.
+/// neither is what ripr wrote or other copies of the source: a report, the diff
+/// itself, coverage's pages.
 pub(super) fn stands_in_data_file(root: &Path, file: &Path, used: &DistinctTextUse) -> bool {
-    let cache = crate::analysis::seam_cache::cache_base_dir(root);
-    stands_in_data_file_beside_cache(root, file, used, &cache)
+    stands_beside_cache(root, &cache_base_dir(root), file, used)
 }
 
-/// [`stands_in_data_file`] with ripr's cache at `cache`.
-pub(super) fn stands_in_data_file_beside_cache(
+pub(super) fn stands_beside_cache(
     root: &Path,
+    cache: &Path,
     file: &Path,
     used: &DistinctTextUse,
-    cache: &Path,
 ) -> bool {
-    // `RIPR_CACHE_DIR` can place the cache anywhere in the project.
-    let written: Vec<PathBuf> = crate::analysis::ripr_artifact_roots(root, cache, None)
+    let own: Vec<PathBuf> = ripr_artifact_roots(root, cache, None)
         .into_iter()
         .map(|folder| root.join(folder))
         .collect();
@@ -465,97 +465,96 @@ pub(super) fn stands_in_data_file_beside_cache(
         .filter_map(Path::parent)
         .map(|folder| root.join(folder))
         .collect();
-    folders_hold_text(root, &written, beside, &used.text, DATA_ENTRIES, false)
-        || folders_hold_text(
-            root,
-            &written,
-            vec![root.to_path_buf()],
-            &used.text,
-            PROJECT_ENTRIES,
-            true,
-        )
+    let search = Search {
+        root,
+        own: &own,
+        text: &used.text,
+    };
+    search.finds_text(beside, DATA_ENTRIES, false)
+        || search.finds_text(vec![root.to_path_buf()], PROJECT_ENTRIES, true)
 }
 
-fn folders_hold_text(
-    root: &Path,
-    written: &[PathBuf],
-    mut open: Vec<PathBuf>,
-    text: &str,
-    mut left: usize,
-    whole_project: bool,
-) -> bool {
-    while let Some(folder) = open.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            return true;
-        };
-        for entry in entries {
-            let Ok((kind, entry)) = entry.and_then(|entry| Ok((entry.file_type()?, entry))) else {
+struct Search<'s> {
+    root: &'s Path,
+    /// Folders ripr writes.
+    own: &'s [PathBuf],
+    text: &'s str,
+}
+
+impl Search<'_> {
+    fn finds_text(&self, mut open: Vec<PathBuf>, mut left: usize, whole_project: bool) -> bool {
+        let text = self.text;
+        while let Some(folder) = open.pop() {
+            let Ok(entries) = std::fs::read_dir(&folder) else {
                 return true;
             };
-            let Some(rest) = left.checked_sub(1) else {
-                return true;
-            };
-            left = rest;
-            let path = entry.path();
-            let name = entry.file_name();
-            if kind.is_dir() {
-                let name = name.to_string_lossy();
-                // The bytecode cache repeats the module itself.
-                let skipped = name == "__pycache__"
-                    || name.starts_with('.')
-                    || written.contains(&path)
-                    || holds_no_project_text(&folder, &path, &name)
-                    || (whole_project && NO_DATA_FOLDERS.contains(&name.as_ref()));
-                if !skipped {
-                    open.push(path);
+            // Beside a module at the top of the project stand its build folders.
+            let skips_folders = whole_project || folder == self.root;
+            for entry in entries {
+                let Ok((kind, entry)) = entry.and_then(|entry| Ok((entry.file_type()?, entry)))
+                else {
+                    return true;
+                };
+                let Some(rest) = left.checked_sub(1) else {
+                    return true;
+                };
+                left = rest;
+                let path = entry.path();
+                let name = entry.file_name();
+                if kind.is_dir() {
+                    let name = name.to_string_lossy();
+                    // The bytecode cache repeats the module itself.
+                    let skipped = name == "__pycache__"
+                        || name.starts_with('.')
+                        || (skips_folders && NO_DATA_FOLDERS.contains(&name.as_ref()))
+                        || self.own.contains(&path)
+                        // Coverage's pages of the source, and an environment
+                        // of any name.
+                        || name == "htmlcov"
+                        || path.join("pyvenv.cfg").is_file();
+                    if !skipped {
+                        open.push(path);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let end = path
-                .extension()
-                .map(|end| end.to_string_lossy().to_ascii_lowercase());
-            let searched = match end.as_deref() {
-                Some("py" | "pyc") => false,
-                // The change itself, saved for `--diff`. A patch further down
-                // can be the input of a test.
-                Some("diff" | "patch") if folder == root => false,
-                Some(end) if whole_project => DATA_KINDS.contains(&end),
-                None => !whole_project,
-                Some(_) => true,
-            };
-            if !searched {
-                continue;
-            }
-            let small = std::fs::metadata(&path).is_ok_and(|data| data.len() <= DATA_BYTES);
-            let free_of_text = small
-                && std::fs::read(&path)
-                    .is_ok_and(|bytes| !holds(&bytes, text.as_bytes()) || is_ripr_report(&bytes));
-            if !free_of_text {
-                return true;
+                let end = path
+                    .extension()
+                    .map(|end| end.to_string_lossy().to_ascii_lowercase());
+                let searched = match end.as_deref() {
+                    Some("py" | "pyc") => false,
+                    // The change itself, saved for `--diff`. A patch further
+                    // down can be the input of a test.
+                    Some("diff" | "patch") if folder == self.root => false,
+                    Some(end) if whole_project => DATA_KINDS.contains(&end),
+                    None => !whole_project,
+                    Some(_) => true,
+                };
+                if !searched {
+                    continue;
+                }
+                let small = std::fs::metadata(&path).is_ok_and(|data| data.len() <= DATA_BYTES);
+                let free_of_text = small
+                    && std::fs::read(&path).is_ok_and(|bytes| {
+                        !holds(&bytes, text.as_bytes()) || is_ripr_report(&bytes)
+                    });
+                if !free_of_text {
+                    return true;
+                }
             }
         }
+        false
     }
-    false
-}
-
-/// Whether a file is a saved report of ripr, in JSON or as text. It repeats the
-/// changed line.
-fn is_ripr_report(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"ripr static RIPR exposure analysis")
-        || holds(bytes, b"\"canonical_gap_id\"")
 }
 
 fn holds(bytes: &[u8], part: &[u8]) -> bool {
     bytes.windows(part.len()).any(|window| window == part)
 }
 
-/// Whether a folder holds what ripr wrote itself (its cache keeps a copy of
-/// the changed module), coverage's pages of the source, or installed packages.
-/// A module in the project root has them beside it.
-fn holds_no_project_text(parent: &Path, folder: &Path, name: &str) -> bool {
-    matches!(name, "htmlcov" | "node_modules")
-        || name == "ripr" && parent.file_name().is_some_and(|parent| parent == "target")
-        || folder.join("pyvenv.cfg").is_file()
+/// Whether a file is a saved report of ripr, as text or in JSON. It repeats the
+/// changed line.
+fn is_ripr_report(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"ripr static RIPR exposure analysis")
+        || holds(bytes, b"\"canonical_gap_id\"")
 }
 
 /// Whether the test's file imports a module of the top package that holds

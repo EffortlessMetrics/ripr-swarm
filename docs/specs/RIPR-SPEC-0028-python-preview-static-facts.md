@@ -1051,10 +1051,10 @@ lines keep their own findings. A file that is
 not Python and holds the text in or below the folder of the test or of the
 changed file refuses the reading too, and so does a data file or template
 (JSON, YAML, TOML, INI, CSV, text, XML, HTML, gettext) anywhere else in the
-project, `docs` and build folders apart. What ripr wrote (`target/ripr`, its cache
-folder, a saved report), a `.diff` or `.patch` in the project root, `htmlcov`,
-`node_modules` and virtual environments are not searched, also beside a module in
-the project root (#23533). A test that reads a file (`open`,
+project, `docs` and build folders apart. Saved ripr reports, a
+`.diff` or `.patch` in the project root, `htmlcov` and virtual environments
+repeat the changed line but supply it to no test, so they are not searched
+(#23533). A test that reads a file (`open`,
 `read_text`, `read_bytes`, `readlines`), itself or through a name of its file
 or a `conftest.py` that it uses, is refused as well: it may check a document. Texts from installed packages are not
 checked, nor is code that rewrites the new text back into the old one.
@@ -1121,6 +1121,11 @@ relation to `Flags.is_`; it carries no graded oracle and never reaches
 unchanged: the same two bounds and limit, a caller in another module read as
 `cross_module_caller_call`. A method that bare-calls the function is not
 taken as a caller; it is left unfollowed like the method callers below.
+
+Files that ripr writes itself do not count (#23148): its cache quotes the changed
+line, and stands beside a module at the top of the project. There, `target`,
+`build`, `dist`, `venv`, `node_modules`, `site-packages` and `docs` directly in
+the project folder are left out as in the search of the whole project.
 
 Every condition withholds. The receiver is a positional or keyword-only
 parameter annotated with the class's bare name, quoted or not, and bound
