@@ -24,6 +24,9 @@ use changed_constant::{
     typescript_changed_operator,
 };
 pub(super) use owner_mentions::CallerText;
+pub(crate) use owner_mentions::{
+    body_calls_names, entry_calls_only_plain_assertions, has_dropped_calls_to_names,
+};
 
 mod mocked_call_argument;
 
