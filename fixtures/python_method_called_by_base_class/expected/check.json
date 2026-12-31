@@ -1,0 +1,104 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_method_called_by_base_class/input",
+  "config_path": "<cwd>/fixtures/python_method_called_by_base_class/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:6865f76b1f82dc2a","base_revision":null,"input_identity":"sha256:1f4a54c5e974651878442fbc692121fdf06459c13fe670e674b9ef81cf00aee1","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:pkg_params.py:python_preview:b0f48ecf",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "discriminator_not_established", "summary": "whether a test checks this behavior is not established"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:pkg_params.py:python_preview:b0f48ecf",
+        "family": "return_value",
+        "delta": "value",
+        "file": "pkg/params.py",
+        "line": 15,
+        "expression": "        return decls[0].lstrip(\"-\")",
+        "owner": "python:pkg/params.py::Option._parse_decls"
+       },
+      "ripr": {
+        "reach": {"state":"weak","confidence":"low","summary":"1 heuristic Python test link(s) found for owner `_parse_decls`; relation is uncertain"},
+        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"weak","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
+      ],
+      "evidence_path": ["reach weak: 1 heuristic Python test link(s) found for owner `_parse_decls`; relation is uncertain", "infection unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python infection claim.", "propagation unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python propagation claim.", "observation weak: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `python_transitive_reach_unresolved` prevents a safe Python discriminator claim.", "related test tests/test_params.py:4 test_long_name uses exact value oracle, not graded against this probe: assert option.name == \"shout\""],
+      "flow_sinks": [
+      ],
+      "evidence": ["owner: Option._parse_decls", "owner_kind: method", "static_limit python_transitive_reach_unresolved: related tests reach `_parse_decls` only through its callers (`Option.__init__`)", "test_framework: pytest (test_long_name)", "test_verify_command: python -m pytest tests/test_params.py::test_long_name (test_long_name)", "related_test_relation: helper_owner_call (test_long_name)", "related_test_uncertain: helper_owner_call (test_long_name)", "helper_owner_call: Option.__init__ calls _parse_decls (test_long_name)"],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_parse_decls` directly, but `tests/test_params.py` uses `Option.__init__`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_parse_decls` directly in a test with an exact-value assertion."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_long_name",
+          "file": "tests/test_params.py",
+          "line": 4,
+          "oracle_strength": "unknown",
+          "oracle_kind": "exact_value",
+          "oracle": "assert option.name == \"shout\"",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "stop_reasons": ["transitive_reach_unresolved"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "static_limit_kind": "python_transitive_reach_unresolved",
+      "changed_sink": "decls, lstrip",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["pkg/params.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"pkg/params.py","digest":"sha256:8f9b17d29d97fe9d80c8e306fa7f9e580a07dabf2acad2119511610b48884f7e"}]}
+}

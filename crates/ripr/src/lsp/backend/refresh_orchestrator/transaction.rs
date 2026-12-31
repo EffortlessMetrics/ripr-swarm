@@ -4,7 +4,7 @@ use super::super::{
     AnalysisSnapshot, CommittedDiagnostics, Diagnostic, DiagnosticRefreshPlan,
     DiagnosticResultIdCache, MessageType, RefreshRequest, WorkspaceDiagnostics,
     bind_seam_evidence_identity, compute_delivery_selection, diagnostics_by_uri_from_batches,
-    quarantine_withdrawal_log_message, rollback_push_diagnostics, withdrawn_quarantine_diagnostics,
+    quarantine_withdrawal_log_message, rollback_push_diagnostics,
 };
 use super::RefreshExecution;
 use crate::lsp::diagnostics::diagnostic_refresh_plan;
@@ -264,7 +264,7 @@ impl RefreshExecution<'_> {
                 }
             }
             let items = pending_quarantine
-                .map(|(_, reason)| withdrawn_quarantine_diagnostics(reason))
+                .map(|(_, reason)| backend.paused_diagnostics_for_uri(uri, reason))
                 .unwrap_or_default();
             backend
                 .publish_diagnostics(uri.clone(), items, version)

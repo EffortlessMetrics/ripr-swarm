@@ -37,6 +37,16 @@ pub(crate) fn is_name_letter(ch: impl Borrow<char>) -> bool {
             | '\u{FE20}'..='\u{FE2F}')
 }
 
+/// Whether `ch` continues a name and has one spelling only.
+///
+/// Rust composes a name before it compares it, so `é` and `e` followed by
+/// U+0301 name the same item. A check that accepts a whole name and then
+/// compares it as written takes this rule, and refuses a name that the source
+/// can also spell another way.
+pub(crate) fn is_settled_name_letter(ch: char) -> bool {
+    is_name_letter(ch) && folds_to_itself(ch)
+}
+
 /// Whether `ch` starts a name that Rust's casing lints expect of a value.
 ///
 /// A local, parameter or function starts with a lowercase letter, or with a
@@ -66,6 +76,37 @@ pub(crate) fn is_name_byte_at(bytes: &[u8], at: usize) -> bool {
         .find_map(|end| std::str::from_utf8(&bytes[start..end]).ok())
         .and_then(|text| text.chars().next())
         .is_some_and(is_name_letter)
+}
+
+/// Whether Python can only mean `ch` itself when `ch` stands in a name.
+///
+/// Python folds a name by NFKC, so a fullwidth `ｋ` or the Kelvin sign spells
+/// `k`, and a letter with a separate accent spells the letter that has it. A
+/// reader that compares names as they are written must refuse those. The
+/// letters below fold to themselves and combine with none of each other, so
+/// `größe`, `имя` and `値段` can be compared as written. Any other character
+/// outside ASCII answers `false`: that is the safe side.
+pub(crate) fn folds_to_itself(ch: char) -> bool {
+    ch.is_ascii()
+        || matches!(ch,
+            '\u{00C0}'..='\u{00FF}'
+            | '\u{0100}'..='\u{0131}'
+            | '\u{0134}'..='\u{013E}'
+            | '\u{0141}'..='\u{0148}'
+            | '\u{014A}'..='\u{017E}'
+            | '\u{0386}'
+            | '\u{0388}'..='\u{03CE}'
+            | '\u{0400}'..='\u{0481}'
+            | '\u{048A}'..='\u{052F}'
+            | '\u{05D0}'..='\u{05EA}'
+            | '\u{0620}'..='\u{064A}'
+            | '\u{0E01}'..='\u{0E30}'
+            | '\u{3041}'..='\u{3096}'
+            | '\u{30A1}'..='\u{30FA}'
+            | '\u{30FC}'..='\u{30FE}'
+            | '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{AC00}'..='\u{D7A3}')
 }
 
 #[cfg(test)]

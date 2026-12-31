@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/table_row_guards/tests.rs::an_assertion_no_guard_governs_keeps_its_reading",
+  "crates/ripr/src/analysis/language/typescript/table_row_guards/tests.rs::a_governed_assertion_is_withheld",
+  "crates/ripr/src/analysis/language/typescript/tests/table_each_conditional_tests.rs::assertion_no_guard_governs_stays_exposed",
+]
+code = ["crates/ripr/src/analysis/language/typescript/table_row_guards.rs"]

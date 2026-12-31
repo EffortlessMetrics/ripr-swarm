@@ -86,6 +86,33 @@ Updated:
 Reason:
 RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
 
+RIPR-SPEC-0028: reach only through a caller is no gap (#21313)
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_staticmethod_type_self_alias_names_limitation (8)
+
+Reason:
+RIPR-SPEC-0028: reach only through a caller is no gap (#21313)
+
+Command:
+`cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
+## Pending — python_staticmethod_type_self_alias_names_limitation (9)
+
+Reason:
+RIPR-SPEC-0028: reach only through a caller is no gap (#21313)
+
 Command:
 `cargo xtask goldens bless python_staticmethod_type_self_alias_names_limitation --reason "..."`
 
