@@ -185,7 +185,7 @@ pub(crate) struct CreditFacts<'a> {
     /// provably leaves alone.
     pub(crate) key_change: Option<&'a TypeScriptObjectKeyChange>,
     /// #22719: the keys that lead from a constant object to the changed line.
-    pub(crate) constant_key: Option<&'a super::constant_key_guard::ConstantKeyPath>,
+    pub(crate) constant_key: Option<&'a super::constant_key_guard::writes::ConstantKey>,
 }
 
 /// Shared inputs for row-local and aggregate changed-sink observation (#5528).
@@ -520,7 +520,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             if !assertion.has_dynamic_matcher_arg
                 && constant_key.is_some_and(|path| {
                     path.only_other_keys(observed, &owner_names, &|key| {
-                        super::constant_key_guard::test_may_run_key(
+                        super::constant_key_guard::writes::test_may_run_key(
                             candidate.test,
                             &owner_names,
                             key,
@@ -13857,7 +13857,7 @@ fn classify_resolved_owner_once(
         .and_then(|sources| sources.get(file))
         .filter(|_| !related_candidates.is_empty())
         .and_then(|source| {
-            super::constant_key_guard::ConstantKeyPath::read(owner, file, source, line)
+            super::constant_key_guard::writes::ConstantKey::read(owner, file, source, line)
         });
     let changed_field = changed_fields
         .as_ref()
@@ -22524,7 +22524,7 @@ struct Rule8LadderFacts<'a> {
     unchanged_shorthand: Option<&'a str>,
     changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
     key_change: Option<&'a TypeScriptObjectKeyChange>,
-    constant_key: Option<&'a super::constant_key_guard::ConstantKeyPath>,
+    constant_key: Option<&'a super::constant_key_guard::writes::ConstantKey>,
 }
 
 /// RIPR-SPEC-0243 rule 8 over the related candidates of an `exposed` ladder
