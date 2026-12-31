@@ -2304,6 +2304,15 @@ impl PythonAdapter {
             &options.root,
         );
         plain_case_bases::mark_unrun_case_bodies(&mut all_tests, &workspace_read.sources);
+        // A function nothing in its test file runs is read again when
+        // something outside the file may run it (#22204).
+        helper_inline::read_again_when_named_elsewhere(
+            &mut all_tests,
+            &workspace_read.sources,
+            refused_files > 0
+                || !workspace_read.limits.is_empty()
+                || !workspace_read.io_failures.is_empty(),
+        );
         test_activation::apply_imported_marks(&mut all_tests, &workspace_read.sources);
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);

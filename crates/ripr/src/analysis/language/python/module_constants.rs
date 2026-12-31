@@ -923,6 +923,10 @@ pub(super) struct PythonTestRebinding {
     /// #22204).
     #[serde(default)]
     pub(super) helper_reach_inlined: bool,
+    /// `helper_reach_inlined` holds only because a function that nothing runs
+    /// was left out; taken back with that reading (`unrun_function_reading`).
+    #[serde(default)]
+    pub(super) helper_reach_unrun_only: bool,
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
@@ -983,6 +987,12 @@ pub(super) struct PythonTestRebinding {
     /// is no such helper. Another file may still call one.
     #[serde(default)]
     pub(super) names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    /// What `names_outside_read_helpers` was before the bodies of functions
+    /// that nothing runs were left out too (#22204). Something outside the
+    /// file may run one: a `python_functions` setting, or another file that
+    /// names this one. The list then falls back to this.
+    #[serde(default)]
+    pub(super) names_outside_called_helpers: Option<Arc<Vec<String>>>,
     /// Every part of a module or name that an import statement of the file
     /// spells, at any depth, relative ones resolved: `tests`, `test_core` and
     /// `verify` for `from .test_core import verify` in `tests/` (#22204).
@@ -1037,6 +1047,22 @@ pub(super) struct PythonTestRebinding {
 }
 
 impl PythonTestRebinding {
+    /// Whether the body of a function that nothing in the file runs was left
+    /// out of `names_outside_read_helpers` (#22204).
+    pub(super) fn leaves_unrun_functions_out(&self) -> bool {
+        self.helper_reach_unrun_only
+            || (self.names_outside_read_helpers.is_some()
+                && self.names_outside_read_helpers != self.names_outside_called_helpers)
+    }
+
+    /// Reads those bodies again: something outside the file may run one.
+    pub(super) fn read_unrun_functions_again(&mut self) {
+        self.names_outside_read_helpers = self.names_outside_called_helpers.clone();
+        if std::mem::take(&mut self.helper_reach_unrun_only) {
+            self.helper_reach_inlined = false;
+        }
+    }
+
     /// Whether the test may see `name` at a value other than its import.
     pub(super) fn rebinds(&self, name: &str) -> bool {
         self.opaque
@@ -1127,6 +1153,7 @@ pub(super) fn python_test_rebinding(
         implicit_reach: false,
         setup_reach: false,
         helper_reach_inlined: false,
+        helper_reach_unrun_only: false,
         header_reach: false,
         class_may_replace_methods: false,
         plain_test_module: false,
@@ -1141,6 +1168,7 @@ pub(super) fn python_test_rebinding(
         quiet_imports: Arc::default(),
         outside_test_names: None,
         names_outside_read_helpers: None,
+        names_outside_called_helpers: None,
         import_parts: Arc::default(),
         module_instances: Arc::default(),
         module_subclasses: Arc::default(),
