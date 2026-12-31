@@ -96,39 +96,46 @@ fn inline_guard_needs_a_changed_literal_length_and_the_old_result() -> Result<()
         let row = finding(GUARD, &current, assertion)?;
         assert_ne!(row["classification"], "exposed", "{assertion}");
     }
-    // The old length is 0 and the new one is 1, so this test fails on the edit.
-    let length = "expect(split('').length).toEqual(0);";
-    assert_eq!(
-        finding(GUARD, &current, length)?["classification"],
-        "exposed"
-    );
-    let holds_the_text = GUARD.replace("[]", "[value]");
-    assert_eq!(
-        finding(GUARD, &holds_the_text, PIN)?["classification"],
-        "exposed"
-    );
     for replacement in ["[...other]", "[,]", "compute()"] {
         let new = GUARD.replace("[]", replacement);
         let row = finding(GUARD, &new, PIN)?;
         assert_ne!(row["classification"], "exposed", "{replacement}");
     }
-    let same_length = finding(
-        &GUARD.replace("[]", "['x']"),
-        &current,
-        "expect(split('')).toStrictEqual(['x']);",
-    )?;
-    assert_ne!(same_length["classification"], "exposed");
-    let other = "if (value === 'a') return [];";
-    let competing = finding(
-        &format!("{GUARD}\n{other}"),
-        &format!("{current}\n{other}"),
-        PIN,
-    )?;
-    assert_ne!(competing["classification"], "exposed");
     let old = "if (value === 'a') return [];";
     let off_arm = finding(old, &old.replace("[]", "['']"), PIN)?;
     assert_ne!(off_arm["classification"], "exposed");
     let changed_guard = finding(GUARD, "if (result.length !== 0) return [''];", PIN)?;
     assert_eq!(changed_guard["probe"]["family"], "predicate");
+    Ok(())
+}
+
+/// Each test passes on the old line and fails on the new one, so running both
+/// versions credits it (#23586) where the reading of the two literals doesn't.
+#[test]
+fn a_test_that_the_new_line_breaks_is_credited_beyond_the_literal_shape()
+-> Result<(), Box<dyn Error>> {
+    let current = GUARD.replace("[]", "['']");
+    let other = "if (value === 'a') return [];";
+    for (old, new, assertion) in [
+        (
+            GUARD.to_string(),
+            current.clone(),
+            "expect(split('').length).toEqual(0);",
+        ),
+        (GUARD.to_string(), GUARD.replace("[]", "[value]"), PIN),
+        (
+            GUARD.replace("[]", "['x']"),
+            current.clone(),
+            "expect(split('')).toStrictEqual(['x']);",
+        ),
+        (
+            format!("{GUARD}\n{other}"),
+            format!("{current}\n{other}"),
+            PIN,
+        ),
+    ] {
+        let row = finding(&old, &new, assertion)?;
+        assert_eq!(row["classification"], "exposed", "{old} {new}");
+    }
     Ok(())
 }
