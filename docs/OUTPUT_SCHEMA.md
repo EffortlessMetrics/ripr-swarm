@@ -13870,7 +13870,11 @@ Options:
 
 The command includes `advisory`, `acknowledged`, and `blocking` gate decisions.
 It skips `suppressed`, configured-off, `not_applicable`, and malformed
-decisions. The command refuses to overwrite an existing baseline unless
+decisions. One `not_applicable` decision is included: a gap ledger's record of a
+gap that is still open (`source = "gap_decision_ledger"` with `gap_state`
+`actionable`, `static_limitation`, or `unknown`), which the gate does not judge
+because the ledger covers the whole workspace (#21191). `baseline diff` counts a
+reviewed entry with such a record as `still_present`. The command refuses to overwrite an existing baseline unless
 `--force` is supplied. It does not run analysis, change gate policy, edit
 source, generate tests, run mutation testing, or make CI blocking by default.
 
