@@ -1389,6 +1389,9 @@ impl ModuleNames {
     fn read_member_write(&mut self, written: &Expression<'_>) {
         match written {
             Expression::AssignmentExpression(it) if it.operator.is_assign() => {
+                if self.replace_prototype(it) {
+                    return;
+                }
                 if let Some(target) = it.left.as_member_expression()
                     && let Some(member) = target.static_property_name()
                 {
@@ -1422,6 +1425,44 @@ impl ModuleNames {
             }
             _ => {}
         }
+    }
+
+    /// `S.prototype = { width() { .. } }` of a function `S`, also as in
+    /// `S.fn = S.prototype = { .. }`: each member leads where its value does
+    /// (#23666). A class keeps the prototype it has.
+    fn replace_prototype(&mut self, written: &AssignmentExpression<'_>) -> bool {
+        if let Expression::AssignmentExpression(inner) = written.right.get_inner_expression() {
+            return inner.operator.is_assign() && self.replace_prototype(inner);
+        }
+        let Some(target) = written.left.as_member_expression() else {
+            return false;
+        };
+        let object = written.right.get_inner_expression();
+        if target.static_property_name() != Some("prototype")
+            || !matches!(object, Expression::ObjectExpression(_))
+        {
+            return false;
+        }
+        let Expression::Identifier(name) = target.object().get_inner_expression() else {
+            return false;
+        };
+        let given = declared_value(String::new(), object);
+        for declared in &mut self.declarations {
+            if !declared.function || *declared.name != *name.name {
+                continue;
+            }
+            declared.uses.merge_uses(given.uses.clone());
+            for (member, uses) in &given.members {
+                declared.members.retain(|(key, _)| key != member);
+                declared.members.push((member.clone(), uses.clone()));
+                declared.functions.remove(member);
+                if !member.ends_with(RENDERED) {
+                    declared.replaced.insert(member.clone());
+                }
+            }
+            declared.functions.extend(given.functions.clone());
+        }
+        true
     }
 
     fn replace_member(&mut self, name: &str, member: &str, value: &Expression<'_>) {

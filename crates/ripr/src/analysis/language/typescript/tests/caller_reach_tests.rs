@@ -340,6 +340,16 @@ fn a_name_that_stands_for_something_else_leads_there() -> Result<(), String> {
         ("write-twice", "const own = { size: () => [1].map(width)[0], size: () => 2 };\nexport const persist = (n: number) => own.size();", calls, &GAP),
         ("attach-called", "function S() {}\nS.prototype.size = (n: number) => [n].map(width)[0];\nexport const persist = (n: number) => new S().size(n);", calls, &UNKNOWN),
         ("attach-other", "function S() {}\nS.prototype.size = (n: number) => [n].map(width)[0];\nS.none = (n: number) => n;\nexport const persist = (n: number) => S.none(n);", calls, &GAP),
+        // The whole prototype in one object (#23666).
+        ("prototype-object", "function S() {}\nS.prototype = { size: (n: number) => [n].map(width)[0] };\nexport const persist = (n: number) => new S().size(n);", calls, &UNKNOWN),
+        ("prototype-method", "function S() {}\nS.prototype = { size(n: number) { return [n].map(width)[0]; } };\nexport const persist = (n: number) => new S().size(n);", calls, &UNKNOWN),
+        ("prototype-made", "const S = function () {};\nS.prototype = { size: twice(width) };\nexport const persist = (n: number) => new S().size(n);", calls, &UNKNOWN),
+        ("prototype-chained", "function S() {}\nS.fn = S.prototype = { size: (n: number) => [n].map(width)[0] };\nexport const persist = (n: number) => new S().size(n);", calls, &UNKNOWN),
+        ("prototype-spread", "function S() {}\nS.prototype = { ...{ size: (n: number) => [n].map(width)[0] } };\nexport const persist = (n: number) => new S().size(n);", calls, &UNKNOWN),
+        ("prototype-no-member", "function S() {}\nS.prototype = { size: (n: number) => n, none: (n: number) => [n].map(width)[0] };\nexport const persist = (n: number) => new S().size(n);", calls, &GAP),
+        ("prototype-replaces", "function S() {}\nS.prototype.size = (n: number) => [n].map(width)[0];\nS.prototype = { size: (n: number) => n };\nexport const persist = (n: number) => new S().size(n);", calls, &GAP),
+        ("prototype-looked-at", "function S() {}\nS.prototype = { size: (n: number) => [n].map(width)[0] };\nexport const persist = (n: number) => new S().size(n);", looks, &GAP),
+        ("prototype-of-class", "class S { size(n: number) { return n; } }\nS.prototype = { size: (n: number) => [n].map(width)[0] };\nexport const persist = (n: number) => new S().size(n);", calls, &GAP),
         // The member of another object, or of a parameter.
         ("join-other", "const own = { size: () => 0 };\nexport const persist = (n: number) => util.none() + own.size();", calls, &GAP),
         ("join-parameter", "export const persist = (n: any) => util.none() + n.size(1);", calls, &GAP),
