@@ -17,10 +17,10 @@ fn require_classification(
     Ok(())
 }
 
-/// #20467: `assert!(lhs == Enum::Variant)` is exact equality like `assert_eq!`.
+/// #20467: extractor keeps lone `assert!(lhs == concrete)` relational; promotion
+/// to exact happens in `equality_twin` / owner-return admission, not here.
 #[test]
 fn assert_bang_enum_variant_equality_is_exact_value() -> Result<(), String> {
-    let exact = (OracleKind::ExactValue, OracleStrength::Strong);
     let weak = (OracleKind::RelationalCheck, OracleStrength::Weak);
     for text in [
         "assert!(f(5) == std::cmp::Ordering::Greater);",
@@ -32,7 +32,7 @@ fn assert_bang_enum_variant_equality_is_exact_value() -> Result<(), String> {
         "assert!(Some(3) == f(5));",
         "assert!((f(5) == 7));",
     ] {
-        require_classification(text, exact.0.clone(), exact.1.clone())?;
+        require_classification(text, weak.0.clone(), weak.1.clone())?;
     }
     for text in [
         "assert!(score == 4);",
@@ -57,13 +57,9 @@ fn assert_bang_enum_variant_equality_is_exact_value() -> Result<(), String> {
     }
     require_classification(
         "assert!(it.size_hint().1 == Some(3));",
-        OracleKind::ExactValue,
-        OracleStrength::Strong,
+        weak.0.clone(),
+        weak.1.clone(),
     )?;
-    require_classification(
-        "assert!(weight(4) == 12);",
-        OracleKind::ExactValue,
-        OracleStrength::Strong,
-    )?;
+    require_classification("assert!(weight(4) == 12);", weak.0.clone(), weak.1.clone())?;
     Ok(())
 }

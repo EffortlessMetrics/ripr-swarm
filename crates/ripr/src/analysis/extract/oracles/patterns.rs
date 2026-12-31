@@ -1547,9 +1547,11 @@ pub(super) fn is_duplicative_comparison(condition: &str) -> bool {
 
 pub(super) fn is_exact_value_assertion(line: &str) -> bool {
     // `assert_ne!` is owned by RIPR-SPEC-0231 rule 1 and never exact.
+    // #20467 / #21408: `assert!(lhs == concrete)` stays relational here so
+    // predicate lone-equality pins (`equality_twin`) and owner-return promotion
+    // (`admits_promoted_equality_execution`) choose when it reads as strong.
     line.contains("assert_eq!")
         || line.contains("assert_matches!")
-        || boolean_assertion_with_concrete_equality(line)
         || (line.contains("matches!")
             && (some_matches_pins_a_value(line)
                 // A pinning `==` conjunct keeps the chain exact (RIPR-SPEC-0231

@@ -1,5 +1,4 @@
 use super::{graded_as_assert_eq, names_a_local_of_two_blocks};
-use crate::analysis::classify::owner_pin::equality_condition_operands;
 use crate::analysis::extract::classify_assertion;
 use crate::analysis::extract::classify_err_return_guard_twin;
 use crate::analysis::facts::OracleFact;
@@ -38,31 +37,12 @@ fn a_lone_equality_is_graded_as_its_assert_eq_twin() -> Result<(), String> {
         "assert!(price(50) == 3, \"price is {}\", 3);",
         "assert!(price(50) == Some(3));",
     ] {
-        let extracted = read(text);
-        assert_eq!(
-            extracted.strength,
-            OracleStrength::Strong,
-            "extractor: {text}"
-        );
-        assert_ne!(
-            extracted.kind,
-            OracleKind::RelationalCheck,
-            "extractor: {text}"
-        );
-        let [left, right] =
-            equality_condition_operands(text).ok_or_else(|| format!("operands: {text}"))?;
-        let twin = classify_assertion(&format!("assert_eq!({left}, {right});"));
-        assert_eq!(extracted.kind, twin.kind, "assert_eq twin kind: {text}");
-        assert_eq!(
-            extracted.strength, twin.strength,
-            "assert_eq twin strength: {text}"
-        );
-        assert_eq!(
-            graded_as_assert_eq(&extracted),
-            None,
-            "already strong: {text}"
-        );
-        assert_eq!((extracted.line, extracted.text.as_str()), (7, text));
+        let before = read(text);
+        assert_eq!(before.kind, OracleKind::RelationalCheck, "premise: {text}");
+        let graded = graded_as_assert_eq(&before).ok_or_else(|| format!("graded: {text}"))?;
+        assert_eq!(graded.strength, OracleStrength::Strong, "{text}");
+        assert_ne!(graded.kind, OracleKind::RelationalCheck, "{text}");
+        assert_eq!((graded.line, graded.text.as_str()), (7, text));
     }
     Ok(())
 }
