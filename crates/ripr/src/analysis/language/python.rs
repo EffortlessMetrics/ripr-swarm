@@ -3554,7 +3554,7 @@ impl PythonAdapter {
                 let line = finding.probe.location.line;
                 let original = finding.probe.clone();
                 if let Some(statement) = statements.get(&line)
-                    && let Some(owner) = owner_for_changed_line(&changed.path, line, file_owners)
+                    && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
                     && let Some(joined) = wrapped_statement::group(
                         statement,
                         owner,
