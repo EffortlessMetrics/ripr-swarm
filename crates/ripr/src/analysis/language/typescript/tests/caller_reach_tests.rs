@@ -131,6 +131,79 @@ fn a_runner_that_hands_its_checks_to_the_test_counts() -> Result<(), String> {
         assert_eq!(found.class, UNKNOWN, "{label}: {missing}");
         assert!(missing.contains(says), "{label}: {missing}");
     }
+    // Checks at the top level of the file, outside any test (node-semver).
+    for (label, checks) in [
+        (
+            "tap-member",
+            "const t = require('tap');\nconst run = require('..');\nt.test('a', t => {\n  t.equal(run({ n: 1 }), 2);\n  t.end();\n});\n",
+        ),
+        (
+            "tap-each",
+            "const t = require('tap');\nconst run = require('..');\n[[1, 2]].forEach(([n, to]) => {\n  t.equal(run({ n }), to);\n});\n",
+        ),
+        (
+            "tap-top",
+            "const t = require('tap');\nconst run = require('..');\nt.equal(run({ n: 1 }), 2);\n",
+        ),
+        (
+            "assert-top",
+            "const assert = require('assert');\nconst run = require('..');\nassert.equal(run({ n: 1 }), 2);\n",
+        ),
+    ] {
+        let found = class(label, checks)?;
+        let missing = found.missing.first().cloned().unwrap_or_default();
+        assert_eq!(found.class, UNKNOWN, "{label}: {missing}");
+        assert!(
+            missing.contains("`test/index.test.js`"),
+            "{label}: {missing}"
+        );
+    }
+    // A class that the module exports as a whole (node-semver's `Range`).
+    let class_files = [
+        (
+            "index.js",
+            "const width = require(\"./lib/width\");\nclass Range {\n  constructor(n) {\n    this.n = width()(n);\n  }\n}\nmodule.exports = Range;\n",
+        ),
+        ("lib/width.js", width),
+        (
+            "test/index.test.js",
+            "const t = require('tap');\nconst Range = require('..');\nt.test('a', t => {\n  t.equal(new Range(1).n, 2);\n  t.end();\n});\n",
+        ),
+    ];
+    let found = finding("tap-class", "lib/width.js", &class_files)?;
+    let missing = found.missing.first().cloned().unwrap_or_default();
+    assert!(
+        missing.contains("uses the default export of `index`"),
+        "{missing}"
+    );
+    // The same files name the changed function itself.
+    let split = "const split = (n) => {\n  return n + 1;\n};\nmodule.exports = split;\n";
+    for (label, checks) in [
+        (
+            "tap-own-member",
+            "const t = require('tap');\nconst split = require('../lib/width');\nt.test('a', t => {\n  t.equal(split(1), 2);\n  t.end();\n});\n",
+        ),
+        (
+            "tap-own-top",
+            "const t = require('tap');\nconst split = require('../lib/width');\nt.equal(split(1), 2);\n",
+        ),
+        (
+            "assert-own-top",
+            "const assert = require('assert');\nconst split = require('../lib/width');\nassert.equal(split(1), 2);\n",
+        ),
+    ] {
+        let files = [("lib/width.js", split), ("test/index.test.js", checks)];
+        let found = finding(label, "lib/width.js", &files)?;
+        let missing = found.missing.first().cloned().unwrap_or_default();
+        assert_eq!(found.class, UNKNOWN, "{label}: {missing}");
+        assert!(
+            missing
+                .contains("`test/index.test.js` uses `split`, but ripr reads no test in that file"),
+            "{label}: {missing}"
+        );
+    }
+    let unchecked = "const run = require('..');\nrun({ n: 1 });\n";
+    assert_eq!(class("script-unchecked", unchecked)?.class, GAP);
     for (label, runner, body) in [
         // The test takes nothing to check with.
         (
