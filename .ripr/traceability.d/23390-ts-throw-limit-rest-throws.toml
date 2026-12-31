@@ -1,0 +1,8 @@
+# A throw check over following code that can throw what it accepts (#23390).
+[[extend]]
+id = "RIPR-SPEC-0097"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/throw_rest_throws_tests.rs::a_built_in_that_can_throw_after_the_guard_withdraws_the_check",
+  "crates/ripr/src/analysis/language/typescript/tests/throw_rest_throws_tests.rs::a_thrower_of_the_file_that_is_not_called_by_name_withdraws_the_check",
+  "crates/ripr/src/analysis/language/typescript/tests/throw_rest_throws_tests.rs::a_check_that_the_following_code_cannot_satisfy_keeps_the_credit",
+]

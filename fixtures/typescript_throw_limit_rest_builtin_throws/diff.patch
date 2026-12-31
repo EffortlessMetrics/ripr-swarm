@@ -1,0 +1,9 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,4 +1,4 @@
+ export function reserve(n: number): unknown[] {
+-  if (n > 10) throw new RangeError("Invalid size");
++  if (n >= 10) throw new RangeError("Invalid size");
+   return new Array(9 - n);
+ }

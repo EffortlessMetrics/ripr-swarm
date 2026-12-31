@@ -213,16 +213,15 @@ struct ChangedThrow {
     /// The literal message of a built-in error, which `toThrow("..")` reads as
     /// a substring.
     message: Option<String>,
-    /// The owner's file, when the code after the guard may throw and uses a
-    /// function or an object of that file, which can throw the same message.
+    /// The owner's file, when the code after the guard mentions a function or
+    /// an object of that file which may throw.
     beside: Option<String>,
+    /// The code after the guard mentions such a value, or the file is unread.
+    file_may_throw: bool,
     /// On the version where the boundary input passes the guard, the code after
-    /// it may throw as well, such as `new Array(n - 101)`. Only the message, or
-    /// a class of the project, then tells the two versions apart.
+    /// it runs and may throw as well, such as `new Array(n - 101)`. A check
+    /// counts only when it would refuse whatever that code can throw.
     rest: Rest,
-    /// That code calls something. Without a call it can still throw a
-    /// `TypeError` or a `ReferenceError`, but none of the other classes.
-    rest_calls: bool,
     // A broad throw check alone cannot distinguish another exception once
     // an integer size of zero is accepted by the owner.
     integer_snapshot: Option<(String, String)>,
@@ -394,11 +393,9 @@ fn changed_throw_guard(
             names.as_ref(),
         );
         let after = source.get(branch.span.end as usize..)?;
-        let code = ts_mask_literals_and_comments(after);
-        let rest_calls = after.contains('`')
-            || code.contains('(')
-            || code.split(|c| !is_identifier_char(c)).any(|w| w == "new");
-        let uses_file = names.as_ref().is_none_or(|names| names.is_used_in(&code));
+        let file_may_throw = names
+            .as_ref()
+            .is_none_or(|names| names.may_throw_from(after));
         let integer_snapshot = match &branch.test {
             Expression::LogicalExpression(join) => {
                 Some(integer_error_snapshot(join, &throw.argument, source)?)
@@ -408,11 +405,9 @@ fn changed_throw_guard(
         Some(ChangedThrow {
             class,
             message,
-            beside: (uses_file && matches!(rest, Rest::MayThrow))
-                .then(|| module.clone())
-                .flatten(),
+            beside: file_may_throw.then(|| module.clone()).flatten(),
+            file_may_throw,
             rest,
-            rest_calls,
             integer_snapshot,
         })
     })
@@ -547,7 +542,7 @@ pub(crate) fn ts_throw_boundary_pin_facts(
             .as_deref()
             .is_none_or(|file| file.matches(text).nth(1).is_none())
     };
-    let rest_calls = changed.as_ref().is_some_and(|guard| guard.rest_calls);
+    let file_may_throw = changed.as_ref().is_some_and(|guard| guard.file_may_throw);
     let (thrown_class, thrown_message, integer_snapshot, rest) = match changed {
         Some(guard) => (
             guard.class,
@@ -556,7 +551,7 @@ pub(crate) fn ts_throw_boundary_pin_facts(
             guard.rest,
         ),
         None => match guarded_throw_class(line_text) {
-            Some(class) => (class, None, None, Rest::Plain),
+            Some(class) => (class, None, None, Rest::unread()),
             None => return facts,
         },
     };
@@ -587,51 +582,78 @@ pub(crate) fn ts_throw_boundary_pin_facts(
         .as_deref()
         .zip(thrown_message.as_deref())
         .map(|(class, message)| format!("[{class}: {message}]"));
-    let pins = |assertion: &TypeScriptAssertion, rest_may_throw: bool| {
+    // `None` for an assertion that does not tell the two versions apart, else
+    // the kinds the arguments need for it to do so.
+    let none_needed: &[Kind] = &[];
+    let plain = rest.plain.as_deref();
+    let named_errors = rest.named_errors.as_deref();
+    // A check of a built-in class that no `TypeError` or `ReferenceError`
+    // matches also holds over code that can throw only those.
+    let apart_from = |class: &str| {
+        plain.or(rest
+            .type_errors
+            .as_deref()
+            .filter(|_| !matches!(class, "Error" | "TypeError" | "ReferenceError")))
+    };
+    let pins = |assertion: &TypeScriptAssertion| -> Option<&[Kind]> {
         if let Some((_, expected)) = &integer_snapshot {
-            return inline_snapshot_is(assertion, expected);
+            return inline_snapshot_is(assertion, expected).then_some(none_needed);
         }
         // An inline snapshot of another error matches neither version.
         let inline = assertion.matcher == "toThrowErrorMatchingInlineSnapshot";
-        let snapshot = match thrown_snapshot.as_deref().filter(|_| inline) {
+        match thrown_snapshot.as_deref().filter(|_| inline) {
             Some(expected) => {
-                inline_snapshot_is(assertion, expected)
-                    && thrown_message.as_deref().is_some_and(named_once)
-            }
-            None => expanded && !rest_may_throw && throw_snapshot(assertion),
-        };
-        snapshot
-            || THROW_MATCHERS.contains(&assertion.matcher.as_str())
-                && match (&assertion.error_payload, assertion.argument_count) {
-                    (None, 0) => !rest_may_throw,
-                    // The class the guard throws, written as a bare identifier.
-                    (Some(payload), 1)
-                        if payload.kind == TypeScriptErrorPayloadKind::ThrowsLiteral =>
-                    {
-                        super::error_payload_guard::string_literal_value(&payload.expected)
-                            .zip(thrown_message.as_deref())
-                            .is_some_and(|(expected, message)| {
-                                !expected.is_empty()
-                                    && message.contains(&expected)
-                                    && named_once(&expected)
-                            })
-                    }
-                    (Some(payload), 1) => {
-                        matches!(
-                            payload.kind,
-                            TypeScriptErrorPayloadKind::ThrowsClass
-                                | TypeScriptErrorPayloadKind::RejectsThrowClass
-                        ) && thrown_class.as_deref() == Some(payload.expected.as_str())
-                            && !(rest_may_throw
-                                && is_builtin_error_name(&payload.expected)
-                                && (rest_calls
-                                    || matches!(
-                                        payload.expected.as_str(),
-                                        "Error" | "TypeError" | "ReferenceError"
-                                    )))
-                    }
-                    _ => false,
+                if !(inline_snapshot_is(assertion, expected)
+                    && thrown_message.as_deref().is_some_and(named_once))
+                {
+                    return None;
                 }
+                return match thrown_class.as_deref() {
+                    // No built-in operation throws a plain `Error`.
+                    Some("Error") if !file_may_throw => Some(none_needed),
+                    Some("Error") | None => named_errors,
+                    Some(class) => named_errors.or(apart_from(class)),
+                };
+            }
+            None if expanded && throw_snapshot(assertion) => return plain,
+            None => {}
+        }
+        if !THROW_MATCHERS.contains(&assertion.matcher.as_str()) {
+            return None;
+        }
+        match (&assertion.error_payload, assertion.argument_count) {
+            (None, 0) => plain,
+            // A built-in error can hold any text, its input's included.
+            (Some(payload), 1) if payload.kind == TypeScriptErrorPayloadKind::ThrowsLiteral => {
+                super::error_payload_guard::string_literal_value(&payload.expected)
+                    .zip(thrown_message.as_deref())
+                    .filter(|(expected, message)| {
+                        !expected.is_empty()
+                            && message.contains(expected.as_str())
+                            && named_once(expected)
+                    })
+                    .and(named_errors)
+            }
+            // The class the guard throws, written as a bare identifier.
+            (Some(payload), 1)
+                if matches!(
+                    payload.kind,
+                    TypeScriptErrorPayloadKind::ThrowsClass
+                        | TypeScriptErrorPayloadKind::RejectsThrowClass
+                ) && thrown_class.as_deref() == Some(payload.expected.as_str()) =>
+            {
+                if is_builtin_error_name(&payload.expected) {
+                    apart_from(&payload.expected)
+                } else if file_may_throw {
+                    // A thrower of this file may raise the same class.
+                    plain
+                } else {
+                    // No built-in operation throws a class of the project.
+                    Some(none_needed)
+                }
+            }
+            _ => None,
+        }
     };
     for candidate in candidates
         .iter()
@@ -671,16 +693,9 @@ pub(crate) fn ts_throw_boundary_pin_facts(
         });
         let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
         let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
-        for assertion in test
-            .assertions
-            .iter()
-            .filter(|a| pins(a, matches!(rest, Rest::MayThrow)))
-        {
-            // The kinds the arguments need, for a check that counts only over
-            // plain code.
-            let kinds: &[Kind] = match &rest {
-                Rest::PlainFor(kinds) if !pins(assertion, true) => kinds,
-                _ => &[],
+        for assertion in &test.assertions {
+            let Some(kinds) = pins(assertion) else {
+                continue;
             };
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 continue;

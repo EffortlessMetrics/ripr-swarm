@@ -334,11 +334,14 @@ fn a_check_of_any_error_needs_plain_code_after_the_guard() -> Result<(), Box<dyn
                     assert_ne!(row["classification"], "exposed", "{guard}: {assertion}");
                 }
             }
+            // No built-in throws a plain `Error`, but its text can hold any
+            // message (#23390).
             let guard = format!("{spelling}\n  const slots = new Array(size - 1);");
-            for assertion in ["expect(() => chunk([], 0)).toThrow('bad');", PIN] {
-                let row = read(&guard, starts, assertion)?;
-                assert_eq!(row["classification"], "exposed", "{guard}: {assertion}");
-            }
+            let row = read(&guard, starts, PIN)?;
+            assert_eq!(row["classification"], "exposed", "{guard}");
+            let message = "expect(() => chunk([], 0)).toThrow('bad');";
+            let row = read(&guard, starts, message)?;
+            assert_ne!(row["classification"], "exposed", "{guard}");
             // A read of a missing value throws a `TypeError`, a call may throw
             // any class.
             for (rest, class, counts) in [
@@ -460,7 +463,8 @@ fn a_message_that_the_file_holds_twice_does_not_name_this_guard() -> Result<(), 
                 counts,
                 "{thrown}: {assertion}"
             );
-            // Code that does not use the helper cannot throw its error.
+            // Code that does not use the helper cannot throw its error, though
+            // a built-in's text may still hold the message (#23390).
             let slots = guard.replace("prepare(size)", "new Array(size - 1)");
             let row = edited_beside(
                 &beside,
@@ -469,7 +473,11 @@ fn a_message_that_the_file_holds_twice_does_not_name_this_guard() -> Result<(), 
                 assertion,
                 "vitest",
             )?;
-            assert_eq!(row["classification"], "exposed", "{thrown}: {assertion}");
+            assert_eq!(
+                row["classification"] == "exposed",
+                assertion == PIN,
+                "{thrown}: {assertion}"
+            );
         }
     }
     Ok(())
