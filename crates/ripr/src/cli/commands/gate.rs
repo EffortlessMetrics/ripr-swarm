@@ -398,13 +398,14 @@ struct GateCheckPlan {
 /// that writes an incomplete or refused document is likewise a
 /// `config_error`. No decision is derived here; `evaluate_and_write` owns it.
 fn gate_check(args: &[String], written: &mut Vec<PathBuf>) -> Result<(), CommandError> {
-    gate_check_with_producer(args, super::review_comments)
+    gate_check_with_producer(args, written, super::review_comments)
 }
 
 /// `gate check` over an injectable producer, so tests can prove the
 /// fail-closed contract for a producer that writes guidance and then fails.
 fn gate_check_with_producer(
     args: &[String],
+    written: &mut Vec<PathBuf>,
     produce: impl FnOnce(&[String]) -> Result<(), String>,
 ) -> Result<(), CommandError> {
     let plan = parse_gate_check_plan(args)?;

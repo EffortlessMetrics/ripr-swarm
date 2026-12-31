@@ -1085,7 +1085,7 @@ fn gate_check_producer_that_writes_then_fails_still_fails_closed() -> Result<(),
     ]);
 
     let mut produced_args = Vec::new();
-    let result = gate_check_with_producer(&argv, |producer_args| {
+    let result = gate_check_with_producer(&argv, &mut Vec::new(), |producer_args| {
         produced_args = producer_args.to_vec();
         std::fs::write(&guidance, CLEAN_PR_GUIDANCE_JSON)
             .map_err(|err| format!("write guidance: {err}"))?;
@@ -1124,7 +1124,7 @@ fn gate_check_producer_that_writes_then_fails_still_fails_closed() -> Result<(),
 
     // Control: the same producer returning Ok lets the gate evaluate its
     // document, so the failure above comes from the producer error alone.
-    let ok = gate_check_with_producer(&argv, |_| {
+    let ok = gate_check_with_producer(&argv, &mut Vec::new(), |_| {
         std::fs::write(&guidance, CLEAN_PR_GUIDANCE_JSON)
             .map_err(|err| format!("write guidance: {err}"))
     });
