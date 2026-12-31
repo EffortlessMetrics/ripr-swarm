@@ -22,6 +22,7 @@ use oxc_parser::Parser;
 use std::path::Path;
 
 pub(crate) mod jsx_prop_arm;
+mod other_exits;
 
 /// One condition an enclosing block needs (`want == true`) or needs to be
 /// false (`want == false`, an `else` arm) for the changed line to run.
@@ -317,12 +318,21 @@ pub(crate) fn enclosing_conditions(
             ')' => parens = parens.saturating_sub(1),
             ';' if parens == 0 => {
                 prior_exits.statement(&mut stack, &masked_chars, &original, segment_start..at);
+                prior_exits.other_statement(
+                    &stack,
+                    &masked_chars[segment_start..at],
+                    chain.as_deref(),
+                );
+                let depth = stack.len();
                 if let Some(block) = stack.last_mut().filter(|block| block.switch.is_some()) {
                     let segment: String = masked_chars[segment_start..at].iter().collect();
                     let segment_original: String = original[segment_start..at].iter().collect();
                     let rest = absorb_clause(block, &segment, &segment_original);
                     let rest = segment[rest..].trim_start();
                     block.terminal = !has_label_word(rest) && ends_clause(rest);
+                    if depth == 2 && block.terminal && starts_exit(rest) {
+                        PriorExits::clause(block, &masked_chars[..at], &original[..at]);
+                    }
                 }
                 chain = None;
                 segment_start = at + 1;
@@ -362,16 +372,20 @@ pub(crate) fn enclosing_conditions(
                         .filter(|_| stack.len() == 1)
                         .map(|start| byte_offset(start)..byte_offset(segment_start)),
                 );
-                let exit = prior_exits.arm(&stack, &header, &next_chain);
+                let exit = prior_exits
+                    .arm(&stack, &header, &next_chain)
+                    .or_else(|| other_exits::else_arm(&stack, &header, &conditions, &next_chain));
                 closing_conditions.push(next_chain);
                 body_start.get_or_insert(at + 1);
                 let mut block = Block::new(conditions, switch);
                 block.control = opens_control_block(&header);
                 block.exit = exit;
+                block.opened_at = at + 1;
                 stack.push(block);
                 segment_start = at + 1;
             }
             '}' if parens == 0 => {
+                other_exits::drop_arm_left_by_label(&mut stack, &masked_chars[..at]);
                 prior_exits.close(&mut stack, &masked_chars, segment_start..at);
                 stack.pop()?;
                 if let Some(parent) = stack.last_mut() {
@@ -715,6 +729,11 @@ struct Block {
     /// For the arm of a plain first-level `if`: what a call needs to get
     /// past it should the arm always exit.
     exit: Option<Vec<GuardCondition>>,
+    /// Where the text after the block's `{` starts.
+    opened_at: usize,
+    /// For a first-level `switch`: what a call needs to get past the clauses
+    /// that always exit.
+    clause_exits: Vec<GuardCondition>,
 }
 impl Block {
     fn new(conditions: Vec<GuardCondition>, switch: Option<String>) -> Self {
@@ -726,6 +745,8 @@ impl Block {
             control: false,
             exits: false,
             exit: None,
+            opened_at: 0,
+            clause_exits: Vec::new(),
         }
     }
 }
@@ -750,9 +771,9 @@ fn starts_exit(statement: &str) -> bool {
 /// throw (#17978): `if (p < 10) { return a; }` and `if (p < 10) return a;`.
 /// Only a plain `if` directly in the function body is read, and only when
 /// the last statement of its arm, at the arm's own level, is a `return` or
-/// `throw`. An `else if` arm, an arm that ends in a nested block or an
-/// object literal, and a guard inside a loop or `try` are not read, which
-/// keeps the verdict.
+/// `throw`. An `else` arm and a `switch` clause are read in `other_exits`.
+/// An arm that ends in a nested block or an object literal, and a guard
+/// inside a loop or `try`, are not read, which keeps the verdict.
 #[derive(Default)]
 struct PriorExits {
     conditions: Vec<GuardCondition>,
@@ -771,6 +792,8 @@ impl PriorExits {
         let Some(block) = stack.last_mut() else {
             return;
         };
+        // Only the last statement of the span ends at the `;` (#23209).
+        let span = other_exits::last_piece(masked, span);
         let statement: String = masked[span.clone()].iter().collect();
         block.exits = starts_exit(&statement);
         if depth != 1 || block.switch.is_some() {
@@ -871,6 +894,7 @@ impl PriorExits {
                     ..condition
                 }));
         }
+        self.conditions.append(&mut block.clause_exits);
         let depth = stack.len();
         if let Some(parent) = depth.checked_sub(2).and_then(|at| stack.get_mut(at)) {
             parent.exits = false;
