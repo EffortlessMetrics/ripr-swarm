@@ -127,6 +127,10 @@ The server enables TypeScript by default for such a project only one folder
 down, or two folders down under a workspace container such as `packages/`; for a
 deeper one, set `languages.enabled` in `ripr.toml` (#16340).
 
+A Python package added below the root while the editor is open, such as
+`libs/a/pyproject.toml`, turns Python on without a restart unless `ripr.toml`
+sets `languages.enabled` (#22083).
+
 Starting the server and enabling TypeScript are separate decisions. Without
 a root `ripr.toml`, a TypeScript project marker (`tsconfig.json`,
 `jsconfig.json`, `deno.json` or `deno.jsonc`) alone can enable TypeScript at
