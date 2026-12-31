@@ -6544,6 +6544,16 @@ impl Bucket {
             "        assert!(r#skip!(1));\n        let _b = Bucket::new(777);\n",
             false,
         ),
+        (
+            "",
+            "        assert!(gen!(1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        r#println!();\n        assert!(r#matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
         // A single `:` before a nested standard macro is no path.
         (
             "",

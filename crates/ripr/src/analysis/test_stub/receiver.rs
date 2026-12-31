@@ -463,9 +463,13 @@ fn standard_macros_in_tokens(tree: &ast::TokenTree, names: &mut Vec<String>) -> 
                 }
                 names.push(called.to_string());
             }
-            // `try!(..)` of the 2015 edition returns early, and `gen` names
-            // a macro before the 2024 edition.
-            SyntaxKind::TRY_KW | SyntaxKind::GEN_KW => return false,
+            // `try!(..)` of the 2015 edition returns early, and the other
+            // keywords name macros in older editions.
+            SyntaxKind::TRY_KW
+            | SyntaxKind::GEN_KW
+            | SyntaxKind::ASYNC_KW
+            | SyntaxKind::AWAIT_KW
+            | SyntaxKind::DYN_KW => return false,
             _ => {}
         }
     }
