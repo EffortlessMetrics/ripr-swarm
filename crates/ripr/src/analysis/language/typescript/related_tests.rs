@@ -4371,6 +4371,13 @@ fn reexport_owner_call_locals_from<'t>(
             if enclosing_scope_shadows(test, local) {
                 return false;
             }
+            // `vi.spyOn(module, 'alias').mockReturnValue(..)` replaces what a
+            // call of the alias returns (#21415).
+            if imported_name != owner.name
+                && test_spies_owner_with_fabrication_for_owner(test, imported_name, false)
+            {
+                return false;
+            }
             reexport_index.resolve_to_owner(
                 test,
                 &import.source,

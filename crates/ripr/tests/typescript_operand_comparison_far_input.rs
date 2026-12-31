@@ -573,3 +573,88 @@ fn a_method_is_read_through_the_instance_the_test_builds() -> Result<(), String>
     assert_eq!(class_of(&finding)?, "exposed");
     Ok(())
 }
+
+/// #21415: a test that calls the owner by another name its module exports is a
+/// test of the owner, at the boundary or beside it.
+#[test]
+fn a_call_through_a_second_exported_name_is_read() -> Result<(), String> {
+    let named = "import { f, h } from '../src/f';";
+    let both = |call: &str| {
+        format!(
+            "test('a', () => {{\n  expect(f(3, 5)).toBe(true);\n}});\ntest('b', () => {{\n  {call}\n}});"
+        )
+    };
+    for returned in ["v <= t", "Boolean(v <= t)"] {
+        let owner =
+            format!("export function f(v: number, t: number) {{\n  return {returned};\n}}\n");
+        for (second, head, tests, expected) in [
+            (
+                "export const h = f;",
+                named,
+                both("expect(h(5, 5)).toBe(true);"),
+                "exposed",
+            ),
+            (
+                "export const h: (v: number, t: number) => boolean = f;",
+                named,
+                both("expect(h(5, 5)).toBe(true);"),
+                "exposed",
+            ),
+            (
+                "export { f as h };",
+                named,
+                both("expect(h(5, 5)).toBe(true);"),
+                "exposed",
+            ),
+            (
+                "export const h = f;",
+                named,
+                "test('a', () => {\n  expect(f(3, 5)).toBe(true);\n  expect(h(5, 5)).toBe(true);\n});"
+                    .to_string(),
+                "exposed",
+            ),
+            (
+                "export const h = f;",
+                named,
+                both("expect(h(4, 5)).toBe(true);"),
+                "weakly_exposed",
+            ),
+            // The name is another function, or the test replaces it.
+            (
+                "export const h = (a: number, b: number) => a === b;",
+                named,
+                both("expect(h(5, 5)).toBe(true);"),
+                "weakly_exposed",
+            ),
+            (
+                "export const h = f;",
+                named,
+                both("const h = (a: number, b: number) => a === b;\n  expect(h(5, 5)).toBe(true);"),
+                "weakly_exposed",
+            ),
+            (
+                "export const h = f;",
+                "import { vi } from 'vitest';\nimport { f, h } from '../src/f';\nvi.mock('../src/f', async (load) => ({ ...(await load() as object), h: () => true }));",
+                both("expect(h(5, 5)).toBe(true);"),
+                "weakly_exposed",
+            ),
+        ] {
+            let change = module_change(&format!("{owner}{second}\n"))?;
+            let test = format!("import {{ expect, test }} from 'vitest';\n{head}\n{tests}\n");
+            let finding = Workspace::with_test_file(&change, &test)?.finding()?;
+            assert_eq!(class_of(&finding)?, expected, "{returned} / {second}\n{test}");
+        }
+    }
+    // A spy on the name gives its own value. The rule for `Boolean(..)` counts
+    // the call whatever replaced it, as it does for the owner's own name.
+    let change = module_change(
+        "export function f(v: number, t: number) {\n  return v <= t;\n}\nexport const h = f;\n",
+    )?;
+    let test = format!(
+        "import {{ expect, test, vi }} from 'vitest';\nimport * as m from '../src/f';\n{named}\nvi.spyOn(m, 'h').mockReturnValue(true);\n{}\n",
+        both("expect(h(5, 5)).toBe(true);")
+    );
+    let finding = Workspace::with_test_file(&change, &test)?.finding()?;
+    assert_eq!(class_of(&finding)?, "weakly_exposed");
+    Ok(())
+}
