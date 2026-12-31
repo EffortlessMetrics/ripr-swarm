@@ -18,7 +18,7 @@ fn top_level_function(candidate: &PythonOwner) -> bool {
         && candidate.qualified_name == candidate.name
 }
 
-pub(super) fn imported_owner_local_names(
+fn imported_owner_local_names(
     caller: &PythonOwner,
     owner: &PythonOwner,
     owners: &[PythonOwner],
@@ -47,7 +47,7 @@ fn referrer_holds_owner_as_value(
         .any(|local| referrer.value_refs.iter().any(|held| held == local))
 }
 
-pub(super) fn referrer_invocation_witness(
+fn referrer_invocation_witness(
     referrer: &PythonOwner,
     tests: &[PythonTest],
 ) -> Option<PythonTransitiveWitness> {

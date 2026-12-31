@@ -132,11 +132,6 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// extraction like [`Self::module_objects`]; empty when unknown.
     #[serde(default)]
     pub(in crate::analysis::language::python) module_rebound_names: Arc<Vec<String>>,
-    /// For the `<module>` owner: what the module hands over as a value outside
-    /// every function body, by the class, decorated function or table that
-    /// holds it (#23358). Names the module binds again are left out.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(in crate::analysis::language::python) held_values: Vec<(String, Vec<String>)>,
     /// When [`Self::module_rebound_names`] is `*`: the names the module still
     /// shows bound again (#21238). Read only for reach.
     #[serde(default)]

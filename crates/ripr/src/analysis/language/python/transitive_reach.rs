@@ -40,8 +40,6 @@ use std::path::PathBuf;
 
 #[path = "transitive_reach/cross_module_dispatch_table.rs"]
 mod cross_module_dispatch_table;
-#[path = "transitive_reach/held_outside_functions.rs"]
-mod held_outside_functions;
 
 const MAX_TRANSITIVE_DEPTH: usize = 5;
 const ANALYZER_ROUTE: &str = "analysis/python-same-class-transitive-reach";
@@ -269,10 +267,6 @@ pub(super) const PYTHON_VALUE_REFERENCE_MESSAGE: &str = "ripr saw a Python test 
 the callable may run it, but the preview adapter does not trace that. This is not a \
 coverage assessment — ripr cannot confirm or deny that the change is observed.";
 
-const PYTHON_HELD_VALUE_MESSAGE: &str = "ripr saw a Python test that leads to a class, decorated function or table which holds this owner as a value \
-without calling it; code that reads the value may run it, but the preview adapter does not trace that. This is not a \
-coverage assessment — ripr cannot confirm or deny that the change is observed.";
-
 /// Attach the value-reference limitation (#18171): a same-module function a
 /// test reaches loads the owner's name as a value, so the test may run the
 /// owner through a callable ripr does not trace. Same fail-closed shape as the
@@ -283,12 +277,12 @@ fn apply_value_reference_limit(
     owners: &[PythonOwner],
     tests: &[PythonTest],
 ) {
-    let in_a_function = find_value_reference_witness(owner, owners, tests).or_else(|| {
-        cross_module_dispatch_table::find_cross_module_dispatch_table_witness(owner, owners, tests)
-    });
-    let held_outside = in_a_function.is_none();
-    let Some((referrer, witness)) = in_a_function
-        .or_else(|| held_outside_functions::find_held_value_witness(owner, owners, tests))
+    let Some((referrer, witness)) =
+        find_value_reference_witness(owner, owners, tests).or_else(|| {
+            cross_module_dispatch_table::find_cross_module_dispatch_table_witness(
+                owner, owners, tests,
+            )
+        })
     else {
         return;
     };
@@ -298,21 +292,12 @@ fn apply_value_reference_limit(
         .push(StopReason::TransitiveReachUnresolved);
     for line in &mut finding.missing {
         if line.starts_with(super::classify::NO_PYTHON_TEST_REFERENCE_PREFIX) {
-            *line = if held_outside {
-                NO_STATICALLY_REACHABLE_PYTHON_PATH_HELD.to_string()
-            } else {
-                NO_STATICALLY_REACHABLE_PYTHON_PATH_VALUE.to_string()
-            };
+            *line = NO_STATICALLY_REACHABLE_PYTHON_PATH_VALUE.to_string();
         }
     }
-    finding.evidence.push(
-        if held_outside {
-            PYTHON_HELD_VALUE_MESSAGE
-        } else {
-            PYTHON_VALUE_REFERENCE_MESSAGE
-        }
-        .to_string(),
-    );
+    finding
+        .evidence
+        .push(PYTHON_VALUE_REFERENCE_MESSAGE.to_string());
     finding.evidence.push(witness_pointer(&witness));
     let location = format!(
         "{}:{}",
@@ -340,8 +325,6 @@ fn apply_value_reference_limit(
 }
 
 const NO_STATICALLY_REACHABLE_PYTHON_PATH_VALUE: &str = "No statically reachable Python test path was found; a test may reach a function that holds this owner as a value (dispatch table, partial or callback) and run it through a call ripr does not trace.";
-
-const NO_STATICALLY_REACHABLE_PYTHON_PATH_HELD: &str = "No statically reachable Python test path was found; a test may reach a class, decorated function or table that holds this owner as a value and run it through a call ripr does not trace.";
 
 /// The same-module function that loads the owner's name as a value and that a
 /// test reaches, with the witness for that reach. The owner must be the
