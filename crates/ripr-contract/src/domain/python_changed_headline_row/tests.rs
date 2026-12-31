@@ -329,3 +329,38 @@ fn headline_prefers_the_observer_in_either_position() {
         );
     }
 }
+
+#[test]
+fn rows_that_cannot_lead_do_not_read_the_evidence() {
+    use crate::domain::headline_related_test::uncertain_scans;
+    let mut rows: Vec<RelatedTest> = (0..50)
+        .map(|at| {
+            let mut row = row(
+                "test_near",
+                "tests/test_near.py",
+                at,
+                OracleStrength::Strong,
+            );
+            row.miss = Some(RelatedTestMiss::AssertionNotObserving);
+            row
+        })
+        .collect();
+    rows.push(row("test_a", "tests/test_a.py", 1, OracleStrength::Strong));
+    rows.push(row("test_b", "tests/test_b.py", 2, OracleStrength::Weak));
+    let mut finding = finding(Some(LanguageId::Python), rows, &[]);
+    finding.evidence = vec!["related_test_uncertain: same_stem (test_near)".to_string(); 50];
+    let before = uncertain_scans();
+    assert_eq!(
+        python_headline_related_test(&finding).map(|row| row.name.as_str()),
+        Some("test_a")
+    );
+    assert_eq!(uncertain_scans() - before, 2);
+    // A row that could lead still gives way to its uncertain relation.
+    finding
+        .evidence
+        .push("related_test_uncertain: same_stem (test_a)".to_string());
+    assert_eq!(
+        python_headline_related_test(&finding).map(|row| row.name.as_str()),
+        Some("test_b")
+    );
+}

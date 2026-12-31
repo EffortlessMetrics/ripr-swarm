@@ -5,6 +5,17 @@ use super::{
     python_headline_related_test,
 };
 
+#[cfg(test)]
+thread_local! {
+    /// Reads of a finding's evidence for the relation of one row.
+    static UNCERTAIN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn uncertain_scans() -> usize {
+    UNCERTAIN_SCANS.with(std::cell::Cell::get)
+}
+
 impl RelatedTest {
     /// Identify this test in display evidence using the producer's exact test start.
     pub fn headline_observer_evidence(&self) -> String {
@@ -24,6 +35,8 @@ impl RelatedTest {
         {
             return None;
         }
+        #[cfg(test)]
+        UNCERTAIN_SCANS.with(|scans| scans.set(scans.get() + 1));
         finding
             .evidence
             .iter()
@@ -87,11 +100,13 @@ impl Finding {
     /// Keep uncertain or examined rows in the evidence table. Multiple such
     /// rows cannot single out a test whose assertion observes this change.
     pub(super) fn headline_candidate(&self, row: &RelatedTest) -> bool {
-        if !row.headline_has_path(self) || !row.is_contributing() {
+        // Whether a row has a path can read every evidence line of the finding,
+        // so the row's own fields are asked first.
+        if !row.is_contributing() {
             return false;
         }
         if self.related_tests.len() == 1 {
-            return true;
+            return row.headline_has_path(self);
         }
         // A Perl miss is evidence only (RIPR-SPEC-0224, #5510): the packet
         // facts behind it never reach a projected decision, so it cannot
@@ -112,7 +127,7 @@ impl Finding {
                 row.oracle_strength,
                 OracleStrength::Unknown | OracleStrength::None
             );
-        !unconfirmed && !ungraded
+        !unconfirmed && !ungraded && row.headline_has_path(self)
     }
 
     /// Perl rows keep their recorded miss out of display selection; only the

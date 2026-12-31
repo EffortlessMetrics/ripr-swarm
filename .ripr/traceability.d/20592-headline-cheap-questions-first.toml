@@ -1,0 +1,9 @@
+# A row that cannot lead is refused before the evidence is read (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr-contract/src/domain/python_changed_headline_row/tests.rs::rows_that_cannot_lead_do_not_read_the_evidence",
+]
+code = [
+  "crates/ripr-contract/src/domain/headline_related_test.rs",
+]
