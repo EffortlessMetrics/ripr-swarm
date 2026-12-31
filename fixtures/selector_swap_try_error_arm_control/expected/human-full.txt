@@ -45,7 +45,7 @@ Weakness
   - missing discriminator QueueError::Closed: No exact error variant assertion for QueueError::Closed
 
 Next step
-  Assert the exact error variant or payload instead of only is_err()
+  Assert the exact error the change returns: its variant and any values it carries
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/selector_swap_try_error_arm_control/input --diff <cwd>/fixtures/selector_swap_try_error_arm_control/diff.patch --mode fast probe:src_lib.rs:error_path:d4885999

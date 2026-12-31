@@ -1,0 +1,12 @@
+# Registers the import and module-level-test evidence for the receiver
+# constructor copy of `ripr agent stub` (#21677) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/analysis/test_stub/tests.rs::receiver_reuse_needs_an_import_and_a_module_level_test",
+  "crates/ripr/src/analysis/test_stub/tests.rs::free_function_copy_refuses_a_leading_double_colon_call",
+]
+code = [
+  "crates/ripr/src/analysis/test_stub/receiver.rs",
+  "crates/ripr/src/analysis/test_stub/reused_inputs.rs",
+]

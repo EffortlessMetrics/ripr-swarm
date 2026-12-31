@@ -56,34 +56,16 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `limit`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `return n > 10`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: return n > 10 (line 2)", "related test tests/test_core.py:4 test_limit uses strong exact value oracle: assert limit(11) == True", "source function argument value n = 10 at line 5", "source function argument value n == 10 at line 5", "source function argument value n = 11 at line 6", "missing discriminator n == 10: changed Python equality-boundary at line 2 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `limit`", "infection yes: Changed Python expression can alter preview-classified predicate behavior: `return n > 10`", "propagation weak: Changed Python fallback expression can propagate through selected behavior; preview evidence does not prove the concrete downstream sink.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: return n > 10 (line 2)", "related test tests/test_core.py:4 test_limit uses strong exact value oracle: assert limit(11) == True", "missing discriminator n == 10: changed Python equality-boundary at line 2 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"unknown","text":"return n > 10","line":2}
       ],
       "evidence": ["owner: limit", "owner_kind: function", "missing_discriminator: n == 10", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_core.py", "suggested_test_name: test_limit", "suggested_test_node_id: tests/test_core.py::test_limit", "suggested_verify_command: python -m pytest tests/test_core.py::test_limit", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_limit)", "test_verify_command: python -m pytest tests/test_core.py::test_limit (test_limit)", "related_test_relation: syntactic_call (test_limit)", "test_oracle: exact_value strong (test_limit)"],
       "missing": ["A strong Python oracle reaches `limit`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_limit` (tests/test_core.py:4); if it still passes, check that a test runs `limit`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
-        "5": "assert limit(10) == False",
-        "6": "assert limit(11) == True"
       },
       "activation": {
         "observed_values": [
-          {
-            "line": 5,
-            "value": "n = 10",
-            "context": "function_argument"
-          },
-          {
-            "line": 5,
-            "value": "n == 10",
-            "context": "function_argument",
-            "provenance": "assert limit(10) == False | n = 10; literal operand 10"
-          },
-          {
-            "line": 6,
-            "value": "n = 11",
-            "context": "function_argument"
-          }
         ],
         "missing_discriminators": [
           {
@@ -94,22 +76,6 @@
         ]
       },
       "observed_values": [
-        {
-          "line": 5,
-          "value": "n = 10",
-          "context": "function_argument"
-        },
-        {
-          "line": 5,
-          "value": "n == 10",
-          "context": "function_argument",
-          "provenance": "assert limit(10) == False | n = 10; literal operand 10"
-        },
-        {
-          "line": 6,
-          "value": "n = 11",
-          "context": "function_argument"
-        }
       ],
       "missing_discriminators": [
         {
@@ -172,8 +138,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "Python preview: a related test already calls `limit` with `n == 10`, but static evidence cannot confirm its assertion reads that call's result; check that the assertion observes the changed behavior rather than adding another boundary case.",
-      "suggested_next_action": "Python preview: a related test already calls `limit` with `n == 10`, but static evidence cannot confirm its assertion reads that call's result; check that the assertion observes the changed behavior rather than adding another boundary case.",
+      "recommended_next_step": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 10`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 10`.",
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",

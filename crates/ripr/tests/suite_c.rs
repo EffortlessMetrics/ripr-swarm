@@ -12,6 +12,10 @@
 mod cache_clear_safety;
 #[path = "cache_differential.rs"]
 mod cache_differential;
+#[path = "cache_dir_is_a_file.rs"]
+mod cache_dir_is_a_file;
+#[path = "cache_entry_fifos.rs"]
+mod cache_entry_fifos;
 #[path = "cache_export_json_schema.rs"]
 mod cache_export_json_schema;
 #[path = "call_budget_limit.rs"]
@@ -38,6 +42,8 @@ mod cfg_attr_factory_receiver;
 mod cfg_disabled_module_mount;
 #[path = "cfg_exclusive_alternative_links.rs"]
 mod cfg_exclusive_alternative_links;
+#[path = "changed_constant_reader.rs"]
+mod changed_constant_reader;
 #[path = "changed_field_no_test_reads.rs"]
 mod changed_field_no_test_reads;
 #[path = "changed_line_branch_16524.rs"]
@@ -46,6 +52,8 @@ mod changed_line_branch_16524;
 mod check_agent_repair_route_agree;
 #[path = "check_boundary_value_elision.rs"]
 mod check_boundary_value_elision;
+#[path = "check_cold_progress_timing.rs"]
+mod check_cold_progress_timing;
 #[path = "check_conflicted_merge.rs"]
 mod check_conflicted_merge;
 #[path = "check_dead_end_routes.rs"]
@@ -136,6 +144,10 @@ mod config_inert_language_sections;
 mod config_link_escape_refusal;
 #[path = "config_refusal_next_step.rs"]
 mod config_refusal_next_step;
+#[path = "config_show_result_settings.rs"]
+mod config_show_result_settings;
+#[path = "config_unquoted_value_hint.rs"]
+mod config_unquoted_value_hint;
 #[path = "config_validate_all_errors.rs"]
 mod config_validate_all_errors;
 #[path = "configured_base_ref.rs"]
@@ -144,6 +156,10 @@ mod configured_base_ref;
 mod const_expectation_self_credit;
 #[path = "const_reader_repair_start.rs"]
 mod const_reader_repair_start;
+#[path = "constant_body_pin.rs"]
+mod constant_body_pin;
+#[path = "constant_side_check.rs"]
+mod constant_side_check;
 #[path = "constant_tail_cfg_twin.rs"]
 mod constant_tail_cfg_twin;
 #[path = "constant_tail_propagation.rs"]

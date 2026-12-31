@@ -2525,7 +2525,10 @@ fn start_here_prefers_a_python_finding_with_a_repair_card() {
             rendered.contains("  File: pricing/__init__.py:11\n"),
             "{rendered}"
         );
-        assert!(!rendered.contains("has no repair card"), "{rendered}");
+        assert!(
+            !rendered.contains("No repair is started for this finding"),
+            "{rendered}"
+        );
         assert!(
             rendered.contains("apply the next step below to the suggested test"),
             "{rendered}"
@@ -5198,7 +5201,7 @@ fn preview_limited_safe_action_names_terminal_manual_step_for_closed_packet() ->
 
     assert!(rendered.contains("State: preview language, advisory only"));
     let expected = format!(
-        "  Safe next action: this TypeScript preview finding's repair packet is not ready ({}); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`\n",
+        "  Safe next action: add or strengthen a test by hand, then rerun `ripr check`. No repair is started for this finding ({}): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n",
         super::sections::one_line(&why)
     );
     assert!(rendered.contains(&expected), "{rendered}");
@@ -5265,8 +5268,8 @@ fn preview_limited_named_limitation_has_terminal_observation_check() -> Result<(
                     "closed route must be explicit: {line}"
                 );
                 assert!(
-                    line.ends_with(
-                        "check by hand whether a test observes this change, then rerun `ripr check`"
+                    line.starts_with(
+                        "  Safe next action: check by hand whether a test observes this change, then rerun `ripr check`. "
                     ),
                     "limitation must name a manual observation check: {line}"
                 );
@@ -5315,8 +5318,10 @@ fn preview_limited_closed_packet_missing_path_or_unknown_class_asks_for_manual_c
             .find(|line| line.starts_with("  Safe next action:"))
             .unwrap_or_default();
         assert!(
-            line.ends_with(
-                "…); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`"
+            line.starts_with(
+                "  Safe next action: check by hand whether a test observes this change, then rerun `ripr check`. No repair is started for this finding ("
+            ) && line.ends_with(
+                "…): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it"
             ),
             "{class:?}: {line}"
         );
@@ -5398,7 +5403,7 @@ fn preview_limited_safe_action_says_no_repair_for_exposed_typescript() {
         "  Safe next action: preview-language evidence is advisory; a related test appears to observe this change, so there is no repair to make; verify independently before relying on it\n"
     ), "{rendered}");
     assert!(!rendered.contains("complete the missing repair-packet fields"));
-    assert!(!rendered.contains("repair packet is not ready"));
+    assert!(!rendered.contains("No repair is started for this finding"));
 
     // A named limitation must not hide the already-observed control
     // behind the manual-inspection branch (#8630).
@@ -5496,9 +5501,7 @@ fn preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind
 
     assert!(rendered.contains("State: preview language, advisory only"));
     assert!(
-        rendered.contains(
-            "  Safe next action: this TypeScript preview finding's repair packet is not ready ("
-        ),
+        rendered.contains("then rerun `ripr check`. No repair is started for this finding ("),
         "{rendered}"
     );
     assert!(!rendered.contains("a named analysis limit, not a missing field"));
@@ -5555,7 +5558,7 @@ fn preview_limited_python_no_static_path_names_untested_code() {
         "{rendered}"
     );
     assert!(rendered.contains(
-        "  Safe next action: this Python preview finding has no repair card (ripr found no Python test that reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check whether an existing test already runs it, and add one that calls it only if none does, then rerun `ripr check`\n"
+        "  Safe next action: check whether an existing test already runs it, and add one that calls it only if none does, then rerun `ripr check`. No repair is started for this finding (ripr found no Python test that reaches this code): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it\n"
     ), "{rendered}");
     assert!(!rendered.contains("complete the missing repair-packet fields"));
 }
@@ -5586,7 +5589,9 @@ fn repo_scoped_python_no_card_names_scope_not_placement() {
         repo.mark_repo_scoped();
         let rendered = render(&single_finding_output(repo));
         assert!(
-            rendered.contains(&format!("has no repair card ({scope_reason})")),
+            rendered.contains(&format!(
+                "No repair is started for this finding ({scope_reason}):"
+            )),
             "{rendered}"
         );
         assert!(!rendered.contains("test placement or related-test evidence is incomplete"));
@@ -5602,7 +5607,7 @@ fn repo_scoped_python_no_card_names_scope_not_placement() {
         drafted_boundary: None,
     }];
     assert!(render(&single_finding_output(placed)).contains(
-        "has no repair card (its test placement or related-test evidence is incomplete)"
+        "No repair is started for this finding (its test placement or related-test evidence is incomplete)"
     ));
 }
 
@@ -5618,7 +5623,10 @@ fn contradictory_python_finding_does_not_get_scope_reason() {
     assert_eq!(finding.analysis_mode(), None);
     let rendered = render(&single_finding_output(finding));
     assert!(!rendered.contains("repo-mode findings"), "{rendered}");
-    assert!(rendered.contains("has no repair card ("), "{rendered}");
+    assert!(
+        rendered.contains("No repair is started for this finding ("),
+        "{rendered}"
+    );
 }
 
 /// #5531: a repo-scoped no-path Python finding keeps its test-gap reason;
@@ -5665,7 +5673,9 @@ fn repo_scoped_typescript_closed_packet_names_scope() {
         assert_eq!(why, Some(format!("{scope_reason}; {specific}")));
         let rendered = render(&single_finding_output(repo.clone()));
         assert!(
-            rendered.contains(&format!("repair packet is not ready ({scope_reason}; ")),
+            rendered.contains(&format!(
+                "No repair is started for this finding ({scope_reason}; "
+            )),
             "{rendered}"
         );
         // The `limitation:` row uses the same scope-qualified reason.
@@ -9470,7 +9480,7 @@ pub(super) fn sample_finding() -> Finding {
     }
 }
 
-fn unknown_finding() -> Finding {
+pub(super) fn unknown_finding() -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),

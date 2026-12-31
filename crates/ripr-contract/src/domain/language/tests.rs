@@ -393,6 +393,10 @@ fn static_limit_kind_wire_strings_are_stable() {
         "rust_log_capture_unresolved"
     );
     assert_eq!(
+        StaticLimitKind::RustReceiverStateUnresolved.as_str(),
+        "rust_receiver_state_unresolved"
+    );
+    assert_eq!(
         StaticLimitKind::RustPanicOutcomeUnresolved.as_str(),
         "rust_panic_outcome_unresolved"
     );

@@ -225,10 +225,17 @@ impl McpServer {
                 // A probe that could not finish keeps committed history, the
                 // same fallback the selection owner takes for a failed probe;
                 // `requested_source: "default"` still discloses the choice.
-                let selected =
-                    tokio::task::spawn_blocking(move || default_refresh_source(&probe_root))
-                        .await
-                        .unwrap_or(workspace::RefreshSource::Committed);
+                // The probe runs under the attempt's token, so a cancel or stdin
+                // EOF also ends its Git process (#20782); the check below then
+                // aborts on the same token.
+                let probe_token = attempt_token.clone();
+                let selected = tokio::task::spawn_blocking(move || {
+                    crate::analysis::cancellation::with_token(&probe_token, || {
+                        default_refresh_source(&probe_root)
+                    })
+                })
+                .await
+                .unwrap_or(workspace::RefreshSource::Committed);
                 session.lock().await.desired_source = selected;
                 selected
             }

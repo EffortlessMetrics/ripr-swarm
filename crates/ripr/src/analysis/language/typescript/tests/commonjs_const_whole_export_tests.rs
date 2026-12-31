@@ -48,8 +48,12 @@ fn whole_export_marks(source: &str) -> Vec<(String, bool, bool)> {
 }
 
 fn refused(label: &str, owner: &str) -> Result<(), String> {
+    not_the_whole_export(label, owner, ExposureClass::NoStaticPath)
+}
+
+fn not_the_whole_export(label: &str, owner: &str, expected: ExposureClass) -> Result<(), String> {
     match class_for(label, owner, TEST) {
-        Ok(class) => assert_eq!(class, ExposureClass::NoStaticPath, "{label}: {owner:?}"),
+        Ok(class) => assert_eq!(class, expected, "{label}: {owner:?}"),
         Err(error) if error.contains("expected a finding") => {}
         Err(error) => return Err(error),
     }
@@ -216,10 +220,6 @@ fn other_bindings_are_not_the_whole_export() -> Result<(), String> {
             "const other = (x) => x;\nconst triple = (other, (x) => {\n  return x * 3;\n});\nmodule.exports = triple;\n",
         ),
         (
-            "aliased",
-            "const inner = (x) => {\n  // triple\n  return x * 3;\n};\nconst triple = inner;\nmodule.exports = triple;\n",
-        ),
-        (
             "named-export-of-the-function",
             "const triple = (x) => {\n  // triple\n  return x * 3;\n};\nmodule.exports = triple;\nmodule.exports.triple = triple;\n",
         ),
@@ -239,6 +239,17 @@ fn other_bindings_are_not_the_whole_export() -> Result<(), String> {
         refused(&format!("cjs-const-{name}"), source)?;
     }
     Ok(())
+}
+
+/// The test runs `inner` through the exported name, so a path is not ruled out.
+/// It is no credit either (RIPR-SPEC-0243, caller reach).
+#[test]
+fn another_name_of_the_function_is_unknown_not_unreached() -> Result<(), String> {
+    not_the_whole_export(
+        "cjs-const-aliased",
+        "const inner = (x) => {\n  // triple\n  return x * 3;\n};\nconst triple = inner;\nmodule.exports = triple;\n",
+        ExposureClass::StaticUnknown,
+    )
 }
 
 /// The `const` form passes the same file-level gate as the inline and

@@ -130,7 +130,7 @@ pub(super) fn judge(subject: &str, counts: [u64; 5], bounds: &[Bound]) -> Result
 }
 
 /// One unsigned field of the single `ripr_work_counts` line on `stderr`.
-#[cfg(feature = "lang-rust")]
+#[cfg(any(feature = "lang-rust", feature = "lang-python"))]
 pub(super) fn work_count(stderr: &str, field: &str) -> Result<u64, String> {
     // The shared reader refuses a missing, repeated or malformed line.
     counts_from_stderr(stderr)?;

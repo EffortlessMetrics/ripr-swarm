@@ -19,10 +19,10 @@ fn standalone(owner: &str, test: &str) -> bool {
 
 #[test]
 fn identifiers_must_start_with_a_letter_or_underscore() {
-    for accepted in ["receipt", "_receipt", "r2", "_"] {
+    for accepted in ["receipt", "_receipt", "r2", "_", "é", "e\u{301}t"] {
         assert!(valid_identifier(accepted), "{accepted}");
     }
-    for rejected in ["", "2r", "a-b", "a.b", "a b", "r#type", "é"] {
+    for rejected in ["", "2r", "a-b", "a.b", "a b", "r#type", "→"] {
         assert!(!valid_identifier(rejected), "{rejected}");
     }
 }
