@@ -331,7 +331,9 @@ hold any text, so over such code a check is read as follows:
 | a class of the project | is any code that names no function, class or other value of the file that may throw |
 
 Naming such a value is enough: a helper passed to `map`, a class constructed
-without parentheses, an alias, a bound copy. A message that the owner's file
+without parentheses, an alias, a bound copy. A function of the file may throw
+when a function it makes, returns or stores may, whether or not it calls it,
+and so may a value that a top-level statement of the file touches. A message that the owner's file
 holds twice names no single error when the code after the guard names such a
 value. One case stays credited although it may be wrong: a helper from another
 file of the project that throws the same message or the same project class.
