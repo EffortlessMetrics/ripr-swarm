@@ -142,7 +142,7 @@ fn value_link(inside: &SyntaxNode, at: TextSize) -> Option<ast::MethodCallExpr> 
         })
         .filter(|call| {
             call.name_ref()
-                .is_some_and(|name| VALUE_METHODS.contains(&&*name.text()))
+                .is_some_and(|name| VALUE_METHODS.contains(&name.text()))
         })
 }
 
