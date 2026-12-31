@@ -1,0 +1,11 @@
+diff --git a/src/access.ts b/src/access.ts
+index 0000000..1111111 100644
+--- a/src/access.ts
++++ b/src/access.ts
+@@ -2,5 +2,5 @@
+ const ADMIN = 4;
+ 
+ export function canWrite(mask: number): boolean {
+-  return (mask & WRITE) !== 0;
++  return (mask & ADMIN) !== 0;
+ }

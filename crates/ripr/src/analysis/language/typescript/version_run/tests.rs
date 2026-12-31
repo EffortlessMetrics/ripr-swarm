@@ -310,6 +310,16 @@ fn an_expression_has_the_value_javascript_gives_it() {
         ("[[1], [2, 3]].flatMap((x) => x)", "[1, 2, 3]"),
         (r#"["b", "a", "C"].slice().sort()"#, r#"["C", "a", "b"]"#),
         ("[10, 9, 1].slice().sort()", "[1, 10, 9]"),
+        (
+            "((xs) => [...xs].sort((a, b) => b - a))([1, 2]).sort()",
+            "[1, 2]",
+        ),
+        (
+            "((xs) => { const ys = xs.map((x) => x + 1); return ys; })([1, 2]).reverse()",
+            "[3, 2]",
+        ),
+        ("((xs) => ({ xs }))([2, 1]).xs.sort()", "[1, 2]"),
+        ("((xs) => xs)([2, 1]).sort()", "[1, 2]"),
         ("[10, 9, 1].slice().sort((a, b) => a - b)", "[1, 9, 10]"),
         ("[1, 2, 3].slice().reverse()", "[3, 2, 1]"),
         ("[1, NaN].includes(NaN)", "true"),
@@ -435,6 +445,44 @@ fn an_expression_has_the_value_javascript_gives_it() {
 }
 
 #[test]
+fn a_bit_operator_works_on_32_bits() {
+    for (expression, expected) in [
+        ("1 << 2", "4"),
+        ("1 << 31", "-2147483648"),
+        ("1 << 32", "1"),
+        ("1 << -1", "-2147483648"),
+        ("-9 >> 1", "-5"),
+        ("-9 >>> 28", "15"),
+        ("-1 >>> 0", "4294967295"),
+        ("5.9 | 0", "5"),
+        ("-5.9 | 0", "-5"),
+        ("4294967297 | 0", "1"),
+        ("2147483648 | 0", "-2147483648"),
+        ("-2147483649 | 0", "2147483647"),
+        ("1e21 | 0", "-559939584"),
+        ("NaN | 0", "0"),
+        ("Infinity | 1", "1"),
+        (r#""6" & 3"#, "2"),
+        ("6 ^ 3", "5"),
+        ("true | 4", "5"),
+        ("~5", "-6"),
+        ("~~-3.7", "-3"),
+        ("~NaN", "-1"),
+        ("null | 2", "2"),
+        (
+            "((h) => { h ^= 7; h <<= 3; h >>>= 1; return h; })(-9)",
+            "2147483584",
+        ),
+        (
+            r#"[..."abc"].reduce((h, c) => ((h << 5) - h + c.charCodeAt(0)) | 0, 0)"#,
+            "96354",
+        ),
+    ] {
+        assert_eq!(read(expression).as_deref(), Some(expected), "{expression}");
+    }
+}
+
+#[test]
 fn an_expression_outside_the_model_is_not_read() {
     let cases = [
         "Date.now()",
@@ -445,6 +493,13 @@ fn an_expression_outside_the_model_is_not_read() {
         "(0.5).toFixed(0)",
         "[2, 1].slice().sort((a, b) => (a > b ? 1 : 0))",
         "[2, 1].sort",
+        // Something else holds the array that is sorted.
+        "((xs) => ((ys) => ys)(xs).sort())([2, 1])",
+        "((xs) => { const f = () => xs; return f().sort(); })([2, 1])",
+        "((o) => (() => o.xs)().reverse())({ xs: [2, 1] })",
+        "((m) => m.get(1).sort())(new Map([[1, [2, 1]]]))",
+        "((keep) => keep().sort())(((xs) => () => xs)([2, 1]))",
+        "((xs) => [...xs, xs.sort().length])([2, 1])",
         "\"a\".localeCompare(\"b\")",
         "(null).a",
         "\"ab\".replace(/(a)/, \"$1\")",
@@ -455,7 +510,9 @@ fn an_expression_outside_the_model_is_not_read() {
         "(function f() { return f; })()",
         "((n) => { while (true) { n = n + 1; } })(0)",
         "((f) => f(f))((f) => f(f))",
-        "1 << 2",
+        "1n << 2n",
+        "1n | 1",
+        "~1n",
         "parseInt(\"0x1f\", 16)",
         "parseInt(\"1\", 1)",
         "\"1\" == 1",

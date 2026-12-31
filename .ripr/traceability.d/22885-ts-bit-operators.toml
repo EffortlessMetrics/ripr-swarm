@@ -1,0 +1,17 @@
+# Registers bit operators in the version reader (#22885) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/version_run/tests.rs::a_bit_operator_works_on_32_bits",
+]
+fixtures = [
+  "fixtures/typescript_bit_mask_unseen_flag",
+  "fixtures/typescript_bit_mask_seen_flag_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_bit_mask_unseen_flag",
+  "fixtures/typescript_bit_mask_seen_flag_control",
+]

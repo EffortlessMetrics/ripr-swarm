@@ -11,6 +11,7 @@ fn unread_beside(code: &str, reads: &[&str]) -> bool {
             text,
             start: source.find(text),
             line: 1,
+            held: false,
         })
         .collect();
     owner_call_left_unread(&source, "f", &["f"], &reads)
@@ -47,6 +48,7 @@ fn bare_sibling_entry_call_beside_owner_assertion_is_not_unread() {
         text: "f(0)",
         start: source.find("f(0)"),
         line: 1,
+        held: false,
     };
     assert!(!owner_call_left_unread(source, "f", &["f", "g"], &[read]));
 }
@@ -71,6 +73,7 @@ fn held_values_imports_and_titles_are_not_checks() {
             text: "f(1)",
             start: None,
             line,
+            held: false,
         };
         assert_eq!(
             owner_call_left_unread(row, "f", &["f"], &[read]),
@@ -127,6 +130,7 @@ fn the_text_of_a_judged_expression_is_judged_only_where_it_stands() {
         text: "f(x)",
         start,
         line: 3,
+        held: false,
     };
     let (first, last) = (source.find("f(x)"), source.rfind("f(x)"));
     assert!(owner_call_left_unread(source, "f", &["f"], &[at(first)]));
@@ -177,6 +181,7 @@ fn a_file_with_hundreds_of_owner_assertions_is_read_once_per_text() {
             text,
             start: source.find(&format!("({text})")).map(|at| at + 1),
             line: 1,
+            held: false,
         })
         .collect();
     let expected = vec!["'big'"; TESTS];
@@ -561,5 +566,75 @@ fn a_test_that_only_makes_an_object_runs_no_other_member() {
     }
     for call in ["box['take'](3);", "calls[0](3);", "it.each([1])('a', f);"] {
         assert!(!runs("add", &format!("{made}\n{call}"), ""), "{call}");
+    }
+}
+
+/// `const r = f(1).trim()` with the initializer read to the end: the uses of
+/// the name decide.
+#[test]
+fn a_value_worked_out_from_the_owner_is_read_where_its_name_is() {
+    let unread = |code: &str, initializers: &[&str]| {
+        let source = format!("import {{ f }} from './m';\nit('a', () => {{\n{code}\n}});\n");
+        let read = |text, held| Read {
+            text,
+            start: source.rfind(text),
+            line: 1,
+            held,
+        };
+        let mut reads: Vec<Read<'_>> = initializers.iter().map(|text| read(text, true)).collect();
+        reads.push(read("seen", false));
+        owner_call_left_unread(&source, "f", &["f"], &reads)
+    };
+    for (code, initializers) in [
+        (
+            "const seen = f(1).trim();\nexpect(seen).toBe(2);",
+            vec!["f(1).trim()"],
+        ),
+        (
+            "const seen = JSON.stringify(f(1));\nexpect(seen).toBe(2);",
+            vec!["JSON.stringify(f(1))"],
+        ),
+        (
+            "let seen;\nseen = [f(1)];\nexpect(seen).toBe(2);",
+            vec!["[f(1)]"],
+        ),
+        (
+            "const r = f(1);\nconst seen = r.trim();\nexpect(seen).toBe(2);",
+            vec!["f(1)", "r.trim()"],
+        ),
+        (
+            "const r = [f(1)];\nconst seen = r.join();\nexpect(seen).toBe(2);",
+            vec!["[f(1)]", "r.join()"],
+        ),
+    ] {
+        assert!(!unread(code, &initializers), "{code}");
+        assert!(unread(code, &[]), "{code}");
+    }
+    for (code, initializers) in [
+        // Something else reads the name too.
+        (
+            "const r = f(1).trim();\ncheck(r);\nexpect(seen).toBe(2);",
+            vec!["f(1).trim()"],
+        ),
+        (
+            "const r = f(1);\nconst q = r.trim();\ncheck(q);\nexpect(seen).toBe(2);",
+            vec!["f(1)", "r.trim()"],
+        ),
+        // The function has not run.
+        (
+            "const r = () => f(1).trim();\nexpect(seen).toBe(2);",
+            vec!["() => f(1).trim()"],
+        ),
+        (
+            "const r = { a() { return f(1); } };\ncheck(r.a());\nexpect(seen).toBe(2);",
+            vec!["{ a() { return f(1); } }"],
+        ),
+        // Nothing holds it.
+        (
+            "check(f(1).trim());\nexpect(seen).toBe(2);",
+            vec!["f(1).trim()"],
+        ),
+    ] {
+        assert!(unread(code, &initializers), "{code}");
     }
 }

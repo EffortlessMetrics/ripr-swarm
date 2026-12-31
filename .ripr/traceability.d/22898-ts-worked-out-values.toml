@@ -1,0 +1,17 @@
+# Registers a named value worked out from the result (#22898) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/tests.rs::a_value_worked_out_from_the_owner_is_read_where_its_name_is",
+]
+fixtures = [
+  "fixtures/typescript_worked_out_value_unseen_change",
+  "fixtures/typescript_worked_out_value_seen_change_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_worked_out_value_unseen_change",
+  "fixtures/typescript_worked_out_value_seen_change_control",
+]

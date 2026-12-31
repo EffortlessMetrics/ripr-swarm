@@ -43,6 +43,9 @@ pub(super) struct Read<'a> {
     pub(super) start: Option<usize>,
     /// 1-based line of its assertion.
     pub(super) line: usize,
+    /// An initializer that was read to the end: whatever it does with the
+    /// owner's result is in the value of the name that holds it.
+    pub(super) held: bool,
 }
 
 /// `source` with literals and comments masked and every byte in its place.
@@ -161,6 +164,15 @@ pub(super) fn owner_call_left_unread(
     }
     let imports = import_spans(&code);
     let read = read_spans(source, reads);
+    let initializers: Vec<Range<usize>> = reads
+        .iter()
+        .filter(|read| read.held)
+        .filter_map(|read| Some(read.start?..read.start? + read.text.len()))
+        .collect();
+    let known = Known {
+        read: &read,
+        initializers: &initializers,
+    };
     // One file repeats the owner's name once for each of its assertions.
     distinct(names).into_iter().any(|name| {
         identifier_offsets(&code, name).into_iter().any(|at| {
@@ -170,17 +182,16 @@ pub(super) fn owner_call_left_unread(
                 .any(|(start, end)| (*start..*end).contains(&at))
                 && !within_a_span(&read, at)
                 && match held(&code, at, end) {
-                    Held::Nowhere => {
-                        !(is_dropped_statement_call(&code, at, end) && name != owner_name)
+                    Held::Nowhere
+                        if name != owner_name && is_dropped_statement_call(&code, at, end) =>
+                    {
+                        false
                     }
                     Held::Dropped => false,
-                    Held::By {
-                        names,
-                        scope,
-                        may_be_member,
-                    } => names
-                        .iter()
-                        .any(|name| used_outside(&code, name, &scope, may_be_member, &read)),
+                    Held::Nowhere => known
+                        .holder(&code, at)
+                        .is_none_or(|holder| holder.is_used_outside(&code, &known, 0)),
+                    holder => holder.is_used_outside(&code, &known, 0),
                 }
         })
     })
@@ -887,6 +898,7 @@ fn read_spans(source: &str, reads: &[Read<'_>]) -> Vec<Range<usize>> {
     }
     let mut found: Vec<Range<usize>> = reads
         .iter()
+        .filter(|read| !read.held)
         .filter_map(|read| {
             let line = lines.get(read.line.checked_sub(1)?).cloned();
             let Some(start) = read.start else {
@@ -932,6 +944,48 @@ enum Held {
         /// `v = f(1)` may be a field, read as `it.v`.
         may_be_member: bool,
     },
+}
+
+impl Held {
+    /// Whether a name that holds the value is used outside what was read.
+    fn is_used_outside(&self, code: &str, known: &Known<'_>, depth: usize) -> bool {
+        match self {
+            Held::Nowhere => true,
+            Held::Dropped => false,
+            Held::By {
+                names,
+                scope,
+                may_be_member,
+            } => names
+                .iter()
+                .any(|name| used_outside(code, name, scope, *may_be_member, known, depth)),
+        }
+    }
+}
+
+/// What the reading knows of a test file.
+struct Known<'s> {
+    /// The observed expressions, and the parts that ran.
+    read: &'s [Range<usize>],
+    /// The initializers read to the end.
+    initializers: &'s [Range<usize>],
+}
+
+impl Known<'_> {
+    /// The name that holds what the initializer around `at` gives. A function
+    /// written there has not run, so a mention inside one has no such name.
+    fn holder(&self, code: &str, at: usize) -> Option<Held> {
+        let around = self.initializers.iter().find(|span| span.contains(&at))?;
+        let before: String = code.get(around.start..at)?.split_whitespace().collect();
+        if ["=>", "){", "function", "class"]
+            .iter()
+            .any(|opens| before.contains(opens))
+        {
+            return None;
+        }
+        let target = code.get(..around.start)?.trim_end().strip_suffix('=')?;
+        Some(held_by_target(code, statement_of(target)))
+    }
 }
 
 fn held(code: &str, start: usize, end: usize) -> Held {
@@ -1279,7 +1333,8 @@ fn used_outside(
     name: &str,
     scope: &Range<usize>,
     may_be_member: bool,
-    read: &[Range<usize>],
+    known: &Known<'_>,
+    depth: usize,
 ) -> bool {
     identifier_offsets(code.get(scope.clone()).unwrap_or_default(), name)
         .into_iter()
@@ -1294,7 +1349,14 @@ fn used_outside(
                 || after.starts_with([',', '}', ']']) && in_declared_pattern(before);
             // `state.r` is another name; `...r` reads this one.
             let is_member = !may_be_member && before.ends_with('.') && !before.ends_with("...");
-            !is_bound && !is_member && !within_a_span(read, at)
+            !is_bound
+                && !is_member
+                && !within_a_span(known.read, at)
+                // `const text = r.join()`: then the uses of `text` count.
+                && (depth > 8
+                    || known
+                        .holder(code, at)
+                        .is_none_or(|holder| holder.is_used_outside(code, known, depth + 1)))
         })
 }
 

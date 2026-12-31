@@ -1,0 +1,23 @@
+{
+  "id": "ts_bit_mask_unseen_flag",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_bit_mask_unseen_flag",
+  "vector": "a_bit_mask_that_does_not_tell_two_flags_apart",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

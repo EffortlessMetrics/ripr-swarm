@@ -1,0 +1,23 @@
+{
+  "id": "ts_sorted_result_other_order",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_sorted_result_other_order",
+  "vector": "a_test_that_puts_the_result_in_its_own_order",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -101,6 +101,8 @@ pub(super) struct Run<'a> {
     /// One of them holds another array or object, which other code of the file
     /// can hand out and a test can then write.
     pub(super) shared_holds_more: bool,
+    /// The initializers that were read to the end, each with its file.
+    pub(super) initializers: BTreeSet<(usize, u32, u32)>,
     /// The part of `shared` that holds an object of a class: a call on it
     /// that stands alone (`order.close();`) may change what it holds.
     pub(super) instances: BTreeSet<(usize, &'a str)>,
@@ -134,6 +136,7 @@ impl<'a> Run<'a> {
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
             shared_holds_more: false,
+            initializers: BTreeSet::new(),
             instances: BTreeSet::new(),
             settled_call: None,
             settles: false,
@@ -332,6 +335,9 @@ impl<'a> Run<'a> {
                 self.outer_call = outer;
                 self.order.running = running;
                 let value = value?;
+                let written = initializer.span();
+                let place = (self.file_frame(at), written.start, written.end);
+                self.initializers.insert(place);
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Value(value.clone());
                 value
             }
@@ -1144,6 +1150,7 @@ impl<'a> Run<'a> {
             let args = self.arguments(&call.arguments, frame)?;
             return order::change_array(&holder, &field, name, args).map(Some);
         }
+        let before = self.frames.len();
         let Some(object) = self.link(member.object(), frame)? else {
             return Some(None);
         };
@@ -1179,10 +1186,13 @@ impl<'a> Run<'a> {
             Value::Arr(items) => match name {
                 // These write to their receiver, so it must be a new array.
                 "fill" | "splice" if !makes_new_array(member.object()) => None,
-                "sort" if makes_new_array(member.object()) => builtins::sorted(self, items, &args),
-                "reverse" if makes_new_array(member.object()) => {
-                    Value::array(items.iter().rev().cloned().collect())
+                "sort" | "reverse"
+                    if !makes_new_array(member.object()) && self.is_held(items, before)? =>
+                {
+                    None
                 }
+                "sort" => builtins::sorted(self, items, &args),
+                "reverse" => Value::array(items.iter().rev().cloned().collect()),
                 _ => builtins::array_method(self, items, name, &args),
             },
             Value::Obj(_) | Value::Builtin(_) => {
@@ -1318,7 +1328,11 @@ impl<'a> Run<'a> {
             UnaryOperator::UnaryPlus => Value::Num(operand.to_number()?),
             UnaryOperator::Typeof => text(operand.kind())?,
             UnaryOperator::Void => Value::Undefined,
-            UnaryOperator::BitwiseNot | UnaryOperator::Delete => return None,
+            UnaryOperator::BitwiseNot => match operand {
+                Value::Big(_) => return None,
+                operand => Value::Num(f64::from(!whole_32(operand.to_number()?))),
+            },
+            UnaryOperator::Delete => return None,
         })
     }
 
@@ -1366,6 +1380,23 @@ impl<'a> Run<'a> {
                 Some(value)
             }
         }
+    }
+
+    /// Whether the first `frames` scopes hold the array `items`. An array that
+    /// an expression made and none of the scopes around it holds is gone after
+    /// it, so nothing sees that `f(x).sort()` writes to it.
+    fn is_held(&self, items: &Rc<Vec<Value<'a>>>, frames: usize) -> Option<bool> {
+        for scope in self.frames.iter().take(frames) {
+            budget::spend(1)?;
+            for (_, name) in &scope.names {
+                if let Binding::Value(value) = name
+                    && value.reaches(items)?
+                {
+                    return Some(true);
+                }
+            }
+        }
+        Some(false)
     }
 
     /// The value a local of a running call holds, for a write to it.
@@ -1630,6 +1661,42 @@ fn binary_value<'a>(
             }
             _ => return None,
         },
+        Op::BitwiseOR
+        | Op::BitwiseXOR
+        | Op::BitwiseAnd
+        | Op::ShiftLeft
+        | Op::ShiftRight
+        | Op::ShiftRightZeroFill => {
+            if matches!((left, right), (Value::Big(_), _) | (_, Value::Big(_))) {
+                return None;
+            }
+            let (a, b) = numbers()?;
+            Value::Num(of_bits(operator, whole_32(a), whole_32(b))?)
+        }
+    })
+}
+
+/// The number as the 32 bits a bit operator works on: the fraction goes, and
+/// what is too large wraps around.
+fn whole_32(number: f64) -> i32 {
+    if number.is_finite() {
+        (number.trunc() % 4_294_967_296.0) as i64 as i32
+    } else {
+        0
+    }
+}
+
+fn of_bits(operator: BinaryOperator, a: i32, b: i32) -> Option<f64> {
+    use BinaryOperator as Op;
+    // Only the last five bits of the distance count.
+    let by = b & 31;
+    Some(match operator {
+        Op::BitwiseOR => f64::from(a | b),
+        Op::BitwiseXOR => f64::from(a ^ b),
+        Op::BitwiseAnd => f64::from(a & b),
+        Op::ShiftLeft => f64::from((i64::from(a) << by) as i32),
+        Op::ShiftRight => f64::from(a >> by),
+        Op::ShiftRightZeroFill => ((i64::from(a) & 0xffff_ffff) >> by) as f64,
         _ => return None,
     })
 }
