@@ -6556,7 +6556,7 @@ pub(in crate::analysis) fn matched_owner_call_arguments(
         None => (oracle_text, test.body.as_str()),
     };
     let scrutinee = unguarded_matches_scrutinee(oracle_text)?;
-    if test_binds_name(test_body, &owner.name) {
+    if test_binds_name(test_body, &owner.name, test.name == owner.name) {
         return None;
     }
     let [operand] =
@@ -6602,12 +6602,13 @@ fn unguarded_matches_scrutinee(oracle_text: &str) -> Option<String> {
     (!guarded).then_some(scrutinee)
 }
 
-/// Whether `body` declares `name` itself: in a `let` pattern, as a closure
-/// or `for` binding the same way, or as a nested `fn name`. Comments and
-/// strings are masked. Conservative: any `let`/`for` statement or closure
-/// parameter list that spells the name before its `=`, `in` or closing `|`
-/// counts.
-fn test_binds_name(body: &str, name: &str) -> bool {
+/// Whether `body` declares `name` itself: in a `let` pattern, in a `for`
+/// pattern, as a nested `fn name`, or as the alias of a `use .. as name`.
+/// Comments and strings are masked. Conservative: any `let` statement that
+/// spells the name before its `=` counts. A closure parameter of that name
+/// is not read. `own_header` says the test function itself has this name,
+/// so one `fn name` is its own header and only a second one counts.
+fn test_binds_name(body: &str, name: &str, own_header: bool) -> bool {
     let masked = crate::analysis::mask_comments_and_strings(body);
     let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let names = |text: &str| {
@@ -6626,18 +6627,25 @@ fn test_binds_name(body: &str, name: &str) -> bool {
             })
             .collect()
     };
-    after_keyword("let").into_iter().any(|after| {
-        let pattern = after.find(['=', ';']).map_or(after, |end| &after[..end]);
-        names(pattern)
-    }) || after_keyword("for").into_iter().any(|after| {
-        let pattern = after.find(" in ").map_or(after, |end| &after[..end]);
-        names(pattern)
-    }) || after_keyword("fn").into_iter().any(|after| {
+    let declared = |after: &str| {
         after
             .trim_start()
             .strip_prefix(name)
             .is_some_and(|rest| !rest.starts_with(ident))
-    })
+    };
+    after_keyword("let").into_iter().any(|after| {
+        let pattern = after.find(['=', ';']).map_or(after, |end| &after[..end]);
+        names(pattern)
+    }) || after_keyword("for").into_iter().any(|after| {
+        // `impl Trait for Type` has no ` in ` before its `{`.
+        let header = after.find(['{', ';']).map_or(after, |end| &after[..end]);
+        header.find(" in ").is_some_and(|end| names(&header[..end]))
+    }) || after_keyword("as").into_iter().any(|after| declared(after))
+        || after_keyword("fn")
+            .into_iter()
+            .filter(|after| declared(after))
+            .count()
+            > usize::from(own_header)
 }
 
 /// `qualified_owner_path` is the one path the caller established as the

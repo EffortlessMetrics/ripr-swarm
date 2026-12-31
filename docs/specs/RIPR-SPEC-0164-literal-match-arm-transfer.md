@@ -130,18 +130,24 @@ related test row pins the exact label per arm.
   `assert_matches!(CALL, PATTERN)` (with a message, the `debug_` forms,
   or a `std`/`core` macro path), written in place or bound by one plain
   `let`. The finding still reads `exposed` when some other strong
-  assertion of a related test calls the owner and is not shown to leave
-  first, whether or not that call enters the changed code; a loose check
-  such as `.is_err()` on the entering call is not such an assertion.
+  assertion of a related test spells a call of the owner's name in its
+  own text (a text match, so a longer name ending in it counts) and is
+  not shown to leave first, whether or not that call enters the changed
+  code; a loose check such as `.is_err()` on the entering call is not
+  such an assertion.
   For the `matches!` form the reading the assertion had is kept, and
   nothing is withheld, when: the pattern has an `if` guard (a guard is
   code and may check another call); the scrutinee binding is declared
   `mut` or bound again by a `for`; the test declares the owner's name
-  itself (a `let`, a `for` binding or a nested `fn`); the `matches!` is
+  itself (a `let` or `for` pattern, a nested `fn`, a `use .. as` alias;
+  a closure parameter of that name is not read, and a test function
+  named like the owner does not count by itself); the `matches!` is
   negated, parenthesised, compared (`assert_eq!(matches!(..), true)`) or
   joined to another condition; the scrutinee is anything but the bare
-  call (`&CALL`, `(CALL)`, `CALL.as_ref()`, a tuple `let`); the call is
-  spelled through `super::`, a type path or a method; or its arguments
+  call (`&CALL`, `(CALL)`, `CALL.as_ref()`, a tuple `let`, a comment inside the call);
+  the macro is named through any other path
+  (`assert_matches::assert_matches!`); the call is spelled through
+  `super::`, `crate::` in the owner's own file, a type path or a method; or its arguments
   are not literals the guard reading decides (a `const`, a variable, a
   suffixed literal). `if let` and `match` in the test are not read.
 

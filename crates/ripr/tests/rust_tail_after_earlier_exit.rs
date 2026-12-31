@@ -295,9 +295,13 @@ fn a_matches_pin_of_a_call_that_returns_earlier_withholds_credit() -> Result<(),
             CHANGED_ERROR_LINE,
         )?;
         assert_withheld(&found, body)?;
-        if !found.iter().any(|(_, family, _)| family == "error_path")
-            || !found.iter().all(|(_, _, class)| class == "weakly_exposed")
-        {
+        // The `return_value` finding may read lower still; `assert_withheld`
+        // already holds it below `exposed`.
+        let errors: Vec<_> = found
+            .iter()
+            .filter(|(_, family, _)| family == "error_path")
+            .collect();
+        if errors.is_empty() || !errors.iter().all(|(_, _, class)| class == "weakly_exposed") {
             return Err(format!(
                 "{body}: the changed error reads weakly_exposed: {found:?}"
             ));
