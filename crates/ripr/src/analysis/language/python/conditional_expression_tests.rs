@@ -241,6 +241,30 @@ fn a_test_run_on_both_versions_settles_any_condition() -> Result<(), String> {
     Ok(())
 }
 
+/// The input that takes the changed value is of another kind than the one the
+/// test passes.
+#[test]
+fn a_condition_on_the_kind_of_a_value_is_met_by_that_kind() -> Result<(), String> {
+    for (condition, meets, misses) in [
+        ("s is None", "None", "'c'"),
+        ("s is not None", "'c'", "None"),
+        ("isinstance(s, str)", "'a'", "4"),
+        ("isinstance(s, list)", "[1]", "'a'"),
+        ("isinstance(s, (int, float))", "4", "'a'"),
+    ] {
+        let owner = format!("def cap(s):\n    return 3 if {condition} else 2");
+        let old = format!("    return 1 if {condition} else 2");
+        for (body, exposed) in [
+            (format!("assert cap({meets}) == 3"), true),
+            (format!("assert cap({misses}) == 2"), false),
+        ] {
+            let class = classify(&owner, &old, &format!("def test_cap():\n    {body}\n"))?;
+            assert_eq!(class == ExposureClass::Exposed, exposed, "{owner}: {body}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_negated_or_joined_condition_is_read_part_by_part() -> Result<(), String> {
     let old = "    return name if not loud else name.upper()";

@@ -4048,6 +4048,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     (#21438). A function that awaits something itself is not read. `min`, `max`
     and `sorted` are run with a `key` (a function's name or a one-parameter
     `lambda`), `default` and `reverse` too (#21477).
+    The search for a telling input also tries `None` and a value of each type
+    that the changed line names in `s is None` or `isinstance(s, str)`
+    (#23594).
 
 ### Verdict ladder
 

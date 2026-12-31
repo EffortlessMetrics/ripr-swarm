@@ -55,6 +55,7 @@ pub(super) fn telling_input(
         owner,
         versions,
         literals: literals(changed_lines),
+        kinds: kinds(changed_lines),
         runs: 0,
         unread: 0,
         found: false,
@@ -71,6 +72,8 @@ struct Search<'s, 'a> {
     owner: &'s PythonOwner,
     versions: (&'s Module<'a>, &'s Module<'a>),
     literals: Vec<Value>,
+    /// A value of each kind the changed line asks for.
+    kinds: Vec<Value>,
     runs: usize,
     unread: usize,
     /// Some input gave two values, shown or not.
@@ -102,6 +105,10 @@ impl Search<'_, '_> {
         for varied in self.varied(start) {
             let mut answered = Vec::new();
             let mut values = nearby(&varied.tested, &self.literals, MAX_DEPTH);
+            let of_its_kind = |kind: &Value| {
+                std::mem::discriminant(kind) == std::mem::discriminant(&varied.tested)
+            };
+            values.extend(self.kinds.iter().filter(|kind| !of_its_kind(kind)).cloned());
             if let Value::Int(tested) = varied.tested {
                 values.extend(beside(tested, &self.literals, others(start, &varied)));
             }
@@ -409,6 +416,38 @@ fn literals(lines: &[&str]) -> Vec<Value> {
         }
     }
     found
+}
+
+/// `s is None` and `isinstance(s, int)` need a value of another kind than the
+/// one a test passes. A line that asks for no kind has none.
+fn kinds(lines: &[&str]) -> Vec<Value> {
+    let words = |line: &&str| -> Vec<String> {
+        line.split(|letter: char| !(letter.is_alphanumeric() || letter == '_'))
+            .map(str::to_string)
+            .collect()
+    };
+    let words: Vec<String> = lines.iter().flat_map(words).collect();
+    let has = |word: &str| words.iter().any(|known| known == word);
+    let mut kinds = Vec::new();
+    if has("None") {
+        kinds.push(Value::None);
+    }
+    if has("isinstance") {
+        for (name, value) in [
+            ("str", Value::Str("a".to_string())),
+            ("int", Value::Int(1)),
+            ("float", Value::Float(1.5)),
+            ("bool", Value::Bool(true)),
+            ("list", Value::List(Vec::new())),
+            ("tuple", Value::Tuple(Vec::new())),
+            ("dict", Value::Dict(Vec::new())),
+        ] {
+            if has(name) {
+                kinds.push(value);
+            }
+        }
+    }
+    kinds
 }
 
 /// Values to try in place of `tested`, the plainest first.
