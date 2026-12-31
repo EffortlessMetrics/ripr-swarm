@@ -1797,7 +1797,8 @@ fn explicit_base_on_clean_default_branch_is_not_rescoped() -> Result<(), String>
 #[test]
 fn last_commit_check_does_not_accept_keeps_repair_and_pilot_unscoped() -> Result<(), String> {
     let over = Repo::create(SUM_OLD, SUM_NEW, SUM_TEST)?;
-    over.write("README.md", &"line\n".repeat(20))?;
+    // ripr does not analyze a README, so ten times the limit applies (#23517).
+    over.write("README.md", &"line\n".repeat(60))?;
     over.git(&["add", "README.md"])?;
     over.git(&["commit", "-q", "--no-gpg-sign", "--amend", "--no-edit"])?;
     let limit = [("RIPR_MAX_DIFF_CHANGED_LINES", "5")];
