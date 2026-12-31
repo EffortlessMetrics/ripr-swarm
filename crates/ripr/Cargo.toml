@@ -812,6 +812,7 @@ test = [
   { name = "untracked_module_closing_line", path = "tests/untracked_module_closing_line.rs", test = false },
   { name = "unwritten_array_element", path = "tests/unwritten_array_element.rs", test = false },
   { name = "user_journeys", path = "tests/user_journeys.rs", test = false },
+  { name = "utoipa_route_path_argument", path = "tests/utoipa_route_path_argument.rs", test = false },
   { name = "value_fact_literal_compat", path = "tests/value_fact_literal_compat.rs", test = false },
   { name = "value_fact_witness_file", path = "tests/value_fact_witness_file.rs", test = false },
   { name = "value_guard_limit", path = "tests/value_guard_limit.rs", test = false },
