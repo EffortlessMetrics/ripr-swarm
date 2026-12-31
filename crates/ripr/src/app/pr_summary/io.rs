@@ -3,6 +3,25 @@ use super::util::first_line;
 use serde_json::Value;
 use std::path::Path;
 
+/// Loads a report an earlier command saved in this checkout. One that Git
+/// tracks came with the repository and can describe another checkout, so it
+/// reads as invalid, with the reason (#17514). An answer Git cannot give
+/// counts as tracked.
+pub(super) fn load_saved_report(repo: &Path, relative: &str) -> JsonInput {
+    let input = load_json(repo, relative);
+    if input.state == InputState::Missing
+        || matches!(crate::git::file_is_tracked(&repo.join(relative)), Ok(false))
+    {
+        return input;
+    }
+    JsonInput {
+        state: InputState::Invalid(format!(
+            "not used, because Git tracks this file or could not say whether it does; run `git rm --cached {relative}`, then rerun the command that writes it"
+        )),
+        value: None,
+    }
+}
+
 pub(super) fn load_json(repo: &Path, relative: &str) -> JsonInput {
     let path = repo.join(relative);
     // The summary reads files a user names (a baseline, an evidence packet),
