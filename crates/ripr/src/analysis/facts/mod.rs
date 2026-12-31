@@ -23,7 +23,9 @@ pub(crate) use doctests::SYNTHETIC_NAME as DOCTEST_FUNCTION_NAME;
 pub(crate) use doctests::cfg_attr_hint_only_holds_by_default;
 pub(crate) use doctests::cfg_gate_is_off_on_native_host;
 pub(crate) use doctests::owner_gate_atoms;
-pub(crate) use doctests::test_gate_is_default_enabled;
+pub(crate) use doctests::{
+    satisfied_condition, test_gate_is_default_enabled, top_level_all_operands,
+};
 pub(crate) use execution_context::ExecutionContext;
 pub(in crate::analysis) use role_composition::discovered_test_root_directory;
 pub(in crate::analysis) use role_composition::resolve_relative as resolve_relative_module_path;

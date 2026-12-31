@@ -28,6 +28,7 @@ mod proptest;
 pub(crate) mod renamed_import;
 mod returned_value;
 pub(crate) mod scoped_binding;
+mod shared_build_gates;
 mod tolerance_macro;
 mod top_level_loads;
 mod trybuild;
@@ -88,6 +89,7 @@ pub(crate) use owner_pin::{names_workspace_package, trusted_macro_binding_site_s
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
 pub(crate) use pattern_pin::{PatternPins, pattern_pins};
 pub(crate) use returned_value::item_level_fn_returns_a_value;
+pub(crate) use shared_build_gates::{conditions_by_fn, conditions_of_module_declaration};
 pub(crate) mod ra;
 
 pub use adapter::{

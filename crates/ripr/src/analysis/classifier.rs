@@ -349,6 +349,12 @@ fn classify_with_owner(
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
     helper_values: bool,
 ) -> OwnerReading {
+    // #22553: a gate the changed function shares with a test cannot be what
+    // keeps that test from checking it.
+    let pin_syntax = candidate_index
+        .owner_pin_syntax()
+        .for_owner(owner_fn, index);
+    let pin_syntax = pin_syntax.as_ref();
     if probe.after.is_some()
         && owner_fn.is_some_and(|owner| {
             owner.source_role == crate::analysis::facts::FunctionSourceRole::TestInputGenerator
@@ -645,7 +651,7 @@ fn classify_with_owner(
                     {
                         return None;
                     }
-                    let syntax = candidate_index.owner_pin_syntax();
+                    let syntax = pin_syntax;
                     let items_admit = std::cell::OnceCell::new();
                     evaluate_const_flow(
                         change,
@@ -754,14 +760,7 @@ fn classify_with_owner(
                 file_source: &facts.source,
                 changed_file,
             }),
-            &|test, oracle| {
-                binding_return_assertion_runs(
-                    candidate_index.owner_pin_syntax(),
-                    test,
-                    oracle,
-                    index,
-                )
-            },
+            &|test, oracle| binding_return_assertion_runs(pin_syntax, test, oracle, index),
         );
     }
     // #5334: a test that pins the whole text of a function's error reaches the
@@ -772,7 +771,7 @@ fn classify_with_owner(
             owner,
             changed,
             index,
-            candidate_index.owner_pin_syntax(),
+            pin_syntax,
             candidate_index.module_declarations(),
             workspace_complete && candidate_index.changed_line_counts().is_some(),
         )?;
@@ -797,7 +796,7 @@ fn classify_with_owner(
             owner,
             changed,
             index,
-            candidate_index.owner_pin_syntax(),
+            pin_syntax,
             candidate_index.module_declarations(),
             // A file of the diff that this run does not see may have given
             // the test another type before.
@@ -811,6 +810,13 @@ fn classify_with_owner(
     // be reframed. The exposure class is never changed by this flag.
     let owner_assertion_shaped =
         owner_fn.is_some_and(|owner| is_assertion_shaped_owner(owner, index));
+    // #22553: with the related tests known, the reading also says whether one
+    // of them may run against a twin of the gated owner.
+    let related: Vec<&TestSummary> = related_tests.iter().map(|(test, _)| *test).collect();
+    let pin_syntax = candidate_index
+        .owner_pin_syntax()
+        .for_owner_and_tests(owner_fn, &related, index);
+    let pin_syntax = pin_syntax.as_ref();
     let mut context = ProbeContext::new(
         probe,
         owner_fn,
@@ -822,7 +828,7 @@ fn classify_with_owner(
     .with_scip_authority(workspace_root, scip_bindings)
     .with_helper_chain(helper_chain)
     .with_file_use_statements(candidate_index.file_use_statements())
-    .with_owner_pin_syntax(candidate_index.owner_pin_syntax())
+    .with_owner_pin_syntax(pin_syntax)
     .with_implicit_expansion(candidate_index.implicit_expansion())
     .with_unseen_reach_names(candidate_index.unseen_reach_names())
     .with_test_value_facts(candidate_index.test_value_facts())
@@ -961,7 +967,7 @@ fn classify_with_owner(
                                 )
                             })
                         },
-                        candidate_index.owner_pin_syntax(),
+                        pin_syntax,
                     )
                 })
             },
@@ -1020,7 +1026,7 @@ fn classify_with_owner(
             owner,
             changed,
             index,
-            candidate_index.owner_pin_syntax(),
+            pin_syntax,
             candidate_index.module_declarations(),
         )
     });
@@ -1194,7 +1200,7 @@ fn classify_with_owner(
             &context,
             changed,
             candidate_index.module_declarations(),
-            candidate_index.owner_pin_syntax(),
+            pin_syntax,
         )
     });
     context.owner_removes_unpaired = context.owner_sole_change.is_none()
@@ -1261,7 +1267,7 @@ fn classify_with_owner(
                     changed,
                     &tests,
                     index,
-                    candidate_index.owner_pin_syntax(),
+                    pin_syntax,
                     workspace_complete,
                 )
             })
@@ -1281,7 +1287,7 @@ fn classify_with_owner(
                     changed,
                     &tests,
                     index,
-                    candidate_index.owner_pin_syntax(),
+                    pin_syntax,
                     workspace_complete,
                 )
             })

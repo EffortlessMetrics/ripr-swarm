@@ -576,6 +576,29 @@ pub(crate) fn cfg_attr_hint_only_holds_by_default(
 /// (`MemberCrates::default_test_features`, #17399).
 pub(crate) const NATIVE_HOST_TEST_BUILD: &str = "cfg(native host build)";
 
+/// Marker in a test target's default set for a `cfg` predicate that every
+/// build under consideration satisfies (#22553): the changed function sits
+/// under it, so a build without it holds no changed function to test.
+pub(crate) fn satisfied_condition(predicate: &str) -> String {
+    let mut in_quote = false;
+    let text: String = predicate
+        .chars()
+        .filter(|ch| {
+            in_quote ^= *ch == '"';
+            in_quote || !ch.is_whitespace()
+        })
+        .collect();
+    format!("cfg({text})")
+}
+
+/// The operands of a predicate that is one `all(..)` list, which is true only
+/// when each of them is.
+pub(crate) fn top_level_all_operands(predicate: &str) -> Option<Vec<&str>> {
+    let (function, rest) = predicate.trim().split_once('(')?;
+    (function.trim() == "all").then_some(())?;
+    split_top_level_operands(rest.trim_end().strip_suffix(')')?)
+}
+
 /// Target atoms false on every host a plain `cargo test` executes on: a
 /// WebAssembly target needs a configured runner and an explicit `--target`
 /// or `[build] target`, so a native host never has these values (#17399).
@@ -664,10 +687,15 @@ pub(crate) fn cfg_gate_is_off_on_native_host(attribute: &str) -> bool {
 /// (`doctest` for a doc example, `test` for a test target). A test target's
 /// `not(..)` of a predicate false on every native host, and its `any(..)`
 /// naming both `unix` and `windows`, are true when the defaults carry
-/// [`NATIVE_HOST_TEST_BUILD`]; no other negation or target atom resolves.
+/// [`NATIVE_HOST_TEST_BUILD`]. A predicate the defaults mark as satisfied
+/// ([`satisfied_condition`]) is true as written; no other negation or target
+/// atom resolves.
 fn gate_is_provably_true_in(predicate: &str, defaults: &BTreeSet<String>, ambient: &str) -> bool {
     let predicate = predicate.trim();
     if predicate == ambient {
+        return true;
+    }
+    if ambient == "test" && defaults.contains(&satisfied_condition(predicate)) {
         return true;
     }
     let paren = predicate.find('(').unwrap_or(predicate.len());

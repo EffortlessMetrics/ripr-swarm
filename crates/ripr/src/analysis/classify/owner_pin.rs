@@ -49,6 +49,7 @@ mod display_field;
 mod loop_range_bound;
 mod named_use;
 mod offset_core;
+mod owner_gates;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
@@ -736,6 +737,16 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// answer. It depends on no probe, so every probe reads one answer.
     refusals: refusal_memo::RefusalMemo,
     withheld: WithheldMacroBindings,
+    /// #22553: per file, the conditions on its functions and on the `mod`
+    /// declarations above it, and the readings of this run under the
+    /// conditions of one changed function.
+    file_conditions: SyncMemo<BTreeMap<PathBuf, Arc<owner_gates::FileConditions>>>,
+    conditions_above: SyncMemo<BTreeMap<PathBuf, Arc<Option<BTreeSet<String>>>>>,
+    gated: SyncMemo<BTreeMap<(owner_gates::OwnerGates, bool), Arc<OwnerPinSyntax>>>,
+    /// #22553: the conditions this reading takes as satisfied, and whether
+    /// they settle the owner's own name too.
+    satisfied: Option<owner_gates::OwnerGates>,
+    owner_name_settled: bool,
     /// #21350: what the diff edits; none for an index read without a diff.
     edited_files: Option<EditedFiles>,
 }
@@ -1283,6 +1294,7 @@ impl OwnerPinSyntax {
         // edge when they differ, not only the provider's own defaults.
         if nesting.cfg_gated {
             let defaults = match context_test {
+                _ if self.owner_name_settled => self.test_build_features(file, index),
                 Some(test_file) => index
                     .member_crates
                     .library_features_for_test_consumer(test_file, file),
@@ -1321,8 +1333,10 @@ impl OwnerPinSyntax {
         let roots = self.target_roots(index);
         let inner_gated = |path: &Path| {
             index.files().get(path).is_none_or(|facts| {
-                parse_clean_source_file(&facts.source)
-                    .is_none_or(|parse| has_cfg_that_may_drop(&parse.tree()))
+                parse_clean_source_file(&facts.source).is_none_or(|parse| {
+                    has_cfg_that_may_drop(&parse.tree())
+                        && !self.owner_builds_keep(&parse.tree(), path, index)
+                })
             })
         };
         let context = self.execution_context(&file.to_path_buf(), index);
@@ -1332,11 +1346,15 @@ impl OwnerPinSyntax {
                     && target_root(file, index, &roots.src_dirs).as_deref() != Some(file))
                     || context.edges.iter().any(|edge| {
                         inner_gated(&edge.parent)
-                            || module_declaration_cfg_gated(
+                            || module_declaration_is(
                                 index,
                                 &edge.parent,
                                 &edge.declaration,
                                 edge.line,
+                                |module| {
+                                    has_cfg_that_may_drop(module)
+                                        && !self.owner_builds_keep(module, &edge.parent, index)
+                                },
                             )
                     })
             });
@@ -3093,7 +3111,7 @@ impl OwnerPinSyntax {
                 source,
                 NON_RETURNING_MACROS,
                 false,
-                index.member_crates.default_test_features(file).as_ref(),
+                self.test_build_features(file, index).as_ref(),
             )
         })
     }
@@ -3293,10 +3311,7 @@ impl OwnerPinSyntax {
                     &expanded_assertion_view(&facts.source, facts.tests.iter()),
                     &assertion_context_macros(),
                     false,
-                    index
-                        .member_crates
-                        .default_test_features(&test.file)
-                        .as_ref(),
+                    self.test_build_features(&test.file, index).as_ref(),
                 )
             })
             .refusal_trusting_comparison_macros(
@@ -3431,10 +3446,7 @@ impl OwnerPinSyntax {
                 &expanded_assertion_view(&facts.source, facts.tests.iter()),
                 &assertion_context_macros(),
                 matches_context,
-                index
-                    .member_crates
-                    .default_test_features(&test.file)
-                    .as_ref(),
+                self.test_build_features(&test.file, index).as_ref(),
             )
         })
     }
@@ -13952,21 +13964,6 @@ fn indexed_item_nesting(
         .source_syntax
         .get(index, file)?
         .item_nesting(name, line, allow_impl)
-}
-
-/// #7082: whether the out-of-line `mod <name>;` that `declaration` names,
-/// with its `mod` token on `line` of `parent`, carries a `cfg` or
-/// `cfg_attr`. An unreadable parent or declaration, or no such declaration
-/// on that line, fails closed.
-fn module_declaration_cfg_gated(
-    index: &RustIndex,
-    parent: &Path,
-    declaration: &str,
-    line: usize,
-) -> bool {
-    module_declaration_is(index, parent, declaration, line, |module| {
-        has_cfg_that_may_drop(module)
-    })
 }
 
 /// Whether `gated` holds for the out-of-line `mod` that `declaration` names

@@ -265,7 +265,7 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     file_use_statements: super::FileUseStatements,
     /// Run-scoped activation memo, keyed by slots of the same index.
     test_value_facts: super::TestValueFacts,
-    owner_pin_syntax: super::OwnerPinSyntax,
+    owner_pin_syntax: std::sync::Arc<super::OwnerPinSyntax>,
     /// Run-scoped `FmtContext` memo by owner slot (#9260).
     fmt_contexts: fmt_dispatch::FmtContextMemo,
     /// Run-scoped masked test-file sources for helper-entry call lines
@@ -398,7 +398,7 @@ impl RelatedTestCandidateIndex {
         &self.implicit_expansion
     }
 
-    pub(in crate::analysis) fn owner_pin_syntax(&self) -> &super::OwnerPinSyntax {
+    pub(in crate::analysis) fn owner_pin_syntax(&self) -> &std::sync::Arc<super::OwnerPinSyntax> {
         &self.owner_pin_syntax
     }
 
@@ -595,14 +595,15 @@ impl RelatedTestCandidateIndex {
         mut self,
         withheld: super::WithheldMacroBindings,
     ) -> Self {
-        self.owner_pin_syntax = std::mem::take(&mut self.owner_pin_syntax).with_withheld(withheld);
+        let syntax = std::mem::take(std::sync::Arc::make_mut(&mut self.owner_pin_syntax));
+        self.owner_pin_syntax = std::sync::Arc::new(syntax.with_withheld(withheld));
         self
     }
 
     /// Record what the diff edits for the followed owner names (#21350).
     pub(in crate::analysis) fn with_edited_files(mut self, edited: super::EditedFiles) -> Self {
-        self.owner_pin_syntax =
-            std::mem::take(&mut self.owner_pin_syntax).with_edited_files(edited);
+        let syntax = std::mem::take(std::sync::Arc::make_mut(&mut self.owner_pin_syntax));
+        self.owner_pin_syntax = std::sync::Arc::new(syntax.with_edited_files(edited));
         self
     }
 
@@ -1821,7 +1822,7 @@ fn collect_related_tests<'a>(
         .unwrap_or_default();
     #[cfg(test)]
     let full_scan_pin_syntax;
-    let pin_syntax = match candidates {
+    let pin_syntax: &super::OwnerPinSyntax = match candidates {
         RelatedTestCandidates::Indexed(candidate_index) => candidate_index.owner_pin_syntax(),
         #[cfg(test)]
         RelatedTestCandidates::FullScan => {

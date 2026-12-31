@@ -2,13 +2,13 @@
 //! (#9643, RIPR-SPEC-0240).
 //!
 //! When the changed owner and the test that pins it sit under the same
-//! unevaluated `cfg`, the test is compiled whenever the changed code is. ripr
-//! cannot know which feature set a run enables, so the refused `assert_eq!`
-//! reads `static_unknown` with `rust_assertion_context_unresolved`, never as a
-//! gap and never as credit. A gate only the test carries, a different gate, a
-//! provably disabled gate and an `#[ignore]` test keep the gap. The same
-//! holds for an out-of-line `mod name;` declaration that brings in both the
-//! owner and the test (#14463).
+//! unevaluated `cfg`, the test is compiled whenever the changed code is. No
+//! run without the gate holds the changed code at all, so the `assert_eq!`
+//! keeps its credit and the finding names the condition (#22553). A gate only
+//! the test carries, a different gate, a provably disabled gate and an
+//! `#[ignore]` test keep the gap. The same holds for an out-of-line
+//! `mod name;` declaration that brings in both the owner and the test
+//! (#14463).
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -119,12 +119,15 @@ fn finding(owner_gate: &str, test_gate: &str, test_attrs: &str) -> Result<Findin
     }
 }
 
-fn assert_withheld(finding: &Finding, what: &str) {
-    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{what}");
-    assert_eq!(
-        finding.static_limit_kind.map(|kind| kind.as_str()),
-        Some("rust_assertion_context_unresolved"),
-        "{what}"
+/// The assertion counts, and the finding names what a test run must switch on.
+fn assert_credited(finding: &Finding, conditions: &str, what: &str) {
+    assert_eq!(finding.class, ExposureClass::Exposed, "{what}: {finding:?}");
+    assert_eq!(finding.static_limit_kind, None, "{what}");
+    let note = format!("build condition: the changed code is compiled only with {conditions};");
+    assert!(
+        finding.evidence.iter().any(|line| line.starts_with(&note)),
+        "{what}: {:?}",
+        finding.evidence
     );
 }
 
@@ -140,32 +143,34 @@ fn assert_gap(finding: &Finding, what: &str) {
 }
 
 #[test]
-fn a_test_module_under_the_owners_gate_is_unknown_not_a_gap() -> Result<(), String> {
+fn a_test_module_under_the_owners_gate_keeps_its_credit() -> Result<(), String> {
     let feature = "#[cfg(feature = \"v4\")]";
     // The #9643 shape: the test module sits inside the gated owner module and
     // carries only `cfg(test)`, so it inherits the owner's gate.
     let found = finding(feature, "#[cfg(test)]", "")?;
-    assert_withheld(&found, "test module nested in the gated owner module");
-
-    let found = finding(feature, &format!("{feature}\n    #[cfg(test)]"), "")?;
-    assert_withheld(&found, "shared feature gate plus cfg(test)");
-    // The refusal is disclosed, not hidden.
-    assert!(
-        found
-            .evidence
-            .iter()
-            .any(|line| line.starts_with("assertion not credited: ")),
-        "{:?}",
-        found.evidence
+    assert_credited(
+        &found,
+        "`feature=\"v4\"`",
+        "test module nested in the gated owner module",
     );
 
+    let found = finding(feature, &format!("{feature}\n    #[cfg(test)]"), "")?;
+    assert_credited(
+        &found,
+        "`feature=\"v4\"`",
+        "shared feature gate plus cfg(test)",
+    );
     // Whitespace in the attribute does not make the gates differ.
     let found = finding(
         "#[cfg( feature = \"v4\" )]",
         "#[cfg(feature=\"v4\")]\n    #[cfg(test)]",
         "",
     )?;
-    assert_withheld(&found, "shared gate spelled with different whitespace");
+    assert_credited(
+        &found,
+        "`feature=\"v4\"`",
+        "shared gate spelled with different whitespace",
+    );
     Ok(())
 }
 
@@ -246,9 +251,13 @@ pub mod a {{
 
 #[test]
 fn every_test_gate_must_be_carried_by_the_owner() -> Result<(), String> {
-    // Two nesting levels, both shared with the owner: withheld.
+    // Two nesting levels, both shared with the owner.
     let found = finding_in(&nested(""), 6)?;
-    assert_withheld(&found, "two shared gate levels");
+    assert_credited(
+        &found,
+        "`feature=\"a\"` and `feature=\"b\"`",
+        "two shared gate levels",
+    );
     // A shared gate beside an extra independent one on the test: the extra
     // gate can keep the test out of a run the owner is in, so the gap stays.
     let found = finding_in(&nested("#[cfg(feature = \"c\")]"), 6)?;
@@ -326,7 +335,7 @@ const STAMP_TEST: &str = "    #[test]
 ";
 
 #[test]
-fn an_out_of_line_module_gate_shared_with_the_owner_is_unknown_not_a_gap() -> Result<(), String> {
+fn an_out_of_line_module_gate_shared_with_the_owner_keeps_the_credit() -> Result<(), String> {
     // `#[cfg(feature = "v4")] mod v4;` brings in both the owner and its test
     // module: the test is compiled exactly when the owner is.
     let same_file =
@@ -339,16 +348,11 @@ fn an_out_of_line_module_gate_shared_with_the_owner_is_unknown_not_a_gap() -> Re
         "src/v4.rs",
         2,
     )?;
-    assert_withheld(&found, "owner and test in the gated module's file");
-    assert!(
-        found
-            .evidence
-            .iter()
-            .any(|line| line.contains("`mod v4;` at src/lib.rs:2")),
-        "the gated declaration must stay the disclosed refusal: {:?}",
-        found.evidence
+    assert_credited(
+        &found,
+        "`feature=\"v4\"`",
+        "owner and test in the gated module's file",
     );
-
     // The owner and the test in sibling files under the one gated declaration.
     let found = finding_in_files(
         &[
@@ -366,8 +370,9 @@ fn an_out_of_line_module_gate_shared_with_the_owner_is_unknown_not_a_gap() -> Re
         "src/v4/stamp.rs",
         2,
     )?;
-    assert_withheld(
+    assert_credited(
         &found,
+        "`feature=\"v4\"`",
         "owner and test in sibling files of the gated module",
     );
 
@@ -385,7 +390,11 @@ fn an_out_of_line_module_gate_shared_with_the_owner_is_unknown_not_a_gap() -> Re
         "src/v4.rs",
         2,
     )?;
-    assert_withheld(&found, "a sibling `mod` on the gated declaration's line");
+    assert_credited(
+        &found,
+        "`feature=\"v4\"`",
+        "a sibling `mod` on the gated declaration's line",
+    );
     Ok(())
 }
 
@@ -521,5 +530,40 @@ fn a_shared_module_gate_never_hides_the_tests_own_refusal() -> Result<(), String
         )?;
         assert_gap(&found, what);
     }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_also_runs_against_the_twin_gives_no_credit() -> Result<(), String> {
+    // Without `v4` the same path names the other file, and the test is there
+    // in both builds.
+    let test = "use gates::v4::stamp;\n\n#[test]\nfn sets_the_nibble() {\n    assert_eq!(stamp(0xffff), 0x4fff);\n}\n";
+    let gate = "#[cfg(feature = \"v4\")]";
+    let twin = format!(
+        "{gate}\npub mod v4;\n#[cfg(not(feature = \"v4\"))]\n#[path = \"plain.rs\"]\npub mod v4;\n"
+    );
+    let found = |lib: &str, test: &str| {
+        finding_in_files(
+            &[
+                ("src/lib.rs", lib),
+                ("src/v4.rs", STAMP),
+                (
+                    "src/plain.rs",
+                    "pub fn stamp(raw: u16) -> u16 {\n    0x4000 | (raw % 0x1000)\n}\n",
+                ),
+                ("tests/pin.rs", test),
+            ],
+            "src/v4.rs",
+            2,
+        )
+    };
+    let ungated = found(&twin, test)?;
+    assert_ne!(ungated.class, ExposureClass::Exposed, "{ungated:?}");
+    // The same test in a file that asks for the feature.
+    let gated = found(
+        &format!("{gate}\npub mod v4;\n"),
+        &format!("#![cfg(feature = \"v4\")]\n{test}"),
+    )?;
+    assert_credited(&gated, "`feature=\"v4\"`", "an integration test file");
     Ok(())
 }
