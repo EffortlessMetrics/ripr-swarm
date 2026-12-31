@@ -1,0 +1,6 @@
+# Registers the test for a field written by a function that returns nothing (#23392) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/void_owner_write_tests.rs::a_call_that_returns_nothing_shows_no_field_it_wrote",
+]
