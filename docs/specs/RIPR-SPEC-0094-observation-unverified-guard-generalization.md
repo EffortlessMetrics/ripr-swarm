@@ -649,7 +649,17 @@ On any other receiver, where `reserve` may book a seat, Part C stands.
 A local that also reaches the returned value (`S { a: max }`) keeps the Part C
 reading. The same `let` on one line reads `infection_unknown` (#3294).
 
-The tests are `crates/ripr/tests/limit_call_21263.rs`.
+A test that runs the function only through another one is read the same way: a
+free function of the function's own file that calls it is run with and without
+the added call. When the call only gives a value (`.min(1000)`), wherever that
+value goes, the finding reads `weakly_exposed` if every related test sees one
+value both times. An assertion that is not read as a whole
+(`assert_eq!(got.map(spans), ..)`, `assert_eq!(vec![got], ..)`) agrees when each
+call of the function in its test gives one value, and keeps the credit when one
+of these calls gives two. A call that is not read leaves the finding as it was.
+
+The tests are `crates/ripr/tests/limit_call_21263.rs` and
+`crates/ripr/tests/limit_call_callers_21263.rs`.
 
 ### A change that only moves a capacity (#21272)
 

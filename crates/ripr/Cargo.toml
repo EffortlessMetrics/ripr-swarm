@@ -296,6 +296,7 @@ test = [
   { name = "library_example_explain", path = "tests/library_example_explain.rs", test = false },
   { name = "library_example_render_json", path = "tests/library_example_render_json.rs", test = false },
   { name = "limit_call_21263", path = "tests/limit_call_21263.rs", test = false },
+  { name = "limit_call_callers_21263", path = "tests/limit_call_callers_21263.rs", test = false },
   { name = "linguist_attributes_scope", path = "tests/linguist_attributes_scope.rs", test = false },
   { name = "literal_arithmetic_observation", path = "tests/literal_arithmetic_observation.rs", test = false },
   { name = "literal_condition_infection", path = "tests/literal_condition_infection.rs", test = false },

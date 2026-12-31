@@ -108,7 +108,15 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
     }) else {
         return false;
     };
-    let old_owner = old_owner_text(context);
+    // #21263: an added link of a chain changes the end of the line above too, so
+    // no one line is the change. The call itself is what the probe asks about.
+    let old_text = old_owner_text(context);
+    let without = old_text
+        .is_none()
+        .then(|| crate::analysis::classify::without_value_link(context.probe, owner))
+        .flatten();
+    let call_is_gone = without.is_some();
+    let old_owner = old_text.or(without);
     if context.probe.family == ProbeFamily::CallDeletion
         && !old_owner.as_deref().is_some_and(|old| {
             let (call, new) = (&context.probe.expression, owner.body.as_str());
@@ -128,14 +136,28 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
     }
     ask_the_related_tests(context, owner, old_owner.as_deref(), |question| {
         let change = probe_change(context, old_owner.as_deref(), true);
-        crate::analysis::test_grip_evidence::tests_agree_on_the_change(change, question)
+        crate::analysis::test_grip_evidence::tests_agree_on_the_change(
+            change,
+            call_is_gone,
+            question,
+        )
     }) && !owner_value_runs_drop_code(owner, old_owner.as_deref(), context.index)
         && !some_code_is_not_indexed(context.index)
         && !another_file_may_run(owner, context)
 }
 
-/// #21263: whether the deleted call only sets a limit, and no related test may
-/// give another value without it.
+/// #21263: whether the diff adds a call that leaves nothing behind but its
+/// value, and each related test sees the same value without it. An assertion
+/// that is not read as a whole counts when the calls it is made of agree.
+pub(in crate::analysis) fn added_call_unseen(context: &ProbeContext<'_>) -> bool {
+    context.owner_fn.is_some_and(|owner| {
+        crate::analysis::classify::without_value_link(context.probe, owner).is_some()
+    }) && old_owner_text(context).is_none()
+        && related_tests_agree(context)
+}
+
+/// #21263: whether the deleted call only sets a limit, and no related test that
+/// calls the owner may give another value without it.
 pub(in crate::analysis) fn limit_call_unseen(context: &ProbeContext<'_>) -> bool {
     let Some(owner) = context.owner_fn else {
         return false;
@@ -149,7 +171,6 @@ pub(in crate::analysis) fn limit_call_unseen(context: &ProbeContext<'_>) -> bool
     !ask_the_related_tests(context, owner, Some(&call.without), |question| {
         crate::analysis::test_grip_evidence::a_test_may_tell_apart(&call.without, question)
     }) && !some_code_is_not_indexed(context.index)
-        && !another_file_may_run(owner, context)
 }
 
 /// #21272: whether the change only moves the capacity of a collection, and
@@ -199,6 +220,41 @@ fn cases_of(context: &ProbeContext<'_>, test: &TestSummary) -> Option<TestCases>
     TestCases::of(test, facts.functions)
 }
 
+/// The free functions of the owner's file that name the owner and that a related
+/// test in that file names, so that the run on both versions can go through
+/// them. A name that another function shares is left out.
+fn carriers<'a>(
+    context: &'a ProbeContext<'_>,
+    owner: &FunctionSummary,
+    forwarders: &[&FunctionSummary],
+) -> Vec<&'a FunctionSummary> {
+    let functions = context.index.functions();
+    functions
+        .iter()
+        .filter(|function| {
+            function.file == owner.file
+                && function.impl_context == crate::analysis::facts::FunctionImplContext::Free
+                && function.name != owner.name
+                && !forwarders.iter().any(|known| known.name == function.name)
+                && contains_as_whole_word(&function.body, &owner.name)
+        })
+        .filter(|function| {
+            context.related_tests.iter().any(|(test, _)| {
+                test.file == owner.file
+                    && test.name != function.name
+                    && contains_as_whole_word(&test.body, &function.name)
+            })
+        })
+        .filter(|function| {
+            functions
+                .iter()
+                .filter(|other| other.name == function.name)
+                .count()
+                == 1
+        })
+        .collect()
+}
+
 /// Put a question to the assertions of the tests related to `owner`.
 fn ask_the_related_tests<T>(
     context: &ProbeContext<'_>,
@@ -212,6 +268,11 @@ fn ask_the_related_tests<T>(
         .filter(|chain| chain_forwards_owner_result(&owner.name, chain))
         .map(|chain| chain.hops.iter().map(|hop| &hop.caller).collect())
         .unwrap_or_default();
+    let carriers = carriers(context, owner, &forwarders);
+    let forwarders: Vec<&FunctionSummary> = forwarders
+        .into_iter()
+        .chain(carriers.iter().copied())
+        .collect();
     let written_out: Vec<(&TestSummary, Option<TestCases>)> = context
         .related_tests
         .iter()
@@ -244,6 +305,7 @@ fn ask_the_related_tests<T>(
     ask(&crate::analysis::test_grip_evidence::RelatedTests {
         owner,
         forwarders: &forwarders,
+        carriers: carriers.len(),
         tests: &tests,
         checks: &checks,
         sources: &sources,

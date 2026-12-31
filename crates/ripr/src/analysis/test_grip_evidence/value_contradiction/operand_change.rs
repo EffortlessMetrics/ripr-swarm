@@ -74,6 +74,8 @@ use patterns::{Bound, with};
 use receiver::Receiver;
 use types::Types;
 
+/// How many elements `[1; 30]` may hold to be read.
+const MAX_REPEATED: usize = 1_000;
 /// Local bindings and wrapper calls nested deeper than this are not read.
 const MAX_DEPTH: usize = 8;
 
@@ -1053,7 +1055,16 @@ impl Reading<'_> {
                     .map(|element| eval(Some(element)))
                     .collect::<Option<Vec<_>>>()
                     .map(Operand::List),
-                ast::ArrayExprKind::Repeat { .. } => None,
+                ast::ArrayExprKind::Repeat {
+                    initializer,
+                    repeat,
+                } => match (eval(initializer)?, eval(repeat)?) {
+                    (element, Operand::Int { value, .. }) => usize::try_from(value)
+                        .ok()
+                        .filter(|count| *count <= MAX_REPEATED)
+                        .map(|count| Operand::List(vec![element; count])),
+                    _ => None,
+                },
             },
             ast::Expr::FieldExpr(field) => {
                 let name = field.name_ref()?;
@@ -1356,7 +1367,11 @@ impl Reading<'_> {
                 .collect::<Option<Vec<_>>>()?;
             return self.owner.as_ref()?.at(version, &arguments);
         };
-        let wrapper = self.wrappers.get(below)?.as_ref()?;
+        let Some(wrapper) = self.wrappers.get(below)? else {
+            // #21263: a function of the owner's file that does more than hand
+            // on one expression is run as its other functions are.
+            return self.run_of_file(self.names.get(position)?, version, &arguments);
+        };
         if wrapper.parameters.len() != arguments.len() {
             return None;
         }

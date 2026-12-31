@@ -10,8 +10,8 @@ pub(in crate::analysis) use evidence::owner_parameter_names;
 pub(in crate::analysis) use finding::oracle_binds_sink_identity;
 
 use self::evidence::{
-    BorrowedCredit, ClassifiedProbeEvidence, borrowed_credit, capacity_change_unseen,
-    limit_call_unseen, related_test_notices, related_tests_agree,
+    BorrowedCredit, ClassifiedProbeEvidence, added_call_unseen, borrowed_credit,
+    capacity_change_unseen, limit_call_unseen, related_test_notices, related_tests_agree,
 };
 use self::finding::build_finding_with_origins;
 use self::owner::resolve_owner_function;
@@ -1187,7 +1187,9 @@ fn classify_with_owner(
         && context.binding_return_flow.is_none()
         && evidence.classify(context.probe) == ExposureClass::Exposed
     {
-        context.change_unseen = limit_call_unseen(&context) || capacity_change_unseen(&context);
+        context.change_unseen = limit_call_unseen(&context)
+            || capacity_change_unseen(&context)
+            || added_call_unseen(&context);
         context.tests_agree = !context.change_unseen && related_tests_agree(&context);
         if context.change_unseen || context.tests_agree {
             let withheld =
