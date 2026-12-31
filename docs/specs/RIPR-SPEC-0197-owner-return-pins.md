@@ -5254,6 +5254,11 @@ file has the same limit. This is a recorded limit. The rows are in
   ambiguity
   (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
   `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
+  A `#[macro_use]` in the arguments (`cfg_trace! { #[macro_use] mod trace; }`)
+  is read the same way: rustc gives the same E0659 for what the expanded module
+  or crate brings (#23181). `no_implicit_prelude` in the arguments lifts that
+  rule and still reaches every test
+  (`a_macro_use_in_macro_arguments_reaches_its_own_file_alone`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

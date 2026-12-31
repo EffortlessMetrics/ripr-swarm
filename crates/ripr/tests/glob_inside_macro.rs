@@ -1,5 +1,7 @@
 //! A glob import in the body of a macro leaves the standard assertions of the
-//! package alone, as a written glob does (#23179; RIPR-SPEC-0369).
+//! package alone, as a written glob does (#23179; RIPR-SPEC-0369). So does a
+//! `#[macro_use]` in a macro's arguments, outside its own file (#23181;
+//! RIPR-SPEC-0197).
 
 use ripr::{CheckInput, OutputFormat, check_workspace, render_check};
 use std::path::PathBuf;
@@ -13,9 +15,20 @@ impl Drop for Scratch {
     }
 }
 
-/// The class of `n > 5` to `n >= 5` in a package whose module `field` holds
-/// `body` in a macro it invokes, with a unit test that calls `assertion`.
+/// [`class_beside`] a module `field` that holds `body` in a macro it invokes.
 fn class(body: &str, assertion: &str) -> Result<String, String> {
+    class_beside(
+        "",
+        &format!(
+            "use core::num;\nmacro_rules! one {{ ($t:ty) => {{ {body} impl crate::Value for $t {{}} }}; }}\none!(u8);\n"
+        ),
+        assertion,
+    )
+}
+
+/// The class of `n > 5` to `n >= 5` in a package with the module `field`, with
+/// a unit test that calls `assertion` in a library that starts with `head`.
+fn class_beside(head: &str, field: &str, assertion: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-glob-inside-macro-{}-{}",
@@ -23,10 +36,7 @@ fn class(body: &str, assertion: &str) -> Result<String, String> {
         NEXT.fetch_add(1, Ordering::Relaxed)
     )));
     let library = format!(
-        "mod field;\npub trait Value {{}}\npub fn rate(n: u32) -> u32 {{\n    if n >= 5 {{ 1 }} else {{ 0 }}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn boundary() {{\n        {assertion}\n    }}\n}}\n"
-    );
-    let field = format!(
-        "use core::num;\nmacro_rules! one {{ ($t:ty) => {{ {body} impl crate::Value for $t {{}} }}; }}\none!(u8);\n"
+        "mod field; {head}\npub trait Value {{}}\npub fn rate(n: u32) -> u32 {{\n    if n >= 5 {{ 1 }} else {{ 0 }}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn boundary() {{\n        {assertion}\n    }}\n}}\n"
     );
     for (name, text) in [
         (
@@ -34,7 +44,7 @@ fn class(body: &str, assertion: &str) -> Result<String, String> {
             "[package]\nname = 'a'\nversion = '0.0.0'\nedition = '2021'\n",
         ),
         ("src/lib.rs", library.as_str()),
-        ("src/field.rs", field.as_str()),
+        ("src/field.rs", field),
         (
             "change.diff",
             "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -4 +4 @@\n-    if n > 5 { 1 } else { 0 }\n+    if n >= 5 { 1 } else { 0 }\n",
@@ -83,6 +93,28 @@ fn a_macro_body_that_may_bind_the_assertion_keeps_the_doubt() -> Result<(), Stri
         "macro_rules! assert_eq { ($($t:tt)*) => {} }",
     ] {
         assert_ne!(class(body, BOTH)?, "exposed", "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_macro_use_in_macro_arguments_reaches_its_own_file_alone() -> Result<(), String> {
+    let gate = "macro_rules! gate { ($($i:item)*) => { $($i)* }; }\n";
+    for item in [
+        "gate! { #[macro_use] mod trace; }",
+        "gate! { mod plain; #[macro_use] mod trace; }",
+    ] {
+        let field = format!("{gate}{item}\n");
+        assert_eq!(class_beside("", &field, BOTH)?, "exposed", "{item}");
+        let head = field.replace('\n', " ");
+        assert_ne!(class_beside(&head, "", BOTH)?, "exposed", "{item}");
+    }
+    for item in [
+        "gate! { #[no_implicit_prelude] mod trace; }",
+        "gate! { #[macro_use] mod trace; #[no_implicit_prelude] mod plain; }",
+    ] {
+        let field = format!("{gate}{item}\n");
+        assert_ne!(class_beside("", &field, BOTH)?, "exposed", "{item}");
     }
     Ok(())
 }
