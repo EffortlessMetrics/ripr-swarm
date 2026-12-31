@@ -10,8 +10,11 @@
 ///
 /// RIPR-SPEC-0088 §PR8: the correction happens at render time in the output
 /// layer. The analysis layer stays clean.
+use std::path::Path;
+
 use crate::domain::{ExposureClass, Finding};
 use crate::output::gap_vocabulary::unresolved_expected_value_site;
+use crate::output::path::LineBreakNames;
 use crate::output::preview_actionability::preview_actionability_for;
 
 /// Opening of the TypeScript producer's generic "add an assertion" step.
@@ -83,6 +86,20 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
     format!(
         "{head}; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)."
     )
+}
+
+/// `text`, one sentence about `finding`, with each file name it quotes that
+/// holds a line break or tab spelled on one line (#17514). A human renderer
+/// calls this before it collapses or wraps the sentence, which would otherwise
+/// take the name apart. JSON and SARIF keep the raw sentence.
+pub(crate) fn with_names_on_one_line(root: &Path, finding: &Finding, text: &str) -> String {
+    let mut names = LineBreakNames::of_findings(root, [finding]);
+    if let Some((file, _line)) =
+        unresolved_expected_value_site(finding).and_then(|site| site.rsplit_once(':'))
+    {
+        names.add_path(Path::new(""), Path::new(file));
+    }
+    names.spell_in(text)
 }
 
 /// Evidence-specific guidance for a named unresolved edge. This changes only

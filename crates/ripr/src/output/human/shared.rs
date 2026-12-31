@@ -4,7 +4,7 @@
 use super::evidence_lines::{evidence_path_entries, shown_value_files};
 use super::sections::{name_finding_language, push_evidence_line, trim_field_period};
 use crate::domain::Finding;
-use crate::output::next_step::reconcile_next_step;
+use crate::output::next_step::{reconcile_next_step, with_names_on_one_line};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -93,7 +93,11 @@ impl SharedReport {
                 evidence.push((entry.text, shared));
             }
             let guidance = finding.recommended_next_step.as_ref().map(|raw| {
-                let text = reconcile_next_step(finding);
+                let text = with_names_on_one_line(
+                    std::path::Path::new("."),
+                    finding,
+                    &reconcile_next_step(finding),
+                );
                 let key = if text.contains(['\n', '\r']) {
                     None
                 } else {

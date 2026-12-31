@@ -104,8 +104,9 @@ pub(crate) fn unresolved_expected_value_site(finding: &Finding) -> Option<&str> 
                 rest.strip_prefix("typescript_dynamic_assertion_unresolved at ")
                     .or_else(|| rest.strip_prefix("typescript_match_object_scalar_unresolved at "))
             })
-            .map(str::trim)
-            .filter(|site| !site.is_empty())
+            // The path starts here, and a name can start with a line break.
+            .map(str::trim_end)
+            .filter(|site| !site.trim().is_empty())
     })
 }
 

@@ -2836,8 +2836,13 @@ fn complete_packet_preview_safe_action(
     );
     // The action is the packet's own instruction and carries the concrete
     // assertion shape, so it is collapsed to one line but not truncated.
-    let action = repair_route
-        .replacen(" in the related test", "", 1)
+    let target_file = crate::output::path::prose_path_text(target_file);
+    let action = repair_route.replacen(" in the related test", "", 1);
+    let action = finding
+        .map_or_else(
+            || action.clone(),
+            |finding| crate::output::next_step::with_names_on_one_line(root, finding, &action),
+        )
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

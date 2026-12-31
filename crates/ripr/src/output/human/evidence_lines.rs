@@ -730,7 +730,12 @@ fn evidence_path<T>(
         // it here so the full report and `explain` name the same reason.
         // The note quotes source that can span lines; collapse it like the
         // standard report does so no continuation lands at column 0.
-        let collapsed = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let spelled = crate::output::next_step::with_names_on_one_line(
+            std::path::Path::new("."),
+            finding,
+            line,
+        );
+        let collapsed = spelled.split_whitespace().collect::<Vec<_>>().join(" ");
         lines.push(project(collapsed, EvidenceSource::Literal(line)));
     }
 

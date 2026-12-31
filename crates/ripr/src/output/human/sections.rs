@@ -9,7 +9,7 @@ use crate::output::agent_seam_packets::{
 };
 use crate::output::finding_severity::is_callee_only_reach;
 pub(in crate::output::human) use crate::output::finding_severity::reach_claim_is_unsupported;
-use crate::output::next_step::reconcile_next_step;
+use crate::output::next_step::{reconcile_next_step, with_names_on_one_line};
 use crate::output::path::display_path;
 use crate::output::perl_gap_record_projection::perl_preview_projection_for;
 use crate::output::preview_actionability::{
@@ -286,6 +286,7 @@ pub(super) fn digest_missing_entry(finding: &Finding) -> Option<(String, String)
     } else {
         missing.as_str()
     };
+    let plain_missing = with_names_on_one_line(Path::new("."), finding, plain_missing);
     let value = trim_field_period(
         &plain_missing
             .split_whitespace()
@@ -468,6 +469,7 @@ fn render_finding_digest_block(
     // so it wraps like the next step instead of truncating.
     if let Some(refusal) = evidence_value(finding, crate::domain::ASSERTION_NOT_CREDITED_PREFIX) {
         const NOT_CREDITED_PREFIX: &str = "  Not credited: ";
+        let refusal = with_names_on_one_line(root, finding, refusal);
         let collapsed = refusal.split_whitespace().collect::<Vec<_>>().join(" ");
         if NOT_CREDITED_PREFIX.chars().count() + collapsed.chars().count() <= LINE_BUDGET {
             out.push_str(&format!("{NOT_CREDITED_PREFIX}{collapsed}\n"));
@@ -563,14 +565,20 @@ fn render_finding_digest_block(
         out.push_str(&format!("  {}\n", finding.missing_related_test_headline()));
     }
     if let Some(placement) = repair_placement_from_evidence(finding) {
-        out.push_str(&format!("  Suggested test file: {}\n", placement.test_file));
+        out.push_str(&format!(
+            "  Suggested test file: {}\n",
+            crate::output::path::prose_path_text(placement.test_file)
+        ));
         let label = match crate::output::python_repair_card::python_new_test_beside(finding) {
             Some(_) => "Add a new test beside",
             None => "Suggested test",
         };
         out.push_str(&format!("  {label}: {}\n", placement.test_name));
         if let Some(node_id) = placement.test_node_id {
-            out.push_str(&format!("  Test node: {node_id}\n"));
+            out.push_str(&format!(
+                "  Test node: {}\n",
+                crate::output::path::prose_path_text(node_id)
+            ));
         }
         push_project_pytest_forms(&mut out, finding, root);
         if let Some(action) = rooted_pytest_action(finding, root) {
@@ -598,6 +606,8 @@ fn render_finding_digest_block(
         // ends with the imperative, so a hard cut deletes the remedy. Text
         // that fits the line budget keeps its single line.
         let next_step = without_packet_refusal(&reconcile_next_step(finding));
+        // Before the collapse and the wrap below, which split a name apart.
+        let next_step = with_names_on_one_line(root, finding, &next_step);
         let prefix = next_step_prefix(&next_step);
         // #7756: labelled field line — no trailing period on the value.
         let collapsed =
@@ -1323,7 +1333,11 @@ fn render_finding_block(
                 // #7756: labelled field line — no trailing period on the value.
                 out.push_str(&format!(
                     "  {}\n",
-                    trim_field_period(&reconcile_next_step(finding))
+                    trim_field_period(&with_names_on_one_line(
+                        root,
+                        finding,
+                        &reconcile_next_step(finding)
+                    ))
                 ));
             }
         }

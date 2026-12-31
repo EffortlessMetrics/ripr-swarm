@@ -1959,7 +1959,7 @@ fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
         })?;
     Some(format!(
         "stop={}; static advisory, not runtime proof",
-        field(guidance.trim_end_matches('.'))
+        field(one_line_step(finding, &guidance).trim_end_matches('.'))
     ))
 }
 
@@ -1977,9 +1977,14 @@ fn unreported_gap_stop(finding: &Finding) -> Option<String> {
     (!step.trim().is_empty()).then(|| {
         format!(
             "stop={}; static advisory, not runtime proof",
-            field(step.trim_end_matches('.'))
+            field(one_line_step(finding, &step).trim_end_matches('.'))
         )
     })
+}
+
+/// A next step with its file names spelled before [`field`] collapses it.
+fn one_line_step(finding: &Finding, step: &str) -> String {
+    crate::output::next_step::with_names_on_one_line(std::path::Path::new("."), finding, step)
 }
 
 /// One line, `|`-safe: whitespace collapses and the field separator is
