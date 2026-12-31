@@ -23158,6 +23158,7 @@ mod ubq_runner_tests;
 mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
 mod unnamed_default_export_tests;
+mod unrun_callback_tests;
 mod unused_default_tests;
 mod uvu_callback_shadow_tests;
 mod value_hiding_tests;
