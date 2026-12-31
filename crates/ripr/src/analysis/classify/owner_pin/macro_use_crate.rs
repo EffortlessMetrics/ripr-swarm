@@ -524,11 +524,7 @@ fn starts_with_name(text: &str) -> bool {
 
 /// The audited names that an import written in masked macro tokens may bind,
 /// or `None` when such an import may take a whole foreign module.
-fn token_imports(
-    tokens: &str,
-    library: &Library,
-    audited: &[&str],
-) -> Option<BTreeSet<String>> {
+fn token_imports(tokens: &str, library: &Library, audited: &[&str]) -> Option<BTreeSet<String>> {
     let mut names = BTreeSet::new();
     for at in whole_word_offsets(tokens, "use") {
         let rest = &tokens[at + "use".len()..];
