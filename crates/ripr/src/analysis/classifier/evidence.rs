@@ -24,9 +24,9 @@ use crate::analysis::classify::{
     propagation_evidence_with_witness, pushed_collection_compared_whole, pushed_literal_path,
     removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
     returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    setter_plainly_writes, signature_parameters, test_calls_the_owner_in_its_dependency,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -963,7 +963,9 @@ impl ClassifiedProbeEvidence {
                                     == Some(test_package.as_str())
                         })
                 });
-                imports_foreign || package_defines
+                imports_foreign
+                    || (package_defines
+                        && !test_calls_the_owner_in_its_dependency(context.index, test, owner))
             })
         {
             activation
@@ -2203,6 +2205,15 @@ impl ClassifiedProbeEvidence {
         // is evaluated per test and never enters the file memo.
         let cross_package_defeats = |test: &TestSummary, callee: &str| {
             if !cross_package_name_defeats(test, callee) {
+                return false;
+            }
+            // #22638: the test's scopes may bind every such call to the
+            // owner's crate (`use dependency::owner;`), whatever its own
+            // package names the same.
+            if context.owner_fn.is_some_and(|owner| {
+                owner.name == callee
+                    && test_calls_the_owner_in_its_dependency(context.index, test, owner)
+            }) {
                 return false;
             }
             // #8116 (review 5783736897): the defeat lifts only when every
