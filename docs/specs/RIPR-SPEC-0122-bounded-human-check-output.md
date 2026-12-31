@@ -175,6 +175,34 @@ A file name that holds a line break, carriage return or tab is spelled with
 `\n`, `\r` or `\t` wherever a limitation line, its recovery text or a path
 listing names it, so the name stays on that one line and its tail can never
 print as a line of its own (#16455). Structured path fields keep the raw name.
+The same holds wherever a finding, repair or pilot report quotes a path or a
+test title (#17514): the printed line stays one row. The fragment that prints a
+finding's location, owner, related test, test title or source-value row spells
+it there, so a title changes no row but its own. An evidence entry that quotes
+multi-line source keeps its lines. The `check` notices on standard
+error do the same for each name they list: the `--verbose` verdict and file
+listing, the deleted-file sentence and the changed-elsewhere sentence. A control
+character or line separator from a path is percent-encoded inside finding and
+gap ids (`%0A`), in every format, and a printed shell argument spells a line
+break or tab as an escape, so each command is one line.
+
+The prose that `repair`, `continue`, `status` and the agent card print, and
+every refusal message, passes one more step: each work-tree file name that holds a line break is respelled
+where the finished text quotes it. That step is narrow and bounded. A name
+changes only where it stands between delimiters, has text before its first
+break, and ends in a file extension. Git must list the work tree within 20
+seconds and 16 MiB, and the comparison work has a fixed budget; past a bound,
+the prose is printed as its fragments composed it and names not yet read keep
+their spelling. The time and memory of the step grow with the text and the
+listing, not with their product.
+
+Not covered: a line break in the `--root` directory name itself; U+2028, U+2029
+or NEL in paths quoted by repair refusals and other prose outside the
+terminal-escaped reports; and, in that prose, a name without an extension or
+with only whitespace before its break that no fragment spells. A file name that
+meets the conditions of the step can still join two rows where its exact
+spelling coincides with ripr's own text between the same delimiters; it cannot
+add text.
 Limitation lines on this
 surface likewise drop their parenthesized kind/stage and recovery tokens; a
 `language_adapter_unavailable` limitation renders as one `Not analyzed:` pointer
@@ -186,7 +214,10 @@ limitation: with no preview-language advisory, or for Rust switched off in
 pointer names languages that are off, one line names each of them
 (`1 changed TypeScript file and 1 changed Python file`), and with more than one
 off language a single `[languages] enabled = [...]` block after all notes
-enables every one of them (#15288). A limitation from an enabled adapter
+enables every one of them (#15288). The list replaces project detection, so it
+also names every language already on for the root, whether or not the diff
+touches it; the `ripr repair` message for a language that is off does the same
+(#22768). A limitation from an enabled adapter
 whose run was unavailable or invalid keeps its own pointer line. `Limitation:` lines that name
 a file print above those that only count items across the project (#20297).
 The static-limited `State:` line reads `ripr cannot tell from reading
@@ -552,6 +583,12 @@ after it: they stand above the code they introduce, so they used to win the tie
 and `Start here` named `class Conf(Base):` or an import. The order between
 classes does not change, and a declaration that is the only finding of its class
 still leads.
+A parameter on a line of its own (#22653, `cert: CertTypes | None = None,`) comes after
+the body too: a call argument below it is where the value is used. It is known
+by its annotation and a comma outside brackets and strings; a parameter
+without an annotation keeps its place.
+The first and the last line of an annotation that spans lines (`pre_load: (` and
+`) = None,`) come after the body in the same way.
 A line that also holds code keeps its place (#21952): a header with
 its body on the same line (`def add(x): return x + 1`), a closing line that goes
 on with the value (`) + 2`, `][:11]`), and a line that starts with `from ` and
@@ -1219,7 +1256,9 @@ goes into the one naming the owner, else the nearest after it, else the
 nearest before; modules gated by more than `cfg(test)` are never chosen. Impls
 with type or const generics, impls local to a block, owners behind a cfg in
 their own file that a plain `cargo test` build may not enable, and fields of a
-literal the owner does not return are refused by name.
+literal the owner does not return are refused by name. A cfg on the parent's
+`mod` declaration refuses too, unless the package's default features switch it
+on (#22726): `cargo test` compiles that file.
 
 ### Triage states
 

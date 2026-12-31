@@ -58,8 +58,11 @@ jobs:
     # rebuilds another's output. The shards only run tests; a failing test still
     # reports its panic location, which comes from the compiler and not from
     # debug info. Only backtrace frames lose their file:line here (#11566).
+    # `strip` must match `[profile.test]` too, or a `cargo build` that a test
+    # starts recompiles nearly every dependency beside the tests (#20418).
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_STRIP: "symbols"
       RIPR_GUIDE_PREPARED_HELP: "1"
     strategy:
       # Queue runs stop the sibling shard as soon as one shard fails. A failed
