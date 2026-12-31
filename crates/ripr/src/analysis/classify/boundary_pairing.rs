@@ -2431,6 +2431,36 @@ fn deferred_let_name(line: &str) -> Option<String> {
     (plain && name != "_" && !ascribed.contains([';', '='])).then(|| name.to_string())
 }
 
+/// Whether `operand` is one call of `name` and nothing around it:
+/// `limits.over(LIMIT)` or `Limits::over(LIMIT)`, not `limits.over(LIMIT) || on`.
+fn is_whole_call_of(operand: &str, name: &str) -> bool {
+    match crate::analysis::syntax::parse_clean_expression(operand) {
+        Some(ast::Expr::MethodCallExpr(call)) => {
+            call.name_ref().is_some_and(|called| called.text() == name)
+        }
+        Some(ast::Expr::CallExpr(call)) => {
+            matches!(call.expr(), Some(ast::Expr::PathExpr(path))
+                if path.path().and_then(|path| path.segment())
+                    .and_then(|segment| segment.name_ref())
+                    .is_some_and(|called| called.text() == name))
+        }
+        _ => false,
+    }
+}
+
+/// The values a compared operand can hold: the number of the constant it names
+/// (`Self::LIMIT`, `LIMIT - 1`, #22672), else its literals.
+fn boundary_literals(
+    operand: &str,
+    owner: &FunctionSummary,
+    scope: super::argument_fold::FoldScope<'_>,
+) -> Vec<String> {
+    scope
+        .index
+        .and_then(|index| super::activation::constant_operand_literal(operand, owner, index))
+        .map_or_else(|| extract_literals(operand), |value| vec![value])
+}
+
 /// True when the masked `;` segment reassigns or mutably borrows `name`
 /// (#7004): `got = ...`, any compound assignment (`got += ...`), or
 /// `&mut got`. Comparisons (`==`), match arms (`=>`), method calls, field
@@ -2797,36 +2827,6 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
     matches!(calls.as_slice(), [args] if argument_list_activates_boundary(
         probe, owner, test, args, scope
     ))
-}
-
-/// Whether `operand` is one call of `name` and nothing around it:
-/// `limits.over(LIMIT)` or `Limits::over(LIMIT)`, not `limits.over(LIMIT) || on`.
-fn is_whole_call_of(operand: &str, name: &str) -> bool {
-    match crate::analysis::syntax::parse_clean_expression(operand) {
-        Some(ast::Expr::MethodCallExpr(call)) => {
-            call.name_ref().is_some_and(|called| called.text() == name)
-        }
-        Some(ast::Expr::CallExpr(call)) => {
-            matches!(call.expr(), Some(ast::Expr::PathExpr(path))
-                if path.path().and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref())
-                    .is_some_and(|called| called.text() == name))
-        }
-        _ => false,
-    }
-}
-
-/// The values a compared operand can hold: the number of the constant it names
-/// (`Self::LIMIT`, `LIMIT - 1`, #22672), else its literals.
-fn boundary_literals(
-    operand: &str,
-    owner: &FunctionSummary,
-    scope: super::argument_fold::FoldScope<'_>,
-) -> Vec<String> {
-    scope
-        .index
-        .and_then(|index| super::activation::constant_operand_literal(operand, owner, index))
-        .map_or_else(|| extract_literals(operand), |value| vec![value])
 }
 
 fn argument_list_activates_boundary(
