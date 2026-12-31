@@ -3,13 +3,13 @@
 mod assigned_names;
 mod default_object;
 mod gate_exempt;
-mod own_name_export;
 
 use super::*;
 use oxc_ast::ast::{
     Argument, AssignmentOperator, AssignmentTarget, PropertyKind, StaticMemberExpression,
 };
 
+mod own_name_export;
 mod whole_export_const;
 
 #[cfg_attr(

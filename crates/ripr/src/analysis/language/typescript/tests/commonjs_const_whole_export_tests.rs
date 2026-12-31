@@ -220,6 +220,14 @@ fn other_bindings_are_not_the_whole_export() -> Result<(), String> {
             "const inner = (x) => {\n  // triple\n  return x * 3;\n};\nconst triple = inner;\nmodule.exports = triple;\n",
         ),
         (
+            "named-export-of-the-function",
+            "const triple = (x) => {\n  // triple\n  return x * 3;\n};\nmodule.exports = triple;\nmodule.exports.triple = triple;\nmodule.exports.triple = null;\n",
+        ),
+        (
+            "self-reference",
+            "const triple = (x) => {\n  // triple\n  return x * 3;\n};\ntriple.triple = triple;\nmodule.exports = triple;\ntriple.triple = null;\n",
+        ),
+        (
             "passed-as-a-value",
             "const triple = (x) => {\n  // triple\n  return x * 3;\n};\nconst all = [triple];\nmodule.exports = triple;\n",
         ),
