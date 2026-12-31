@@ -65,6 +65,30 @@ impl Rewritten {
         }
     }
 
+    /// `source` with each range replaced, or `None` when no edit changes it or
+    /// two overlap.
+    pub(crate) fn of_edits(source: &str, mut edits: Vec<Edit>) -> Option<Self> {
+        if edits.is_empty() {
+            return None;
+        }
+        edits.sort_by_key(|(range, _)| (range.start, range.end));
+        let mut out = String::with_capacity(source.len());
+        let mut at = 0;
+        let mut step = Vec::with_capacity(edits.len());
+        for (range, text) in edits {
+            // Edits that overlap are not read.
+            out.push_str(source.get(at..range.start)?);
+            out.push_str(&text);
+            at = range.end;
+            step.push((range, text.len()));
+        }
+        out.push_str(source.get(at..)?);
+        Some(Self {
+            text: out,
+            steps: vec![step],
+        })
+    }
+
     /// This text after `next` ran on it.
     pub(crate) fn then(mut self, next: Self) -> Self {
         self.steps.extend(next.steps);
@@ -146,26 +170,7 @@ fn rewrite(
         read,
     };
     calls.visit_program(program);
-    let mut edits = forms.edits;
-    if edits.is_empty() {
-        return None;
-    }
-    edits.sort_by_key(|(range, _)| (range.start, range.end));
-    let mut out = String::with_capacity(source.len());
-    let mut at = 0;
-    let mut step = Vec::with_capacity(edits.len());
-    for (range, text) in edits {
-        // Edits that overlap are not read.
-        out.push_str(source.get(at..range.start)?);
-        out.push_str(&text);
-        at = range.end;
-        step.push((range, text.len()));
-    }
-    out.push_str(source.get(at..)?);
-    Some(Rewritten {
-        text: out,
-        steps: vec![step],
-    })
+    Rewritten::of_edits(source, forms.edits)
 }
 
 /// Names a file imports from anything but [`TABLE_RUNNERS`].
