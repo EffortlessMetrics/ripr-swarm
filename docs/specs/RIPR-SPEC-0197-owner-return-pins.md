@@ -5037,6 +5037,10 @@ assertion, where it read `exposed`. Both tests pass on both versions. An
 owner call at the boundary (`real.wrapping_add(5)`) still pairs, whatever
 other assertions stand beside it.
 
+A receiver in brackets or borrowed there (`(&f).discount(100)`) is read as `f`
+(#21739). A borrow kept in a local (`let g = &f;`) is not followed and keeps the
+reading it had.
+
 The refusal does not apply when a value the owner returned may reach the
 assertion through the test's locals: `let got = m.discount(100);
 assert_eq!(got, f.discount(100));` compares the changed owner with a second
