@@ -202,6 +202,7 @@ test = [
   { name = "entered_exit_credit", path = "tests/entered_exit_credit.rs", test = false },
   { name = "equal_branch_projection_20307", path = "tests/equal_branch_projection_20307.rs", test = false },
   { name = "equal_constant_respelling", path = "tests/equal_constant_respelling.rs", test = false },
+  { name = "error_path_match_arm_alternative", path = "tests/error_path_match_arm_alternative.rs", test = false },
   { name = "error_path_sibling_variant", path = "tests/error_path_sibling_variant.rs", test = false },
   { name = "error_payload_type_name_18664", path = "tests/error_payload_type_name_18664.rs", test = false },
   { name = "error_sibling_pin_type_name_18691", path = "tests/error_sibling_pin_type_name_18691.rs", test = false },
