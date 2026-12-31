@@ -188,7 +188,7 @@ can only hint that a caller "may lead here" without changing anything.
   exit is empty and the assertion holds only for a filled result; the chain
   hands the owner's result back unchanged and the pinned integer or `bool`
   literal is a value no other exit returns; or the literal arguments the
-  chain hands on unchanged decide every enclosing `if` or `match` towards the
+  chain hands on unchanged decide every enclosing `if`, `match`, `&&` or `||` towards the
   line and no earlier statement can leave the owner. Otherwise the pin is not
   credited. An argument a hop transforms is not read, so such a pin past a
   guard reads `weakly_exposed` even when it runs the line. A changed line

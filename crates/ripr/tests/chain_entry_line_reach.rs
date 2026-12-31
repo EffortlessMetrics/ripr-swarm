@@ -326,3 +326,26 @@ fn a_macro_before_the_changed_line_counts_only_when_it_cannot_leave() -> Result<
         "weakly_exposed",
     )
 }
+
+#[test]
+fn a_short_circuited_operand_counts_only_when_the_call_runs_it() -> Result<(), String> {
+    let lib = "pub fn double(a: bool, x: u64) -> bool {
+    helper(a, x)
+}
+
+fn helper(a: bool, x: u64) -> bool {
+    a && x.is_power_of_two()
+}
+";
+    let edit = (
+        "    a && x.is_power_of_two()",
+        "    a && x.is_multiple_of(2)",
+    );
+    assert_class(
+        lib,
+        edit,
+        "assert_eq!(double(false, 4), false);",
+        "weakly_exposed",
+    )?;
+    assert_class(lib, edit, "assert_eq!(double(true, 4), true);", "exposed")
+}

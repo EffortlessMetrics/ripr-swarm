@@ -393,7 +393,7 @@ impl<'a> EarlierExit<'a> {
     }
 
     /// Whether these inputs run every node that starts on the changed line:
-    /// each enclosing `if` or `match` is decided towards it, and no earlier
+    /// each enclosing `if`, `match`, `&&` or `||` is decided towards it, and no earlier
     /// statement can leave the owner. Anything not read is `false`, so this
     /// is the positive counterpart of [`Self::leaves`], not its negation.
     fn surely_reaches(&self, call: &Call<'_>) -> bool {
@@ -427,6 +427,15 @@ impl<'a> EarlierExit<'a> {
                 if !matched.expr().is_some_and(|it| within(it.syntax()))
                     && !self.arm_selected(&matched, range, call)
                 {
+                    return false;
+                }
+            } else if let Some(bin) = ast::BinExpr::cast(node.clone())
+                && let Some(ast::BinaryOp::LogicOp(op)) = bin.op_kind()
+                && bin.rhs().is_some_and(|it| within(it.syntax()))
+            {
+                // The right side of `&&` or `||` runs only past its left.
+                let runs = matches!(op, ast::LogicOp::And);
+                if bin.lhs().and_then(|it| self.decide(&it, call)) != Some(Truth::Known(runs)) {
                     return false;
                 }
             } else {
@@ -1781,8 +1790,19 @@ pub(super) fn result_comes_from_line(owner: &FunctionSummary, line: usize, expec
                 .intersect(line_range)
                 .is_some_and(|shared| !shared.is_empty())
         });
+        // The returned value has to run the whole line: a `&&`, `||`, `if`
+        // or `match` inside it may skip part.
+        let [value] = on_line.as_slice() else {
+            return None;
+        };
+        let may_skip = value.syntax().descendants().any(|node| {
+            matches!(node.kind(), SyntaxKind::IF_EXPR | SyntaxKind::MATCH_EXPR)
+                || ast::BinExpr::cast(node)
+                    .is_some_and(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
+        });
         Some(
-            on_line.len() == 1
+            !may_skip
+                && !others.is_empty()
                 && others.iter().all(|exit| {
                     Scalar::read(&exit.syntax().text().to_string())
                         .is_some_and(|value| value != expected)
