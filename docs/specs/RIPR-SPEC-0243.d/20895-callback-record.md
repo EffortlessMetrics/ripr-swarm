@@ -17,22 +17,32 @@ earlier reading stands.
    assertions of a literal local (or its `length`) against literals. A
    callback only writes literals to those locals (`push`, `unshift`, `++`,
    `--`, `=`, `+=`), and the asserted local is one of them.
-2. The old and the new changed statement are each one of:
-   - `push` onto `this.name` or a `const` array that the owner file declares
-     once as `[]` and otherwise only pushes onto, with `this` used only as a
-     member base or a `.bind` argument and no `extends` in the file;
+2. Exactly one line of the changed statement was replaced, and the old and
+   the new statement are each one of the following, with the same effect:
+   - a `push`, standing as a whole statement, onto `this.name` or a `const`
+     array that the owner file declares once as `[]`, does not export and
+     otherwise only pushes onto. Neither its elements nor its length are read,
+     so the pushed arguments and their number do not matter. The file has no
+     `extends`; for a field, `this` is only a member base and the file builds
+     no instance of its own classes;
    - `console.log`, `info`, `debug`, `warn` or `error`, where the file uses
      `console` only for those calls;
-   - `Object.defineProperty` of `name` or `displayName` (or `''`) on a
-     parameter, as the file's only `defineProperty`, where neither the file
-     nor a relative module it loads reads that property (`if (!fn.name)`
-     aside).
+   - `Object.defineProperty` of `name` or `displayName` on a parameter that is
+     annotated as a function or called in the file's enclosing function, as
+     the file's only `defineProperty`. The descriptor is a `get` arrow or a
+     `value`, with at most `configurable: true`; old and new name the same
+     parameter and key. Neither the file nor a relative module it loads reads
+     or destructures `name` or `displayName`, a `!fn.name` guard included.
 
-   Arguments are literals, parameters, their `length`, templates and `+` of
-   those (a getter body may be any expression). The statement owns its lines,
-   and only the function's final `return` may `return` or `throw` after it.
+   For `push` and `defineProperty` the owner file also has no computed access
+   other than a numeric index, no `Object.keys`/`values`/`entries`/`assign`,
+   `JSON.stringify`, object spread or rest, `for..in`, `eval` or `Reflect`.
+   Arguments are literals and parameters. A parameter is joined with `+` or
+   put in a template only when annotated `string`, `number` or `boolean`; no
+   `.length` or other member of a parameter is read. A getter body may be any
+   expression. The statement owns its lines, and only the function's final
+   `return` may `return` or `throw` after it.
 
 The reading only withdraws credit. It needs the old line: an added statement
 keeps the earlier reading. Not followed: a module loaded by a loaded module,
-a package import, a setup file that replaces a method, and the other lines of
-a multi-line statement when several of them changed.
+a package import, and a setup file that replaces a method.
