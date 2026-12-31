@@ -825,8 +825,11 @@ fn owner_loop_headers(owner: &PythonOwner, source: &str) -> OwnerLoopHeaders {
     let Some(text) = owner_source_slice(owner, source) else {
         return OwnerLoopHeaders::NoLoop;
     };
-    if !rustpython_parser::lexer::lex(&text, rustpython_parser::Mode::Module)
-        .any(|token| matches!(token, Err(_) | Ok((rustpython_parser::Tok::For, _))))
+    if !crate::analysis::language::python::rustpython_substrate::lexer::lex(
+        &text,
+        rustpython_parser::Mode::Module,
+    )
+    .any(|token| matches!(token, Err(_) | Ok((rustpython_parser::Tok::For, _))))
     {
         return OwnerLoopHeaders::NoLoop;
     }
