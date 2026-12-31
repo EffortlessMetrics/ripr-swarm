@@ -139,10 +139,11 @@ fn a_module_wrapped_with_the_extern_crate_is_not_credited() -> Result<(), String
         "{gate}gate! {{\n    #[macro_use]\n    extern crate other;\n    pub mod routes;\n}}\n"
     );
     let class = class_with("same-call", "pub mod client;", &taken, &files)?;
-    assert_ne!(class, ExposureClass::Exposed);
-    // Without the import the module keeps the standard `assert_eq!`.
+    assert_eq!(class, ExposureClass::StaticUnknown);
+    // Without the import the module keeps the standard `assert_eq!`. ripr does
+    // not follow a module declared in a macro call, so this is no full credit.
     let plain = format!("{gate}gate! {{\n    pub mod routes;\n}}\n");
     let class = class_with("no-import", "pub mod client;", &plain, &files)?;
-    assert_eq!(class, ExposureClass::Exposed);
+    assert_eq!(class, ExposureClass::WeaklyExposed);
     Ok(())
 }
