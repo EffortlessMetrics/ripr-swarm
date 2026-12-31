@@ -826,6 +826,21 @@ those files, so the seam cache key folds a digest of their text, with its own
 value when they cannot be read or are past the bounds. An edit to one of them
 is a cache miss. A workspace without such files keeps its key.
 
+Some uses do not write the item's own name, so the reading also follows these:
+
+- A type alias or a `use .. as` rename: a marked alias marks the types it
+  stands for, so `impl Write for Req` is reached through `Request`.
+- A module or type that holds a marked item, named in an attribute (strings
+  and fields included, as in `#[serde(with = "crate::codec")]`), in a `use`,
+  an item macro or a `#[path]` module declaration. Modules are read from
+  inline `mod` blocks and from file paths. A skipped source's module name is
+  not known, so a marked item there is taken to be named by any string-valued
+  attribute.
+- An item registered or exported without being named (`global_allocator`,
+  `panic_handler`, `alloc_error_handler`, `export_name`, `no_mangle`,
+  `link_section`, `linkage`, `used`, `typetag`, beside `ctor`, `dtor` and
+  `distributed_slice`): if it writes a marked name, every test keeps credit.
+
 Anything the reading cannot close keeps the earlier credit: the test takes
 parameters; it has a macro ripr cannot read or a parenthesized callee; it makes
 a call ripr cannot place (a test helper called by name, an unindexed free
@@ -846,6 +861,9 @@ Otherwise `observe` and `discriminate` read `unknown`, not `no`, so no new
 Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
 `proximity_test_that_may_run_the_owner_keeps_its_oracle`,
 `raw_identifiers_on_a_mention_chain_keep_the_oracle`,
+`a_use_by_another_spelling_keeps_the_oracle`,
+`another_spelling_that_does_not_lead_to_the_owner_lends_no_oracle`,
+`a_file_module_named_in_an_attribute_keeps_the_oracle`,
 `a_source_discovery_skips_is_read_for_mentions`,
 `a_skipped_source_edit_moves_the_cached_mention_reading`, and the honesty
 cases `rust_repo_exposure_call_free_proximity_lends_no_oracle`,

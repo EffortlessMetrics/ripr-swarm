@@ -21586,6 +21586,255 @@ fn proximity_test_that_may_run_the_owner_keeps_its_oracle() -> Result<(), String
     Ok(())
 }
 
+/// Production items shared by the #12256 cases below: `note` runs the owner
+/// and leaves the result in a static, so no assertion has to call anything.
+const SEEN_BY_NOTE: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+     pub static mut SEEN: u32 = 0;\n\
+     fn note() { unsafe { SEEN = read_word(5) } }\n\
+     pub mod types { pub struct Request(pub u8); pub struct Other(pub u8); }\n\
+     pub fn mk() -> types::Request { types::Request(0) }";
+
+const PINS_SEEN: &str = "#[test] fn pins() { let got = unsafe { SEEN }; assert_eq!(got, 261); }";
+
+/// `impl Write` for `name`, running `body` when written to.
+fn writes(name: &str, body: &str) -> String {
+    format!(
+        "impl std::fmt::Write for {name} {{ fn write_str(&mut self, _s: &str) -> std::fmt::Result {{ {body} Ok(()) }} }}"
+    )
+}
+
+fn pins_keeps_an_oracle(production: &str, tests: &str) -> Result<bool, String> {
+    let (full, _) = call_free_case(&format!("{SEEN_BY_NOTE}\n{production}"), tests, "| 256")?;
+    full.related_tests
+        .iter()
+        .find(|test| test.test_name == "pins")
+        .map(|test| test.oracle_strength != OracleStrength::None)
+        .ok_or_else(|| format!("`pins` is related: {:?}", full.related_tests))
+}
+
+/// #12256: the owner is run through a second name of a type, a module or type
+/// named in an attribute, or an item registered without being named.
+#[test]
+fn a_use_by_another_spelling_keeps_the_oracle() -> Result<(), String> {
+    const WRITES: &str = "#[test] fn pins() { let mut r = mk(); let _ = write!(r, \"a\"); \
+         let got = unsafe { SEEN }; assert_eq!(got, 261); }";
+    const DUMPS: &str = "#[test] fn pins() { let mut o = vec![]; dump(&Cfg { id: 5 }, &mut o); assert_eq!(o, [261]); }";
+    const DUMPED: &str =
+        "pub fn dump(c: &Cfg, o: &mut Vec<u8>) { serde_json::to_writer(o, c).ok(); }";
+    let serde = |with: &str, items: &str| {
+        format!(
+            "{items}\n#[derive(Serialize)] pub struct Cfg {{ #[serde(with = \"{with}\")] pub id: u32 }}\n{DUMPED}"
+        )
+    };
+    const SERIALIZE: &str = "pub fn serialize<S>(v: &u32, s: S) { s.put(super::read_word(*v)) }";
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "trait impl on a type alias",
+            format!("pub type Req = types::Request;\n{}", writes("Req", "note();")),
+            WRITES,
+        ),
+        (
+            "trait impl on an alias of an alias",
+            format!(
+                "pub type Inner = types::Request;\npub type Req = Inner;\n{}",
+                writes("Req", "note();")
+            ),
+            WRITES,
+        ),
+        (
+            "trait impl on a renamed import",
+            format!("use types::Request as Req;\n{}", writes("Req", "note();")),
+            WRITES,
+        ),
+        (
+            "awaited future on a type alias",
+            "pub type Req = types::Request;\n\
+             impl std::future::Future for Req { type Output = (); fn poll(self: Pin<&mut Self>, _c: &mut Context<'_>) -> Poll<()> { note(); Poll::Ready(()) } }"
+                .to_string(),
+            "#[tokio::test] async fn pins() { mk().await; let got = unsafe { SEEN }; assert_eq!(got, 261); }",
+        ),
+        (
+            "serde with a module",
+            serde("crate::codec", &format!("mod codec {{ {SERIALIZE} }}")),
+            DUMPS,
+        ),
+        (
+            "serde with a type",
+            serde(
+                "Codec",
+                "pub struct Codec; impl Codec { pub fn serialize<S>(v: &u32, s: S) { s.put(read_word(*v)) } }",
+            ),
+            DUMPS,
+        ),
+        (
+            "serde with a re-exporting module",
+            serde(
+                "codec",
+                &format!("mod real {{ {SERIALIZE} }}\nmod codec {{ pub use super::real::serialize; }}"),
+            ),
+            DUMPS,
+        ),
+        (
+            "serde with a glob re-exporting module",
+            serde(
+                "codec",
+                &format!("mod real {{ {SERIALIZE} }}\nmod codec {{ pub use super::real::*; }}"),
+            ),
+            DUMPS,
+        ),
+        (
+            "serde with a renamed module",
+            serde("short", &format!("mod codec {{ {SERIALIZE} }}\nuse codec as short;")),
+            DUMPS,
+        ),
+        (
+            "item macro given a module",
+            format!("mod codec {{ {SERIALIZE} }}\ndep::register!(codec);"),
+            PINS_SEEN,
+        ),
+        (
+            "test attribute given a module",
+            "mod codec { pub fn run() { super::note() } }".to_string(),
+            "#[test] #[with_codec(codec)] fn pins() { let got = unsafe { SEEN }; assert_eq!(got, 261); }",
+        ),
+        (
+            "global allocator",
+            "struct Counting;\n\
+             unsafe impl GlobalAlloc for Counting { unsafe fn alloc(&self, l: Layout) -> *mut u8 { note(); System.alloc(l) } }\n\
+             #[global_allocator] static A: Counting = Counting;"
+                .to_string(),
+            "#[test] fn pins() { let _b = vec![1u8; 8]; let got = unsafe { SEEN }; assert_eq!(got, 261); }",
+        ),
+        (
+            "export name",
+            "#[export_name = \"hook\"] pub extern \"C\" fn first() { note() }".to_string(),
+            PINS_SEEN,
+        ),
+        (
+            "unmangled symbol",
+            "#[unsafe(no_mangle)] pub extern \"C\" fn hook() { note() }".to_string(),
+            PINS_SEEN,
+        ),
+        (
+            "link section",
+            "#[used] #[link_section = \".init_array\"] static INIT: fn() = note;".to_string(),
+            PINS_SEEN,
+        ),
+    ];
+    for (label, production, tests) in &cases {
+        assert!(
+            pins_keeps_an_oracle(production, tests).map_err(|e| format!("{label}: {e}"))?,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+/// The same constructs, where nothing the test writes leads to the owner.
+#[test]
+fn another_spelling_that_does_not_lead_to_the_owner_lends_no_oracle() -> Result<(), String> {
+    const WRITES: &str = "#[test] fn pins() { let mut r = mk(); let _ = write!(r, \"a\"); \
+         let got = unsafe { SEEN }; assert_eq!(got, 261); }";
+    let cases: Vec<(&str, String, &str)> = vec![
+        (
+            "alias impl that does not run the owner",
+            format!("pub type Req = types::Request;\n{}", writes("Req", "")),
+            WRITES,
+        ),
+        (
+            "alias of a type the test does not use",
+            format!("pub type Req = types::Other;\n{}", writes("Req", "note();")),
+            WRITES,
+        ),
+        (
+            "alias impl beside a test that names neither",
+            format!(
+                "pub type Req = types::Request;\n{}",
+                writes("Req", "note();")
+            ),
+            PINS_SEEN,
+        ),
+        (
+            "serde module beside a test that names nothing",
+            "mod codec { pub fn serialize() { super::note() } }\n\
+             pub struct Cfg { #[serde(with = \"codec\")] pub id: u32 }"
+                .to_string(),
+            PINS_SEEN,
+        ),
+        (
+            "serde with a module that does not run the owner",
+            "mod codec { pub fn serialize() {} }\nmod other { pub fn run() { super::note() } }\n\
+             pub struct Cfg { #[serde(with = \"codec\")] pub id: u32 }"
+                .to_string(),
+            "#[test] fn pins() { let _c = Cfg { id: 5 }; let got = unsafe { SEEN }; assert_eq!(got, 261); }",
+        ),
+        (
+            "global allocator that does not run the owner",
+            "struct Counting;\nunsafe impl GlobalAlloc for Counting {}\n\
+             #[global_allocator] static A: Counting = Counting;"
+                .to_string(),
+            PINS_SEEN,
+        ),
+        (
+            "registration words in prose",
+            "#[deprecated(note = \"used by no_mangle callers\")] pub fn old() { note() }"
+                .to_string(),
+            PINS_SEEN,
+        ),
+    ];
+    for (label, production, tests) in &cases {
+        assert!(!pins_keeps_an_oracle(production, tests)?, "{label}");
+    }
+    Ok(())
+}
+
+/// #12256: a module held in its own file, under its own name or one a
+/// `#[path]` gives it.
+#[test]
+fn a_file_module_named_in_an_attribute_keeps_the_oracle() -> Result<(), String> {
+    const TESTS: &str = "#[cfg(test)]\nmod tests {\n    use super::*;\n\
+         #[test] fn pins() { let c = Cfg { id: 5 }; let got = unsafe { SEEN }; assert_eq!(got, 261); }\n}\n";
+    for (label, declaration, file, keeps) in [
+        ("file stem", "mod codec;", "src/codec.rs", true),
+        ("directory", "mod codec;", "src/codec/mod.rs", true),
+        (
+            "path attribute",
+            "#[path = \"other_impl.rs\"] mod codec;",
+            "src/other_impl.rs",
+            true,
+        ),
+        ("another module", "mod wire;", "src/wire.rs", false),
+    ] {
+        let source = format!(
+            "{SEEN_BY_NOTE}\n{declaration}\n\
+             pub struct Cfg {{ #[serde(with = \"codec\")] pub id: u32 }}\n{TESTS}"
+        );
+        let files = [
+            (PathBuf::from("src/lib.rs"), source.as_str()),
+            (
+                PathBuf::from(file),
+                "pub fn serialize() { super::note() }\n",
+            ),
+        ];
+        let index = index_from_files(&files)?;
+        let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+        let seam = seams
+            .iter()
+            .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains("| 256"))
+            .ok_or_else(|| format!("{label}: return seam present in {seams:?}"))?;
+        let evidence = evidence_for_seam(seam, &index);
+        assert_eq!(
+            evidence.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
+            keeps,
+            "{label}: {:?}",
+            evidence.related_tests
+        );
+    }
+    Ok(())
+}
+
 /// #12256: the source writes `r#match`, the reading splits out `match`.
 #[test]
 fn raw_identifiers_on_a_mention_chain_keep_the_oracle() -> Result<(), String> {

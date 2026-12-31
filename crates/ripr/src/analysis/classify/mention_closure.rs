@@ -11,8 +11,17 @@
 //! aside every identifier and string word counts, sources discovery skips are
 //! read too (#20863), and anything it cannot read (a parse error, `include!`,
 //! a workspace proc macro) marks every test.
+//!
+//! Two ways of writing a name need more than the word itself. A type alias or
+//! a `use .. as` rename is the same type under either name, so a marked alias
+//! marks its target. And an attribute, `use`, item macro or `mod` declaration
+//! can name a module or type that holds a marked item without naming the item
+//! (`#[serde(with = "codec")]`); [`QUALIFIER`] keys carry that.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 
 use ra_ap_syntax::{
     AstNode, Edition, SourceFile, SyntaxKind, SyntaxNode,
@@ -24,8 +33,29 @@ use crate::analysis::facts::{RustIndex, skipped_sources};
 /// Item macros that only declare tests, which no other test runs.
 const TEST_ITEM_MACROS: &[&str] = &["proptest", "quickcheck"];
 
-/// Attributes that run or register an item without any code naming it.
-const UNNAMED_USE_ATTRS: &[&str] = &["ctor", "dtor", "distributed_slice"];
+/// Attributes that run, register or export an item without any code naming
+/// it. Only words outside string literals count: a `reason = ".."` is prose.
+const UNNAMED_USE_ATTRS: &[&str] = &[
+    "alloc_error_handler",
+    "ctor",
+    "distributed_slice",
+    "dtor",
+    "export_name",
+    "global_allocator",
+    "link_section",
+    "linkage",
+    "no_mangle",
+    "panic_handler",
+    "typetag",
+    "used",
+];
+
+/// Prefix of a name written as something that may hold the item used: `::m`
+/// for a module or type `m` around a marked item. No identifier holds a `:`.
+const QUALIFIER: &str = "::";
+
+/// The holder of every item in a source whose module name is not known.
+const ANY_QUALIFIER: &str = "::*";
 
 /// One item of the workspace: the names that bring it into use, or none when
 /// it is in use without being named (an item macro, a blanket impl).
@@ -40,6 +70,8 @@ struct Item {
 pub(super) struct MentionGraph {
     items: Vec<Item>,
     writers: HashMap<String, Vec<usize>>,
+    /// Alias or rename to the names it stands for.
+    stands_for: HashMap<String, HashSet<String>>,
     /// Some source cannot be read, so any test may run anything.
     unreadable: bool,
 }
@@ -53,32 +85,43 @@ pub(super) struct OwnerMentions {
 impl MentionGraph {
     pub(super) fn build(index: &RustIndex) -> Self {
         let mut graph = Self::default();
-        for file in index.files().values() {
+        for (path, file) in index.files().iter() {
             graph.unreadable |= file.data().used_lexical_fallback;
-            graph.read(&file.data().source);
+            graph.read(&file.data().source, &file_qualifiers(path));
         }
         // A generated or otherwise skipped file is still compiled. An index
         // with no recorded root (hand-built) has no disk to read.
         if let Some(root) = index.workspace_root.as_deref() {
             match skipped_sources::shared(index, root) {
-                Some(sources) => sources.iter().for_each(|source| graph.read(source)),
+                // Only the text of these is kept, not their paths.
+                Some(sources) => sources
+                    .iter()
+                    .for_each(|source| graph.read(source, &[ANY_QUALIFIER.to_string()])),
                 None => graph.unreadable = true,
             }
         }
         graph
     }
 
-    fn read(&mut self, source: &str) {
+    /// Reads one file, whose items are all held by `file_holders`.
+    fn read(&mut self, source: &str, file_holders: &[String]) {
         let parse = SourceFile::parse(source, Edition::CURRENT);
         self.unreadable |= !parse.errors().is_empty();
         for node in parse.tree().syntax().descendants() {
-            self.add(node);
+            self.add(node, file_holders);
         }
     }
 
-    fn add(&mut self, node: SyntaxNode) {
+    /// `to` names what `from` names, for each `from` written as an alias.
+    fn alias(&mut self, from: String, to: impl IntoIterator<Item = String>) {
+        self.stands_for.entry(from).or_default().extend(to);
+    }
+
+    fn add(&mut self, node: SyntaxNode, file_holders: &[String]) {
         let mut item = Item::default();
         let mut extra = HashSet::new();
+        // Whether every word of this item may name a holder of what it uses.
+        let mut names_holders = false;
         match node.kind() {
             SyntaxKind::FN => {
                 item.keys.extend(name_of(ast::Fn::cast(node.clone())));
@@ -95,8 +138,34 @@ impl MentionGraph {
             SyntaxKind::STATIC => item.keys.extend(name_of(ast::Static::cast(node.clone()))),
             SyntaxKind::CONST => item.keys.extend(name_of(ast::Const::cast(node.clone()))),
             SyntaxKind::TYPE_ALIAS => {
-                item.keys
-                    .extend(name_of(ast::TypeAlias::cast(node.clone())));
+                let Some(alias) = ast::TypeAlias::cast(node.clone()) else {
+                    return;
+                };
+                if let Some(name) = alias.name().map(|n| bare(n.text())) {
+                    if let Some(target) = alias.ty() {
+                        let mut targets = type_names(target.syntax());
+                        for param in type_parameters(&alias) {
+                            targets.remove(&param);
+                        }
+                        self.alias(name.clone(), targets);
+                    }
+                    item.keys.push(name);
+                }
+            }
+            SyntaxKind::MODULE => {
+                // An inline module holds its items; a `mod x;` can mount a
+                // file of another name (`#[path]`).
+                let Some(module) = ast::Module::cast(node.clone()) else {
+                    return;
+                };
+                if module.item_list().is_some() {
+                    return;
+                }
+                let Some(name) = module.name() else {
+                    return;
+                };
+                item.keys.push(qualified(&bare(name.text())));
+                names_holders = true;
             }
             SyntaxKind::STRUCT => item.keys.extend(name_of(ast::Struct::cast(node.clone()))),
             SyntaxKind::UNION => item.keys.extend(name_of(ast::Union::cast(node.clone()))),
@@ -143,16 +212,8 @@ impl MentionGraph {
                         .into_iter()
                         .filter(|name| Some(name) != trait_name.as_ref()),
                 );
-                for param in imp
-                    .generic_param_list()
-                    .into_iter()
-                    .flat_map(|list| list.generic_params())
-                {
-                    if let ast::GenericParam::TypeParam(param) = param
-                        && let Some(name) = param.name()
-                    {
-                        keys.remove(&bare(name.text()));
-                    }
+                for param in type_parameters(&imp) {
+                    keys.remove(&param);
                 }
                 item.unnamed_use = keys.is_empty();
                 item.keys.extend(keys);
@@ -179,32 +240,48 @@ impl MentionGraph {
                     Some(name) if TEST_ITEM_MACROS.contains(&name) => return,
                     _ => item.unnamed_use = true,
                 }
+                names_holders = true;
             }
             SyntaxKind::USE => {
-                // Only a rename writes a new name for an existing item.
-                item.keys.extend(
-                    node.descendants()
-                        .filter_map(ast::Rename::cast)
-                        .filter_map(|rename| rename.name())
-                        .map(|n| bare(n.text())),
-                );
-                if item.keys.is_empty() {
-                    return;
+                // A rename writes a new name for an existing item, and any
+                // `use` can bring one into the module it stands in.
+                for rename in node.descendants().filter_map(ast::Rename::cast) {
+                    let Some(name) = rename.name().map(|n| bare(n.text())) else {
+                        continue;
+                    };
+                    if let Some(target) = renamed(&rename) {
+                        self.alias(name.clone(), [target]);
+                    }
+                    item.keys.push(qualified(&name));
+                    item.keys.push(name);
                 }
+                names_holders = true;
             }
             _ => return,
         }
         if let Some(owner) = ast::AnyHasAttrs::cast(node.clone()) {
             for attr in owner.attrs() {
-                for word in identifiers(attr.syntax()) {
-                    // A workspace proc macro expands to code never seen here.
-                    self.unreadable |= word.starts_with("proc_macro");
-                    item.unnamed_use |= UNNAMED_USE_ATTRS.contains(&word.as_str());
-                }
+                // A workspace proc macro expands to code never seen here.
+                self.unreadable |= identifiers(attr.syntax())
+                    .iter()
+                    .any(|word| word.starts_with("proc_macro"));
+                item.unnamed_use |= code_identifiers(attr.syntax())
+                    .iter()
+                    .any(|word| UNNAMED_USE_ATTRS.contains(&word.as_str()));
             }
         }
+        // A `use` stands in its modules; anything else that can be named is
+        // held by its modules, its `impl` type or its trait.
+        item.keys.extend(holders(&node));
+        item.keys
+            .extend(file_holders.iter().map(|holder| holder.to_string()));
         let position = self.items.len();
         extra.extend(identifiers(&node));
+        if names_holders {
+            let held: Vec<_> = extra.iter().map(|word| qualified(word)).collect();
+            extra.extend(held);
+        }
+        extra.extend(attribute_holders(&node));
         for word in extra {
             self.writers.entry(word).or_default().push(position);
         }
@@ -218,6 +295,11 @@ impl MentionGraph {
         let mut marked = vec![false; self.items.len()];
         let mut every_test = self.unreadable;
         while let Some(name) = pending.pop() {
+            for target in self.stands_for.get(&name).into_iter().flatten() {
+                if names.insert(target.clone()) {
+                    pending.push(target.clone());
+                }
+            }
             for &position in self.writers.get(&name).into_iter().flatten() {
                 if std::mem::replace(&mut marked[position], true) {
                     continue;
@@ -245,6 +327,7 @@ impl OwnerMentions {
         !parse.errors().is_empty()
             || identifiers(parse.tree().syntax())
                 .iter()
+                .chain(&attribute_holders(parse.tree().syntax()))
                 .any(|word| self.names.contains(word))
     }
 }
@@ -260,11 +343,102 @@ fn name_of(item: Option<impl HasName>) -> Option<String> {
         .map(|name| bare(name.text()))
 }
 
+fn qualified(name: &str) -> String {
+    format!("{QUALIFIER}{name}")
+}
+
+/// The module names a file's path gives it, over-read: every directory and the
+/// file stem, so `codec.rs` and `codec/mod.rs` both read as `codec`.
+fn file_qualifiers(path: &Path) -> Vec<String> {
+    path.with_extension("")
+        .components()
+        .filter_map(|part| part.as_os_str().to_str())
+        .map(|part| qualified(&part.replace('-', "_")))
+        .collect()
+}
+
+/// The inline modules, `impl` types and traits around `node`.
+fn holders(node: &SyntaxNode) -> HashSet<String> {
+    let mut holders = HashSet::new();
+    for around in node.ancestors().skip(1) {
+        if let Some(module) = ast::Module::cast(around.clone()) {
+            holders.extend(module.name().map(|n| qualified(&bare(n.text()))));
+        } else if let Some(declared) = ast::Trait::cast(around.clone()) {
+            holders.extend(declared.name().map(|n| qualified(&bare(n.text()))));
+        } else if let Some(self_ty) = ast::Impl::cast(around).and_then(|imp| imp.self_ty()) {
+            holders.extend(type_names(self_ty.syntax()).iter().map(|n| qualified(n)));
+        }
+    }
+    holders
+}
+
+/// The holders the attributes under `node` may name, fields' and variants'
+/// included. A string can also name a file whose module name is not known.
+fn attribute_holders(node: &SyntaxNode) -> HashSet<String> {
+    let mut holders = HashSet::new();
+    for attr in node.descendants().filter_map(ast::Attr::cast) {
+        holders.extend(identifiers(attr.syntax()).iter().map(|n| qualified(n)));
+        if attr
+            .syntax()
+            .descendants_with_tokens()
+            .any(|element| element.kind() == SyntaxKind::STRING)
+        {
+            holders.insert(ANY_QUALIFIER.to_string());
+        }
+    }
+    holders
+}
+
+/// The last segment of every path type under `node`: the types it is made of,
+/// module paths aside.
+fn type_names(node: &SyntaxNode) -> HashSet<String> {
+    node.descendants()
+        .filter_map(ast::PathType::cast)
+        .filter_map(|ty| ty.path()?.segment()?.name_ref())
+        .map(|name| bare(name.text()))
+        .filter(|name| name != "Self")
+        .collect()
+}
+
+fn type_parameters(item: &impl HasGenericParams) -> Vec<String> {
+    item.generic_param_list()
+        .into_iter()
+        .flat_map(|list| list.generic_params())
+        .filter_map(|param| match param {
+            ast::GenericParam::TypeParam(param) => param.name(),
+            _ => None,
+        })
+        .map(|name| bare(name.text()))
+        .collect()
+}
+
+/// The name a rename gives another name to: `a::B as C` and
+/// `a::B::{self as C}` both rename `B`.
+fn renamed(rename: &ast::Rename) -> Option<String> {
+    rename
+        .syntax()
+        .ancestors()
+        .filter_map(ast::UseTree::cast)
+        .filter_map(|tree| tree.path()?.segment()?.name_ref())
+        .map(|name| bare(name.text()))
+        .find(|name| name != "self")
+}
+
 /// The identifiers and string words under `node`, comments aside.
 fn identifiers(node: &SyntaxNode) -> HashSet<String> {
+    words(node, true)
+}
+
+/// The identifiers under `node`, string literals and comments aside.
+fn code_identifiers(node: &SyntaxNode) -> HashSet<String> {
+    words(node, false)
+}
+
+fn words(node: &SyntaxNode, strings: bool) -> HashSet<String> {
     node.descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
+        .filter(|token| strings || token.kind() != SyntaxKind::STRING)
         .flat_map(|token| {
             token
                 .text()
