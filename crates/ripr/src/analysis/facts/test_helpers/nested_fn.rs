@@ -7,6 +7,7 @@ use crate::analysis::extract::{
 };
 use crate::analysis::facts::{CallFact, OracleFact};
 use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::run_memo::{Product, memoize_with};
 use ra_ap_syntax::{AstNode, ast, ast::HasName};
 
 /// Whether every `fn` nested in `helper` is one the parser sees and holds no
@@ -17,6 +18,18 @@ pub(super) fn nested_fns_are_inert(helper: &FunctionFact) -> bool {
     if helper.nested_fn_names.is_empty() {
         return true;
     }
+    // Asked once per test that calls the helper, so the run memo keeps the
+    // answer of its one parse (#8629).
+    memoize_with(
+        Product::InertNestedFns,
+        0,
+        &helper.nested_fn_names.join("\0"),
+        &helper.body,
+        || parsed_nested_fns_are_inert(helper),
+    )
+}
+
+fn parsed_nested_fns_are_inert(helper: &FunctionFact) -> bool {
     let Some(parse) = parse_clean_source_file(&helper.body) else {
         return false;
     };

@@ -1,7 +1,7 @@
 # RIPR for Muse
 
-Use RIPR in Muse to find one changed behavior that needs a stronger test,
-inspect its evidence, and make a focused test repair. RIPR asks: for the
+Use RIPR in Muse to see which changed behaviors to look at, break each
+one to learn whether a test notices, and add a focused test where none does. RIPR asks: for the
 behavior changed in this diff, do the current tests appear to contain a
 discriminator that would notice if that behavior were wrong?
 
@@ -24,7 +24,7 @@ hooks, reminders, or background daemon.
 | --- | --- |
 | MCP server `core`, `ripr mcp --stdio` | Read workspace status, refresh static evidence, and inspect gaps, repair cards, and existing attempts. |
 | [`ripr-setup` skill](skills/ripr-setup/SKILL.md) | Check the binary, plugin approval, tool discovery, startup root, and first refresh. |
-| [`ripr-repair` skill](skills/ripr-repair/SKILL.md) | Guide one durable repair, from preparation before editing through separate static and executed checks. |
+| [`ripr-repair` skill](skills/ripr-repair/SKILL.md) | Read the static list once, break each changed behavior, and add a test only where no test notices; a repair-ready gap can also get a durable attempt. |
 
 The package declares two skills and no separate command files. Use the
 qualified skill names `/ripr:ripr-setup` and `/ripr:ripr-repair`; short forms
@@ -141,12 +141,16 @@ Use saved worktree inputs and base trunk on every refresh.
 
 Use a test path and existing base from your repository; `trunk` is an example.
 The [repair skill](skills/ripr-repair/SKILL.md) is the canonical workflow.
-It inspects one bounded listing and one gap's evidence, checks the repair
-card's readiness, and proposes a test that observes the changed behavior.
-The ordinary edit-and-recheck path uses saved worktree inputs explicitly.
+It refreshes and reads one bounded listing once, treats the listed items as
+places to look, breaks each changed behavior in a disposable copy, and
+proposes a test only for a break no existing test notices. It does not
+refresh again to clear the list. The refresh names saved worktree inputs
+explicitly.
 
-The guided repair prepares its durable CLI attempt **before the test edit**.
-Require `card.readiness.repair_ready` to be `true`, obtain the real seam ID
+Most changes have no repair-ready item. That does not end the work: the
+skill skips the guided attempt and goes on by hand. When an item is
+repair-ready, the guided repair prepares its durable CLI attempt **before
+the test edit**. Require `card.readiness.repair_ready` to be `true`, obtain the real seam ID
 from `card.subject.seam_id`, and prepare in the target repository:
 
 ```sh
@@ -176,12 +180,13 @@ selected `attempt_id` with `ripr_get_repair_attempt` and the returned
 `receipt_id` with `ripr_get_receipt_status`. Follow the returned continuation
 and receipt routes; do not assume an arbitrary custom store is discoverable.
 
-The final report keeps three observations separate:
+The final report keeps these observations separate (the durable receipt
+exists only for a guided attempt):
 
 | Observation | What to record |
 | --- | --- |
-| Static evidence | Before/after snapshot IDs, the same canonical gap, actual source/base, exposure class, readiness, and limitations. |
-| Executed checks | The exact focused test command and result, plus whether that new discriminator fails against the wrong behavior in an isolated copy. |
+| Static evidence | The snapshot ID, the listed items with their canonical IDs and exposure classes, actual source/base, readiness, and limitations. |
+| Executed checks | Each break, the exact focused test command and result, and whether an existing or new test fails against that wrong behavior in an isolated copy. |
 | Durable receipt | The actual attempt ID, manifest, terminal state, receipt status, and retained artifact paths. |
 
 Run a wrong-implementation control in a disposable fixture or worktree that
@@ -233,7 +238,7 @@ new snapshot, report the reason instead of inferring that it closed.
 | Empty results | Read the outcome, scope counts, and `empty_scope_hint` (or `worktree_base_hint` after a worktree refresh). Confirm that the selected base/source contains the intended change. |
 | A saved test edit is absent | Pass `source: "worktree"` again; check whether a new file is still untracked and whether the refresh failed. |
 | `stale_snapshot` or a retained `last_known_good` snapshot | Follow the typed recovery route, obtain current evidence, and restart the dependent reads with its ID. |
-| No ready gap, refused card, or `card.readiness.repair_ready` is not `true` | Report the limitation and stop the automated repair route. Do not invent a test target or upgrade readiness. |
+| No ready gap, refused card, or `card.readiness.repair_ready` is not `true` | Report the limitation and skip the guided durable attempt; the break-and-test steps continue by hand. Do not invent an attempt or upgrade readiness. |
 | Durable preparation refuses the build-output rule | Establish an effective whole-directory `target/` ignore rule before preparing a new attempt; RIPR does not add it. |
 
 ## Evidence and compatibility

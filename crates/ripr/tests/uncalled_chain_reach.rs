@@ -6,7 +6,7 @@
 //! `no_static_path`, the second "maybe reached", because its new caller named
 //! it. A caller that something else can run keeps the answer undecided.
 
-use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace, render_check};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,9 +24,9 @@ impl Drop for TempRepo {
 /// `callers` of the step.
 const STEP: &str = "        self.0.len() + 1\n";
 
-/// The class and the reach summary of the change to `Bag::nth_by` when
-/// `callers` follow it in `src/bag.rs` and `tests` extend the test module.
-fn change_with(callers: &str, tests: &str) -> Result<(ExposureClass, String), String> {
+/// A crate and `diff.patch` for the change to `Bag::nth_by`, where `callers`
+/// follow it in `src/bag.rs` and `tests` extend the test module.
+fn bag_repo(callers: &str, tests: &str) -> Result<TempRepo, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let repo = TempRepo {
         root: std::env::temp_dir().join(format!(
@@ -60,6 +60,12 @@ fn change_with(callers: &str, tests: &str) -> Result<(ExposureClass, String), St
             "diff --git a/src/bag.rs b/src/bag.rs\nindex 1111111..2222222 100644\n--- a/src/bag.rs\n+++ b/src/bag.rs\n@@ -{line},1 +{line},1 @@\n-        self.0.len() + 2\n+{STEP}"
         ),
     )?;
+    Ok(repo)
+}
+
+/// The class and the reach summary of the change to `Bag::nth_by`.
+fn change_with(callers: &str, tests: &str) -> Result<(ExposureClass, String), String> {
+    let repo = bag_repo(callers, tests)?;
     let output = check_workspace(CheckInput {
         root: repo.root.clone(),
         base: None,
@@ -72,6 +78,36 @@ fn change_with(callers: &str, tests: &str) -> Result<(ExposureClass, String), St
     match output.findings.as_slice() {
         [finding] => Ok((finding.class.clone(), finding.ripr.reach.summary.clone())),
         findings => Err(format!("expected one finding, got {}", findings.len())),
+    }
+}
+
+/// The reach state of the returned value of `Bag::nth_by` in the report on the
+/// whole repository.
+fn inventory_reach(callers: &str, tests: &str) -> Result<String, String> {
+    let repo = bag_repo(callers, tests)?;
+    let output = ripr::app::repo_seam_inventory_input(CheckInput {
+        root: repo.root.clone(),
+        mode: Mode::Ready,
+        ..CheckInput::default()
+    });
+    let rendered = render_check(&output, &OutputFormat::RepoExposureJson)?;
+    let report: serde_json::Value = serde_json::from_str(&rendered)
+        .map_err(|error| format!("the report is not JSON: {error}"))?;
+    let seams = report["seams"]
+        .as_array()
+        .ok_or("the report has no seams")?;
+    let states: Vec<&str> = seams
+        .iter()
+        .filter(|seam| {
+            seam["owner"]
+                .as_str()
+                .is_some_and(|owner| owner.ends_with("nth_by"))
+        })
+        .filter_map(|seam| seam["evidence"]["reach"].as_str())
+        .collect();
+    match states.as_slice() {
+        [state] => Ok((*state).to_string()),
+        states => Err(format!("expected one seam, got {states:?}")),
     }
 }
 
@@ -117,6 +153,15 @@ fn functions_that_only_call_each_other_have_no_test_path() -> Result<(), String>
         reach.ends_with("Only functions that no test runs call it"),
         "{reach}"
     );
+    Ok(())
+}
+
+#[test]
+fn the_repository_report_reads_the_same_chain() -> Result<(), String> {
+    assert_eq!(inventory_reach(CALLER, "")?, "no");
+    // A test runs the caller through a function pointer.
+    let mapped = "    #[test]\n    fn mapped() {\n        assert!(Some(Bag(vec![1])).as_ref().map(Bag::nth).is_some());\n    }\n";
+    assert_eq!(inventory_reach(CALLER, mapped)?, "weak");
     Ok(())
 }
 

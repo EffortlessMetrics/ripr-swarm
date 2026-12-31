@@ -23,10 +23,12 @@ pub(crate) mod oracles;
 mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
+mod probe_tasks;
 pub(crate) mod probes;
 mod program_tests;
 mod proof_harness;
 mod repo;
+mod trait_value_tests;
 
 pub(crate) use probe_shape::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
 pub(crate) use probes::{
@@ -1006,7 +1008,9 @@ fn outer_attributes_before(code: &[u8], at: usize) -> Vec<String> {
             }
         }
     } else if code[..end].ends_with(b"pub")
-        && (end == 3 || !(code[end - 4].is_ascii_alphanumeric() || code[end - 4] == b'_'))
+        && (end == 3
+            || !((code[end - 4].is_ascii_alphanumeric() || !code[end - 4].is_ascii())
+                || code[end - 4] == b'_'))
     {
         end = skip_space(end - 3);
     }
@@ -2436,6 +2440,9 @@ fn apply_probe_and_oracle_limits(
     // RIPR-SPEC-0352: an inherent receiver blocked only by an unverifiable
     // assertion macro (target placement unavailable) is a named limit.
     classify::withhold_receiver_unestablished_gap(finding, index);
+    // RIPR-SPEC-0240 / #22603: a test that compares the object a `&mut self`
+    // method changed is not a missing assertion.
+    classify::withhold_receiver_state_gap(finding, index);
     // RIPR-SPEC-0240 / #5503: a changed arm fed by a bounded caller loop in an
     // iterator's `next`, checked by a test that collects the iterator, is a
     // selector domain ripr reads but does not run.
@@ -2559,6 +2566,95 @@ fn needs_witness_beyond_owner_named(finding: &Finding) -> bool {
             .any(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
 }
 
+/// The trait-value half of [`apply_rust_untraced_use_limit`].
+fn apply_rust_trait_value_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    let Some(owner) = probe
+        .owner
+        .as_ref()
+        .and_then(|id| index.functions().iter().find(|function| function.id == *id))
+    else {
+        return false;
+    };
+    // RIPR-SPEC-0240 names the same kind of test with more care and runs
+    // later; where it applies, it keeps the finding.
+    if classify::withhold_implicit_call_gap(&mut finding.clone(), index, None) {
+        return false;
+    }
+    let own_reading: Vec<_> = finding
+        .related_tests
+        .iter()
+        .filter(|test| {
+            !test
+                .relation_reason
+                .is_some_and(classify::is_proximity_only)
+        })
+        .collect();
+    let Some(held) = trait_value_tests::test_holding_the_value(
+        index,
+        owner,
+        &probe.location.file,
+        packages,
+        &own_reading,
+    ) else {
+        return false;
+    };
+    // #21495: an assertion ripr cannot read (RIPR-SPEC-0240) withholds the gap
+    // itself. This limit keeps the class, so it must not come first.
+    if held.is_through_another_trait() {
+        let mut withheld = finding.clone();
+        classify::withhold_unsupported_gap(&mut withheld);
+        if withheld.class != finding.class {
+            return false;
+        }
+    }
+    trait_value_tests::apply_limit(finding, &owner.name, &held);
+    true
+}
+
+/// #21363: a finding no test is seen calling, where a test is named like the
+/// owner. That keeps its class's own reading for the package-wide limits
+/// (#11481), but a test named `mul_size_hints` says nothing about the
+/// `size_hint` of another type.
+fn needs_owner_named_trait_limit(finding: &Finding) -> bool {
+    matches!(
+        finding.class,
+        ExposureClass::WeaklyExposed
+            | ExposureClass::ReachableUnrevealed
+            | ExposureClass::StaticUnknown
+    ) && finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && finding
+            .related_tests
+            .iter()
+            .any(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
+        && finding.related_tests.iter().all(|test| {
+            test.relation_reason.is_some_and(|reason| {
+                classify::is_proximity_only(reason)
+                    || reason == crate::domain::RelationReason::OwnerNamedTest
+            })
+        })
+}
+
+/// #21363: a trait method no related test reaches. Its reach is `weak` rather
+/// than `no`, because formatting, an operator or generic code can run it, so
+/// the readings for a missing path never ask about it.
+fn needs_untested_trait_method_limit(finding: &Finding) -> bool {
+    matches!(
+        finding.class,
+        ExposureClass::WeaklyExposed
+            | ExposureClass::ReachableUnrevealed
+            | ExposureClass::InfectionUnknown
+            | ExposureClass::PropagationUnknown
+    ) && finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && finding.related_tests.is_empty()
+}
+
 /// A recognized weak direct oracle does not rule out an opaque macro path.
 /// Examined misses supply no oracle row, and a confirmed discriminator is
 /// preserved even when another RIPR stage keeps the classification weak.
@@ -2583,14 +2679,23 @@ fn apply_rust_no_static_path_limit(
 ) {
     if needs_proximity_reach_limit(finding) && needs_witness_beyond_owner_named(finding) {
         apply_rust_reach_limit_beyond_owner_named(finding, probe, transitive_reach);
+        // #21363: a test named `mul_size_hints` says nothing about the
+        // `size_hint` of another type.
+        if finding.static_limit_kind.is_none() {
+            apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
         // Last, so a traced witness is never displaced by this package-wide one.
         if finding.static_limit_kind.is_none() {
-            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+            apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
         }
+        return;
+    }
+    if needs_owner_named_trait_limit(finding) || needs_untested_trait_method_limit(finding) {
+        apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2616,7 +2721,7 @@ fn apply_rust_no_static_path_limit(
             apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
             transitive_reach_next_step(finding, &witness, &owner_name);
         } else {
-            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+            apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2628,7 +2733,7 @@ fn apply_rust_no_static_path_limit(
                     && transitive_reach.deep_transitive_witness(&owner).is_none()
             })
         {
-            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+            apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2693,9 +2798,22 @@ fn apply_rust_no_static_path_limit(
         // #11719: last, so no traced or structural witness is displaced.
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
-    } else if apply_rust_program_limit(finding, probe, index, property_macro_mentions) {
+    } else if apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions) {
         replace_witnessed_no_path_infection_summary(finding);
     }
+}
+
+/// Names what a test does that ripr does not follow: it holds a value whose
+/// trait method changed (#21363), or it runs the package's built program
+/// (#21323). Returns whether a limit was named.
+fn apply_rust_untraced_use_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    apply_rust_trait_value_limit(finding, probe, index, packages)
+        || apply_rust_program_limit(finding, probe, index, packages)
 }
 
 /// Names the package's own program that its tests run (#21323). Returns whether
@@ -3541,6 +3659,7 @@ impl RustAdapter {
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
+            None,
         )
     }
 
@@ -3564,6 +3683,9 @@ impl RustAdapter {
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
+        on_workspace_index_ready: Option<
+            &mut dyn crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook,
+        >,
     ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         let _shared_parses = crate::analysis::syntax::share_parses();
@@ -3903,6 +4025,7 @@ impl RustAdapter {
         if index_files.len() > scope_limit {
             return Err(diff_scope_oversized_error(index_files.len(), scope_limit));
         }
+        crate::analysis::workspace_prep_progress::disclose_large_workspace_index(index_files.len());
         // Load files into memory and use the content-addressed per-file fact
         // cache. This avoids re-parsing unchanged files with ra_ap_syntax on
         // every ripr check / LSP save (#1912). The cache is keyed on a
@@ -3980,6 +4103,9 @@ impl RustAdapter {
             },
             main_index_started.elapsed(),
         );
+        if let Some(hook) = on_workspace_index_ready {
+            hook.emit_rust_workspace_index_ready_boundary();
+        }
         rust_consumed_sources.file_fact_cache = Some(cached.file_fact_cache.clone());
         let mut index = cached.index;
         // #14700: within one `ripr check`, this index owns each limitation
@@ -4022,7 +4148,8 @@ impl RustAdapter {
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
             &analyzable_changed_files,
             index.tests().iter(),
-        );
+        )
+        .with_helpers(&analyzable_changed_files, index.functions().iter());
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
         // #20854: what else the diff changes may be what a test expects.
         let moved_expectations = classify::MovedExpectations::new(
@@ -4600,6 +4727,9 @@ impl RustAdapter {
                                 // it skips the scan.
                                 if !seeded_probes.is_empty() && cancellation::checkpoint().is_ok() {
                                     classify::prime_call_identity_shapes(&index);
+                                    // #21592: so do the assertion-macro
+                                    // rebound scans every probe asks first.
+                                    classify::prime_rebound_scans(&index);
                                     related_test_candidate_index
                                         .changed_consts()
                                         .prime_old_build(&index);
@@ -4616,7 +4746,7 @@ impl RustAdapter {
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes.par_iter().map(classify_one).collect()
+                        probe_tasks::classify_each(&seeded_probes, classify_one)
                     }
                 })
             });
@@ -5576,8 +5706,10 @@ fn lexical_fallback_limitations<'a>(
         )
         .with_detail(
             format!(
-                "{portable}: {reason}; lexical fallback emits no probe shapes and can lose \
-                 this file's related tests, so its findings are incomplete."
+                "{}: {reason}; lexical fallback emits no probe shapes and can lose \
+                 this file's related tests, so its findings are incomplete.",
+                // The detail is one line of prose; the path field keeps the raw name.
+                crate::terminal_text::prose_path_text(&portable)
             )
             .chars()
             .take(crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)

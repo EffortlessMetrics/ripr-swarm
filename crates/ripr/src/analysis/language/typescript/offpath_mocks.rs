@@ -475,9 +475,15 @@ pub(super) fn import_specifiers(source: &str) -> Vec<String> {
             continue;
         }
         let literal = &rest[..len];
+        let path_like = (literal.starts_with('.') || literal.starts_with('/'))
+            && literal.contains('/')
+            && literal
+                .rsplit('/')
+                .next()
+                .is_some_and(|leaf| leaf.contains('.'));
         if literal.is_empty()
             || literal.len() > MAX_SPECIFIER_LEN
-            || literal.contains(char::is_whitespace)
+            || (!path_like && literal.contains(char::is_whitespace))
             || literal.contains('\\')
             || literal.contains("${")
         {

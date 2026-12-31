@@ -807,6 +807,7 @@ fn process_memo_serves_unchanged_files_and_reparses_changed_ones() -> Result<(),
             &fixture.cache,
             memo,
             KnownFilePaths::default,
+            None,
         )
     };
     let cold = build(&first, Some(&memo))?;

@@ -731,17 +731,27 @@ fn classify_with_owner(
     // #5334: a test that pins the whole text of a function's error reaches the
     // `Display` line that writes it, though it names neither.
     let display_text_flow = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
-        let (flow, tests) = evaluate_display_text_flow(
+        let reading = evaluate_display_text_flow(
             probe,
             owner,
             changed,
             index,
             candidate_index.owner_pin_syntax(),
             candidate_index.module_declarations(),
-            workspace_complete,
+            workspace_complete && candidate_index.changed_line_counts().is_some(),
         )?;
-        put_first(&mut related_tests, tests, RelationReason::HelperOwnerCall);
-        Some(flow)
+        related_tests.retain(|(test, _)| {
+            !reading
+                .renamed
+                .iter()
+                .any(|renamed| std::ptr::eq(*renamed, *test))
+        });
+        put_first(
+            &mut related_tests,
+            reading.tests,
+            RelationReason::HelperOwnerCall,
+        );
+        reading.flow
     });
     // #5334: a test that parses the text of a changed `from_str` arm notices it,
     // though it may name neither.
@@ -921,6 +931,14 @@ fn classify_with_owner(
         )
         .filter(|_| !file_may_swap(owner))
     });
+    // #21084: the return sink of a whole-body `true` or `false` reads the
+    // new-side owner alone too, and also asks what the verified base owner
+    // does: whether plain `mod` declarations lead to the owner's file, or a
+    // macro may declare another file in its place.
+    context.owner_may_be_swapped |= owner_fn.is_some_and(|owner| {
+        super::classify::changes_whole_boolean_body(probe, owner)
+            && !candidate_index.module_declarations().declares(&owner.file)
+    });
     context.compile_time_guarded = owner_fn.is_none()
         && candidate_index
             .probe_index_file(probe, index)
@@ -1060,6 +1078,13 @@ fn classify_with_owner(
             .collect()
     });
     context.owner_file_diff = changed_file;
+    context.owner_is_added = owner_fn
+        .zip(changed_file)
+        .zip(candidate_index.changed_line_counts())
+        .is_some_and(|((owner, changed), counts)| {
+            super::classify::adds_owner(owner, changed, counts)
+                && !super::classify::has_namesake(owner, index)
+        });
     context.changed_files = Some(candidate_index.changed_files());
     // #5305: an inserted guard is read with the one return it holds. The
     // return's probe is not a predicate, so this recurses once at most. The
@@ -1076,7 +1101,7 @@ fn classify_with_owner(
                 index,
                 None,
                 context.owner_file_changed_lines.as_deref(),
-                None,
+                super::classify::OldOwner::default(),
             )?;
             Some(returned)
         })
@@ -1107,6 +1132,10 @@ fn classify_with_owner(
         .zip(owner_fn)
         .filter(|_| context.owner_sole_change.is_none())
         .and_then(|(changed, owner)| owner_old_body(changed, owner, probe.location.line));
+    context.owner_whole_old_body = changed_file
+        .zip(owner_fn)
+        .filter(|_| context.owner_sole_change.is_none())
+        .map(|(changed, owner)| owner_old_body(changed, owner, owner.end_line));
     context.owner_suffix_unchanged = changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
         let after = |at: usize| at > probe.location.line && at <= owner.end_line + 1;
         !changed
@@ -1377,6 +1406,7 @@ pub(in crate::analysis) fn classification_incomplete_finding(probe: &Probe) -> F
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::UnresolvedSubject,
         base_line: None,
+        base_file: None,
     }
 }
 

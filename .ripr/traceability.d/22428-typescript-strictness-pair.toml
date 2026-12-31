@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_strictness_pair.rs",
+  "fixtures/typescript_strictness_pair_equal_values",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_strictness_pair_equal_values",
+  "fixtures/typescript_uvu_suite_runs",
+]

@@ -427,7 +427,7 @@ what test is missing and why:
   `weak` reach path (#5335). Only a test with no name or file signal relates
   as `seam_callee_call`, and a call whose explicit qualifier names a
   different module than the wrapper's callee does not count as that callee.
-  In diff mode, when every naming of the owner sits in the body of another
+  When every naming of the owner sits in the body of another
   production function, that function counts as what could run the owner only if
   something could run it: a chain of such callers that ends in functions no
   source names, or that only call each other, reads `no` (#21356). The chain
@@ -436,9 +436,8 @@ what test is missing and why:
   built-ins or with a foreign ABI, at an item declared in a caller's body, at
   a naming in a macro other than the standard ones that run their arguments in
   place, and past 32 functions. A `self.name(..)` call in a type that declares
-  its own inherent `name` does not name another type's method. The reach
-  sentence names the functions through which a test can enter. The repo
-  inventory keeps `weak` for such an owner.
+  its own inherent `name` does not name another type's method. In diff
+  mode the reach sentence names the functions through which a test can enter.
 - activate evidence: does any test supply the triggering input?
 - propagate evidence: does the test observe the changed state downstream?
 - observe evidence: does the test assert on the visible sink?
@@ -552,8 +551,8 @@ same holds for `#[macro_use] extern crate alloc;`, gated or not, because the
 manifest must prove the root is the standard crate, so a dependency renamed to
 `core` or `alloc`, an `alloc as std` alias and any other crate keep the
 refusal. A binding site in an integration test, bench or
-example root that Cargo's automatic discovery makes a crate stays in that
-crate, as a binary root's does: no crate can depend on such a target, so a
+example root that Cargo's automatic discovery makes a crate, directly in its
+directory or as `<name>/main.rs` (#22636), stays in that crate, as a binary root's does: no crate can depend on such a target, so a
 wrapper macro there cannot rebind an assertion macro in the library's tests.
 
 ### Constructor-field observation linkage

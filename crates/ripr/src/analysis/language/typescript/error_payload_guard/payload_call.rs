@@ -381,6 +381,17 @@ fn is_owner_call(masked: &str, owner_name: &str, owner_aliases: &[&str]) -> bool
     if name != owner_name && (member || !owner_aliases.contains(&name)) {
         return false;
     }
+    if member {
+        let receiver = before
+            .trim_end()
+            .strip_suffix('.')
+            .map(str::trim_end)
+            .map(|receiver| receiver.strip_suffix('?').unwrap_or(receiver))
+            .unwrap_or_default();
+        if receiver != owner_name && !owner_aliases.contains(&receiver) {
+            return false;
+        }
+    }
     // What stands before the call: nothing, or an arrow head with an
     // optional `{`, then `await` or `return`, then the receiver.
     let before =

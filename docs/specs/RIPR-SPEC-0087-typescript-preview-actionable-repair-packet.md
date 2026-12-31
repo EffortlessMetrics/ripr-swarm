@@ -239,6 +239,16 @@ that ineligibility and remains the sole packet-readiness authority.
   an exported wrapper gets no packet. Such a packet also carries a stop condition
   for a test that reaches a different `throw`.
 
+  A bare check cannot pin a class the old error already matched (#22005).
+  For example, when `Q extends P`, changing `new Q('bad')` to `new P('bad')`
+  leaves `toThrow(P)` green. For the same class or a named base in the same
+  file, prefer the new literal message only if it distinguishes the two
+  throws. This requires one replaced line, a direct call, a single throw
+  site, and a built-in error or empty local subclasses that inherit its
+  constructor. The old literal must exclude the new text as a substring.
+  The message limits above still apply. Otherwise no packet is offered.
+  The rule applies to synchronous throws and awaited rejections.
+
   A third exception adds a class to a test that already checks the message
   (#22006). `toThrow('<text>')` passes whatever class is thrown, so a change
   from `new RangeError(m)` to `new TypeError(m)` leaves it green. The target is

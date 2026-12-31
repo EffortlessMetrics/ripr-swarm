@@ -320,6 +320,61 @@ fn recommended_next_step_covers_targeted_weak_guidance_families() {
         error_path.as_deref(),
         Some("Assert the exact error variant or payload instead of only is_err().")
     );
+    // #20742: the wording stays only while a listed test checks `is_err()`.
+    let step = error_path.clone().unwrap_or_default();
+    let denied = probe(ProbeFamily::ErrorPath, "Err(AppError::Denied(by, code))");
+    let row = |oracle: &str| RelatedTest {
+        oracle: Some(oracle.to_string()),
+        ..related_test("denied", OracleKind::BroadError, OracleStrength::Weak)
+    };
+    let variant_only = row("assert!(matches!(open(1), Err(AppError::Denied { .. })));");
+    let is_err = row("assert!(open(1).is_err());");
+    assert_eq!(
+        error_path_step_for_listed_tests(
+            step.clone(),
+            &denied,
+            std::slice::from_ref(&variant_only)
+        ),
+        "Assert the exact error the change returns: its variant and any values it carries."
+    );
+    assert_eq!(
+        error_path_step_for_listed_tests(step.clone(), &denied, &[variant_only, is_err]),
+        step
+    );
+    assert_eq!(
+        error_path_step_for_listed_tests(step.clone(), &denied, &[]),
+        step
+    );
+    // A test that already compares the whole changed error is named instead.
+    let exact = |oracle: &str| RelatedTest {
+        oracle: Some(oracle.to_string()),
+        relation_reason: Some(RelationReason::DirectOwnerCall),
+        miss: Some(RelatedTestMiss::ObservationUnconfirmed),
+        ..related_test(
+            "denied",
+            OracleKind::ExactErrorVariant,
+            OracleStrength::Strong,
+        )
+    };
+    let named = |oracle: &str| {
+        error_path_step_for_listed_tests(step.clone(), &denied, &[exact(oracle)])
+            .contains("already asserts an exact `AppError::Denied` error")
+    };
+    assert!(named("assert_eq!(open(1), Err(AppError::Denied(1, 2)));"));
+    assert!(!named(
+        "assert_eq!(open(1), Err(AppError::DeniedTwice(1, 2)));"
+    ));
+    assert!(!named(
+        "assert_eq!(open(1), Err(AppError::Other), \"AppError::Denied\");"
+    ));
+    assert!(named(
+        "assert!(matches!(open(1), Err(AppError::Denied(1, 2))));"
+    ));
+    for open_pattern in ["(..)", "(1, _)", "(1, code)", "(1, 2 | 3)", "{ by: 1, .. }"] {
+        assert!(!named(&format!(
+            "assert!(matches!(open(1), Err(AppError::Denied{open_pattern})));"
+        )));
+    }
 
     let return_value = recommended_next_step(
         &probe(ProbeFamily::ReturnValue, "count + 1"),
