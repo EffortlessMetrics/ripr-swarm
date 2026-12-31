@@ -1982,7 +1982,9 @@ else keep the earlier reading. Pinned by the `key_overridden` unit table.
    string that merely mentions the name does not: the name, or a dotted
    path holding it, is called (`"Cls(total=1)"`), follows `<` without closing it
    (`"<Cls []>"`, not `"<Cls>"`), is hyphenated to another word, or stands beside an
-   all-lower-case word on its line (`"Cls is frozen"`), #22161), through
+   all-lower-case word on its line (`"Cls is frozen"`), #22161; the target
+   of a patch that ends with its test, such as `with patch("m.Cls.get")`,
+   names only its last word, `get`, unless that is a special method, #23545), through
    `changed_sink_token` as today, or
    through rule 17 when the test calls the method on a local bound to its
    class. A method owner has no `alias` tokens: a class import alias is

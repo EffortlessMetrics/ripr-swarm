@@ -48,6 +48,11 @@ pub(super) fn names_spelled_as_data(source: &str) -> Vec<String> {
     for (index, (current, _)) in tokens.iter().enumerate() {
         match current {
             Tok::String { .. } if whole_statement(index) => {}
+            Tok::String { value, kind, .. }
+                if targets_spelled && !kind.is_any_fstring() && undone_target(&tokens, index) =>
+            {
+                push_target_names(value, &mut names);
+            }
             // An f-string can bind a name itself: `f"{(Stats := Other)}"`.
             Tok::String { value, kind, .. }
                 if targets_spelled && !(kind.is_any_fstring() && value.contains(":=")) =>
@@ -214,6 +219,75 @@ fn argument_end(tokens: &[(Tok, TextRange)], start: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Whether the string at `index` is the target of a patch that is undone when
+/// its test ends: `with patch("a.b")`, `@patch("a.b")`, `mocker.patch("a.b")`
+/// or `monkeypatch.setattr("a.b", x)`. One that is started, or kept under a
+/// name, may outlive its test.
+fn undone_target(tokens: &[(Tok, TextRange)], index: usize) -> bool {
+    let token = |index: Option<usize>| {
+        index
+            .and_then(|index| tokens.get(index))
+            .map(|(token, _)| token)
+    };
+    let labelled = matches!(token(index.checked_sub(1)), Some(Tok::Equal))
+        && matches!(token(index.checked_sub(2)), Some(Tok::Name { name }) if name == "target");
+    let Some(open) = index.checked_sub(if labelled { 3 } else { 1 }) else {
+        return false;
+    };
+    let Some(Tok::Name { name: callee }) = token(open.checked_sub(1)) else {
+        return false;
+    };
+    if !matches!(token(Some(open)), Some(Tok::Lpar))
+        || !matches!(callee.as_str(), "patch" | "setattr" | "delattr")
+    {
+        return false;
+    }
+    let mut start = open - 1;
+    while start >= 2
+        && matches!(token(Some(start - 1)), Some(Tok::Dot))
+        && matches!(token(Some(start - 2)), Some(Tok::Name { .. }))
+    {
+        start -= 2;
+    }
+    if matches!(token(Some(start)), Some(Tok::Name { name })
+        if start < open - 1 && matches!(name.as_str(), "mocker" | "monkeypatch"))
+    {
+        return true;
+    }
+    let ends = (open + 1..tokens.len())
+        .scan(0_usize, |depth, at| {
+            match &tokens[at].0 {
+                Tok::Lpar | Tok::Lsqb | Tok::Lbrace => *depth += 1,
+                Tok::Rpar if *depth == 0 => return Some(Some(at)),
+                Tok::Rpar | Tok::Rsqb | Tok::Rbrace => *depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            Some(None)
+        })
+        .flatten()
+        .next();
+    callee == "patch"
+        && matches!(token(start.checked_sub(1)), Some(Tok::With | Tok::At))
+        && ends.is_some_and(|end| !matches!(token(Some(end + 1)), Some(Tok::Dot)))
+}
+
+/// `patch("app.stats.Stats.record")` replaces `record` on `Stats`, not
+/// `Stats` (#23545). A special method of the class changes what the class
+/// builds, so that target keeps every word.
+fn push_target_names(value: &str, names: &mut Vec<String>) {
+    match value.rsplit_once('.') {
+        Some((_, last))
+            if !last.starts_with("__")
+                && value
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.chars().all(is_word)) =>
+        {
+            names.push(last.to_string());
+        }
+        _ => push_written_names(value, names),
+    }
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
