@@ -6991,30 +6991,40 @@ fn may_leave(root: &SyntaxNode, upto: Option<&SyntaxNode>) -> bool {
 /// Whether a macro argument inside `root` spells a `?` or `return` that runs
 /// before `upto` (see [`may_leave`]).
 fn macro_argument_may_leave(root: &SyntaxNode, upto: Option<&SyntaxNode>) -> bool {
-    root.descendants()
-        .filter_map(ast::TokenTree::cast)
+    // The outermost macro argument read last, and whether it is closure-like:
+    // an assertion can hold thousands of groups (#23486).
+    let mut read: Option<(SyntaxNode, bool)> = None;
+    root.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            matches!(token.text(), "?" | "return")
+                && upto.is_none_or(|call| token.text_range().start() < call.text_range().end())
+        })
+        // The innermost group decides whether the call stands in the same one.
+        .filter_map(|token| token.parent().and_then(ast::TokenTree::cast))
         .filter(|tree| {
-            !tree
-                .syntax()
-                .ancestors()
-                .any(|node| matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF))
+            upto.is_none_or(|call| !tree.syntax().text_range().contains_range(call.text_range()))
         })
         .any(|tree| {
-            let tokens: Vec<_> = tree
-                .syntax()
-                .descendants_with_tokens()
-                .filter_map(|element| element.into_token())
-                .collect();
             // A closure body's `{ .. }` is a nested token tree with no `||`
             // of its own, so look at the outermost enclosing macro argument:
             // a closure-like token anywhere in it makes every nested tree
             // unreadable (conservative: do not treat it as leaving).
-            let outermost = tree
-                .syntax()
-                .ancestors()
-                .filter(|node| ast::TokenTree::can_cast(node.kind()))
-                .last()
-                .unwrap_or_else(|| tree.syntax().clone());
+            let mut outermost = tree.syntax().clone();
+            for node in tree.syntax().ancestors() {
+                match node.kind() {
+                    SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF => return false,
+                    SyntaxKind::TOKEN_TREE => outermost = node,
+                    _ => {}
+                }
+            }
+            if let Some((known, closure_like)) = &read
+                && *known == outermost
+            {
+                return !closure_like;
+            }
+            #[cfg(test)]
+            MACRO_ARGUMENT_SCANS.with(|count| count.set(count.get() + 1));
             let closure_like = outermost
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
@@ -7024,15 +7034,8 @@ fn macro_argument_may_leave(root: &SyntaxNode, upto: Option<&SyntaxNode>) -> boo
                         "|" | "||" | "async" | "fn" | "move" | "static"
                     )
                 });
+            read = Some((outermost, closure_like));
             !closure_like
-                && upto.is_none_or(|call| {
-                    !tree.syntax().text_range().contains_range(call.text_range())
-                })
-                && tokens.iter().any(|token| {
-                    matches!(token.text(), "?" | "return")
-                        && upto
-                            .is_none_or(|call| token.text_range().start() < call.text_range().end())
-                })
         })
 }
 
@@ -14374,10 +14377,14 @@ mod closure_call_rows_tests;
 #[cfg(test)]
 thread_local! {
     static BODY_END_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static MACRO_ARGUMENT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
 mod long_test_tests;
+
+#[cfg(test)]
+mod macro_groups_tests;
 
 #[cfg(test)]
 mod for_each_table_tests;
