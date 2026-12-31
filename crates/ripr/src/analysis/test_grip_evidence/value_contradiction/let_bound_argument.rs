@@ -12,6 +12,9 @@
 //! also resolves `true` and `false`. A name is resolved under a deliberately narrow rule, so
 //! every other spelling keeps the unread fold and today's verdict.
 
+mod computed;
+pub(super) use computed::{ComputedArguments, parameter_types};
+
 use super::{is_ident_byte, whole_integer_literal};
 
 /// `arguments` with each plain name replaced by the integer literal its one
