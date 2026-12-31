@@ -973,6 +973,16 @@ pub(crate) fn render_human_triage(
                     "  Safe next action: against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand, or change a remaining file and re-run\n",
                     super::escape_terminal_display(&deleted)
                 ));
+            } else if output.analysis_outcome.as_ref().is_some_and(|outcome| {
+                outcome.limitations.iter().any(|limitation| {
+                    limitation.kind
+                        == crate::analysis_outcome::AnalysisLimitationKind::RequestedScopeExcluded
+                })
+            }) {
+                // #20768: files did change, and the scope note above names them.
+                out.push_str(
+                    "  Safe next action: the changed files named in the scope note above were left out of this check; if one is hand-written, take its mark or pattern away and re-run\n",
+                );
             } else if let Some(base) = output.base.as_deref()
                 && crate::output::analyzed_revisions::is_working_tree_read(output)
             {
