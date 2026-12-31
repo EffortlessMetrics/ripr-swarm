@@ -17,9 +17,9 @@
 //!    runs the call on every pass: it carries only plain attributes (not
 //!    `ignore`), and the call sits under no branch, loop, `let .. else`
 //!    block or short-circuit operator, in no labeled block with an earlier
-//!    `break`, and after no `return`, `?` or macro that may hide one: a
-//!    macro that is not a standard one, or one whose name the file
-//!    replaces (#21745, #23318, `donor_runs_call`);
+//!    `break`, and after no `return`, `?` or macro that may hide one;
+//!    `donor_runs_call` lists which macros and which replaced names of
+//!    macros and test attributes refuse (#21745, #23318);
 //! 2. a no-argument constructor named `new`, `empty` or `default`, in that
 //!    order;
 //! 3. `<T as ::core::default::Default>::default()` when `T`, spelled without
@@ -318,8 +318,10 @@ fn reused_call(
 ///   unqualified standard one, since any other may expand to an early
 ///   `return`;
 /// - the file leaves those macros and the test's attributes as the standard
-///   ones: it defines, imports or renames nothing to one of their names,
-///   and has no `#[macro_use]` when a macro comes before the call.
+///   ones: it defines no macro of one of those macros' names, no `use` path
+///   or rename in it ends in one of the macros' or attributes' names, and
+///   it has no `#[macro_use]` when a macro comes before the call. A glob
+///   import and another file's macros are not read.
 fn donor_runs_call(call: &ra_ap_syntax::SyntaxNode) -> bool {
     use super::reused_inputs::{
         PLAIN_TEST_ATTRIBUTES, STANDARD_MACROS, leaves_before, standard_names_replaced,
@@ -414,7 +416,7 @@ fn donor_runs_call(call: &ra_ap_syntax::SyntaxNode) -> bool {
 /// Reads the macro calls spelled in a macro's tokens (a name, `!`, then an
 /// opening delimiter, so `a != b` and `!ready` are none) into `names`.
 /// `false` when one is not an unqualified standard macro, or the tokens
-/// define a macro.
+/// hold a `macro_rules!`.
 fn standard_macros_in_tokens(tree: &ast::TokenTree, names: &mut Vec<String>) -> bool {
     use super::reused_inputs::STANDARD_MACROS;
     use ra_ap_syntax::SyntaxKind;
@@ -424,13 +426,22 @@ fn standard_macros_in_tokens(tree: &ast::TokenTree, names: &mut Vec<String>) -> 
         .filter_map(|element| element.into_token())
         .filter(|token| !token.kind().is_trivia())
         .collect();
-    let mut qualified = false;
-    for window in tokens.windows(3) {
-        let [name, bang, open] = window else {
-            continue;
+    for (index, name) in tokens.iter().enumerate() {
+        let (Some(bang), Some(open)) = (tokens.get(index + 1), tokens.get(index + 2)) else {
+            break;
         };
-        let after_path = qualified;
-        qualified = matches!(name.kind(), SyntaxKind::COLON | SyntaxKind::COLON2);
+        // `::` before the name: one token, or two adjacent `:` tokens (a
+        // single `:` is a field or type separator, as in `S { v: vec![1] }`).
+        let before = |back: usize| index.checked_sub(back).and_then(|at| tokens.get(at));
+        let after_path = match (before(2), before(1)) {
+            (_, Some(last)) if last.kind() == SyntaxKind::COLON2 => true,
+            (Some(first), Some(last)) => {
+                first.kind() == SyntaxKind::COLON
+                    && last.kind() == SyntaxKind::COLON
+                    && first.text_range().end() == last.text_range().start()
+            }
+            _ => false,
+        };
         if bang.kind() != SyntaxKind::BANG {
             continue;
         }
@@ -452,8 +463,9 @@ fn standard_macros_in_tokens(tree: &ast::TokenTree, names: &mut Vec<String>) -> 
                 }
                 names.push(called.to_string());
             }
-            // `try!(..)` of the 2015 edition returns early.
-            SyntaxKind::TRY_KW => return false,
+            // `try!(..)` of the 2015 edition returns early, and `gen` names
+            // a macro before the 2024 edition.
+            SyntaxKind::TRY_KW | SyntaxKind::GEN_KW => return false,
             _ => {}
         }
     }

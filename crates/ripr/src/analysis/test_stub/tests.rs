@@ -6529,6 +6529,27 @@ impl Bucket {
             "        assert!({ macro_rules! skip { () => { true }; } true });\n        let _b = Bucket::new(777);\n",
             false,
         ),
+        (
+            "",
+            "        assert!(skip![1]);\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(skip! {});\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(r#skip!(1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        // A single `:` before a nested standard macro is no path.
+        (
+            "",
+            "        let _all = vec![Bucket { tokens: vec![1].len() as u32 }];\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
         // The file replaces a name the test relies on: a macro called
         // before the call, or an attribute the test carries. The same
         // items copy when the test relies on neither.
@@ -6545,6 +6566,16 @@ impl Bucket {
         (
             "    #[macro_use]\n    mod helpers {}\n",
             "        println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    macro_rules! matches { () => { return; }; }\n",
+            "        assert!(matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use other::println;\n",
+            "        r#println!();\n        let _b = Bucket::new(777);\n",
             false,
         ),
         (

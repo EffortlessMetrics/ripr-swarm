@@ -980,10 +980,12 @@ In order:
    called in its tokens, is an unqualified one from the input copy's
    standard list (so `include_str!`, a qualified `std::println!` and
    `assert!(skip_if_offline!(..))` refuse, while `assert_eq!(v, vec![1])`
-   does not), and the file defines, imports or renames nothing to the name
-   of one of those macros or of an attribute the test carries, and has no
-   `#[macro_use]` when a macro comes before the call. A diverging call
-   before it (`panic!()`, `todo!()`, `process::exit`) is not read; the
+   does not), the file defines no macro named like one of those macros, no
+   `use` path or rename in it ends in the name of one of those macros or
+   of an attribute the test carries (so `use tokio::test;` refuses every
+   donor of the file), and it has no `#[macro_use]` when a macro comes
+   before the call. A glob import, another file's macros and a diverging
+   call before it (`panic!()`, `todo!()`, `process::exit`) are not read; the
    test function is an item of the test
    module itself (not of a module nested in it, and not declared inside
    another function, a `const` block or an impl), and
