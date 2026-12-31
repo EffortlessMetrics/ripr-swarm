@@ -93,8 +93,8 @@ const STORE: &str =
     "class Store:\n    def __init__(self, limit):\n        self.limit = limit + 0\n";
 const LIMIT: &str = "import os\n\n\ndef limit():\n    return os.environ.get(\"LIMIT\", \"5\")\n";
 
-const PARSE: &str =
-    "def parse(n):\n    if n < 0:\n        raise ValueError(\"neg\")\n    return n\n";
+const HELPER: &str =
+    "def _next(n):\n    return n + 1\n\n\ndef total(n):\n    return _next(n) * 2\n";
 
 /// (case, source, edit, imported name, test body)
 const CASES: [(&str, &str, (&str, &str), &str, &str); 5] = [
@@ -127,11 +127,11 @@ const CASES: [(&str, &str, (&str, &str), &str, &str); 5] = [
         "def test_a(monkeypatch):\n    monkeypatch.delenv(\"LIMIT\", raising=False)\n    assert limit() == \"5\"\n",
     ),
     (
-        "raised builtin",
-        PARSE,
-        ("ValueError", "KeyError"),
-        "parse",
-        "def test_a():\n    with pytest.raises(ValueError):\n        parse(-1)\n",
+        "private helper of the tested function",
+        HELPER,
+        ("n + 1", "n + 2"),
+        "total",
+        "def test_a():\n    assert total(1) == 4\n",
     ),
 ];
 
@@ -175,11 +175,6 @@ fn a_package_import_gets_the_credit_of_a_module_import() -> Result<(), String> {
     let mut lost = Vec::new();
     for case in CASES {
         for place in PLACES {
-            // #23614: a nested package gives no credit for a changed exception
-            // type in either import form.
-            if case.0 == "raised builtin" && place.0 != "pkg0" {
-                continue;
-            }
             let init = format!("from .m import {}\n", case.3);
             for from in ["pkg0.m", "pkg0"] {
                 let found = read(case, place, &init, from)?;

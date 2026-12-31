@@ -18,7 +18,9 @@
 
 use super::bool_oracle::count_bindings;
 use super::module_constants::visit_exprs_in_statements;
-use super::related_tests::{PythonRelatedCandidate, import_binds_owner, owner_class_locals};
+use super::related_tests::{
+    PythonRelatedCandidate, import_binds_owner, owner_class_locals, owner_defining_modules_for,
+};
 use super::source_facts::parse_module_result;
 use super::{PythonFramework, PythonOwner, PythonTest};
 use crate::domain::{OracleStrength, OwnerKind, ProbeFamily, RelatedTest};
@@ -631,6 +633,7 @@ fn binding_of_owner_result(
     {
         return None;
     }
+    let owner_modules = owner_defining_modules_for(owner, &test.file);
     let mut class_imports = test
         .imports
         .iter()
@@ -684,7 +687,7 @@ fn binding_of_owner_result(
     // The owner call is the test's only code that can run: no other call (an
     // imported `install_defaults()` can replace the builder on the class),
     // and no import that could run module code first, other than `pytest`
-    // and the owner module itself.
+    // and the module that gives the class.
     let mut calls = 0usize;
     visit_exprs_in_statements(body, &mut |expr| {
         if matches!(expr, Expr::Call(_)) {
@@ -699,6 +702,7 @@ fn binding_of_owner_result(
             import.source_module.as_str()
         };
         module != "pytest"
+            && module != class_import.source_module
             && !owner_modules
                 .iter()
                 .any(|owner_module| owner_module == module)

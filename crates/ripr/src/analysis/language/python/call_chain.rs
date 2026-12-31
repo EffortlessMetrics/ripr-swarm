@@ -224,11 +224,22 @@ fn credits<'a>(
     let [old, new] = programs.as_slice() else {
         return None;
     };
-    let entries: Vec<&String> = new
+    let entries: Vec<(&String, Vec<&PythonOwner>)> = new
         .functions
         .keys()
         .chain(new.classes.keys())
         .filter(|entry| old.functions.contains_key(*entry) || old.classes.contains_key(*entry))
+        .map(|entry| {
+            // The entry's own owners know the packages that hand it on.
+            let own = owners
+                .iter()
+                .filter(|candidate| {
+                    candidate.file == file
+                        && (candidate.qualified_name == **entry || candidate.class_path == **entry)
+                })
+                .collect();
+            (entry, own)
+        })
         .collect();
 
     let mut definitions = HashMap::new();
@@ -246,8 +257,8 @@ fn credits<'a>(
         }
         let spellings: BTreeMap<String, String> = entries
             .iter()
-            .flat_map(|entry| {
-                entry_spellings(test, module_owner, entry)
+            .flat_map(|(entry, own)| {
+                entry_spellings(test, module_owner, own, entry)
                     .into_iter()
                     .map(|spelling| (spelling, (*entry).clone()))
             })
@@ -655,16 +666,26 @@ fn statement_rows(body_text: &str, body: &[Stmt]) -> Vec<usize> {
 
 /// The spellings a test calls the owner module's `name` by: only `from M
 /// import name` of the owner module, which reads `name` from the loaded module
-/// itself. `import pkg.mod as alias` and `from pkg import mod` resolve `mod`
-/// as an attribute of the package, which its `__init__.py` may rebind.
-fn entry_spellings(test: &PythonTest, module_owner: &PythonOwner, name: &str) -> Vec<String> {
+/// itself, or of a package that re-exports one of `own`, the owners of `name`
+/// and its methods (#23627). `import pkg.mod as alias` and `from pkg import
+/// mod` resolve `mod` as an attribute of the package, which its `__init__.py`
+/// may rebind.
+fn entry_spellings(
+    test: &PythonTest,
+    module_owner: &PythonOwner,
+    own: &[&PythonOwner],
+    name: &str,
+) -> Vec<String> {
     let spellings = test
         .imports
         .iter()
         .filter(|import| {
             import.imported == name
                 && !names_stdlib_module(&import.source_module)
-                && import_source_module_matches_owner(import, module_owner, &test.file)
+                && (import_source_module_matches_owner(import, module_owner, &test.file)
+                    || own
+                        .iter()
+                        .any(|owner| import_source_module_matches_owner(import, owner, &test.file)))
         })
         .map(|import| import.alias.clone())
         .collect();
