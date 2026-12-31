@@ -1,0 +1,79 @@
+# Scratch measurement for #16632. Lives only on this branch; never merged.
+name: git-starts-windows-scratch
+on:
+  push:
+    branches: [claude/check-fewer-git-launches-winmeasure]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      BEFORE_SHA: 46345e125
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build after (branch head)
+        run: |
+          git config --global core.longpaths true
+          cargo build -p ripr --bin ripr
+          mkdir -p "$RUNNER_TEMP/bins"
+          cp target/debug/ripr.exe "$RUNNER_TEMP/bins/ripr-after.exe"
+      - name: Build before (main)
+        run: |
+          git checkout -q "$BEFORE_SHA"
+          cargo build -p ripr --bin ripr
+          cp target/debug/ripr.exe "$RUNNER_TEMP/bins/ripr-before.exe"
+      - name: Measure
+        run: |
+          python - <<'PY'
+          import os, subprocess, time, statistics, shutil, json, pathlib
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          bins = tmp / "bins"
+          fx = tmp / "fx"
+          (fx / "src").mkdir(parents=True)
+          def git(*a): subprocess.run(["git", *a], cwd=fx, check=True)
+          git("init", "-q", "--initial-branch=main")
+          git("config", "user.email", "r@t.st"); git("config", "user.name", "r")
+          for n in (0, 1):
+              (fx / "src" / "lib.rs").write_text(f"pub fn v{n}() -> u8 {{ {n} }}\n")
+              git("add", "."); git("commit", "-qm", f"c{n}")
+          (fx / "Cargo.toml").write_text('[package]\nname = "starts"\nversion = "0.1.0"\nedition = "2021"\n')
+          def run(which, trace=None):
+              for d in ("target", ".ripr"):
+                  shutil.rmtree(fx / d, ignore_errors=True)
+              env = dict(os.environ)
+              if trace: env["GIT_TRACE2_EVENT"] = str(trace)
+              t = time.perf_counter()
+              p = subprocess.run([str(bins / f"ripr-{which}.exe"), "check", "--base", "HEAD~1", "--format", "json"],
+                                 cwd=fx, env=env, capture_output=True)
+              dt = time.perf_counter() - t
+              assert p.returncode == 0, p.stderr.decode(errors="replace")[:2000]
+              return dt, p.stdout
+          outs = {}
+          for which in ("before", "after"):
+              tr = tmp / f"{which}.trace"
+              _, outs[which] = run(which, tr)
+              starts = sum(1 for l in open(tr, encoding="utf-8", errors="replace") if '"event":"start"' in l)
+              print(f"{which}: git starts {starts}")
+          print("identical stdout:", outs["before"] == outs["after"])
+          times = {"before": [], "after": []}
+          for i in range(12):
+              for which in (("before", "after") if i % 2 == 0 else ("after", "before")):
+                  times[which].append(run(which)[0])
+          for which, ts in times.items():
+              ts2 = sorted(ts)
+              print(f"{which}: median {statistics.median(ts):.3f}s min {ts2[0]:.3f}s max {ts2[-1]:.3f}s  all {[round(t,2) for t in ts]}")
+          # Raw cost of one plain git start on this runner, for reference.
+          ts = []
+          for _ in range(20):
+              t = time.perf_counter(); subprocess.run(["git", "--version"], capture_output=True); ts.append(time.perf_counter() - t)
+          print(f"plain `git --version` start: median {statistics.median(ts)*1000:.0f} ms")
+          PY
