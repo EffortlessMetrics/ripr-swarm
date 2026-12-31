@@ -16070,9 +16070,10 @@ mod method_hop_rows;
 #[cfg(test)]
 mod receiver_boundary;
 
-mod moved_threshold;
 mod past_the_limit;
 pub(in crate::analysis) use past_the_limit::clamp_boundary_probe;
+
+mod moved_threshold;
 
 mod branch_agreement;
 mod mirrored_comparison;
