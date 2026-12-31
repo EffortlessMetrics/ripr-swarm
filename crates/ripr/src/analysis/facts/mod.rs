@@ -19,6 +19,7 @@ pub(crate) use build::out_of_root_member_dirs;
 pub(crate) use build::streamed_source_bytes;
 pub(crate) use build::{RUST_SOURCE_NOT_UTF8_REASON, rust_source_raw_offset, rust_source_text};
 pub(crate) use doctests::NATIVE_HOST_TEST_BUILD;
+pub(crate) use doctests::NON_HOST_TARGET_ATOMS;
 pub(crate) use doctests::SYNTHETIC_NAME as DOCTEST_FUNCTION_NAME;
 pub(crate) use doctests::cfg_attr_hint_only_holds_by_default;
 pub(crate) use doctests::cfg_gate_is_off_on_native_host;

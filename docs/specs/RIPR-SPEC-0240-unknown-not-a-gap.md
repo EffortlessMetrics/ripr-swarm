@@ -110,9 +110,11 @@ holds only where some known run of the tests satisfies the conditions
 (`MemberCrates::tested_build_with`): a plain `cargo test`, or a `cargo test`,
 `cargo nextest run` or `cargo hack .. test` command that the project's
 workflows, `Makefile`, `justfile` or Cargo aliases hold, with the features and
-`--cfg` names they pass. A command with a target or name filter, one for
+`--cfg` names of the `RUSTFLAGS` they run under. A command with a target or
+name filter (also after `--`: a name, `--ignored`, `--skip`, `--list`), one for
 another package, and one ripr cannot read in full count for nothing. A
-platform condition (`unix`, `target_os`) counts as satisfied on some machine.
+platform condition (`unix`, `target_os`) counts as satisfied on some machine,
+but one for a WebAssembly target does not.
 Without such a run the refusal stays an analyzer limit. A gate
 named by a Cargo feature is shared only inside the owner's package. An owner
 that is reached through more than one declaration, or whose gate is off in

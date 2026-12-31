@@ -4,8 +4,7 @@ use std::path::PathBuf;
 
 fn makefile(text: &str) -> ProjectBuilds {
     let mut builds = ProjectBuilds::default();
-    builds.add_commands(text, text, Some(PathBuf::new()));
-    builds.add_cfgs(text);
+    builds.add_makefile(text);
     builds
 }
 
@@ -92,11 +91,24 @@ fn commands_that_may_leave_tests_out_are_not() {
     ] {
         assert_eq!(makefile(line).commands, [], "{line}");
     }
-    // What follows `--` is for the test program.
-    assert_eq!(
-        makefile("cargo test -- --all-features").commands,
-        [at_root(&[])]
-    );
+    // What follows `--` is for the test program, which may leave tests out.
+    for words in [
+        "other_name",
+        "--ignored",
+        "--skip m",
+        "--list",
+        "--exact t",
+        "--nocapture other_name",
+        "--test-threads",
+        "--all-features",
+    ] {
+        let line = format!("cargo test -- {words}");
+        assert_eq!(makefile(&line).commands, [], "{line}");
+    }
+    for words in ["", "--nocapture", "--test-threads 1 -q", "--color=always"] {
+        let line = format!("cargo test -- {words}");
+        assert_eq!(makefile(&line).commands, [at_root(&[])], "{line}");
+    }
     // Another directory: which one is not read.
     let moved = makefile("cd fuzz && cargo test --all-features").commands;
     assert_eq!(moved.first().map(|one| one.directory.clone()), Some(None));
@@ -136,6 +148,69 @@ fn an_alias_and_rustflags_are_read() {
     );
 }
 
+/// The `--cfg` names of each command, `None` where the project's Cargo
+/// configuration decides.
+fn cfgs(commands: Vec<TestCommand>) -> Vec<Option<Vec<String>>> {
+    commands
+        .into_iter()
+        .map(|command| command.cfgs.map(|cfgs| cfgs.into_iter().collect()))
+        .collect()
+}
+
+#[test]
+fn rustflags_hold_for_the_commands_they_reach() {
+    let on = || Some(vec!["on".to_string()]);
+    for (text, expected) in [
+        (
+            "t:\n\tRUSTFLAGS='--cfg on' cargo test\n\tcargo test\n",
+            vec![on(), None],
+        ),
+        ("t:\n\t@RUSTFLAGS=\"--cfg on\" cargo test\n", vec![on()]),
+        (
+            "export RUSTFLAGS := --cfg on\nt:\n\tcargo test\n",
+            vec![on()],
+        ),
+        (
+            "export RUSTFLAGS := --cfg on\nt:\n\tRUSTFLAGS= cargo test\n",
+            vec![Some(Vec::new())],
+        ),
+        (
+            "t:\n\texport RUSTFLAGS='--cfg on' && cargo test\n\tcargo test\n",
+            vec![on(), None],
+        ),
+        // Another command, or the flags of rustdoc.
+        (
+            "t:\n\tRUSTFLAGS='--cfg on' cargo build\n\tcargo test\n",
+            vec![None],
+        ),
+        (
+            "t:\n\tRUSTFLAGS='--cfg on' cargo build && cargo test\n",
+            vec![None],
+        ),
+        ("t:\n\tRUSTDOCFLAGS='--cfg on' cargo test\n", vec![None]),
+        ("RUSTFLAGS := --cfg on\nt:\n\tcargo test\n", vec![None]),
+    ] {
+        assert_eq!(cfgs(makefile(text).commands), expected, "{text}");
+    }
+    let steps = "    steps:\n      - uses: actions/checkout@v4\n      - run: cargo test\n";
+    for (text, expected) in [
+        (format!("env:\n  RUSTFLAGS: --cfg on\njobs:\n  a:\n{steps}  b:\n{steps}"), vec![on(), on()]),
+        (format!("jobs:\n  a:\n    env:\n      RUSTFLAGS: --cfg on\n{steps}  b:\n{steps}"), vec![on(), None]),
+        (format!("jobs:\n  a:\n{steps}  b:\n    env:\n      RUSTFLAGS: --cfg on\n{steps}"), vec![None, on()]),
+        (
+            format!("jobs:\n  a:\n{steps}        env:\n          RUSTFLAGS: --cfg on\n      - run: cargo test\n"),
+            vec![on(), None],
+        ),
+        (
+            "jobs:\n  a:\n    steps:\n      - run: |\n          cargo test\n          export RUSTFLAGS=\"--cfg on\"\n          cargo test\n      - run: cargo test\n".to_string(),
+            vec![None, on(), None],
+        ),
+        (format!("env:\n  RUSTDOCFLAGS: --cfg on\njobs:\n  a:\n{steps}"), vec![None]),
+    ] {
+        assert_eq!(cfgs(workflow(&text)), expected, "{text}");
+    }
+}
+
 #[test]
 fn a_condition_is_open_only_for_the_platform() {
     let features = BTreeSet::from(["on".to_string()]);
@@ -148,6 +223,9 @@ fn a_condition_is_open_only_for_the_platform() {
         ("loom", Some(true)),
         ("shaky", Some(false)),
         ("unix", None),
+        ("target_arch=\"wasm32\"", Some(false)),
+        ("not(target_family=\"wasm\")", Some(true)),
+        ("any(unix,target_arch=\"wasm32\")", None),
         ("not(target_os=\"linux\")", None),
         ("any(unix,feature=\"on\")", Some(true)),
         ("any(unix,feature=\"off\")", None),

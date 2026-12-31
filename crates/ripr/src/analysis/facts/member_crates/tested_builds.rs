@@ -11,7 +11,7 @@ use super::{
     parse_manifest, read_manifest, snapshot_root,
 };
 use crate::analysis::committed_source::{read_dir_at, read_source_bytes};
-use crate::analysis::facts::cfg_operands;
+use crate::analysis::facts::{NON_HOST_TARGET_ATOMS, cfg_operands};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -28,8 +28,8 @@ const COMMAND_FILES: [&str; 6] = [
 ];
 const CARGO_CONFIGS: [&str; 2] = [".cargo/config.toml", ".cargo/config"];
 
-/// Every test command of the project, and the names its files pass to rustc
-/// with `--cfg`.
+/// Every test command of the project, and the names that its Cargo
+/// configuration passes to rustc with `--cfg`.
 #[derive(Debug, Default)]
 pub(super) struct ProjectBuilds {
     commands: Vec<TestCommand>,
@@ -46,6 +46,9 @@ struct TestCommand {
     all_features: bool,
     no_default_features: bool,
     features: Vec<String>,
+    /// The `--cfg` names of the `RUSTFLAGS` the command runs under. Cargo then
+    /// leaves out those of its configuration. `None` when nothing sets it.
+    cfgs: Option<BTreeSet<String>>,
 }
 
 impl MemberCrates {
@@ -90,9 +93,11 @@ impl MemberCrates {
                 .iter()
                 .filter(|command| command.reaches(&root, &package))
                 .filter_map(|command| {
-                    self.package_features_from_seeds(&package, command.seeds(&package))
+                    let features =
+                        self.package_features_from_seeds(&package, command.seeds(&package))?;
+                    Some((features, command.cfgs.as_ref().unwrap_or(&builds.cfgs)))
                 })
-                .any(|features| holds(&features, &builds.cfgs));
+                .any(|(features, cfgs)| holds(&features, cfgs));
         known.then_some(open)
     }
 }
@@ -129,6 +134,8 @@ fn evaluate(predicate: &str, features: &BTreeSet<String>, cfgs: &BTreeSet<String
         ("feature", Some(name)) => Some(features.contains(name)),
         ("test" | "debug_assertions", None) => Some(true),
         ("unix" | "windows", None) => None,
+        // No native host is one of these, and a run for them is not read.
+        (key, Some(value)) if NON_HOST_TARGET_ATOMS.contains(&(key, value)) => Some(false),
         (key, _) if key.starts_with("target_") => None,
         (key, None) => Some(cfgs.contains(key)),
         _ => Some(false),
@@ -234,8 +241,7 @@ impl ProjectBuilds {
             .iter()
             .filter_map(|path| text(Path::new(path)))
         {
-            builds.add_commands(&text, &text, Some(PathBuf::new()));
-            builds.add_cfgs(&text);
+            builds.add_makefile(&text);
         }
         for text in CARGO_CONFIGS
             .iter()
@@ -246,8 +252,19 @@ impl ProjectBuilds {
         Some(builds)
     }
 
+    /// A `Makefile` or a `justfile`. An `export` outside the recipes holds for
+    /// all of them.
+    fn add_makefile(&mut self, text: &str) {
+        let exported = text
+            .lines()
+            .filter(|line| line.starts_with("export "))
+            .filter_map(exported_cfgs)
+            .next_back();
+        self.add_commands(text, text, Some(PathBuf::new()), exported, false);
+    }
+
     fn add_workflow(&mut self, text: &str) {
-        self.add_cfgs(text);
+        let mut flags = WorkflowFlags::default();
         let steps = steps_of(text);
         // A default for every step of a job; which job is not read.
         let elsewhere = steps
@@ -266,15 +283,24 @@ impl ProjectBuilds {
                 None if elsewhere => None,
                 None => Some(PathBuf::new()),
             };
-            self.add_commands(step, text, directory);
+            let own = flags.enter(step);
+            self.add_commands(step, text, directory, own, true);
         }
     }
 
     fn add_cargo_config(&mut self, text: &str) {
-        self.add_cfgs(text);
         let Ok(config) = text.parse::<toml::Table>() else {
             return;
         };
+        let targets = config.get("target").and_then(toml::Value::as_table);
+        let flags = targets
+            .into_iter()
+            .flat_map(|targets| targets.values())
+            .chain(config.get("build"))
+            .filter_map(|table| table.get("rustflags"));
+        for flags in flags {
+            self.cfgs.extend(cfgs_of(&flags.to_string()));
+        }
         let aliases = config.get("alias").and_then(toml::Value::as_table);
         for alias in aliases.into_iter().flat_map(|aliases| aliases.values()) {
             let words: Vec<String> = match alias {
@@ -292,19 +318,18 @@ impl ProjectBuilds {
         }
     }
 
-    /// The names after `--cfg`, in a flag list or a `rustflags` array.
-    fn add_cfgs(&mut self, text: &str) {
-        for line in text.lines().filter(|line| !is_comment(line)) {
-            let line = line.replace(['"', '\'', ',', '[', ']', '='], " ");
-            let mut words = line.split_whitespace();
-            while words.any(|word| word == "--cfg") {
-                self.cfgs.extend(words.clone().next().map(str::to_string));
-            }
-        }
-    }
-
-    /// The `cargo` commands of `part`, whose variables `file` sets.
-    fn add_commands(&mut self, part: &str, file: &str, directory: Option<PathBuf>) {
+    /// The `cargo` commands of `part`, whose variables `file` sets. They run
+    /// under `flags`, unless the command or an `export` before it says
+    /// otherwise. With `one_shell`, an `export` holds for the lines after it.
+    fn add_commands(
+        &mut self,
+        part: &str,
+        file: &str,
+        directory: Option<PathBuf>,
+        flags: Option<BTreeSet<String>>,
+        one_shell: bool,
+    ) {
+        let mut shell_flags = flags.clone();
         for line in part.replace("\\\n", " ").lines() {
             if is_comment(line) {
                 continue;
@@ -314,8 +339,16 @@ impl ProjectBuilds {
                 continue;
             }
             let mut directory = directory.clone();
+            if !one_shell {
+                shell_flags.clone_from(&flags);
+            }
             for command in line.split(['&', ';', '|']) {
                 let words = words_of(command, file);
+                if words.iter().any(|word| word == "export") {
+                    let set = words.iter().rev().find_map(|word| assigned_cfgs(word));
+                    shell_flags = set.or(shell_flags);
+                    continue;
+                }
                 if words.first().is_some_and(|word| word == "cd") {
                     directory = None;
                 }
@@ -328,11 +361,122 @@ impl ProjectBuilds {
                 if words[..at].iter().any(|word| word.contains("echo")) {
                     continue;
                 }
-                self.commands
-                    .extend(TestCommand::parse(&words[at + 1..], directory.clone()));
+                let own = words[..at]
+                    .iter()
+                    .rev()
+                    .find_map(|word| assigned_cfgs(word));
+                let command = TestCommand::parse(&words[at + 1..], directory.clone());
+                self.commands.extend(command.map(|command| TestCommand {
+                    cfgs: own.or_else(|| shell_flags.clone()),
+                    ..command
+                }));
             }
         }
     }
+}
+
+/// The `RUSTFLAGS` that hold for a workflow, for its current job and for one
+/// step.
+#[derive(Default)]
+struct WorkflowFlags {
+    workflow: Option<BTreeSet<String>>,
+    job: Option<BTreeSet<String>>,
+}
+
+impl WorkflowFlags {
+    /// The flags of the commands in `part`. What stands to the left of the
+    /// step's own keys belongs to the job after it.
+    fn enter(&mut self, part: &str) -> Option<BTreeSet<String>> {
+        let indent = |line: &str| line.len() - line.trim_start().len();
+        let step = part
+            .lines()
+            .next()
+            .filter(|line| line.trim_start().starts_with("- "))
+            .map(indent);
+        let mut own = None;
+        let mut after = Vec::new();
+        for line in part.lines().filter(|line| !is_comment(line)) {
+            if line.trim().is_empty() {
+                continue;
+            }
+            if step.is_some_and(|step| after.is_empty() && indent(line) >= step) {
+                own = keyed_cfgs(line).or(own);
+            } else {
+                after.push(line);
+            }
+        }
+        let answer = own
+            .or_else(|| self.job.clone())
+            .or_else(|| self.workflow.clone());
+        for line in after {
+            if indent(line) == 2 && line.trim_end().ends_with(':') {
+                self.job = None;
+            }
+            match keyed_cfgs(line) {
+                Some(cfgs) if indent(line) <= 2 => self.workflow = Some(cfgs),
+                Some(cfgs) => self.job = Some(cfgs),
+                None => {}
+            }
+        }
+        answer
+    }
+}
+
+/// The names after `--cfg` in a flag list or a `rustflags` array.
+fn cfgs_of(flags: &str) -> BTreeSet<String> {
+    let flags = flags.replace(['"', '\'', ',', '[', ']', '=', '\\'], " ");
+    let mut words = flags.split_whitespace();
+    let mut cfgs = BTreeSet::new();
+    while words.any(|word| word == "--cfg") {
+        cfgs.extend(words.clone().next().map(str::to_string));
+    }
+    cfgs
+}
+
+/// Whether Cargo passes the variable `name` to rustc for a test build
+/// (`RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS`); `RUSTDOCFLAGS` is for `rustdoc`.
+fn sets_rustc_flags(name: &str) -> bool {
+    name == "RUSTFLAGS" || name.starts_with("CARGO_") && name.ends_with("_RUSTFLAGS")
+}
+
+/// `RUSTFLAGS: --cfg name`, a key of a workflow.
+fn keyed_cfgs(line: &str) -> Option<BTreeSet<String>> {
+    let (key, value) = line.trim_start().trim_start_matches("- ").split_once(':')?;
+    sets_rustc_flags(key.trim().trim_matches(['"', '\''])).then(|| cfgs_of(value))
+}
+
+/// `RUSTFLAGS=--cfg name`, one word of a command.
+fn assigned_cfgs(word: &str) -> Option<BTreeSet<String>> {
+    let (name, value) = word.split_once('=')?;
+    sets_rustc_flags(name.trim_start_matches('@')).then(|| cfgs_of(value))
+}
+
+/// `export RUSTFLAGS := --cfg name`, a line of a `Makefile` or a `justfile`.
+fn exported_cfgs(line: &str) -> Option<BTreeSet<String>> {
+    let (name, value) = line.strip_prefix("export ")?.split_once('=')?;
+    sets_rustc_flags(name.trim_end_matches([':', '?', '+', ' ']).trim()).then(|| cfgs_of(value))
+}
+
+/// Whether the words after `--` leave every test selected.
+fn selects_every_test(harness: &[String]) -> bool {
+    let mut words = harness.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let (flag, value) = match word.split_once('=') {
+            Some((flag, _)) => (flag, true),
+            None => (word, false),
+        };
+        match flag {
+            "--test-threads" | "--color" | "--format" | "--logfile" | "--shuffle-seed" | "-Z" => {
+                if !value && words.next().is_none() {
+                    return false;
+                }
+            }
+            "--nocapture" | "--no-capture" | "--show-output" | "--include-ignored" | "--quiet"
+            | "-q" | "--report-time" | "--ensure-time" | "--shuffle" => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn is_comment(line: &str) -> bool {
@@ -445,10 +589,12 @@ impl TestCommand {
             ..Self::default()
         };
         let mut runs = false;
-        let mut words = words
-            .iter()
-            .map(String::as_str)
-            .take_while(|word| *word != "--");
+        let mut parts = words.splitn(2, |word| word == "--");
+        let words = parts.next()?;
+        if !selects_every_test(parts.next().unwrap_or_default()) {
+            return None;
+        }
+        let mut words = words.iter().map(String::as_str);
         while let Some(word) = words.next() {
             if word.starts_with('+') && !runs {
                 continue;

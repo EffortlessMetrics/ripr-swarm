@@ -611,7 +611,7 @@ pub(crate) fn top_level_all_operands(predicate: &str) -> Option<Vec<&str>> {
 /// Target atoms false on every host a plain `cargo test` executes on: a
 /// WebAssembly target needs a configured runner and an explicit `--target`
 /// or `[build] target`, so a native host never has these values (#17399).
-const NON_HOST_TARGET_ATOMS: &[(&str, &str)] = &[
+pub(crate) const NON_HOST_TARGET_ATOMS: &[(&str, &str)] = &[
     ("target_family", "wasm"),
     ("target_arch", "wasm32"),
     ("target_arch", "wasm64"),
