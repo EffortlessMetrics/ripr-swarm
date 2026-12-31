@@ -82,16 +82,23 @@ fn typescript_detection_inputs_classify_like_the_detector() {
             Some(WorkspaceInputKind::TypescriptProjectMarker),
             "root marker {marker}"
         );
-        // One level down is a package root the detector reads (#15988);
-        // two levels down outside a workspace container is not.
+        // Up to three folders down a marker counts, outside example, test
+        // and docs folders (#15988, #23646).
         assert_eq!(
             workspace_input_kind(&root, &root.join("pkg").join(marker)),
             Some(WorkspaceInputKind::TypescriptProjectMarker)
         );
         assert_eq!(
-            workspace_input_kind(&root, &root.join("pkg/deep").join(marker)),
-            None
+            workspace_input_kind(&root, &root.join("pkg/deep/web").join(marker)),
+            Some(WorkspaceInputKind::TypescriptProjectMarker)
         );
+        for elsewhere in ["pkg/deep/web/app", "examples/web", "pkg/tests/web"] {
+            assert_eq!(
+                workspace_input_kind(&root, &root.join(elsewhere).join(marker)),
+                None,
+                "{elsewhere}"
+            );
+        }
         assert_eq!(workspace_input_kind(&root, &outside.join(marker)), None);
     }
     for source in [
@@ -295,6 +302,7 @@ fn unclassified_events_that_can_change_detection_ask_for_the_reload() {
         "library/tests/deep",
         "src",
         "src/deep",
+        "tools/a/b",
     ] {
         assert!(asks(folder, FileChangeType::DELETED), "{folder}");
         assert!(!asks(folder, FileChangeType::CREATED), "{folder}");
@@ -306,7 +314,7 @@ fn unclassified_events_that_can_change_detection_ask_for_the_reload() {
         "website/lib/deep",
         "node_modules/pkg",
         ".cache/pkg",
-        "tools/a/b",
+        "tools/a/b/c",
     ] {
         assert!(!asks(elsewhere, FileChangeType::DELETED), "{elsewhere}");
     }
@@ -383,7 +391,7 @@ fn nested_package_inputs_classify_like_the_detector() {
         // One package level only.
         "packages/app/nested/package.json",
         "packages/app/nested/src/index.ts",
-        "packages/scope/app/tsconfig.json",
+        "packages/scope/app/deep/tsconfig.json",
         "library/deep/src/index.ts",
         // Hidden and excluded directories are never package roots.
         ".github/src/index.ts",
