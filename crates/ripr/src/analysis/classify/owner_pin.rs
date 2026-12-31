@@ -5924,7 +5924,9 @@ fn macro_use_leaves_name(
                         index
                             .member_crates
                             .imported_library_root(consumer, krate)
-                            .and_then(|library| macro_use_crate::names_from(index, &library))
+                            .and_then(|(file, relative)| {
+                                macro_use_crate::names_from(index, &file, &relative)
+                            })
                             .is_some_and(|names| !names.contains(name))
                     })
             })

@@ -66,12 +66,16 @@ const PLAIN_ITEM_MACROS: &[(&str, &str)] = &[
 ];
 
 /// [`macro_use_names`], read once per index.
-pub(super) fn names_from(index: &RustIndex, library: &Path) -> Option<Arc<BTreeSet<String>>> {
+pub(super) fn names_from(
+    index: &RustIndex,
+    library: &Path,
+    relative: &Path,
+) -> Option<Arc<BTreeSet<String>>> {
     let memo = &index.call_identity_memos.macro_use_names;
     if let Some(known) = memo.borrow().get(library) {
         return known.clone();
     }
-    let names = macro_use_names(index, library).map(Arc::new);
+    let names = macro_use_names(index, library, relative).map(Arc::new);
     memo.borrow_mut()
         .insert(library.to_path_buf(), names.clone());
     names
@@ -79,7 +83,12 @@ pub(super) fn names_from(index: &RustIndex, library: &Path) -> Option<Arc<BTreeS
 
 /// The audited macro names the library at `root_file` may hand to a
 /// `#[macro_use] extern crate`, or `None` when its files leave that open.
-fn macro_use_names(index: &RustIndex, root_file: &Path) -> Option<BTreeSet<String>> {
+/// `relative` is the same file below the workspace root.
+fn macro_use_names(
+    index: &RustIndex,
+    root_file: &Path,
+    relative: &Path,
+) -> Option<BTreeSet<String>> {
     let directory = root_file.parent()?;
     let sources: Vec<(Vec<String>, String)> = sources_below(directory)?
         .into_iter()
@@ -90,7 +99,7 @@ fn macro_use_names(index: &RustIndex, root_file: &Path) -> Option<BTreeSet<Strin
         return None;
     }
     names_of(&sources, &|krate| {
-        index.drop_in_manifests.verified_root(root_file, krate)
+        index.drop_in_manifests.verified_root(relative, krate)
     })
 }
 

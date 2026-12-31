@@ -469,9 +469,14 @@ impl MemberCrates {
             .map(|line| (exports.0.clone(), *line))
     }
 
-    /// The root file of the library this consumer imports as `krate`, when it
+    /// The root file of the library this consumer imports as `krate`, absolute
+    /// and below the workspace root, when it
     /// is a package of this repository (#23184).
-    pub(crate) fn imported_library_root(&self, consumer: &Path, krate: &str) -> Option<PathBuf> {
+    pub(crate) fn imported_library_root(
+        &self,
+        consumer: &Path,
+        krate: &str,
+    ) -> Option<(PathBuf, PathBuf)> {
         let read_root = self.root.as_deref()?;
         let root = snapshot_root(read_root)?;
         let consumer = lexical(&root.join(consumer));
@@ -481,7 +486,7 @@ impl MemberCrates {
             consumer.parent()?,
             krate.trim_start_matches("r#"),
         )?;
-        Some(root.join(library))
+        Some((root.join(&library), library))
     }
 
     /// The root-relative library root that a file in `consumer_directory`
