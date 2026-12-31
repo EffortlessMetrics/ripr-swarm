@@ -60,6 +60,7 @@ pub(in crate::analysis::classify) use module_helper::{
 pub(in crate::analysis) mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
+pub(in crate::analysis::classify) use parse_dispatch::ParseAssertionPrep;
 mod path_arg;
 mod root_rebinding;
 mod root_type_rival;
@@ -3933,6 +3934,10 @@ pub(in crate::analysis) fn library_root_binds_type_name(index: &RustIndex, name:
 /// function can be spelled `{`, so it never collides with a constructor name.
 const CRATE_QUALIFIED_STRUCT_LITERAL: &str = "{";
 
+/// The factory name for a crate-qualified annotation (`let x: krate::Ty`).
+/// Like the literal's, no associated function can be spelled so.
+const CRATE_QUALIFIED_ANNOTATION: &str = ":";
+
 /// The root package's library name when `test` may spell the owner's impl type
 /// through it (`krate::Ty`): the owner is a top-level item of a file of the
 /// root package's library (`src/lib.rs` or a module composed under it) and
@@ -6321,6 +6326,25 @@ fn unqualified_annotation_type_name(ty: &str) -> Option<String> {
         return None;
     }
     compact_impl_type_name(ty)
+}
+
+/// The path of an annotation written `krate::Type`, `&krate::Type` or
+/// `krate::Type<..>` (#22588). `crate`, `self` and `super` name a module, and
+/// a longer path names one the caller does not read.
+fn crate_qualified_annotation(ty: &str) -> Option<&str> {
+    let ty = ty.trim();
+    let ty = ty.strip_prefix('&').unwrap_or(ty).trim_start();
+    let ty = ty.strip_prefix("mut ").unwrap_or(ty);
+    let path = ty.split('<').next()?.trim();
+    let (krate, name) = path.split_once("::")?;
+    let plain = |segment: &str| {
+        !segment.is_empty()
+            && segment
+                .chars()
+                .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+    };
+    (plain(krate) && plain(name) && !matches!(krate, "crate" | "self" | "super" | "Self"))
+        .then_some(path)
 }
 
 fn compact_impl_type_name(ty: &str) -> Option<String> {
@@ -8719,7 +8743,11 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             if ty.is_empty() {
                 let head = name;
                 if test_module_rebinds_free_function(index, test, head) {
-                    return false;
+                    // #20447: `mod tests { use crate::test_util::version; .. }`,
+                    // where the import itself leads to the one function.
+                    return super::owner_pin::factory_receiver::called_function_builds(
+                        head, impl_type, test, index, true,
+                    );
                 }
                 // #18914: `use super::Name;` names this file's own tuple
                 // struct, which is the owner's type only when the owner's
@@ -8735,7 +8763,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                 // settled by the call's own binding in this test.
                 if free_fn_returns_type(index, head, impl_type)
                     || super::owner_pin::factory_receiver::called_function_builds(
-                        head, impl_type, test, index,
+                        head, impl_type, test, index, false,
                     )
                 {
                     return true;
@@ -8754,6 +8782,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                             .is_some_and(|tree| {
                                 root_type_rival::root_declares_rival_type(&tree, impl_type)
                             }))
+            } else if name == CRATE_QUALIFIED_ANNOTATION {
+                // #22588: the annotation states the type, so only the path's
+                // meaning is asked: the workspace's one type of that name,
+                // through its library, read where the test stands.
+                ty.split_once("::").is_some_and(|(krate, ty)| {
+                    super::owner_pin::factory_receiver::test_path_names_type(krate, ty, test, index)
+                })
             } else if let Some((krate, ty)) = ty.split_once("::") {
                 // A crate-qualified constructor head (`krate::Ty::new()`,
                 // #14036) or struct literal (`krate::Ty { .. }`, #14407): the
@@ -8860,6 +8895,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             &factory,
             (&owner_unrebound, &callback_typed, literal_self),
             method_return,
+            index,
         ) || (ast::MethodCallExpr::cast(node.clone())
             .and_then(|call| call.name_ref())
             .is_some_and(|name| name.text() == method)
@@ -9393,6 +9429,7 @@ fn inherent_call_node_resolves(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     if !ast::MethodCallExpr::can_cast(node.kind()) && !ast::CallExpr::can_cast(node.kind()) {
         return false;
@@ -9421,6 +9458,7 @@ fn inherent_call_node_resolves(
                     factory,
                     param_typing,
                     method_return,
+                    receiver_index,
                 )
             });
     }
@@ -9447,6 +9485,7 @@ fn inherent_call_node_resolves(
                     factory,
                     param_typing,
                     method_return,
+                    receiver_index,
                 )
             })
 }
@@ -9491,6 +9530,7 @@ fn deref_wrapper_call_resolves(
             &constructor,
             (&|| false, &|_, _| false, false),
             None,
+            Some(index),
         )
 }
 
@@ -9715,6 +9755,7 @@ fn scoped_receiver_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     // Parentheses and borrows preserve this bounded receiver identity.
     for _ in 0..32 {
@@ -9749,6 +9790,7 @@ fn scoped_receiver_names_type(
                     factory,
                     param_typing,
                     method_return,
+                    receiver_index,
                 );
             }
             // #20378: `super::NAME.method(..)`.
@@ -9790,7 +9832,7 @@ fn scoped_receiver_names_type(
                 && (ty.is_empty() || !enclosing_fn_rebinds_type_name(call, impl_type))
                 && (!ty.is_empty()
                     || (!enclosing_fn_binds(call, name, factory)
-                        && !enclosing_module_binds(call, name)))
+                        && !enclosing_module_binds(call, name, receiver_index)))
         })
 }
 
@@ -10311,6 +10353,7 @@ fn method_return_initializer_names_type(
                 factory,
                 candidate_param_typing,
                 nested,
+                Some(context.index),
             ) {
                 matched_types.insert(ty.clone());
             }
@@ -11500,8 +11543,13 @@ const BODY_PLAIN_MACROS: [&str; 20] = [
 
 /// Like [`use_item_binds`], but ignores `use self::*` / `use super::*` that
 /// only reach the immediate parent module (#8917 free-fixture rebind), and a
-/// `use super::Name;` that names the file root's tuple struct (#18914).
-fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
+/// `use super::Name;` that names the file root's tuple struct (#18914), and a
+/// `use` that binds the workspace's only tuple-struct constructor (#21219).
+fn use_item_rebinds_free_function_head(
+    item: &ast::Use,
+    name: &str,
+    index: Option<&RustIndex>,
+) -> bool {
     if !use_item_binds(item, name) {
         return false;
     }
@@ -11512,7 +11560,7 @@ fn use_item_rebinds_free_function_head(item: &ast::Use, name: &str) -> bool {
         .split_whitespace()
         .collect();
     !matches!(compact.as_str(), "useself::*;" | "usesuper::*;")
-        && !parent_tuple_import::imports_parent_tuple_struct(item, name)
+        && !parent_tuple_import::import_may_bind_unique_tuple_constructor(item, name, index)
 }
 
 /// Whether the function enclosing `call` binds `name` by pattern or `use`, so
@@ -11552,7 +11600,11 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
-fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+pub(super) fn test_module_rebinds_free_function(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+) -> bool {
     // #17874: the file root's own imports, which no inline `mod` holds.
     if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
         return true;
@@ -11560,13 +11612,15 @@ fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name
     match parent_tuple_import::test_function_node(index, test) {
         Err(()) => true,
         Ok(None) => false,
-        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name),
+        Ok(Some(function)) => enclosing_module_binds(function.syntax(), name, Some(index)),
     }
 }
 
 /// Whether a parent module item list imports or globs `name` before the call
 /// is resolved, so a crate-root free function of the same name may not run.
-fn enclosing_module_binds(call: &SyntaxNode, name: &str) -> bool {
+/// [`use_item_rebinds_free_function_head`] fails closed on a missing index only
+/// when a `use` item actually binds `name`.
+fn enclosing_module_binds(call: &SyntaxNode, name: &str, index: Option<&RustIndex>) -> bool {
     let Some(function) = call.ancestors().find_map(ast::Fn::cast) else {
         return false;
     };
@@ -11575,7 +11629,7 @@ fn enclosing_module_binds(call: &SyntaxNode, name: &str) -> bool {
             module.item_list().is_some_and(|list| {
                 list.syntax().children().any(|node| {
                     ast::Use::cast(node)
-                        .is_some_and(|item| use_item_rebinds_free_function_head(&item, name))
+                        .is_some_and(|item| use_item_rebinds_free_function_head(&item, name, index))
                 })
             })
         })
@@ -11595,6 +11649,7 @@ fn visible_receiver_binding_names_type(
     factory: &dyn Fn(&str, &str) -> bool,
     param_typing: ParamTyping<'_>,
     method_return: Option<MethodReturnReceiver<'_>>,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     let (owner_unrebound, callback_typed, _) = param_typing;
     for ancestor in call.ancestors().skip(1) {
@@ -11742,7 +11797,13 @@ fn visible_receiver_binding_names_type(
                 // #17397: one element of a flat tuple pattern.
                 if let Some(ast::Pat::TuplePat(pattern)) = binding.pat() {
                     return tuple_binding_names_type(
-                        &binding, &pattern, name, call, impl_type, factory,
+                        &binding,
+                        &pattern,
+                        name,
+                        call,
+                        impl_type,
+                        factory,
+                        receiver_index,
                     );
                 }
                 let Some(ast::Pat::IdentPat(pattern)) = binding.pat() else {
@@ -11752,10 +11813,12 @@ fn visible_receiver_binding_names_type(
                     return false;
                 }
                 if let Some(annotation) = binding.ty() {
-                    return unqualified_annotation_type_name(
-                        &annotation.syntax().text().to_string(),
-                    )
-                    .as_deref()
+                    let annotation = annotation.syntax().text().to_string();
+                    if let Some(path) = crate_qualified_annotation(&annotation) {
+                        return path.rsplit("::").next() == Some(impl_type)
+                            && factory(path, CRATE_QUALIFIED_ANNOTATION);
+                    }
+                    return unqualified_annotation_type_name(&annotation).as_deref()
                         == Some(impl_type)
                         && factory(root_rebinding::ANNOTATION_REQUEST, impl_type);
                 }
@@ -11786,7 +11849,7 @@ fn visible_receiver_binding_names_type(
                                     || !enclosing_fn_rebinds_type_name(call, impl_type))
                                 && (!ty.is_empty()
                                     || (!enclosing_fn_binds(call, name, factory)
-                                        && !enclosing_module_binds(call, name)))
+                                        && !enclosing_module_binds(call, name, receiver_index)))
                         })
                             // A bare type name is a value only for a verified
                             // unit struct, not a same-spelled constant/import.
@@ -11823,6 +11886,7 @@ fn tuple_binding_names_type(
     call: &SyntaxNode,
     impl_type: &str,
     factory: &dyn Fn(&str, &str) -> bool,
+    receiver_index: Option<&RustIndex>,
 ) -> bool {
     if binding.let_else().is_some() {
         return false;
@@ -11846,7 +11910,7 @@ fn tuple_binding_names_type(
         return false;
     };
     !enclosing_fn_binds(call, &head, factory)
-        && !enclosing_module_binds(call, &head)
+        && !enclosing_module_binds(call, &head, receiver_index)
         && factory(
             &tuple_receiver::tuple_element_request(position, arity),
             &head,

@@ -1246,8 +1246,8 @@ wrong credits.
      import of the name (`use util::version;`) binds, with no binding of the
      name in the test's body. The function is free, has a body, is not
      `async`, and carries only attributes the compiler resolves to nothing
-     (`track_caller`, `inline`, `allow`, ..), and the test is no documentation
-     test. Its declared return type is one
+     (`track_caller`, `inline`, `allow`, ..) or a `cfg` that its tests always
+     satisfy, as below; the test is no documentation test. Its declared return type is one
      plain name, not one of its type parameters, that leads from the
      function's own module to the workspace's one declaration of a type of
      that name, which no `cfg` may drop. A module reaches the declaration by
@@ -1266,9 +1266,24 @@ wrong credits.
      2015 a bare path outside the crate root are not followed. The called
      name is followed to its function in the same way, from the test's module
      or its own top-level import; in the test's own crate `#[cfg(test)]` drops
-     nothing. An attribute that may be a macro on an import or a module, and
-     an inner attribute in the function's body, refuse. A name no declaration or import is seen to bind types
-     nothing: `String` of the prelude and `Duration` of `use std::time::*`
+     nothing. So a helper in a file that only tests compile
+     (`#[cfg(test)] mod test_util;`) types its receiver in the tests of
+     another file of that crate that import it by name at a module's top
+     level, or by a glob that is that module's only one. Each `cfg` on the function, its file, the files
+     above it and the `mod` items that mount them must hold in a test build
+     whatever the features and the target are (Miri aside): `cfg(test)` and
+     `cfg(any(test, feature = "x"))` do, `cfg(all(test, feature = "x"))`
+     does not. An integration test, a binary or another package links the
+     library without those files, so there they stay refused. For such a
+     helper, and for any in a test module that imports the name or holds a
+     glob, a macro ripr cannot read may write a second item of the name: a
+     derive other than the standard ones or an attribute that may be a macro
+     in the test's body refuses, and beside a glob so do those two on an item
+     other than a function and a macro call that no indexed `macro_rules!`
+     defines. An attribute
+     that may be a macro on an import or a module, and an inner attribute in
+     the function's body, refuse. A name no declaration or import is seen to
+     bind types nothing: `String` of the prelude and `Duration` of `use std::time::*`
      are not a workspace `String` or `Duration`. A `Result` or
      `Option` return, a reference, a qualified or generic return type, and a
      helper called by path (`util::version(..)`) keep the earlier reading.
@@ -1731,7 +1746,11 @@ general combinator, callback or mutation adequacy.
    library file that names the callee or globs, unless its path is rooted
    at `crate`, `self` or `super` and passes only through modules the
    library declares that no `use` or `extern crate` in it also binds,
-   checked for every path inside a brace group
+   checked for every path inside a brace group. A path that starts at a
+   module its own scope declares without a `cfg` (`mod file; pub use
+   file::free;`) reads as `self::file::free`, since that module comes
+   before an outside crate of the name; in edition 2015 only at the top
+   level of the crate root (#22613). Alias paths
    (`use fastscore as fs; pub use self::fs::score;` and
    `pub use self::{fs::score};` are refused, even beside an unrelated
    `mod fs`); a library `const` or `static` of that name; an `include!` in
@@ -5223,6 +5242,18 @@ file has the same limit. This is a recorded limit. The rows are in
   arguments are judged as before
   (`a_wrapped_macro_use_extern_crate_stays_in_its_crate`,
   `a_wrapped_extern_crate_leaves_other_members_credited`).
+- An opaque macro argument that spells a core-prelude assertion, or an unread
+  `include!`, refuses only a test that may be compiled inside that expansion
+  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659). A
+  test in another file is outside it when ordinary module declarations compile
+  the file from a library root whose unit tests `cargo test` runs, or from a
+  `tests/<name>.rs` or `tests/<name>/main.rs` root Cargo discovers and runs
+  (#22563). A target the manifest switches off or does not discover, and a test
+  in the macro call's own file, stay refused, and so does a test crate with
+  `#[macro_use] extern crate` of the exporting crate, where rustc reports no
+  ambiguity
+  (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
+  `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

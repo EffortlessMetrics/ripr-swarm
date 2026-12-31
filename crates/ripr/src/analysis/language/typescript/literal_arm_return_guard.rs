@@ -74,7 +74,11 @@ pub(crate) fn literal_arm_return(
     if source.lines().nth(changed).map(str::trim) != Some(line_text.trim()) {
         return None;
     }
-    let (returns, binds_undefined) = owner_returns(&owner.file, source)?;
+    let OwnerReturns {
+        returns,
+        binds_undefined,
+        ..
+    } = owner_returns(&owner.file, source)?;
     // `undefined` is an ordinary identifier: a parameter or a top-level
     // declaration may bind it, and the recorded source cannot prove which
     // one a `return undefined` reads. Decline only when such a binding is
@@ -327,15 +331,22 @@ pub(super) fn scalar_constant(text: &str) -> Option<ArmConstant> {
     }
 }
 
-/// The owner's own returns, each as (0-based line within `source`, its value
-/// when a scalar literal), and whether a declaration or parameter in scope
-/// binds the name `undefined`.
-pub(super) type OwnerReturns = (Vec<(usize, Option<ArmConstant>)>, bool);
+/// The owner's own returns.
+pub(super) struct OwnerReturns {
+    /// Each as (0-based line within `source`, its value when a scalar
+    /// literal).
+    pub(super) returns: Vec<(usize, Option<ArmConstant>)>,
+    /// A declaration or parameter in scope binds the name `undefined`.
+    pub(super) binds_undefined: bool,
+    /// The lines whose return stands in the block of a `try` with a `catch` or
+    /// a `finally`: when its expression throws, the owner may still return.
+    pub(super) guarded: Vec<usize>,
+    /// Every name the owner binds, and once more for every write to it.
+    pub(super) bound: Vec<String>,
+}
 
-/// Every return statement at the owner's own function level, as (0-based
-/// line within `source`, its value when a scalar literal), and whether a
-/// top-level declaration binds the name `undefined`. `None` when the owner
-/// does not parse, is a generator or a concise arrow, or declares no
+/// Every return statement at the owner's own function level. `None` when the
+/// owner does not parse, is a generator or a concise arrow, or declares no
 /// function body this reader can locate.
 pub(super) fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
     for (prefix, suffix) in WRAPPERS {
@@ -355,19 +366,26 @@ pub(super) fn owner_returns(file: &Path, source: &str) -> Option<OwnerReturns> {
                 returns: Vec::new(),
                 binds_undefined: false,
                 undefined_catches: Vec::new(),
+                guarded_blocks: Vec::new(),
+                guarded: Vec::new(),
             };
             oxc_ast_visit::Visit::visit_program(&mut collector, &parsed.program);
             if collector.refused || collector.owners != 1 {
                 return None;
             }
-            Some((
-                collector
+            let mut bindings = super::pure_reads::Bindings::default();
+            oxc_ast_visit::Visit::visit_program(&mut bindings, &parsed.program);
+            let line_in_source = |line: usize| line.saturating_sub(prefix_lines);
+            Some(OwnerReturns {
+                returns: collector
                     .returns
                     .into_iter()
-                    .map(|(line, value)| (line.saturating_sub(prefix_lines), value))
-                    .collect::<Vec<_>>(),
-                collector.binds_undefined,
-            ))
+                    .map(|(line, value)| (line_in_source(line), value))
+                    .collect(),
+                binds_undefined: collector.binds_undefined,
+                guarded: collector.guarded.into_iter().map(line_in_source).collect(),
+                bound: bindings.names,
+            })
         })
         .ok()
         .flatten();
@@ -397,6 +415,11 @@ struct ReturnCollector<'t> {
     /// undefined` inside one reads it; a return after the clause still reads
     /// the global (#15306 residual).
     undefined_catches: Vec<(u32, u32)>,
+    /// Spans of the block of each `try`; the grammar gives every one a `catch`
+    /// or a `finally`.
+    guarded_blocks: Vec<(u32, u32)>,
+    /// Lines of the returns inside one of them.
+    guarded: Vec<usize>,
 }
 
 impl ReturnCollector<'_> {
@@ -518,6 +541,10 @@ impl<'a> oxc_ast_visit::Visit<'a> for ReturnCollector<'_> {
         if self.depth <= 1 {
             self.note_binding(kind, self.depth == 0);
         }
+        if let AstKind::TryStatement(statement) = kind {
+            self.guarded_blocks
+                .push((statement.block.span.start, statement.block.span.end));
+        }
         let refused = match kind {
             AstKind::Function(function) => function.generator || function.body.is_none(),
             AstKind::ArrowFunctionExpression(arrow) => arrow.expression,
@@ -545,6 +572,10 @@ impl<'a> oxc_ast_visit::Visit<'a> for ReturnCollector<'_> {
             return;
         }
         let line = self.line_of(it.span.start);
+        let inside = |&(start, end): &(u32, u32)| start <= it.span.start && it.span.end <= end;
+        if self.guarded_blocks.iter().any(inside) {
+            self.guarded.push(line);
+        }
         // A return spanning several lines is not a one-line literal arm.
         let value = match &it.argument {
             // A bare `return;` reads no identifier, so a catch binding the

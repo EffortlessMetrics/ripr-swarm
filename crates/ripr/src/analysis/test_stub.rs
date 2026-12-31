@@ -160,6 +160,8 @@ pub(crate) enum TestStubRefusal {
     OwnerGenericImpl,
     ParameterUnsupported,
     FormatterParameter,
+    /// #22540: the changed line is only text of the command-line help.
+    HelpText,
     NoReturnValue,
     OpaqueReturn,
     OutOfLineTestModule,
@@ -196,6 +198,7 @@ impl TestStubRefusal {
             Self::OwnerGenericImpl => "owner_generic_impl",
             Self::ParameterUnsupported => "parameter_unsupported",
             Self::FormatterParameter => "formatter_parameter",
+            Self::HelpText => "help_text",
             Self::NoReturnValue => "no_return_value",
             Self::OpaqueReturn => "opaque_return",
             Self::OutOfLineTestModule => "out_of_line_test_module",
@@ -246,6 +249,9 @@ impl TestStubRefusal {
             }
             Self::FormatterParameter => {
                 "a parameter is a `&mut fmt::Formatter`, which a test cannot build, and the text the owner writes leaves only through it; call the owner from a small type's `Display::fmt` in the test and assert on the formatted string"
+            }
+            Self::HelpText => {
+                "the changed line holds only help text for a command-line argument, which shows up in the printed help and not in a value a test of this function would compare"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -1815,7 +1821,7 @@ fn value_name(value: &str) -> &str {
 /// Whether `binding` is still the owner's parameter where the comparison at
 /// `offset` reads it (no `mut`, rebinding, assignment or local item of the
 /// name before it), and `value`, when it names something rather than being
-/// a literal, is not an item or binding of the owner's own body. Fails
+/// a literal, is not an item, import or binding of the owner's own body. Fails
 /// closed when the source does not parse or no `fn` holds the offset.
 fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) -> bool {
     let Some(parse) = parse_clean_source_file(source) else {
@@ -1923,7 +1929,8 @@ fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) 
                     })
             })
     };
-    stable(binding) && (literal || stable(value))
+    stable(binding)
+        && (literal || (stable(value) && !match_inputs::only_a_body_glob_names(&owner, value)))
 }
 
 /// True when `name` is a crate-root `pub const` in `source`. Nested-module,
@@ -3203,8 +3210,8 @@ fn escape(text: &str) -> String {
 
 mod boundary_reads;
 mod expected_value;
-pub(in crate::analysis) use expected_value::condition_value;
 use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};
+pub(in crate::analysis) use expected_value::{TEXT_METHODS, condition_value_with_text_methods};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;
