@@ -5618,15 +5618,35 @@ pub(super) fn import_source_module_matches_owner(
 /// `matching` yields the same tests in the same order as a linear filter.
 pub(super) struct TestLookup<'a> {
     by_name: HashMap<&'a str, Vec<&'a PythonTest>>,
+    by_start: HashMap<(&'a Path, usize), Vec<&'a PythonTest>>,
 }
 
 impl<'a> TestLookup<'a> {
     pub(super) fn new(all_tests: &'a [PythonTest]) -> Self {
         let mut by_name: HashMap<&'a str, Vec<&'a PythonTest>> = HashMap::new();
+        let mut by_start: HashMap<(&Path, usize), Vec<&PythonTest>> = HashMap::new();
         for test in all_tests {
             by_name.entry(test.name.as_str()).or_default().push(test);
+            by_start
+                .entry((&test.file, test.line))
+                .or_default()
+                .push(test);
         }
-        Self { by_name }
+        Self { by_name, by_start }
+    }
+
+    /// The same matches in source order, restricted to the exact start.
+    /// Many different classes can each define a method with the same name.
+    pub(super) fn matching_at<'b>(
+        &'b self,
+        related: &'b RelatedTest,
+    ) -> impl Iterator<Item = &'a PythonTest> + 'b {
+        self.by_start
+            .get(&(related.file.as_path(), related.line))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(move |test| test.name == related.name)
     }
 
     /// Every test whose file and name equal the related test's.
