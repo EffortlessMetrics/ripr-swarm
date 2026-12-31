@@ -28,6 +28,42 @@ fn a_generic_builtin_collection_initializer_is_also_ignored() -> Result<(), Stri
 }
 
 #[test]
+fn a_literal_array_initializer_is_also_ignored() -> Result<(), String> {
+    let body = "const z = [1];\nz.add(9);";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
+    assert!(
+        !super::is_named_function_call(body, &code, at, "add"),
+        "a local [] literal must not stand in for the changed add()"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_earlier_product_call_does_not_block_set_add_suppression() -> Result<(), String> {
+    let body = "const q = store.make();\nconst z = new Set();\nz.add(9);";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
+    assert!(
+        !super::is_named_function_call(body, &code, at, "add"),
+        "only the receiver of this call should matter"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_product_binding_still_counts_after_unrelated_setup() -> Result<(), String> {
+    let body = "const q = store.make();\nconst z = store;\nz.add(9);";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
+    assert!(
+        super::is_named_function_call(body, &code, at, "add"),
+        "a product z binding must still count"
+    );
+    Ok(())
+}
+
+#[test]
 fn a_product_method_call_still_counts_as_the_enclosing_function() -> Result<(), String> {
     let body = "const store = make();\nit('applies', () => { store.add(1); });";
     let code = super::super::mask_comments_and_strings_text(body);

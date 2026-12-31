@@ -79,12 +79,24 @@ pub(super) fn is_named_function_call(body: &str, code: &str, at: usize, name: &s
     else {
         return true;
     };
-    let before_receiver = code[..dot_at].trim_end();
-    if before_receiver.contains(['.', '[']) {
+    if code
+        .as_bytes()
+        .get(dot_at.wrapping_sub(1))
+        .is_some_and(|byte| *byte == b']' || *byte == b')')
+    {
         return true;
     }
-    let receiver = receiver_identifier_before_dot(code, dot_at);
-    !receiver.is_some_and(|ident| obvious_local_collection_receiver(body, ident, dot_at))
+    let Some(ident) = receiver_identifier_before_dot(code, dot_at) else {
+        return true;
+    };
+    let before = code[..dot_at].trim_end();
+    let ident_start = before
+        .trim_end_matches(is_javascript_identifier_char)
+        .len();
+    if ident_start > 0 && before.as_bytes().get(ident_start - 1) == Some(&b'.') {
+        return true;
+    }
+    !obvious_local_collection_receiver(body, ident, dot_at)
 }
 
 /// The identifier immediately before `.` in `code[..dot_at]`.
@@ -114,7 +126,7 @@ fn obvious_local_collection_receiver(body: &str, ident: &str, use_site: usize) -
                 search = at + marker.len();
                 continue;
             }
-            let init = tail.trim_start_matches('=').trim_start();
+            let init = cut_binding_initializer(tail.trim_start_matches('=').trim_start());
             let fresh = initializes_obvious_fresh_collection(init);
             if let Some(previous) = last_fresh
                 && previous != fresh
@@ -126,6 +138,27 @@ fn obvious_local_collection_receiver(body: &str, ident: &str, use_site: usize) -
         }
     }
     last_fresh == Some(true)
+}
+
+fn cut_binding_initializer(init: &str) -> &str {
+    let mut depth_paren = 0i32;
+    let mut depth_bracket = 0i32;
+    let mut depth_angle = 0i32;
+    for (index, ch) in init.char_indices() {
+        match ch {
+            '(' => depth_paren += 1,
+            ')' => depth_paren -= 1,
+            '[' => depth_bracket += 1,
+            ']' => depth_bracket -= 1,
+            '<' if depth_paren == 0 && depth_bracket == 0 => depth_angle += 1,
+            '>' if depth_angle > 0 => depth_angle -= 1,
+            ';' | '\n' if depth_paren == 0 && depth_bracket == 0 && depth_angle == 0 => {
+                return init[..index].trim_end();
+            }
+            _ => {}
+        }
+    }
+    init.trim_end()
 }
 
 fn rest_after_balanced_delimiter(init: &str, open: u8, close: u8) -> Option<&str> {
