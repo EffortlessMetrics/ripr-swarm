@@ -321,10 +321,10 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         } else {
             open
         };
-        if ch == '[' {
-            if let Some((count, used)) = literal_length(text, &masked, open, close) {
-                return Some((start, used, count));
-            }
+        if ch == '['
+            && let Some((count, used)) = literal_length(text, &masked, open, close)
+        {
+            return Some((start, used, count));
         }
         let (index, used) = if ch == '(' {
             let Some(field) = trimmed.strip_prefix('.') else {
