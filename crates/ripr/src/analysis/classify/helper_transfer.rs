@@ -4006,12 +4006,15 @@ fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> boo
     if invoked.is_empty() {
         return false;
     }
-    let defined = index
+    let defines_a_macro = index
         .files()
         .values()
-        .any(|file| file.source.contains("macro_rules"))
-        .then(|| super::owner_pin::macro_rules_names(index))
-        .unwrap_or_default();
+        .any(|file| file.source.contains("macro_rules"));
+    let defined = if defines_a_macro {
+        super::owner_pin::macro_rules_names(index)
+    } else {
+        BTreeSet::new()
+    };
     let imports = index
         .files()
         .get(&owner.file)
