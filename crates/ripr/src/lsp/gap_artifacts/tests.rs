@@ -1999,7 +1999,7 @@ fn command_payload_accepts_only_test_runs_and_workspace_paths() -> Result<(), St
             );
         }
     }
-    std::fs::remove_dir_all(&workspace).map_err(|err| err.to_string())
+    Ok(())
 }
 
 #[test]
