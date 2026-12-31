@@ -31,11 +31,14 @@ pub(super) fn proves_independent_range(
     let base = origin["base_commit"].as_str()?;
     let head = origin["head"]["commit"].as_str()?;
     let ledger_root = Path::new(ledger["root"].as_str()?);
+    let check_root = Path::new(ledger["input_root"].as_str()?);
     if !ledger_root.is_absolute()
         || !gap_source_subject::same_root(root, ledger_root)
-        || origin["root"] != ledger["root"]
-        || origin["source_root_raw"] != ledger["root"]
-        || ledger["input_root"] != ledger["root"]
+        // The check and the ledger may spell one directory differently.
+        || origin["root"] != ledger["input_root"]
+        || origin["source_root_raw"] != origin["root"]
+        || !check_root.is_absolute()
+        || !gap_source_subject::same_root(root, check_root)
         || origin["head"]["source"] != "commit"
         || python["check_output_provenance"]["base_commit"] != base
         || python["check_output_provenance"]["head"]["commit"] != head
