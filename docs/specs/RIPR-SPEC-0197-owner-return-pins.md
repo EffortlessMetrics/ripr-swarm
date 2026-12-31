@@ -5197,7 +5197,9 @@ file has the same limit. This is a recorded limit. The rows are in
   go on: `[path: string]` cannot (#23230,
   `a_parameter_list_in_a_string_writes_no_mount`). Inside that package a test still keeps the
   credit it has under the expansion rule (#16197): generated code cannot
-  rebind a core prelude macro silently. Any other dynamic
+  rebind a core prelude macro silently. A crate-local site of another crate
+  does not reach such a test either, when the build output is the only reason
+  its crate has no placement (#23211). Any other dynamic
   expression, a missing, unreadable or oversized target, a path that
   resolves outside the repository through a symlink, a fragment that
   mounts a file, and a fragment that is itself a module of some crate keep
@@ -5210,6 +5212,7 @@ file has the same limit. This is a recorded limit. The rows are in
   `an_unread_mounting_or_binding_fragment_keeps_the_refusal`,
   `build_output_unplaces_its_own_package_only`,
   `build_output_leaves_its_own_tests_credited`,
+  `a_package_with_build_output_takes_no_doubt_from_another_crate`,
   `output_that_may_mount_a_file_unplaces_every_package`,
   `a_fragments_namesake_is_never_taken_for_the_owner`,
   `a_library_rooted_under_tests_is_not_an_unimportable_crate`,
@@ -5252,6 +5255,10 @@ file has the same limit. This is a recorded limit. The rows are in
   ambiguity
   (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
   `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
+- An unread `include!` hides no other binding of its file. A `macro_rules!
+  assert_eq`, a `use other::assert_eq;` or a `#[macro_use] extern crate` beside
+  it refuses the assertion as it does without the include (#23157;
+  `an_include_does_not_hide_another_binding_of_the_assertion`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

@@ -223,3 +223,21 @@ fn a_parameter_list_in_a_string_writes_no_mount() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_package_with_build_output_takes_no_doubt_from_another_crate() -> Result<(), String> {
+    let output = [
+        ("b/src/h.rs", OUTPUT.to_string()),
+        ("b/build.rs", PLAIN_BUILD.to_string()),
+        ("b/src/lib.rs", "mod h;\n".to_string()),
+    ];
+    // `a` takes macros from a crate ripr cannot read, `b` includes its output.
+    let mut files = vec![("a/src/lib.rs", FOREIGN_MACROS.to_string())];
+    files.extend(output.clone());
+    check_both(&files, "exposed")?;
+    // The same import in `b` itself reaches its tests.
+    let mut files = output.to_vec();
+    files[2].1 = format!("{FOREIGN_MACROS}mod h;\n");
+    assert_eq!(classes(&files)?.1, "static_unknown", "{files:?}");
+    Ok(())
+}
