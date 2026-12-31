@@ -330,7 +330,7 @@ fn alternate_project_files_tie_build_output() -> Result<(), String> {
         dist/index.js | src/index | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -b tsconfig.build.json"}}
         dist/index.js | src/index | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir dist"}}
         dist/index.js | src/index | tsconfig.json = EXPLICIT ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir dist --rootDir src"}}
-        dist/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir build"}}
+        dist/index.js | NotBuilt | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir build"}}
         dist/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; other.json = {"compilerOptions":{"outDir":"dist"}} ; package.json = {"scripts":{"build":"tsc && tsc -p other.json"}}
         dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; tsconfig.release.json = {"extends":"./tsconfig.json","compilerOptions":{"outDir":"dist"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json && tsc -p tsconfig.release.json"}}
         dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.build.json && cp hand/index.js dist"}}
@@ -347,6 +347,26 @@ fn alternate_project_files_tie_build_output() -> Result<(), String> {
         dist/esm/index.js | src/index | tsconfig.esm.json = {"compilerOptions":{"outDir":"dist/esm","rootDir":"src"}} ; tsconfig.cjs.json = {"compilerOptions":{"outDir":"dist/cjs","rootDir":"src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json"}}
         dist/cjs/index.js | src/index | tsconfig.esm.json = {"compilerOptions":{"outDir":"dist/esm","rootDir":"src"}} ; tsconfig.cjs.json = {"compilerOptions":{"outDir":"dist/cjs","rootDir":"src"}} ; src/index.ts ; package.json = {"scripts":{"build":"tsc -p tsconfig.esm.json && tsc -p tsconfig.cjs.json"}}
         dist/index.js | OtherBuild build | tsconfig.json = BASE ; tsconfig.build.json = BUILD ; src/index.ts ; package.json = {"scripts":{"build":"tsc -b . tsconfig.build.json"}}
+        "#,
+    )
+}
+
+/// jsdiff's tests load `libesm/`, which is build output only by the word of the
+/// script that writes it (#23663).
+#[test]
+fn a_directory_that_a_script_names_is_build_output() -> Result<(), String> {
+    check(
+        r#"
+        libesm/diff/line.js | OtherBuild generate-esm | tsconfig.json = {"compilerOptions":{"rootDir":"src/"}} ; src/diff/line.ts ; package.json = {"scripts":{"build":"yarn generate-esm","generate-esm":"yarn tsc --module nodenext --outDir libesm"}}
+        libesm | OtherBuild build | tsconfig.json = BASE ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir ./libesm/"}}
+        es/index.js | OtherBuild build | src/index.js ; package.json = {"scripts":{"build":"babel src --out-dir es"}}
+        bundle/app.js | OtherBuild build | src/index.js ; package.json = {"scripts":{"build":"esbuild src/index.js --bundle --outfile=bundle/app.js"}}
+        dist/index.js | src/index | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc && tsc --outDir dist-esm --module esnext"}}
+        dist-esm/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc && tsc --outDir dist-esm --module esnext"}}
+        dist/esm/index.js | OtherBuild build | tsconfig.json = INFERRED ; src/index.ts ; package.json = {"scripts":{"build":"tsc && tsc --outDir dist/esm --module esnext"}}
+        libesm2/index.js | Elsewhere | tsconfig.json = BASE ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir libesm"}}
+        helpers/gone.js | Elsewhere | tsconfig.json = BASE ; src/index.ts ; package.json = {"scripts":{"build":"tsc --outDir . && tsc --outDir $OUT"}}
+        data/table.js | Elsewhere | src/index.js ; package.json = {"scripts":{"build":"node make.js > data/table.json"}}
         "#,
     )
 }

@@ -332,7 +332,10 @@ impl BuildOutputLayouts {
                         directory: first.to_string(),
                     }),
             ),
-            _ => BuildOutput::Elsewhere,
+            _ => self
+                .scripts
+                .naming(joined)
+                .map_or(BuildOutput::Elsewhere, refused),
         }
     }
 }

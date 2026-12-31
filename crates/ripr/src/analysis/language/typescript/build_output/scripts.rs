@@ -97,6 +97,15 @@ struct Writer {
     reach: Reach,
 }
 
+impl Writer {
+    fn cause(&self) -> UnmappedCause {
+        UnmappedCause::OtherBuild {
+            script: self.script.clone(),
+            tool: self.shown.clone(),
+        }
+    }
+}
+
 /// A `tsc` run the package's build or test scripts perform.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TscTarget {
@@ -391,6 +400,25 @@ impl BuildScripts {
         self.writer(joined, false, false)
     }
 
+    /// The command whose own text names the directory or the file of `joined`,
+    /// for a build that no usual directory name gives away: `tsc --outDir
+    /// libesm` (#23663).
+    pub(super) fn naming(&self, joined: &str) -> Option<UnmappedCause> {
+        let names = |writer: &&Writer| match &writer.reach {
+            Reach::Anywhere => false,
+            Reach::Below(directory) => {
+                !directory.is_empty() && (joined == directory || under(directory, joined).is_some())
+            }
+            Reach::File(file) => {
+                [".js", ".mjs", ".cjs"]
+                    .iter()
+                    .any(|end| file.ends_with(end))
+                    && writer.reach.covers(joined)
+            }
+        };
+        self.others.iter().find(names).map(Writer::cause)
+    }
+
     fn writer(&self, joined: &str, bundler: bool, stated_layout: bool) -> Option<UnmappedCause> {
         let mut writers = self.others.iter();
         let found = writers.find(|writer| {
@@ -398,10 +426,7 @@ impl BuildScripts {
                 && writer.bundler >= bundler
                 && (!stated_layout || Self::may_block_stated_layout(joined, writer))
         });
-        found.map(|writer| UnmappedCause::OtherBuild {
-            script: writer.script.clone(),
-            tool: writer.shown.clone(),
-        })
+        found.map(Writer::cause)
     }
 
     /// Whether a script line can have written `joined` against a root project's
@@ -802,7 +827,8 @@ fn compiler_effect(workspace: &Path, directory: &str, arguments: &[&str]) -> Opt
     if let Some(cli_out) = &out_dir {
         match project_out_dir(workspace, directory, &project_path) {
             Some(Some(configured)) if configured == *cli_out => {}
-            _ => return other(Reach::Anywhere),
+            // `tsc --outDir lib-esm` writes no JavaScript anywhere else.
+            _ => return other(Reach::Below(cli_out.clone())),
         }
     }
     if named_project && project_layout_unreadable(workspace, directory, &project_path) {

@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/build_output/tests.rs::a_directory_that_a_script_names_is_build_output",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/build_output/scripts.rs",
+]
