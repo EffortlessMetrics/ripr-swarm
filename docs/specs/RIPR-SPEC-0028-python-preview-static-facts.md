@@ -1602,8 +1602,11 @@ comments, strings, and docstrings:
 
 A module-level `NAME = <literal>` edit (#9423) relates as `module_value_call`,
 an oracle-eligible relation, when a test's straight-line `assert` provably
-holds under the old literal and fails under the new one. The bounded string
-reader extension below also recognizes the reverse distinction (#12950). The module
+holds under one of the two literals and fails under the other. A test that
+expects the new value is the usual one in a pull request (#23499; for strings
+#12950). A test file the diff edits was written for the new value: it counts
+only when the new value passes, and only with one `==` or `is`, or the truth of
+a call that returns a `bool`. The module
 binds `NAME` once (no `global`, walrus, attribute write, star import or dynamic
 namespace writer), the edit is the file's only changed line, no test file
 writes the attribute, and the test keeps its imported names. Reader functions
