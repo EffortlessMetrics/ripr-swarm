@@ -171,6 +171,10 @@ pub(in crate::analysis) fn compared_value_text(text: &str) -> Option<String> {
         current.replace_range(found.start..found.end, "");
         masked.replace_range(found.start..found.end, "");
         from = found.resume();
+        if joins_tokens(&current, found.start, found.start) {
+            masked = crate::analysis::extract::mask_comments_and_strings(&current);
+            from = 0;
+        }
     }
     count_scanned(masked.len().saturating_sub(from));
     let mut from = 0;
@@ -180,6 +184,13 @@ pub(in crate::analysis) fn compared_value_text(text: &str) -> Option<String> {
         masked.replace_range(found.start..found.end, &kept);
         current.replace_range(found.start..found.end, &found.replacement);
         from = found.resume();
+        let end = found.start + found.replacement.len();
+        if joins_tokens(&current, found.start, end) {
+            masked = crate::analysis::extract::mask_comments_and_strings(&current);
+            from = 0;
+        } else if let Some(before) = candidate_ending_before(&masked, found.start) {
+            from = from.min(before);
+        }
     }
     count_scanned(masked.len().saturating_sub(from));
     (current != text).then_some(current)
@@ -203,6 +214,58 @@ impl Rewrite {
     fn resume(&self) -> usize {
         self.retry.map_or(self.start, |retry| retry.min(self.start))
     }
+}
+
+/// Whether the text spliced in at `start..end` touches a neighbour in a way
+/// that can change what is a comment or a string: `/` meeting `*` or `/`, or
+/// a name or `#` meeting a name or a quote (`r` + `"a"`). The edited mask is
+/// then not the mask of the edited text, and the caller masks again.
+fn joins_tokens(text: &str, start: usize, end: usize) -> bool {
+    let joins = |at: usize| {
+        let (Some(left), Some(right)) = (text[..at].chars().next_back(), text[at..].chars().next())
+        else {
+            return false;
+        };
+        match left {
+            '/' => matches!(right, '/' | '*'),
+            '#' => matches!(right, '"' | '\'' | '#'),
+            left => {
+                continues_identifier(left)
+                    && (continues_identifier(right) || matches!(right, '"' | '\'' | '#'))
+            }
+        }
+    };
+    joins(start) || (end != start && joins(end))
+}
+
+/// The start of the bracketed literal that ends right before `at` (a `.` may
+/// sit between). A rewrite at `at` can turn what follows that literal into the
+/// index or field it was refused for lacking: `[a, b]([0], c).0` becomes
+/// `[a, b][0]`. `masked` is already rewritten.
+fn candidate_ending_before(masked: &str, at: usize) -> Option<usize> {
+    let before = masked[..at].trim_end();
+    let before = before.strip_suffix('.').unwrap_or(before).trim_end();
+    let mut depth = 0usize;
+    let mut open = None;
+    for (offset, ch) in before.char_indices().rev() {
+        match ch {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    open = Some(offset);
+                    break;
+                }
+            }
+            _ if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    // Back over the struct path or `vec!` that the literal may start with.
+    let head = before[..open?].trim_end_matches(|ch: char| {
+        continues_identifier(ch) || matches!(ch, ':' | '!') || ch.is_whitespace()
+    });
+    Some(head.len())
 }
 
 #[cfg(test)]

@@ -262,7 +262,7 @@ fn compared_value_text_rescanning(text: &str) -> Option<String> {
     (current != text).then_some(current)
 }
 
-const REWRITE_PIECES: [&str; 40] = [
+const REWRITE_PIECES: [&str; 46] = [
     "3",
     "Error::Empty",
     "Ok::<u64, Error>(3)",
@@ -303,6 +303,12 @@ const REWRITE_PIECES: [&str; 40] = [
     "m!((1, Error::Empty).0)",
     "x[(0, Error::Empty).0]",
     "[(3, Error::Empty)][0].0",
+    "(*p, Error::Empty).0",
+    "[*p][0]",
+    "P { n: *p }.n",
+    "([0], Error::Empty).0",
+    "(\"a\", Error::Empty).0",
+    "(Error::Empty, b)",
 ];
 
 /// #23363: the in-place rewrite gives the answer of the rescanning one on
@@ -320,6 +326,13 @@ fn compared_value_text_matches_a_full_rescan_after_every_rewrite() {
             texts.push(format!("assert_eq!(x, [{a}, 2][[{b}].len()]);"));
             texts.push(format!("assert_eq!(x, Q {{ a: {a}, b: {b} }}.a);"));
             texts.push(format!("assert!({a} == y && Ok::<u8, Error>({b}) == z);"));
+            // A rewrite that joins tokens or completes a projection of the
+            // literal before it: `x /(*p, 2).0`, `[a, b]([0], c).0`.
+            texts.push(format!("assert_eq!(x /{a} + {b}, y);"));
+            texts.push(format!("assert_eq!(x, {a}{b});"));
+            texts.push(format!("assert_eq!(x, {a}.{b});"));
+            texts.push(format!("assert_eq!(x, {a} . ({b}, 1).1);"));
+            texts.push(format!("assert_eq!(x, r{a} + br#{b});"));
         }
     }
     let mut changed = 0usize;
