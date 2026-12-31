@@ -1255,7 +1255,10 @@ boundary without changing the guards (#4104 E):
   `typescript_boundary_keyword: parameter=<param>;index=<i>;operand=<keyword>;replaced=<literal>`.
   A module whose line is not the diff's new line emits nothing.
   It says which argument the comparison reads. It does not say that a call with
-  either value reaches the comparison.
+  either value reaches the comparison. Where a `const` or `let` directly
+  followed by the parameter's name stands in a block, or in the head of a `for`
+  with a block, that does not hold the changed line, nothing in that block counts
+  as a use of the parameter.
 - **Strictness evidence** (#20481): where the whole edit makes one equality
   strict or loose and a discriminating input is named, the adapter emits
   `typescript_boundary_strictness: inputs=<literals>`, the plain inputs it looks

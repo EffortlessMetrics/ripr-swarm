@@ -216,6 +216,8 @@ mod typescript_replaced_methods;
 mod typescript_replaced_owner_function;
 #[path = "typescript_response_body.rs"]
 mod typescript_response_body;
+#[path = "typescript_result_local_repair.rs"]
+mod typescript_result_local_repair;
 #[path = "typescript_returned_member_effect.rs"]
 mod typescript_returned_member_effect;
 #[path = "typescript_rewritten_owner.rs"]
