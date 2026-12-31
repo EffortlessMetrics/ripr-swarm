@@ -632,10 +632,18 @@ pub(crate) fn actionability_for(
                     .map(String::as_str)
                     .unwrap_or("producer-owned repair-route evidence is incomplete"),
             ),
-            RepairRouteState::Ready if related_test && weak_related_oracle(entry) => (
-                "actionable_assertion_upgrade",
-                "related tests reach the seam but still miss a concrete discriminator",
-            ),
+            // With reach `no`, no related test is seen running the owner, so
+            // none can be said to reach the seam (#12256).
+            RepairRouteState::Ready
+                if related_test
+                    && entry.evidence.reach.state != StageState::No
+                    && weak_related_oracle(entry) =>
+            {
+                (
+                    "actionable_assertion_upgrade",
+                    "related tests reach the seam but still miss a concrete discriminator",
+                )
+            }
             RepairRouteState::Ready if related_test => (
                 "actionable_related_test_extension",
                 "add a focused test with the missing discriminator next to the nearest related test",

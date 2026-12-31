@@ -28682,3 +28682,109 @@ fn an_owner_let_in_a_block_holding_the_seam_keeps_its_grip() -> Result<(), Strin
     );
     Ok(())
 }
+
+/// #12256: compact evidence reads twelve relations. A retained oracle ranked
+/// past them must not leave compact saying less than the full view.
+#[test]
+fn an_oracle_retained_past_the_compact_cap_keeps_compact_and_full_alike() -> Result<(), String> {
+    const OWNER: &str = "src/pricing/word.rs";
+    let silent: String = (0..12)
+        .map(|n| format!("#[test] fn a{n:02}() {{ assert_eq!(0, 0); }}\n"))
+        .collect();
+    let silent = format!("#[cfg(test)]\nmod tests {{\n{silent}}}\n");
+    for (body, keeps) in [
+        ("assert_eq!(other(), 1);", true),
+        ("assert_eq!(1, 1);", false),
+    ] {
+        let owner = format!(
+            "pub fn read_word(a: u8) -> u32 {{ u32::from(a) | 256 }}\n\
+             pub fn other() -> u32 {{ 1 }}\n\
+             #[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test] fn last() {{ {body} }}\n}}\n"
+        );
+        let index = index_from_files(&[
+            (PathBuf::from(OWNER), owner.as_str()),
+            (PathBuf::from("src/pricing/sibling.rs"), silent.as_str()),
+        ])?;
+        let seams = inventory_seams_from_index(&[PathBuf::from(OWNER)], &index);
+        let seam = seams
+            .iter()
+            .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains("| 256"))
+            .ok_or_else(|| format!("return seam present in {seams:?}"))?;
+        let full = evidence_for_seam(seam, &index);
+        let compact = compact_evidence_for_seam(seam, &CompactGripContext::new(&index));
+        // The twelve same-module rows outrank the same-file one.
+        assert_eq!(full.related_tests.len(), 13, "{:?}", full.related_tests);
+        assert_eq!(
+            full.related_tests
+                .iter()
+                .filter(|test| test.relation_reason == RelationReason::SameModule)
+                .count(),
+            12,
+            "{:?}",
+            full.related_tests
+        );
+        assert_eq!(
+            full.related_tests
+                .iter()
+                .any(|test| test.oracle_strength != OracleStrength::None),
+            keeps,
+            "{:?}",
+            full.related_tests
+        );
+        assert_eq!(compact.propagate.state, full.propagate.state, "{body}");
+        assert_eq!(compact.observe.state, full.observe.state, "{body}");
+        assert_eq!(
+            compact.discriminate.state, full.discriminate.state,
+            "{body}"
+        );
+        assert_eq!(full.observe.state == StageState::Yes, keeps, "{body}");
+    }
+    Ok(())
+}
+
+/// #12256: `include!` in an expression or a macro's arguments splices code
+/// this reading does not follow, so no proximity test is proven unable to
+/// run the owner.
+#[test]
+fn include_in_any_position_keeps_the_oracle() -> Result<(), String> {
+    const PINS: &str = "#[test] fn pins() { let mut o = 0; fill(&mut o); assert_eq!(o, 257); }";
+    for (label, body, keeps) in [
+        ("expression", "*o = include!(\"generated/expr.inc\");", true),
+        ("statement", "include!(\"generated/stmt.inc\");", true),
+        (
+            "macro argument",
+            "*o = vec![include!(\"generated/expr.inc\")][0];",
+            true,
+        ),
+        (
+            "renamed",
+            "use core::include as splice; *o = splice!(\"e.inc\");",
+            true,
+        ),
+        (
+            "data only",
+            "*o = include_str!(\"expr.txt\").len() as u32;",
+            false,
+        ),
+        (
+            "a local named include",
+            "let include = 1; *o = u32::from(include != 2);",
+            false,
+        ),
+    ] {
+        let production = format!(
+            "pub fn read_word(a: u8) -> u32 {{ u32::from(a) | 256 }}\n\
+             pub fn fill(o: &mut u32) {{ {body} }}"
+        );
+        let (full, _) = call_free_case(&production, PINS, "| 256")?;
+        assert_eq!(
+            full.related_tests
+                .iter()
+                .any(|test| test.oracle_strength != OracleStrength::None),
+            keeps,
+            "{label}: {:?}",
+            full.related_tests
+        );
+    }
+    Ok(())
+}

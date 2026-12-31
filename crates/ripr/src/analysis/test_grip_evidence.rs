@@ -1579,6 +1579,32 @@ fn credited_related_tests<'a>(
     }
 }
 
+/// [`credited_related_tests`] for `related`, with the claims pin those tests
+/// establish.
+fn credit_views<'a>(
+    seam: &RepoSeam,
+    context: &CompactGripContext<'_>,
+    owner_fn: Option<&FunctionSummary>,
+    related: &[(&'a TestSummary, RelationReason)],
+    refuse_other_function_oracle: bool,
+) -> CreditedViews<'a> {
+    let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
+        seam,
+        owner_fn,
+        context.index,
+        related.iter().map(|(test, _)| *test),
+    );
+    credited_related_tests(
+        context,
+        owner_fn,
+        related,
+        refuse_other_function_oracle,
+        seam.kind(),
+        seam.expression(),
+        claims_pin.as_ref(),
+    )
+}
+
 /// [`credited_related_tests`]' answer: the views the stages read, and whether
 /// the no-call-path rule (#12256) removed an oracle from any of them.
 struct CreditedViews<'a> {
@@ -3640,21 +3666,22 @@ pub(crate) fn compact_evidence_for_seam(
         owner_fn,
         context.index,
     );
-    let claims_pin = claims_payload_pin::ClaimsPayloadPin::establish(
-        seam,
-        owner_fn,
-        context.index,
-        limited_reasons.iter().map(|(test, _)| *test),
-    );
-    let credited_views = credited_related_tests(
-        context,
-        owner_fn,
-        &limited_reasons,
-        refuse,
-        seam.kind(),
-        seam.expression(),
-        claims_pin.as_ref(),
-    );
+    let mut credited_views = credit_views(seam, context, owner_fn, &limited_reasons, refuse);
+    // #12256: when the no-call-path rule leaves the slice with no oracle, a
+    // relation beyond the cap may still retain one, and the full view reads
+    // it. Only that case pays for crediting every relation.
+    if credited_views.unrun_withheld
+        && related_reasons.len() > limited_reasons.len()
+        && credited_views
+            .views
+            .iter()
+            .all(|test| test.assertions.is_empty())
+    {
+        let every = credit_views(seam, context, owner_fn, &related_reasons, refuse);
+        if every.views.iter().any(|test| !test.assertions.is_empty()) {
+            credited_views = every;
+        }
+    }
     let credited: Vec<&TestSummary> = credited_views.views.iter().map(AsRef::as_ref).collect();
     let mut propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
     let mut observe = observe_evidence(&credited);

@@ -60,6 +60,17 @@ pub(crate) enum SkippedIdentity {
     Unknown,
 }
 
+/// What the analysis read of the skipped sources, kept on the index.
+#[derive(Clone, Debug)]
+pub(crate) enum SkippedReading {
+    Read(Arc<[SkippedSource]>),
+    /// Nothing was read for a reason the tree stays in: the key's own doubt,
+    /// or a bound.
+    Bounded,
+    /// A read failed, so another run of the same tree may read more.
+    Failed,
+}
+
 /// The skipped sources the readings may use, read once per index; the only
 /// way to their text from outside this module. `None` is doubt, which every
 /// reader answers by keeping credit.
@@ -72,20 +83,90 @@ pub(crate) fn shared<'a>(
     index: &'a RustIndex,
     workspace_root: &Path,
 ) -> Option<&'a [SkippedSource]> {
-    index
-        .skipped_rust_sources
-        .get_or_init(|| {
-            let providers = index.drop_in_manifests.providers_for(workspace_root);
-            // The fallback only stands in for a root configuration that does
-            // not load, and then the walk below is doubt anyway.
-            match providers.skipped_sources(&RustLanguageConfig::default()) {
-                SkippedIdentity::Doubt(_) | SkippedIdentity::Unknown => None,
-                SkippedIdentity::Empty | SkippedIdentity::Digests(_) => {
-                    skipped_rust_sources(index, workspace_root).map(Arc::from)
+    let reading = index.skipped_rust_sources.get_or_init(|| {
+        let providers = index.drop_in_manifests.providers_for(workspace_root);
+        // The fallback only stands in for a root configuration that does
+        // not load, and then the walk below is doubt anyway.
+        match providers.skipped_sources(&RustLanguageConfig::default()) {
+            SkippedIdentity::Doubt(_) | SkippedIdentity::Unknown => SkippedReading::Bounded,
+            SkippedIdentity::Empty | SkippedIdentity::Digests(_) => {
+                match read_for_index(index, workspace_root) {
+                    Ok(sources) => SkippedReading::Read(Arc::from(sources)),
+                    Err(Stop::Limit) => SkippedReading::Bounded,
+                    Err(Stop::Unreadable) => SkippedReading::Failed,
                 }
             }
-        })
-        .as_deref()
+        }
+    });
+    match reading {
+        SkippedReading::Read(sources) => Some(sources),
+        SkippedReading::Bounded | SkippedReading::Failed => None,
+    }
+}
+
+/// Whether a result computed over `index` may be stored under a key that
+/// recorded `key` for the skipped sources. The texts the analysis read must
+/// be the ones the key digested, or an edit between the two reads would be
+/// replayed once the tree returned to the keyed bytes; and a failed read
+/// keeps credit for one run only. Nothing read is nothing to disagree about.
+pub(crate) fn reading_matches_key(
+    index: &RustIndex,
+    workspace_root: &Path,
+    key: &SkippedIdentity,
+) -> bool {
+    let sources = match index.skipped_rust_sources.get() {
+        None | Some(SkippedReading::Bounded) => return true,
+        Some(SkippedReading::Failed) => return false,
+        Some(SkippedReading::Read(sources)) => sources,
+    };
+    let keyed: Vec<(BTreeSet<&str>, &str)> = match key {
+        SkippedIdentity::Empty => Vec::new(),
+        SkippedIdentity::Digests(identity) => identity
+            .split('\0')
+            .filter_map(|entry| entry.rsplit_once('='))
+            .map(|(names, digest)| (names.split('|').collect(), digest))
+            .collect(),
+        // Neither is read under; see `shared`.
+        SkippedIdentity::Doubt(_) | SkippedIdentity::Unknown => return false,
+    };
+    // The key walk has no index, so it also lists the second names of
+    // indexed files, which the analysis walk passes over.
+    let canonical_root = std::fs::canonicalize(workspace_root).ok();
+    let indexed = |name: &str| {
+        index.files.contains_key(Path::new(name))
+            || std::fs::canonicalize(workspace_root.join(name)).is_ok_and(|target| {
+                canonical_root
+                    .as_ref()
+                    .and_then(|root| target.strip_prefix(root).ok())
+                    .is_some_and(|target| index.files.contains_key(target))
+            })
+    };
+    let mut consumed = vec![false; keyed.len()];
+    for source in sources.iter() {
+        let names: Vec<String> = source.paths.iter().map(|path| slashed(path)).collect();
+        let digest = crate::analysis::seam_cache::hash_str(&source.text);
+        let found = keyed.iter().enumerate().position(|(position, entry)| {
+            !consumed[position]
+                && entry.1 == digest
+                && names.iter().all(|name| entry.0.contains(name.as_str()))
+                && entry
+                    .0
+                    .iter()
+                    .all(|name| names.iter().any(|read| read == name) || indexed(name))
+        });
+        match found {
+            Some(position) => consumed[position] = true,
+            None => return false,
+        }
+    }
+    keyed
+        .iter()
+        .zip(consumed)
+        .all(|(entry, consumed)| consumed || entry.0.iter().all(|name| indexed(name)))
+}
+
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 /// The cache-key identity of what [`skipped_rust_sources`] reads below
@@ -121,12 +202,11 @@ pub(crate) fn cache_identity(
         Err(Stop::Limit) => return SkippedIdentity::Doubt("overflow".to_string()),
         Err(Stop::Unreadable) => return SkippedIdentity::Unknown,
     };
-    let slashed = |path: &PathBuf| path.to_string_lossy().replace('\\', "/");
     let mut entries: Vec<String> = walked
         .sources
         .iter()
         .map(|source| {
-            let mut names: Vec<String> = source.paths.iter().map(slashed).collect();
+            let mut names: Vec<String> = source.paths.iter().map(|path| slashed(path)).collect();
             names.sort();
             format!("{}={}", names.join("|"), source.text)
         })
@@ -144,7 +224,7 @@ pub(crate) fn cache_identity(
     } else if entries.is_empty() {
         SkippedIdentity::Empty
     } else {
-        SkippedIdentity::Digests(entries.join(","))
+        SkippedIdentity::Digests(entries.join("\0"))
     }
 }
 
@@ -173,17 +253,28 @@ pub(crate) fn cache_identity(
 /// outside the repository is opened. A file reached by several names is
 /// read and counted once. Text that is not UTF-8 is read lossily, which
 /// keeps every ASCII name.
-fn skipped_rust_sources(index: &RustIndex, workspace_root: &Path) -> Option<Vec<SkippedSource>> {
-    let config = crate::config::load_for_root(workspace_root).ok()?;
+fn read_for_index(index: &RustIndex, workspace_root: &Path) -> Result<Vec<SkippedSource>, Stop> {
+    let Ok(config) = crate::config::load_for_root(workspace_root) else {
+        return Err(Stop::Unreadable);
+    };
     let walked = walk(
         index,
         workspace_root,
         &config.languages().rust,
         SKIPPED_TEXT_LIMIT,
         |text| text,
-    )
-    .ok()?;
-    walked.denied.is_empty().then_some(walked.sources)
+    )?;
+    if walked.denied.is_empty() {
+        Ok(walked.sources)
+    } else {
+        Err(Stop::Unreadable)
+    }
+}
+
+/// [`read_for_index`]'s sources, `None` for doubt.
+#[cfg(test)]
+fn skipped_rust_sources(index: &RustIndex, workspace_root: &Path) -> Option<Vec<SkippedSource>> {
+    read_for_index(index, workspace_root).ok()
 }
 
 /// What one walk read.

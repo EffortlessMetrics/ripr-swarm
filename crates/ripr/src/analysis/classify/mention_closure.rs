@@ -113,7 +113,7 @@ impl MentionGraph {
     /// Reads one file, whose items are all held by `file_holders`.
     fn read(&mut self, source: &str, file_holders: &[String]) {
         let parse = SourceFile::parse(source, Edition::CURRENT);
-        self.unreadable |= !parse.errors().is_empty();
+        self.unreadable |= !parse.errors().is_empty() || splices_a_file(parse.tree().syntax());
         for node in parse.tree().syntax().descendants() {
             self.add(node, file_holders);
         }
@@ -246,7 +246,6 @@ impl MentionGraph {
                     .and_then(|segment| segment.name_ref())
                     .map(|name| bare(name.text()));
                 match name.as_deref() {
-                    Some("include") => self.unreadable = true,
                     Some(name) if TEST_ITEM_MACROS.contains(&name) => return,
                     _ => item.unnamed_use = true,
                 }
@@ -340,6 +339,25 @@ impl OwnerMentions {
                 .chain(&attribute_holders(parse.tree().syntax()))
                 .any(|word| self.names.contains(word))
     }
+}
+
+/// Whether `include!` is written anywhere under `node`: as an item, inside
+/// an expression or in a macro's token tree (where it parses as no macro
+/// call), or renamed by a `use`. It splices in a file this reading may not
+/// hold. `include_str!` and `include_bytes!` bring data, not code.
+fn splices_a_file(node: &SyntaxNode) -> bool {
+    let words: Vec<String> = node
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| bare(token.text()))
+        .collect();
+    words.iter().enumerate().any(|(position, word)| {
+        let next = |ahead: usize| words.get(position + ahead).map(String::as_str);
+        word == "include"
+            && (next(1) == Some("as")
+                || (next(1) == Some("!") && matches!(next(2), Some("(" | "[" | "{"))))
+    })
 }
 
 /// A name as [`identifiers`] splits it out of a token: a raw identifier is

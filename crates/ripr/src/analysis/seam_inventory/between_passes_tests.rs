@@ -49,3 +49,28 @@ pub(super) fn run_before_store(root: &Path) {
         hook();
     }
 }
+
+thread_local! {
+    static BEFORE_EVIDENCE: RefCell<Option<Hook>> = const { RefCell::new(None) };
+}
+
+/// Run `hook` once after the next classified index of `root` on this thread
+/// is built and before any evidence reads from it, so a test can change what
+/// the analysis reads after the key was taken.
+pub(super) fn install_before_evidence(root: &Path, hook: impl FnMut() + 'static) {
+    BEFORE_EVIDENCE.with(|slot| *slot.borrow_mut() = Some((root.into(), Box::new(hook))));
+}
+
+pub(super) fn run_before_evidence(root: &Path) {
+    let hook = BEFORE_EVIDENCE.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_some_and(|(path, _)| path == root) {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    if let Some((_, mut hook)) = hook {
+        hook();
+    }
+}

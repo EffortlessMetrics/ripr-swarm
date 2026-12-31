@@ -12560,3 +12560,74 @@ fn a_stable_skipped_source_doubt_is_reused_and_keeps_credit() -> Result<(), Stri
     }
     Ok(())
 }
+
+/// #12256: the key digests the skipped sources before the analysis reads
+/// them. A result whose reading disagrees with that digest, or whose read
+/// failed, answers no tree the key names and must not be stored.
+#[test]
+fn a_skipped_reading_unlike_the_keyed_one_is_not_stored() -> Result<(), String> {
+    use crate::analysis::facts::skipped_sources::faults;
+    for change in ["none", "edit", "remove", "add", "read failure"] {
+        let root = make_tempdir("skipped-race")?;
+        write_file(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"skipped-race\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        write_file(
+            &root.join("src/lib.rs"),
+            "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             pub fn low() -> u32 { read_word(0) }\n\
+             mod generated;\npub use generated::*;\n\
+             #[cfg(test)]\nmod tests {\n    use super::*;\n\
+             #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n",
+        )?;
+        let generated = root.join("src/generated.rs");
+        write_file(
+            &generated,
+            "pub struct G;\nimpl G { pub fn all(&self, o: &mut Vec<u32>) { o.push(257); } }\n",
+        )?;
+        let fault = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        {
+            let (fault, ran, generated, added) = (
+                fault.clone(),
+                ran.clone(),
+                generated.clone(),
+                root.join("src/fixtures/mod.rs"),
+            );
+            between_passes::install_before_evidence(&root, move || {
+                let changed = match change {
+                    "edit" => std::fs::write(&generated, "pub struct G;\n").is_ok(),
+                    "remove" => std::fs::remove_file(&generated).is_ok(),
+                    "add" => write_file(&added, "pub fn extra() {}\n").is_ok(),
+                    "read failure" => {
+                        *fault.borrow_mut() = Some(faults::error(
+                            generated.clone(),
+                            std::io::ErrorKind::Interrupted,
+                        ));
+                        true
+                    }
+                    _ => true,
+                };
+                ran.set(changed);
+            });
+        }
+        super::inventory_classified_seams_at(&root)?;
+        assert!(ran.get(), "{change}: the change was made");
+        drop(fault.borrow_mut().take());
+        // Restore the keyed bytes: the entry a later run would replay.
+        write_file(
+            &generated,
+            "pub struct G;\nimpl G { pub fn all(&self, o: &mut Vec<u32>) { o.push(257); } }\n",
+        )?;
+        let _ = std::fs::remove_dir_all(root.join("src/fixtures"));
+        let key = workspace_cache_key_at_with_config(&root, &RiprConfig::default())?;
+        let stored = matches!(
+            RepoSeamFactCache::at(&root).load_classified_seams_with_fallback(&key)?,
+            CacheLoad::Hit(_)
+        );
+        assert_eq!(stored, change == "none", "{change}");
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
