@@ -26,7 +26,7 @@ use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
     BeforeEdit, Equality, Load, MAX_ASSERTIONS, Observed, ObservingFile, OwnerVersions,
     ReturnsExpected, assertion_that_notices, change_is_unseen, names_from_around, results_differ,
-    versions_that_return,
+    runs_as_read, versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -496,6 +496,7 @@ pub(super) fn ts_test_that_notices(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    sources: Option<&HashMap<PathBuf, String>>,
     changed_paths: &[PathBuf],
 ) -> Option<usize> {
     let root = workspace_root?;
@@ -510,6 +511,11 @@ pub(super) fn ts_test_that_notices(
             || equalities.is_empty()
             || skipped.contains(&test.file.as_path())
         {
+            continue;
+        }
+        // What the runner loads first can replace the code.
+        if !sources.is_some_and(|sources| runs_as_read(root, &test.file, sources)) {
+            skipped.push(&test.file);
             continue;
         }
         let at = match files.iter().position(|file| file.path == test.file) {
@@ -548,7 +554,7 @@ pub(super) fn ts_test_that_notices(
             }
         }
     }
-    let sources: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
+    let texts: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
     let versions = owner_versions(
         line.number,
         line.text,
@@ -558,7 +564,7 @@ pub(super) fn ts_test_that_notices(
         changed_paths,
     )?;
     let (at, place, globals) = assertion_that_notices(versions, files)?;
-    let source = sources.get(at)?;
+    let source = texts.get(at)?;
     globals
         .iter()
         .all(|global| source_only_reads_global(source, global))

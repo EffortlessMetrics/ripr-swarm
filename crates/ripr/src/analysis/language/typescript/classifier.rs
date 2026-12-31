@@ -14249,6 +14249,7 @@ fn classify_resolved_owner_once(
                 related_candidates,
                 alias_map,
                 workspace_root,
+                sources,
                 &context.changed_paths,
             )
         })

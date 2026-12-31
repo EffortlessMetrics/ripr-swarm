@@ -461,3 +461,129 @@ impl<'a> Visit<'a> for Writes {
         walk::walk_call_expression(self, call);
     }
 }
+
+/// Array methods that give back the array they are called on.
+const GIVES_ITSELF: [&str; 5] = ["copyWithin", "fill", "reverse", "sort", "valueOf"];
+
+/// Methods whose first argument is a value, not a callback.
+const TAKES_A_VALUE: [&str; 14] = [
+    "add", "at", "concat", "delete", "get", "has", "includes", "indexOf", "join", "push", "set",
+    "slice", "splice", "unshift",
+];
+
+/// Whether code of `class` may give the array or object in `member` to other
+/// code: it uses `this.member` in another way than to read one part of it, to
+/// go through it, or to set it anew.
+pub(super) fn hands_out(class: &Class<'_>, member: &str, held: &Value<'_>) -> bool {
+    if !held.has_identity() {
+        return false;
+    }
+    let mut uses = Uses {
+        member,
+        all: 0,
+        kept: 0,
+        in_constructor: false,
+        this: 0,
+        this_read: 0,
+    };
+    uses.visit_class_body(&class.body);
+    uses.all != uses.kept || uses.this != uses.this_read
+}
+
+/// How the code of a class uses one member of `this`.
+struct Uses<'m> {
+    member: &'m str,
+    all: usize,
+    kept: usize,
+    in_constructor: bool,
+    /// How often `this` stands anywhere, and how often a known member is read
+    /// of it.
+    this: usize,
+    this_read: usize,
+}
+
+impl Uses<'_> {
+    fn is_it(&self, object: &Expression<'_>) -> bool {
+        (unwrapped_any(object).as_member_expression()).is_some_and(|member| self.names_it(member))
+    }
+
+    fn names_it(&self, member: &MemberExpression<'_>) -> bool {
+        matches!(
+            unwrapped_any(member.object()),
+            Expression::ThisExpression(_)
+        ) && member_name(member).as_deref() == Some(self.member)
+    }
+}
+
+fn member_name(member: &MemberExpression<'_>) -> Option<String> {
+    match member {
+        MemberExpression::PrivateFieldExpression(member) => Some(format!("#{}", member.field.name)),
+        member => member.static_property_name().map(str::to_string),
+    }
+}
+
+impl<'a> Visit<'a> for Uses<'_> {
+    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        let outer = self.in_constructor;
+        self.in_constructor = method.kind == MethodDefinitionKind::Constructor;
+        walk::walk_method_definition(self, method);
+        self.in_constructor = outer;
+    }
+
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        self.this += 1;
+    }
+
+    fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
+        if matches!(
+            unwrapped_any(member.object()),
+            Expression::ThisExpression(_)
+        ) && member_name(member).is_some()
+        {
+            self.this_read += 1;
+        }
+        self.all += usize::from(self.names_it(member));
+        if self.is_it(member.object())
+            && !member_name(member).is_some_and(|name| GIVES_ITSELF.contains(&name.as_str()))
+        {
+            self.kept += 1;
+        }
+        walk::walk_member_expression(self, member);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // `this.items.forEach(f)` gives `f` the array itself.
+        if let Some(member) = call.callee.as_member_expression()
+            && self.is_it(member.object())
+            && (call.arguments.first()).is_some_and(|first| {
+                matches!(first, Argument::Identifier(_))
+                    && !member_name(member)
+                        .is_some_and(|name| TAKES_A_VALUE.contains(&name.as_str()))
+            })
+        {
+            self.all += 1;
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        if let Expression::AssignmentExpression(set) = &statement.expression
+            && (set.left.as_member_expression()).is_some_and(|member| self.names_it(member))
+            && (self.in_constructor
+                || !matches!(unwrapped_any(&set.right), Expression::Identifier(_)))
+        {
+            self.kept += 1;
+        }
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        self.kept += usize::from(self.is_it(&spread.argument));
+        walk::walk_spread_element(self, spread);
+    }
+
+    fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
+        self.kept += usize::from(self.is_it(&each.right));
+        walk::walk_for_of_statement(self, each);
+    }
+}
