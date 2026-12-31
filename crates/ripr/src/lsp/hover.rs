@@ -1627,6 +1627,7 @@ fn classified_seam_hover_markdown(
     }
 
     push_test_shape(&mut lines, entry);
+    push_drafted_value_note(&mut lines, entry);
     push_editor_commands(&mut lines, entry, snapshot);
     push_static_limits(&mut lines);
 
@@ -1664,6 +1665,20 @@ fn selected_new_test_proposal(
         return Some(selected);
     }
     Some(SelectedProposal::from_proposal(proposal))
+}
+
+/// #20774: a drafted assertion without a placeholder names the value the code
+/// returns today. Printed right under the suggested test shape.
+fn push_drafted_value_note(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
+    let outline = targeted_test_brief_outline_for_classified_seam(entry);
+    if outline.assertion_drafted
+        && !crate::output::placeholder_assertion::has_placeholders(&outline.assertion_shape)
+    {
+        lines.push(format!(
+            "  ({})",
+            crate::output::placeholder_assertion::DRAFTED_ASSERTION_NOTE
+        ));
+    }
 }
 
 fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
