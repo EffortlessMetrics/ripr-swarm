@@ -5296,7 +5296,10 @@ file has the same limit. This is a recorded limit. The rows are in
   rule in a crate whose roots are known and do not spell `no_std`, which would
   take these names out of the prelude
   (`a_test_outside_the_macro_call_keeps_its_credit`,
-  `what_the_expansion_can_rebind_stays_in_doubt`). A target the manifest
+  `what_the_expansion_can_rebind_stays_in_doubt`). The same holds for
+  a file an `include!` names and ripr does not index (#23568): a macro call in
+  it, or a macro defined inside one of its functions, binds nothing for the
+  including crate (`a_macro_call_in_an_unread_fragment_keeps_to_itself`). A target the manifest
   switches off or does not discover stays refused, and so does a test crate with
   `#[macro_use] extern crate` of the exporting crate, where rustc reports no
   ambiguity

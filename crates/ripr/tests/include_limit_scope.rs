@@ -247,6 +247,58 @@ fn a_read_inert_fragment_in_the_library_leaves_its_tests_credited() -> Result<()
     )
 }
 
+/// gix-fs pastes `symlink.rs`, whose functions call `bail!(..format!(..))`.
+/// rustc gives E0659 where a macro call makes a prelude name ambiguous
+/// outside itself, so the paste rebinds nothing for other files (#23568).
+#[test]
+fn a_macro_call_in_an_unread_fragment_keeps_to_itself() -> Result<(), String> {
+    let files = |head: &str, fragment: &str| {
+        vec![
+            ("src/lib.rs", format!("{head}{LIB}")),
+            ("src/b.rs", own_unit()),
+            (
+                "src/gen.rs",
+                "pub mod inner { include!(\"fixtures/g.rs\"); }\n".to_string(),
+            ),
+            ("src/fixtures/g.rs", fragment.to_string()),
+        ]
+    };
+    let call = "pub fn no() -> Result<(), String> {\n    bail!(note(format!(\"{:?}\", vec![1])));\n    Ok(())\n}\n";
+    check(
+        &[
+            ("a call in a function", files("", call)),
+            (
+                "a macro defined in a function",
+                files(
+                    "",
+                    "pub fn no() {\n    macro_rules! vec { ($($t:tt)*) => {} }\n    vec![1];\n}\n",
+                ),
+            ),
+        ],
+        &ExposureClass::Exposed,
+    )?;
+    check(
+        &[
+            (
+                "the crate may lack the std prelude",
+                files("#![cfg_attr(slim, no_std)]\n", call),
+            ),
+            (
+                "a macro exported from a function",
+                files(
+                    "",
+                    "pub fn no() {\n    #[macro_export]\n    macro_rules! vec { ($($t:tt)*) => {} }\n}\n",
+                ),
+            ),
+            (
+                "a macro beside the functions",
+                files("", "macro_rules! vec { ($($t:tt)*) => {} }\n"),
+            ),
+        ],
+        &ExposureClass::StaticUnknown,
+    )
+}
+
 /// gix-fsmonitor pastes one `message.rs` into its blocking and its async
 /// module. Two includers leave the fragment without one parent, but it is
 /// read all the same, so it reaches no further than a fragment with one.

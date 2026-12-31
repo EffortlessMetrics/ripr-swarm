@@ -4442,10 +4442,11 @@ fn include_limitation_reach(
         let Some(source) = unindexed_inert_fragment(index, fragment) else {
             return IncludeReach::Workspace;
         };
-        if fragment_binds_no_assertion_macro(index, &source) {
+        let includers = target_context_roots(&limitation.parent, index, src_dirs);
+        if fragment_binds_no_assertion_macro(index, &source, includers.as_ref()) {
             continue;
         }
-        match target_context_roots(&limitation.parent, index, src_dirs) {
+        match includers {
             Some(roots)
                 if roots
                     .iter()
@@ -4512,10 +4513,18 @@ fn unindexed_fragment(index: &RustIndex, fragment: &Path) -> Option<String> {
 }
 
 /// Whether the scan every indexed file gets finds no site in `source` that
-/// could bind an assertion macro: no definition, import, glob, opaque
-/// item-position expansion or prelude switch. No module or drop-in crate is
-/// taken as verified, and a file that does not parse reports a site.
-fn fragment_binds_no_assertion_macro(index: &RustIndex, source: &str) -> bool {
+/// could bind an assertion macro for code outside it: no definition, import,
+/// glob, opaque item-position expansion or prelude switch. No module or
+/// drop-in crate is taken as verified, and a file that does not parse reports
+/// a site. A site scoped to a function body stays there, and so does a mention
+/// in a macro call's arguments (`bail!(format!(..))`): rustc refuses the bare
+/// name elsewhere (E0659, #23459). That rule needs the name in the prelude, so
+/// a `std`-only one counts where an including crate may be `#![no_std]`.
+fn fragment_binds_no_assertion_macro(
+    index: &RustIndex,
+    source: &str,
+    includers: Option<&BTreeSet<PathBuf>>,
+) -> bool {
     let names = assertion_context_macros();
     let (sites, _) = trusted_macro_binding_site_sets(
         source,
@@ -4525,7 +4534,23 @@ fn fragment_binds_no_assertion_macro(index: &RustIndex, source: &str) -> bool {
         &|_, _| false,
         &|_| false,
     );
-    sites.is_empty()
+    let has_std_prelude = || {
+        includers.is_some_and(|roots| {
+            !roots.is_empty()
+                && roots.iter().all(|root| {
+                    index
+                        .files()
+                        .get(root)
+                        .is_some_and(|facts| !facts.source.contains("no_std"))
+                })
+        })
+    };
+    sites.iter().all(|(name, site)| {
+        site.scope.is_some()
+            || (confined_to_call(name, site).is_some()
+                && (!crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name.as_str())
+                    || has_std_prelude()))
+    })
 }
 
 /// Whether `root` is an integration test, bench or example crate root
