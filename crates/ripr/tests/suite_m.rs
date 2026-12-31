@@ -82,6 +82,8 @@ mod mcp_sdk;
 mod mcp_stdio;
 #[path = "mcp_workspace_config.rs"]
 mod mcp_workspace_config;
+#[path = "member_glob_beside_file.rs"]
+mod member_glob_beside_file;
 #[path = "member_reexport_owner_call.rs"]
 mod member_reexport_owner_call;
 #[path = "member_relative_reexport.rs"]
