@@ -612,6 +612,11 @@ nor in a file that a narrowed index leaves out.
 A macro that declares an item under a name it is given (`struct $name`,
 `fn $name`) puts only the names that stand in a macro call in doubt (#23414).
 
+A left-out file that cannot be read for names may declare such a trait. It does
+not count where the test's file cannot import it (#23425): every `use` there
+names a type or function of the index or something of the standard library, or is
+`super::*` of an inline module, and no macro call stands where items may.
+
 The stored value and the boundary are the ones the new code has. So a row (the
 tuple-field ones above included) is read only when the old text of the owner's
 file, rebuilt from the diff, gives the test the same receiver and the same
