@@ -1,0 +1,30 @@
+# The both-versions fold reads a char parameter as its code point (#21280) and
+# looks for a difference at the integers the owner spells (#21289). Where the result is no integer,
+# the changed condition alone is compared (#21311).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/char_literal/tests.rs::a_char_in_code_reads_as_its_code_point",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/char_literal/tests.rs::text_without_a_char_in_code_is_left_alone",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/char_literal/tests.rs::a_parameter_called_char_leaves_the_function_alone",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_changed_char_beside_its_own_number_is_not_compared",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/separation_grid/tests.rs::no_difference_is_found_at_a_number_that_is_no_char",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/separation_grid/tests.rs::a_difference_at_a_spelled_value_or_beside_it_is_found",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/separation_grid/tests.rs::spelled_values_come_before_their_neighbours_up_to_a_limit",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/separation_grid/tests.rs::four_parameters_take_the_values_that_the_versions_spell",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/tests.rs::a_condition_that_gives_one_answer_at_every_call_is_read",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/tests.rs::a_call_that_separates_the_versions_or_is_not_read_refuses",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/tests.rs::a_condition_that_reads_more_than_unchanged_parameters_refuses",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/tests.rs::a_condition_read_at_another_value_than_the_argument_refuses",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/tests.rs::only_one_changed_condition_and_nothing_else_is_compared",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/tests.rs::calls_are_whole_names_in_code",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/tests.rs::a_call_is_named_as_the_test_spells_it",
+  "crates/ripr/tests/invisible_change.rs::a_boundary_needs_a_separating_input_whatever_the_owner_returns",
+  "crates/ripr/tests/invisible_change.rs::boundary_inputs_at_which_both_versions_agree_do_not_expose_the_change",
+  "crates/ripr/tests/invisible_change.rs::one_boundary_input_at_which_the_versions_differ_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/char_literal.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/separation_grid.rs",
+]

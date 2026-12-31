@@ -1,0 +1,9 @@
+# Registers the #22812 pyproject `python_files` reading under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::a_module_named_by_pyproject_python_files_keeps_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/collection_config.rs",
+]

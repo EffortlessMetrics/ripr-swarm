@@ -1,0 +1,7 @@
+# Registers the project test bases that leave the run alone (#22765) under the
+# Python preview static-facts spec.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/project_case_bases_tests.rs::a_project_base_that_leaves_the_run_alone_keeps_the_credit",
+]

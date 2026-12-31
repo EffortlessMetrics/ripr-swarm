@@ -48,6 +48,8 @@ mod process_observation;
 #[path = "support/mcp_scope_contract.rs"]
 mod scope_contract;
 
+#[path = "support/mcp_followed_recovery.rs"]
+mod followed_recovery;
 #[cfg(feature = "lang-rust")]
 #[path = "support/mcp_index_reuse.rs"]
 mod index_reuse;
@@ -74,7 +76,7 @@ fn worktree_ripr() -> Command {
 }
 
 fn run_mcp(root: &Path, chunks: &[&[u8]]) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, None)
+    run_mcp_with_input_custody(root, chunks, false, None, None)
 }
 
 fn run_mcp_with_observation_retention(
@@ -82,7 +84,7 @@ fn run_mcp_with_observation_retention(
     chunks: &[&[u8]],
     retention_directory: &Path,
 ) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory))
+    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory), None)
 }
 
 fn run_mcp_with_input_custody(
@@ -90,11 +92,18 @@ fn run_mcp_with_input_custody(
     chunks: &[&[u8]],
     hold_input_until_exit: bool,
     retention_directory: Option<&Path>,
+    git_ceiling: Option<&Path>,
 ) -> Result<Output, String> {
     let (executable, executable_sha256) =
         Observation::executable_custody(Path::new(env!("CARGO_BIN_EXE_ripr")))?;
     let launched = Instant::now();
-    let mut child = worktree_ripr()
+    let mut command = worktree_ripr();
+    // A marker-less fixture must not be answered for by an enclosing checkout
+    // (#20434): the cargo config points the temp directory inside this one.
+    if let Some(ceiling) = git_ceiling {
+        command.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
+    let mut child = command
         .args(["mcp", "--stdio", "--root"])
         .arg(root)
         // The default listing must not depend on the caller's environment.
@@ -2582,7 +2591,8 @@ fn unavailable_workspace_evidence_names_restart_before_any_refresh() -> Result<(
             "jsonrpc": "2.0", "id": "survivor", "method": "tools/call",
             "params": { "_meta": current_meta(), "name": "ripr_workspace_status", "arguments": {} }
         }))?);
-        let output = run_mcp(root, &[&requests.concat()])?;
+        let output =
+            run_mcp_with_input_custody(root, &[&requests.concat()], false, None, Some(&temp))?;
         let responses = response_lines_with_root_warning(&output)?;
         if responses.len() != 19 {
             return Err(format!(
@@ -3177,6 +3187,47 @@ fn install_b4_repair_ready_fixture() -> Result<PathBuf, String> {
     Ok(root)
 }
 
+/// #22115: committed `main` holds `10 <= value`, `journey` narrows to
+/// `11 <= value`, with no `tests/` layout — the shape exercised over MCP
+/// stdio for moved-threshold stub `--was` parity.
+#[cfg(feature = "lang-rust")]
+fn install_moved_threshold_no_tests_fixture() -> Result<PathBuf, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("clock before Unix epoch: {error}"))?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-mcp-stdio-moved-threshold-was-{}-{stamp}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"mcp_moved_threshold_fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nname = \"mcp_moved_threshold_fixture\"\npath = \"src/lib.rs\"\n\n[workspace]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn gate(value: u32) -> bool {\n    10 <= value\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(root.join(".gitignore"), "target/\n.ripr/\n")
+        .map_err(|error| error.to_string())?;
+    fixture_git_ok(&root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+    fixture_git_ok(&root, &["config", "user.name", "ripr fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@ripr.invalid"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    commit_fixture(&root, "open threshold")?;
+    std::fs::write(
+        root.join("src/lib.rs"),
+        "pub fn gate(value: u32) -> bool {\n    11 <= value\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    commit_fixture(&root, "raised threshold")?;
+    Ok(root)
+}
+
 /// Real committed multi-item input for RIPR-SPEC-0211 / #7464. The two
 /// pricing boundaries have strong test sites; the uncovered Rust predicates
 /// and (when compiled) Python predicate provide distinct excluded subjects.
@@ -3717,6 +3768,9 @@ exec '{git}' "$@"
     if repeated.pointer("/result/isError") != Some(&json!(true))
         || repeated.pointer("/result/structuredContent/failure/code")
             != Some(&json!("analysis_in_flight"))
+        // #21903: the remedy names the tool to poll, not the refused one.
+        || repeated.pointer("/result/structuredContent/failure/remedy/tool")
+            != Some(&json!("ripr_workspace_status"))
     {
         return Err(format!(
             "a repeated refresh was not refused in flight: {repeated}"
@@ -6054,6 +6108,8 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
     let base =
         std::env::temp_dir().join(format!("ripr-mcp-root-warn-{}-{stamp}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
+    // The cargo config points TMPDIR inside this checkout, so the run is
+    // ceilinged at `base` to leave the plain directory in no repository.
     let plain_dir = base.join("plain");
     let git_dir = base.join("repo");
     std::fs::create_dir_all(&plain_dir).map_err(|error| error.to_string())?;
@@ -6071,6 +6127,7 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
         worktree_ripr()
             .args(["mcp", "--stdio", "--root"])
             .arg(root)
+            .env("GIT_CEILING_DIRECTORIES", &base)
             .stdin(Stdio::null())
             .output()
             .map_err(|error| error.to_string())
@@ -6697,7 +6754,13 @@ fn shallow_clone_without_merge_base_recovers_by_fetching_history() -> Result<(),
     // The whole spaced root arrives quoted as one `-C` argument.
     // On Windows the command spells the root as every printed command does:
     // forward slashes and no verbatim prefix (#15601).
-    let clone_text = clone.display().to_string();
+    // The server prints the canonical root, not a short name like `RUNNER~1`.
+    let clone_text = clone
+        .canonicalize()
+        .map_err(|error| error.to_string())?
+        .display()
+        .to_string();
+    let clone_text = clone_text.trim_start_matches(r"\\?\").to_string();
     let quoted_root = if cfg!(windows) {
         format!("\"{}\"", clone_text.replace('\\', "/"))
     } else {
@@ -6917,6 +6980,101 @@ fn cli_repair_refusal(root: &Path, finding_id: &str) -> Result<Option<String>, S
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&output.stderr).into_owned()))
+}
+
+/// #22115: over stdio, `ripr_prepare_repair` on a moved threshold names
+/// input `10` and keeps `--was '10 <= value'` on the manual stub route the
+/// server actually produces — not the new `11` condition without `--was`.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn mcp_prepare_repair_names_was_and_ten_on_moved_threshold() -> Result<(), String> {
+    const REFRESH_TIMEOUT: Duration = Duration::from_mins(3);
+    const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
+    let root = install_moved_threshold_no_tests_fixture()?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), REPLY_TIMEOUT)?;
+    let refresh = session.call_tool(
+        "refresh",
+        "ripr_refresh",
+        json!({ "base": "HEAD~1" }),
+        REFRESH_TIMEOUT,
+    )?;
+    let refresh = structured_tool_success(&refresh, "ripr_refresh moved-threshold")?;
+    if refresh["attempt"]["state"] != "completed" {
+        return Err(format!("refresh must complete: {refresh}"));
+    }
+    let list = session.call_tool("list", "ripr_list_gaps", json!({}), REPLY_TIMEOUT)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps moved-threshold")?;
+    let items = list["items"].as_array().ok_or("list omitted items")?;
+    let item = items
+        .iter()
+        .find(|item| {
+            item["class"].as_str() != Some("exposed")
+                && item["canonical_id"]
+                    .as_str()
+                    .is_some_and(|id| id.contains("predicate") || id.contains("gate"))
+        })
+        .ok_or_else(|| format!("fixture must yield a non-exposed predicate gap: {list}"))?;
+    let canonical_id = item["canonical_id"]
+        .as_str()
+        .ok_or("item omitted canonical_id")?;
+    let prepare = session.call_tool(
+        "prepare-moved-threshold",
+        "ripr_prepare_repair",
+        json!({ "canonical_id": canonical_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let prepare = structured_prepare_document(&prepare, "ripr_prepare_repair moved-threshold")?;
+    if prepare["repair_packet_ready"] != false {
+        return Err(format!("moved-threshold prepare must refuse: {prepare}"));
+    }
+    let reason = prepare["ineligibility"]["reason"]
+        .as_str()
+        .ok_or_else(|| format!("prepare must name an ineligibility reason: {prepare}"))?;
+    if reason != "seam_gate_refused" {
+        return Err(format!(
+            "moved-threshold uses the shared gate refusal on this fixture, got {reason}: {prepare}"
+        ));
+    }
+    let command = prepare["next"]["stub_route"]["command"]
+        .as_str()
+        .ok_or_else(|| format!("prepare must carry stub_route.command: {prepare}"))?;
+    let expected_command = if cfg!(windows) {
+        "ripr agent stub --at src/lib.rs:2 --kind predicate --was \"10 <= value\""
+    } else {
+        "ripr agent stub --at src/lib.rs:2 --kind predicate --was '10 <= value'"
+    };
+    if command != expected_command {
+        return Err(format!(
+            "prepare must name the exact stub command\nexpected: {expected_command}\ngot: {command}"
+        ));
+    }
+    let stub = worktree_ripr()
+        .current_dir(&root)
+        .args([
+            "agent",
+            "stub",
+            "--at",
+            "src/lib.rs:2",
+            "--kind",
+            "predicate",
+            "--was",
+            "10 <= value",
+        ])
+        .output()
+        .map_err(|error| format!("spawn stub command: {error}"))?;
+    let stdout = String::from_utf8_lossy(&stub.stdout);
+    if !stdout.contains("Inputs from the changed code: value = 10") {
+        return Err(format!(
+            "the stub the server named must suggest input 10, not 11:\n{stdout}\n{}",
+            String::from_utf8_lossy(&stub.stderr)
+        ));
+    }
+    if stdout.contains("value = 11") {
+        return Err(format!("stub must not suggest 11:\n{stdout}"));
+    }
+    Ok(())
 }
 
 /// #8717: `ripr_prepare_repair`, the `ripr_list_gaps` summary and
@@ -8920,6 +9078,196 @@ fn refresh_source_worktree_discloses_untracked_input_and_the_intent_to_add_remed
     {
         return Err(format!(
             "intent-to-add must make the file analyzable: {intent}"
+        ));
+    }
+    Ok(())
+}
+
+/// #20437: a working-tree refresh reads a test file Git does not hold, so its
+/// test can close a gap. The answers name the file as read instead of calling
+/// it invisible, a committed refresh lists the gap again, and intent-to-add
+/// leaves an ordinary all-gripped answer.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn worktree_refresh_names_an_untracked_test_file_that_closes_a_gap() -> Result<(), String> {
+    const TIMEOUT: Duration = Duration::from_mins(3);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("clock before Unix epoch: {error}"))?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "ripr-mcp-stdio-untracked-test-{}-{stamp}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let write = |relative: &str, body: &str| {
+        let path = root.join(relative);
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, body))
+            .map_err(|error| format!("write {relative}: {error}"))
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"untracked-test-fixture\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\nname = \"untracked_test_fixture\"\npath = \"src/lib.rs\"\n\n[workspace]\n",
+    )?;
+    write(".gitignore", "/target/\n")?;
+    let label = |text: &str| {
+        format!(
+            "pub fn label(n: u32) -> &'static str {{\n    if n > 10 {{\n        return \"{text}\";\n    }}\n    \"small\"\n}}\n"
+        )
+    };
+    write("src/lib.rs", &label("big"))?;
+    write(
+        "tests/a.rs",
+        "use untracked_test_fixture::label;\n\n#[test]\nfn small() {\n    assert_eq!(label(1), \"small\");\n}\n",
+    )?;
+    fixture_git_ok(&root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+    fixture_git_ok(&root, &["config", "user.name", "ripr fixture"])?;
+    fixture_git_ok(&root, &["config", "user.email", "fixture@ripr.invalid"])?;
+    fixture_git_ok(&root, &["config", "core.autocrlf", "false"])?;
+    commit_fixture(&root, "big label")?;
+    fixture_git_ok(&root, &["checkout", "-q", "-b", "probe"])?;
+    write("src/lib.rs", &label("huge"))?;
+    commit_fixture(&root, "huge label")?;
+    write(
+        "tests/new.rs",
+        "use untracked_test_fixture::label;\n\n#[test]\nfn big() {\n    assert_eq!(label(11), \"huge\");\n}\n",
+    )?;
+
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), TIMEOUT)?;
+    let mut refresh_and_list = |call: &str, source: &str| -> Result<(Value, Value), String> {
+        let reply = session.call_tool(
+            &format!("{call}-refresh"),
+            "ripr_refresh",
+            json!({ "source": source }),
+            TIMEOUT,
+        )?;
+        let refresh = structured_tool_success(&reply, "ripr_refresh")?.clone();
+        let reply = session.call_tool(
+            &format!("{call}-list"),
+            "ripr_list_gaps",
+            json!({}),
+            TIMEOUT,
+        )?;
+        Ok((
+            refresh,
+            structured_tool_success(&reply, "ripr_list_gaps")?.clone(),
+        ))
+    };
+    let names_the_file = |list: &Value| {
+        list["limitations"].as_array().is_some_and(|all| {
+            all.iter().filter_map(Value::as_str).any(|text| {
+                text.contains("tests in untracked files (tests/new.rs) were read")
+                    && text.contains("git add")
+            })
+        })
+    };
+
+    let (refresh, list) = refresh_and_list("untracked", "worktree")?;
+    let remedy = refresh
+        .pointer("/scope/untracked_edits/remedy")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !remedy.contains("tests in untracked files (tests/new.rs) were read")
+        || remedy.contains("invisible")
+    {
+        return Err(format!(
+            "the refresh must say the untracked test was read: {refresh}"
+        ));
+    }
+    if list["items"]
+        .as_array()
+        .is_none_or(|items| !items.is_empty())
+        || !names_the_file(&list)
+        || list
+            .pointer("/outcome/label")
+            .and_then(Value::as_str)
+            .is_none_or(|label| !label.contains("untracked") || label.contains("existing tests"))
+    {
+        return Err(format!(
+            "the empty list must name the untracked test file: {list}"
+        ));
+    }
+
+    // Control: Git's own content does not hold the test, so the gap is listed.
+    let (_, list) = refresh_and_list("committed", "committed")?;
+    if list["items"]
+        .as_array()
+        .is_none_or(|items| items.len() != 1)
+        || names_the_file(&list)
+    {
+        return Err(format!(
+            "a committed refresh must list the gap and name no read file: {list}"
+        ));
+    }
+
+    // Control: once Git knows the file, the plain all-gripped answer returns.
+    fixture_git_ok(&root, &["add", "-N", "tests/new.rs"])?;
+    let (refresh, list) = refresh_and_list("intent", "worktree")?;
+    if refresh.pointer("/scope/untracked_edits").is_some()
+        || names_the_file(&list)
+        || list.pointer("/outcome/label")
+            != Some(&json!(
+                "no test gap found: every finding is already gripped by existing tests"
+            ))
+    {
+        return Err(format!(
+            "an intent-to-add test file is an ordinary test: {refresh} {list}"
+        ));
+    }
+
+    // Control: a committed refresh reads `HEAD`, so a test `HEAD` holds is
+    // never named as untracked, even with the file out of the index.
+    commit_fixture(&root, "add the closing test")?;
+    fixture_git_ok(&root, &["rm", "-q", "--cached", "tests/new.rs"])?;
+    let (_, list) = refresh_and_list("out-of-index", "committed")?;
+    if names_the_file(&list) {
+        return Err(format!(
+            "a committed refresh must not name a file HEAD holds: {list}"
+        ));
+    }
+
+    // More related tests than a finding keeps: the untracked file's test may
+    // be one the list dropped, so the answer names the file and says a test
+    // there may count, instead of calling it unread.
+    for index in 1..=11 {
+        write(
+            &format!("tests/a{index:02}.rs"),
+            "use untracked_test_fixture::label;\n\n#[test]\nfn small() {\n    assert_eq!(label(1), \"small\");\n}\n",
+        )?;
+    }
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a01.rs", "tests/a02.rs", "tests/a03.rs"],
+    )?;
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a04.rs", "tests/a05.rs", "tests/a06.rs"],
+    )?;
+    fixture_git_ok(
+        &root,
+        &["add", "tests/a07.rs", "tests/a08.rs", "tests/a09.rs"],
+    )?;
+    fixture_git_ok(&root, &["add", "tests/a10.rs", "tests/a11.rs"])?;
+    let (refresh, list) = refresh_and_list("capped", "worktree")?;
+    let may_count = |text: &str| {
+        text.contains("tests/new.rs")
+            && text.contains("a test there may still count toward this snapshot")
+            && text.contains("git add")
+    };
+    let remedy = refresh
+        .pointer("/scope/untracked_edits/remedy")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let listed = list["limitations"]
+        .as_array()
+        .is_some_and(|all| all.iter().filter_map(Value::as_str).any(may_count));
+    if !may_count(remedy) || !listed {
+        return Err(format!(
+            "a capped related-test list must say the untracked test may count: {refresh} {list}"
         ));
     }
     Ok(())

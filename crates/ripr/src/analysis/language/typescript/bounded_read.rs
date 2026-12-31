@@ -21,6 +21,9 @@ use std::collections::HashMap;
 use std::io::Read as _;
 use std::path::Path;
 
+use super::super::read_order::nearest_to_change_first;
+use super::plain_blanks::with_plain_blanks;
+
 pub(super) const MAX_WITNESS_SOURCE_BYTES: u64 = 65_536;
 
 /// Read from the analyzed snapshot, under the adapter's bounded-read policy.
@@ -214,7 +217,7 @@ pub(crate) fn read_workspace_sources_capped(
         }
         match outcome {
             Ok(source) => {
-                sources.insert(relative.clone(), normalize_crlf(source));
+                sources.insert(relative.clone(), with_plain_blanks(normalize_crlf(source)));
             }
             Err(err) => match err {
                 CappedReadError::OverFileLimit { .. } => {
@@ -235,6 +238,29 @@ pub(crate) fn read_workspace_sources_capped(
         io_failures,
         consumed: consumed_sources,
     }
+}
+
+/// Read a diff's workspace, spending a budget that cannot cover it on the files
+/// nearest the change (#21307).
+pub(crate) fn read_diff_sources_capped(
+    root: &Path,
+    files: &[std::path::PathBuf],
+    changed: &[&Path],
+    file_limit: u64,
+    workspace_budget: u64,
+) -> CappedWorkspaceSources {
+    let read = read_workspace_sources_capped(root, files, file_limit, workspace_budget);
+    let over_budget = read
+        .limits
+        .iter()
+        .any(|(_, error)| matches!(error, CappedReadError::OverWorkspaceBudget { .. }));
+    if !over_budget {
+        return read;
+    }
+    // Release the first read before the second one fills the same budget.
+    drop(read);
+    let nearest_first = nearest_to_change_first(files, changed);
+    read_workspace_sources_capped(root, &nearest_first, file_limit, workspace_budget)
 }
 
 /// Fold CRLF line endings to LF so every line-oriented reader sees one
@@ -331,14 +357,21 @@ pub(crate) fn without_utf8_bom(text: String) -> String {
     }
 }
 
-/// UTF-8 decode of committed or working-tree bytes with the BOM dropped.
+/// UTF-8 decode of committed or working-tree bytes with the BOM dropped and an
+/// ASCII space for each other blank between tokens (#22792).
 pub(crate) fn decode_source_bytes(bytes: Vec<u8>) -> Option<String> {
-    String::from_utf8(bytes).ok().map(without_utf8_bom)
+    String::from_utf8(bytes)
+        .ok()
+        .map(without_utf8_bom)
+        .map(with_plain_blanks)
 }
 
-/// `std::fs::read_to_string` with the BOM dropped.
+/// The text of a workspace file at the analysed snapshot, with the BOM dropped.
 pub(crate) fn read_source_text(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(without_utf8_bom)
+    crate::analysis::committed_source::read_text_at(path)
+        .ok()
+        .map(without_utf8_bom)
+        .map(with_plain_blanks)
 }
 
 /// The file on disk, within the size limit. Never the committed copy: for files

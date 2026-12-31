@@ -59,6 +59,9 @@ fn fixed_comparisons_leave_the_effect_unobserved() -> Result<(), Box<dyn Error>>
         "expect([1, 2]).toEqual([1, 2]);",
         "expect({console: true}).toEqual({console: true});",
         "expect({console: [1]}).toStrictEqual({console: [1]});",
+        "expect(1 + 1).toBe(2);",
+        "expect((2 + 1) * 2).toBe(6);",
+        "expect('lo' + 'g').toBe('log');",
     ] {
         let finding = check(&format!("process(); {assertion}"))?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{assertion}");
@@ -83,6 +86,9 @@ fn either_operand_or_another_assertion_can_see_the_effect() -> Result<(), Box<dy
         "expect([...log.mock.calls[0]]).toEqual(['old']);",
         "expect({[log.mock.calls[0][0]]:1}).toEqual({old:1});",
         "expect('value=' + log.mock.calls[0][0]).toBe('value=old');",
+        "expect(1 + log.mock.calls.length).toBe(2);",
+        "expect((1 + 1) * log.mock.calls.length).toBe(2);",
+        "expect(1 + 1).toBe(2); expect(log.mock.calls[0][0]).toBe('old');",
         "expect(0).toBe(0); expect(log.mock.calls[0][0]).toBe('old');",
     ] {
         let finding = check(&format!(

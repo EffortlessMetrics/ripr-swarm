@@ -122,6 +122,15 @@ fn an_exact_sibling_error_does_not_confirm_the_changed_question_mark() -> Result
             .join("../../fixtures/propagated_error_closing_early_path/input/src/lib.rs"),
     )
     .map_err(|error| error.to_string())?;
+    // The fixture's literal `true` takes the early return, which the earlier-exit
+    // reading (#20277) already withholds; it is checked below. The token-credit
+    // trap needs an argument that reading cannot decide.
+    let literal = source.clone();
+    let source = source.replace(
+        "check(true, None)",
+        "check(std::hint::black_box(true), None)",
+    );
+    assert_ne!(source, literal, "the fixture must call check(true, None)");
     let facts = RaRustSyntaxAdapter.summarize_file(&path, &source)?;
     let mut index = RustIndex::default();
     index.insert_file(path.clone(), facts, true);
@@ -194,13 +203,41 @@ fn an_exact_sibling_error_does_not_confirm_the_changed_question_mark() -> Result
             .iter()
             .any(|row| row.miss == Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed))
     );
+    // With the literal argument the call returns before the changed line, so
+    // even without the origin the pin confirms nothing about it.
+    let facts = RaRustSyntaxAdapter.summarize_file(&PathBuf::from("src/lib.rs"), &literal)?;
+    let mut index = RustIndex::default();
+    index.insert_file(PathBuf::from("src/lib.rs"), facts, true);
+    crate::analysis::facts::compose_fixture_source_roles(&mut index, Path::new(""));
+    let candidates = crate::analysis::classify::RelatedTestCandidateIndex::new(&index);
+    let literal_finding = crate::analysis::classifier::classify_probe_with_candidate_index(
+        &error.probe,
+        &index,
+        true,
+        None,
+        &candidates,
+        &crate::analysis::classify::TransitiveReachIndex::new(&index),
+        None,
+    );
+    assert_ne!(literal_finding.class, crate::domain::ExposureClass::Exposed);
+    assert!(
+        literal_finding
+            .ripr
+            .reveal
+            .discriminate
+            .summary
+            .contains("through an earlier return"),
+        "{literal_finding:?}"
+    );
     Ok(())
 }
 
 #[test]
 fn changed_opening_and_closing_lines_retain_the_propagation_origin() -> Result<(), String> {
+    // `black_box` keeps the guard undecided, so the earlier-exit reading (#20277)
+    // leaves this pin to the propagation-boundary reading under test.
     let path = PathBuf::from("src/lib.rs");
-    let source = "#[derive(Debug, PartialEq)]\nenum Failure { Missing }\nfn check(early: bool, value: Option<Result<(), Failure>>) -> Result<(), Failure> {\n    if early { return Err(Failure::Missing); }\n    value .ok_or(\n        Failure::Missing\n    )?\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn only_early_error() {\n        assert_eq!(check(true, None), Err(Failure::Missing));\n    }\n}\n";
+    let source = "#[derive(Debug, PartialEq)]\nenum Failure { Missing }\nfn check(early: bool, value: Option<Result<(), Failure>>) -> Result<(), Failure> {\n    if early { return Err(Failure::Missing); }\n    value .ok_or(\n        Failure::Missing\n    )?\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn only_early_error() {\n        assert_eq!(check(std::hint::black_box(true), None), Err(Failure::Missing));\n    }\n}\n";
     let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
     let mut index = RustIndex::default();
     index.insert_file(path.clone(), facts, true);

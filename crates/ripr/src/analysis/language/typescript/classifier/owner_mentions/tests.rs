@@ -14,7 +14,7 @@ fn unread_beside(code: &str, reads: &[&str]) -> bool {
             held: false,
         })
         .collect();
-    owner_call_left_unread(&source, &["f"], &reads)
+    owner_call_left_unread(&source, "f", &["f"], &reads)
 }
 
 fn unread(code: &str) -> bool {
@@ -37,6 +37,19 @@ fn an_owner_call_that_no_read_assertion_holds_is_left_unread() {
     ] {
         assert!(unread(&format!("expect(f(1)).toBe(2);\n{code}")), "{code}");
     }
+}
+
+/// #21353: a bare module-entry call beside an owner assertion is not unread.
+#[test]
+fn bare_sibling_entry_call_beside_owner_assertion_is_not_unread() {
+    let source =
+        "import { f, g } from './m';\nit('t', () => {\n  expect(f(0)).toBe(0);\n  g(5);\n});\n";
+    let read = Read {
+        text: "f(0)",
+        start: source.find("f(0)"),
+        line: 1,
+    };
+    assert!(!owner_call_left_unread(source, "f", &["f", "g"], &[read]));
 }
 
 #[test]
@@ -62,7 +75,7 @@ fn held_values_imports_and_titles_are_not_checks() {
             held: false,
         };
         assert_eq!(
-            owner_call_left_unread(row, &["f"], &[read]),
+            owner_call_left_unread(row, "f", &["f"], &[read]),
             unread,
             "{line}"
         );
@@ -119,14 +132,15 @@ fn the_text_of_a_judged_expression_is_judged_only_where_it_stands() {
         held: false,
     };
     let (first, last) = (source.find("f(x)"), source.rfind("f(x)"));
-    assert!(owner_call_left_unread(source, &["f"], &[at(first)]));
+    assert!(owner_call_left_unread(source, "f", &["f"], &[at(first)]));
     assert!(!owner_call_left_unread(
         source,
+        "f",
         &["f"],
         &[at(first), at(last)]
     ));
     // A place that no longer holds the text covers its own line alone.
-    assert!(owner_call_left_unread(source, &["f"], &[at(Some(0))]));
+    assert!(owner_call_left_unread(source, "f", &["f"], &[at(Some(0))]));
 }
 
 #[test]
@@ -170,10 +184,10 @@ fn a_file_with_hundreds_of_owner_assertions_is_read_once_per_text() {
         })
         .collect();
     let expected = vec!["'big'"; TESTS];
-    assert!(!owner_call_left_unread(&source, &names, &reads));
+    assert!(!owner_call_left_unread(&source, "f", &names, &reads));
     assert!(!expected_moves_with_owner(&source, &names, &expected));
     let with_unread = format!("{source}check(f(-1));\n");
-    assert!(owner_call_left_unread(&with_unread, &names, &reads));
+    assert!(owner_call_left_unread(&with_unread, "f", &names, &reads));
 }
 
 #[test]
@@ -568,7 +582,7 @@ fn a_value_worked_out_from_the_owner_is_read_where_its_name_is() {
         };
         let mut reads: Vec<Read<'_>> = initializers.iter().map(|text| read(text, true)).collect();
         reads.push(read("seen", false));
-        owner_call_left_unread(&source, &["f"], &reads)
+        owner_call_left_unread(&source, "f", &["f"], &reads)
     };
     for (code, initializers) in [
         (

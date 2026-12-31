@@ -105,8 +105,15 @@ impl<'a> Collection<'a> {
         Some(None)
     }
 
+    fn written(&self) {
+        self.writes.set(self.writes.get() + 1);
+    }
+
     fn put(&self, key: Value<'a>, value: Value<'a>) -> Option<()> {
         let place = self.place(&key)?;
+        if self.is_map || place.is_none() {
+            self.written();
+        }
         let put = value.clone();
         // An object that changes could come to hold this collection.
         if key.may_change()? || value.may_change()? {
@@ -130,7 +137,6 @@ impl<'a> Collection<'a> {
             None => entries.push((plain(key), plain(value))),
         }
         drop(entries);
-        self.writes.set(self.writes.get() + 1);
         put.fits(1)
     }
 
@@ -187,13 +193,13 @@ pub(super) fn method<'a>(
             let place = collection.place(&first)?;
             if let Some(at) = place {
                 collection.entries.borrow_mut().remove(at);
-                collection.writes.set(collection.writes.get() + 1);
+                collection.written();
             }
             Some(Value::Bool(place.is_some()))
         }
         "clear" => {
             collection.entries.borrow_mut().clear();
-            collection.writes.set(collection.writes.get() + 1);
+            collection.written();
             Some(Value::Undefined)
         }
         "forEach" if args.len() == 1 => {

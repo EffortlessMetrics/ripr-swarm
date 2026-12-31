@@ -1,0 +1,11 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -2,6 +2,6 @@ def checked(amount):
+     if amount is None:
+         raise ValueError("no amount")
+     amount = float(amount)
+-    if amount < 0:
++    if amount <= 0:
+         raise ValueError("negative amount")
+     return amount
