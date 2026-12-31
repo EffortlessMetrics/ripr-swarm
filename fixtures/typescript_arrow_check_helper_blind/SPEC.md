@@ -9,7 +9,7 @@ Additional contract: RIPR-SPEC-0108; #21474.
 `fee` in `src/m.ts` changes from `quantity * 2` to
 `quantity * 3`. The test file holds its check in
 `const checkFee = (quantity, want) => { .. }`.
-The only test calls it for zero items.
+The only test calls it for zero items, held in a local.
 
 ## When
 

@@ -6,5 +6,6 @@ const checkFee = (quantity: number, want: number) => {
 };
 
 it("charges nothing for an empty order", () => {
-  checkFee(0, 0);
+  const nothing = 0;
+  checkFee(nothing, 0);
 });

@@ -36,7 +36,7 @@
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
-        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change."}
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: Every related assertion calls `fee` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `fee(2)` gives `4` before the change and `6` after it."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
@@ -45,12 +45,12 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `fee`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return quantity * 3; (line 2)", "related test src/m.test.ts:8 charges nothing for an empty order uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator return value == quantity * 3: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `fee`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: Every related assertion calls `fee` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `fee(2)` gives `4` before the change and `6` after it.", "local flow reaches returned value: return quantity * 3; (line 2)", "related test src/m.test.ts:8 charges nothing for an empty order uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator return value == quantity * 3: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator"],
       "flow_sinks": [
         {"kind":"return_value","text":"return quantity * 3;","line":2}
       ],
-      "evidence": ["owner: fee", "missing_discriminator: return value == quantity * 3", "typescript_oracle_observed: fee(0)", "typescript_oracle_expected: 0", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: src/m.test.ts:9", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == quantity * 3` in the related test, shaped like `expect(fee(0)).toBe(expected)`", "raw_evidence_ref: file=src/m.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:93cdf7c7;owner=fee", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/m.test.ts"],
-      "missing": ["Every related assertion calls `fee` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm."],
+      "evidence": ["owner: fee", "missing_discriminator: return value == quantity * 3", "typescript_oracle_observed: fee(nothing)", "typescript_oracle_expected: 0", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: src/m.test.ts:10", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == quantity * 3` in the related test, shaped like `expect(fee(nothing)).toBe(expected)`", "raw_evidence_ref: file=src/m.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:93cdf7c7;owner=fee", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/m.test.ts"],
+      "missing": ["Every related assertion calls `fee` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `fee(2)` gives `4` before the change and `6` after it."],
       "assertion_texts": {
       },
       "activation": {
@@ -110,7 +110,7 @@
           "name": "charges nothing for an empty order"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == quantity * 3` in the related test, shaped like `expect(fee(0)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == quantity * 3` in the related test, shaped like `expect(fee(nothing)).toBe(expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
@@ -123,7 +123,7 @@
         "allowed_edit_surface": [
           "src/m.test.ts"
         ],
-        "assertion_shape": "expect(fee(0)).toBe(expected)",
+        "assertion_shape": "expect(fee(nothing)).toBe(expected)",
         "authority_boundary": "preview_advisory_only",
         "canonical_gap_id": "gap:typescript:typescript_preview:93cdf7c7",
         "file": "src/m.ts",
@@ -170,7 +170,7 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == quantity * 3` in the related test, shaped like `expect(fee(0)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == quantity * 3` in the related test, shaped like `expect(fee(nothing)).toBe(expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },
@@ -196,5 +196,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/m.test.ts","digest":"sha256:8f7e78a97168ba57ef5a8287dff668f1834bcf13995eab42179873a93999c909"},{"path":"src/m.ts","digest":"sha256:47e7c505ff0b91b247d246602c47c7fd730023c14219d83c3786816fcdadc2a1"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/m.test.ts","digest":"sha256:bbccb3bf1226132efea9cd40219d76f2d1b9cc8c853026268ce3369d071f0f4b"},{"path":"src/m.ts","digest":"sha256:47e7c505ff0b91b247d246602c47c7fd730023c14219d83c3786816fcdadc2a1"}]}
 }
