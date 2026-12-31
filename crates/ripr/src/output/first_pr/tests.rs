@@ -5996,11 +5996,14 @@ fn first_use_typescript_detection_follows_the_config_rules() -> Result<(), Strin
     let root = write_temp_root(&env::temp_dir(), "first-pr-ts-detection")?;
     fs::write(root.join("package.json"), "{}\n").map_err(|err| format!("package.json: {err}"))?;
     assert!(
-        !uses_check_output_gap_ledger(&root),
+        !uses_check_output_gap_ledger(&root, &FirstPrOptions::default()),
         "package.json alone is not a TypeScript project"
     );
     fs::write(root.join("tsconfig.json"), "{}\n").map_err(|err| format!("tsconfig.json: {err}"))?;
-    assert!(uses_check_output_gap_ledger(&root), "tsconfig.json marker");
+    assert!(
+        uses_check_output_gap_ledger(&root, &FirstPrOptions::default()),
+        "tsconfig.json marker"
+    );
     fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))
 }
 

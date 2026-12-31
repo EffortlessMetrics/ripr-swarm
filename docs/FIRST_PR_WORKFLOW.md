@@ -287,6 +287,13 @@ the files it newly created are removed, and the run exits 2 with no packet.
 Only current cards that carry no repair start, or cards rendered from the gap
 ledger, end in no-action; the reason says which.
 
+A Rust root can also hold Python or TypeScript code. When `ripr.toml` enables
+that language and the pull request changes such code (not only its tests) and no
+`.rs` file or `Cargo.toml`, first-pr takes the gap ledger from `ripr check
+--json`, as it does at a root without a Cargo package. When the pull request
+changes Rust as well, the report reads the Rust files, and a no-action result
+says that `ripr check` lists the other languages.
+
 For a gap-ledger-backed task, create the focused agent packet:
 
 ```bash

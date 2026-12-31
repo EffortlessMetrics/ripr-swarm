@@ -316,6 +316,22 @@ pub(crate) fn workspace_preview_language_files(
     workspace::discover_preview_language_files(root)
 }
 
+/// Whether `path` is Python, TypeScript or JavaScript code, not a test, in an
+/// enabled language.
+pub(crate) fn is_enabled_preview_code(
+    path: &Path,
+    languages: &crate::config::LanguagesConfig,
+) -> bool {
+    languages.enabled.iter().any(|&language| {
+        !matches!(
+            language,
+            language::LanguageId::Rust | language::LanguageId::Perl
+        ) && language.is_available()
+            && pipeline::language_admits_changed_path(path, language, languages)
+            && !language::is_test_support_path(path, language)
+    })
+}
+
 /// Budgeted [`workspace_preview_language_files`] that also skips hidden,
 /// dependency and build-output directories.
 pub(crate) fn workspace_preview_language_files_bounded(
