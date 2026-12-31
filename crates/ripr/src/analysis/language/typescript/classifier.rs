@@ -14880,14 +14880,14 @@ fn classify_resolved_owner_once(
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank() {
-        // Strong oracle exists but observation guard failed: downgrade to
-        // WeaklyExposed with a named limitation (RIPR-SPEC-0098), or the
-        // predicate boundary is not witnessed (RIPR-SPEC-0027).
         // #20744: `a` becoming `a || b` inside a condition is not a fallback
         // value: an input that only makes `a` false passes on both versions.
         let condition_part = old_line_text
             .filter(|_| context.single_line_replacement)
             .and_then(|old| ConditionPart::read(old, line_text));
+        // Strong oracle exists but observation guard failed: downgrade to
+        // WeaklyExposed with a named limitation (RIPR-SPEC-0098), or the
+        // predicate boundary is not witnessed (RIPR-SPEC-0027).
         let named_limitation = if let Some(change) = &unwitnessed_input_class {
             match &condition_part {
                 Some(part) if matches!(change.kind, TsInputClassKind::AddedFallback { .. }) => {
