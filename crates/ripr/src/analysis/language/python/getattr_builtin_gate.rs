@@ -9,17 +9,32 @@
 //! dispatch reading off for the file.
 
 use super::module_constants::{
-    ModuleBindingFacts, scope_binding_count, visit_exprs_in_statements, visit_statement_exprs,
-    visit_statements, visit_statements_while, walk_expr,
+    ModuleBindingFacts, mentions_identifier, scope_binding_count, visit_exprs_in_statements,
+    visit_statement_exprs, visit_statements, visit_statements_while, walk_expr,
 };
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 
 /// The writer names a receiver form may spell.
 const RECEIVER_WRITERS: [&str; 4] = ["setattr", "delattr", "vars", "locals"];
 
+/// Names through which a module can hold the builtins or itself as a value.
+const MODULE_HANDLES: [&str; 4] = ["builtins", "__builtins__", "__import__", "import_module"];
+
 pub(super) fn getattr_is_the_builtin(source: &str, statements: &[Stmt]) -> bool {
     if ModuleBindingFacts::of(source, statements).unbound("getattr") {
         return true;
+    }
+    // A method can be handed the builtins module in place of an instance
+    // (`Walker.configure(builtins, ..)`), and a function-level import or def
+    // can make a writer name something else: a module that names the
+    // builtins, imports by name, or binds a writer name at any depth is read
+    // as before.
+    if MODULE_HANDLES
+        .iter()
+        .any(|name| mentions_identifier(source, name))
+        || binds_a_writer_name(statements)
+    {
+        return false;
     }
     let spans = receiver_write_spans(statements);
     if spans.is_empty() {
@@ -45,9 +60,34 @@ pub(super) fn getattr_is_the_builtin(source: &str, statements: &[Stmt]) -> bool 
     let original = ModuleBindingFacts::of(source, statements);
     let facts = ModuleBindingFacts::of(&masked, statements);
     facts.unbound("getattr")
+        && original.never_replaces(source, "getattr")
+        && !original.binds_or_rebinds("__dict__")
         && RECEIVER_WRITERS
             .iter()
             .all(|writer| !original.binds_or_rebinds(writer))
+}
+
+/// Whether a def, class or import at any depth binds a writer name.
+fn binds_a_writer_name(statements: &[Stmt]) -> bool {
+    let is_writer = |name: &str| RECEIVER_WRITERS.contains(&name);
+    let mut bound = false;
+    visit_statements(statements, &mut |stmt| {
+        bound |= match stmt {
+            Stmt::FunctionDef(function) => is_writer(function.name.as_str()),
+            Stmt::AsyncFunctionDef(function) => is_writer(function.name.as_str()),
+            Stmt::ClassDef(class) => is_writer(class.name.as_str()),
+            Stmt::Import(import) => import
+                .names
+                .iter()
+                .any(|alias| is_writer(alias.asname.as_ref().unwrap_or(&alias.name).as_str())),
+            Stmt::ImportFrom(import) => import.names.iter().any(|alias| {
+                alias.name.as_str() == "*"
+                    || is_writer(alias.asname.as_ref().unwrap_or(&alias.name).as_str())
+            }),
+            _ => false,
+        };
+    });
+    bound
 }
 
 /// Byte spans of the writer names in receiver forms: inside a method written
@@ -100,6 +140,18 @@ fn receiver_stays_the_parameter(args: &ast::Arguments, body: &[Stmt], receiver: 
         + usize::from(args.vararg.as_deref().is_some_and(named))
         + usize::from(args.kwarg.as_deref().is_some_and(named));
     if parameters != 1 || scope_binding_count(body, receiver) != Some(0) {
+        return false;
+    }
+    // A nested function can rebind the receiver through `nonlocal`.
+    let mut declared = false;
+    visit_statements(body, &mut |stmt| {
+        declared |= match stmt {
+            Stmt::Nonlocal(names) => names.names.iter().any(|name| name.as_str() == receiver),
+            Stmt::Global(names) => names.names.iter().any(|name| name.as_str() == receiver),
+            _ => false,
+        };
+    });
+    if declared {
         return false;
     }
     let shadowed = std::cell::Cell::new(false);

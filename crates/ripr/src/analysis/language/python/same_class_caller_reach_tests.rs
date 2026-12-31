@@ -1203,6 +1203,16 @@ fn given_a_dynamic_write_off_the_method_receiver_then_no_dispatch_edge() -> Resu
         format!("{base}\n\ndef lookup(name):\n    return vars()[name]\n"),
         format!("import sys\n\n{base}\n\ndef loaded(name):\n    return name in sys.modules\n"),
         format!("import builtins\n\n{base}\n\ndef install():\n    builtins.getattr = str\n"),
+        // The method can be handed a module in place of an instance.
+        format!(
+            "import builtins\n\n{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n\n\nParser.configure(builtins, 'size', 3)\n"
+        ),
+        format!(
+            "import importlib\n\n{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n\n\nParser.configure(importlib.import_module('os'), 'size', 3)\n"
+        ),
+        format!(
+            "{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n\n\nNAMES = ['getattr']\n"
+        ),
         // The receiver form with a writer name the module rebinds.
         format!(
             "from pkg.compat import setattr\n\n{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n"
@@ -1222,6 +1232,11 @@ fn given_a_dynamic_write_off_the_method_receiver_then_no_dispatch_edge() -> Resu
         "    def configure(self, key, table):\n        return [setattr(self, key, str) for self in table]\n",
         "    def configure(self, key, table):\n        return (lambda self: setattr(self, key, str))(table)\n",
         "    def configure(self, key, table):\n        if (self := table):\n            setattr(self, key, str)\n",
+        "    def configure(self, key):\n        def swap(target):\n            nonlocal self\n            self = target\n        swap(key)\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        self.__dict__ = table\n        setattr(self, key, str)\n",
+        // A writer name bound inside a function is not the builtin.
+        "    def configure(self, key):\n        from pkg.compat import setattr\n        setattr(self, key, str)\n",
+        "    def configure(self, key):\n        def delattr(target, name):\n            return None\n        delattr(self, key)\n",
         // A nested scope, a decorated method and a keyword call are not read.
         "    def configure(self, key):\n        def inner(self):\n            setattr(self, key, str)\n        return inner\n",
         "    @staticmethod\n    def configure(target, key):\n        setattr(target, key, str)\n",

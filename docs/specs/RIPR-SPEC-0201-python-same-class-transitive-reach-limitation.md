@@ -329,8 +329,12 @@ every method of its class that the name can spell. All of these hold:
   reading (#21643): `setattr(self, ..)`, `delattr(self, ..)`,
   `self.__dict__`, `vars(self)` and `locals()`, written in the own
   statements of an undecorated method of a class, where `self` is its first
-  parameter and nothing in the method binds that name again, and the module
-  does not bind `setattr`, `delattr`, `vars` or `locals`. Any other dynamic
+  parameter and nothing in the method binds that name again (a `nonlocal`
+  declaration included). The module must not bind `setattr`, `delattr`,
+  `vars` or `locals` at any depth, assign a `__dict__` attribute, spell
+  `getattr` as data, or name `builtins`, `__builtins__`, `__import__` or
+  `import_module` (a method can be handed a module in place of an instance).
+  Any other dynamic
   write in the file (on another object, in a module function, a nested
   function or a decorated method, `globals()`, `sys.modules`) keeps every
   dispatch in the file unread;
