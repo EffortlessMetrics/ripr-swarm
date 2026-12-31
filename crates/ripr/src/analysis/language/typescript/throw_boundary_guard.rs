@@ -212,10 +212,13 @@ struct ChangedThrow {
     /// The literal message of a built-in error, which `toThrow("..")` reads as
     /// a substring.
     message: Option<String>,
-    /// The edit makes the boundary input throw, and before it that call went on
-    /// to code that may throw as well, such as `new Array(n - 101)`. Only the
-    /// message, or a class of the project, then tells the two versions apart.
-    may_have_thrown: bool,
+    /// On the version where the boundary input passes the guard, the code after
+    /// it may throw as well, such as `new Array(n - 101)`. Only the message, or
+    /// a class of the project, then tells the two versions apart.
+    rest_may_throw: bool,
+    /// That code calls something. Without a call it can still throw a
+    /// `TypeError` or a `ReferenceError`, but none of the other classes.
+    rest_calls: bool,
     // A broad throw check alone cannot distinguish another exception once
     // an integer size of zero is accepted by the owner.
     integer_snapshot: Option<(String, String)>,
@@ -358,16 +361,21 @@ fn changed_throw_guard(
             _ => None,
         };
         let message = literal_error_message(&throw.argument);
-        let starts_to_throw = matches!(
-            test.operator,
-            oxc_ast::ast::BinaryOperator::LessEqualThan
-                | oxc_ast::ast::BinaryOperator::GreaterEqualThan
-        );
+        let mut bound = params
+            .items
+            .iter()
+            .filter_map(|item| bound_name(&item.pattern))
+            .collect::<Vec<_>>();
+        let rest_may_throw = !body
+            .statements
+            .iter()
+            .skip(1)
+            .all(|statement| is_plain_statement(statement, &mut bound));
         let rest = source.get(branch.span.end as usize..)?;
-        let may_have_thrown = starts_to_throw
-            && matches!(branch.consequent, Statement::BlockStatement(_))
-            && (rest.contains("${")
-                || ts_mask_literals_and_comments(rest).contains(['(', '[', '.']));
+        let rest_calls = rest.contains('`') || {
+            let code = ts_mask_literals_and_comments(rest);
+            code.contains('(') || code.split(|c| !is_identifier_char(c)).any(|w| w == "new")
+        };
         let integer_snapshot = match &branch.test {
             Expression::LogicalExpression(join) => {
                 Some(integer_error_snapshot(join, &throw.argument, source)?)
@@ -377,7 +385,8 @@ fn changed_throw_guard(
         Some(ChangedThrow {
             class,
             message,
-            may_have_thrown,
+            rest_may_throw,
+            rest_calls,
             integer_snapshot,
         })
     })
@@ -391,6 +400,114 @@ fn changed_throw_guard(
         change.message = change.message.filter(|_| message_is_known);
         change
     })
+}
+
+fn bound_name<'s>(pattern: &'s oxc_ast::ast::BindingPattern<'_>) -> Option<&'s str> {
+    match pattern {
+        oxc_ast::ast::BindingPattern::BindingIdentifier(name) => Some(name.name.as_str()),
+        _ => None,
+    }
+}
+
+/// A statement that cannot throw for number and string arguments: a `return`,
+/// a declaration of one name or an `if`, over plain values only.
+fn is_plain_statement<'s>(statement: &'s Statement<'_>, bound: &mut Vec<&'s str>) -> bool {
+    match statement {
+        Statement::ReturnStatement(result) => result
+            .argument
+            .as_ref()
+            .is_none_or(|value| is_plain_value(value, bound)),
+        Statement::VariableDeclaration(declaration) => {
+            declaration.declarations.iter().all(|declared| {
+                let plain = declared
+                    .init
+                    .as_ref()
+                    .is_some_and(|value| is_plain_value(value, bound));
+                match bound_name(&declared.id) {
+                    Some(name) if plain => {
+                        bound.push(name);
+                        true
+                    }
+                    _ => false,
+                }
+            })
+        }
+        Statement::BlockStatement(block) => {
+            let outer = bound.len();
+            let plain = block
+                .body
+                .iter()
+                .all(|statement| is_plain_statement(statement, bound));
+            bound.truncate(outer);
+            plain
+        }
+        Statement::IfStatement(branch) => {
+            is_plain_value(&branch.test, bound)
+                && is_plain_statement(&branch.consequent, bound)
+                && branch
+                    .alternate
+                    .as_ref()
+                    .is_none_or(|other| is_plain_statement(other, bound))
+        }
+        _ => false,
+    }
+}
+
+/// Literals, names the owner bound before, and operators on them. A call, a
+/// member, a spread, `in`, `instanceof` and a name from elsewhere may throw.
+fn is_plain_value(value: &Expression<'_>, bound: &[&str]) -> bool {
+    use oxc_ast::ast::BinaryOperator;
+    match value {
+        Expression::NumericLiteral(_)
+        | Expression::StringLiteral(_)
+        | Expression::BooleanLiteral(_)
+        | Expression::NullLiteral(_) => true,
+        Expression::Identifier(name) => {
+            name.name == "undefined" || bound.contains(&name.name.as_str())
+        }
+        Expression::TemplateLiteral(text) => text
+            .expressions
+            .iter()
+            .all(|value| is_plain_value(value, bound)),
+        Expression::ParenthesizedExpression(inner) => is_plain_value(&inner.expression, bound),
+        Expression::UnaryExpression(unary) => {
+            unary.operator != oxc_ast::ast::UnaryOperator::Delete
+                && is_plain_value(&unary.argument, bound)
+        }
+        Expression::BinaryExpression(binary) => {
+            !matches!(
+                binary.operator,
+                BinaryOperator::In | BinaryOperator::Instanceof
+            ) && is_plain_value(&binary.left, bound)
+                && is_plain_value(&binary.right, bound)
+        }
+        Expression::LogicalExpression(join) => {
+            is_plain_value(&join.left, bound) && is_plain_value(&join.right, bound)
+        }
+        Expression::ConditionalExpression(choice) => {
+            is_plain_value(&choice.test, bound)
+                && is_plain_value(&choice.consequent, bound)
+                && is_plain_value(&choice.alternate, bound)
+        }
+        _ => false,
+    }
+}
+
+/// Whether an inline snapshot holds exactly `expected`.
+fn inline_snapshot_is(assertion: &TypeScriptAssertion, expected: &str) -> bool {
+    throw_snapshot(assertion)
+        && assertion.matcher == "toThrowErrorMatchingInlineSnapshot"
+        && assertion
+            .expected_value_or_variant
+            .as_deref()
+            .is_some_and(|literal| {
+                ['\'', '"', '`'].into_iter().any(|quote| {
+                    literal
+                        .strip_prefix(quote)
+                        .and_then(|text| text.strip_suffix(quote))
+                        == Some(expected)
+                })
+            })
 }
 
 fn is_builtin_error_name(name: &str) -> bool {
@@ -410,10 +527,13 @@ fn literal_error_message(thrown: &Expression<'_>) -> Option<String> {
     let Expression::NewExpression(new) = thrown else {
         return None;
     };
-    let Some(Argument::StringLiteral(message)) = new.arguments.first() else {
-        return None;
-    };
-    Some(message.value.to_string())
+    match new.arguments.first()? {
+        Argument::StringLiteral(message) => Some(message.value.to_string()),
+        Argument::TemplateLiteral(text) if text.expressions.is_empty() => {
+            Some(text.quasis.first()?.value.cooked.as_ref()?.to_string())
+        }
+        _ => None,
+    }
 }
 
 /// The call of a callback body: `f(0)`, `{ f(0); }` or `{ return f(0); }`.
@@ -479,7 +599,8 @@ pub(crate) fn ts_throw_boundary_pin_facts(
     }
     let changed = replacement.and_then(|edit| changed_throw_guard(owner, line_text, edit));
     let expanded = changed.is_some();
-    let may_have_thrown = changed.as_ref().is_some_and(|guard| guard.may_have_thrown);
+    let rest_may_throw = changed.as_ref().is_some_and(|guard| guard.rest_may_throw);
+    let rest_calls = changed.as_ref().is_some_and(|guard| guard.rest_calls);
     let (thrown_class, thrown_message, integer_snapshot) = match changed {
         Some(guard) => (guard.class, guard.message, guard.integer_snapshot),
         None => match guarded_throw_class(line_text) {
@@ -510,26 +631,24 @@ pub(crate) fn ts_throw_boundary_pin_facts(
     let Some((boundary_index, boundary_value)) = boundary else {
         return facts;
     };
+    let thrown_snapshot = thrown_class
+        .as_deref()
+        .zip(thrown_message.as_deref())
+        .map(|(class, message)| format!("[{class}: {message}]"));
     let pins = |assertion: &TypeScriptAssertion| {
         if let Some((_, expected)) = &integer_snapshot {
-            return throw_snapshot(assertion)
-                && assertion.matcher == "toThrowErrorMatchingInlineSnapshot"
-                && assertion
-                    .expected_value_or_variant
-                    .as_deref()
-                    .is_some_and(|literal| {
-                        ['\'', '"', '`'].into_iter().any(|quote| {
-                            literal
-                                .strip_prefix(quote)
-                                .and_then(|text| text.strip_suffix(quote))
-                                == Some(expected.as_str())
-                        })
-                    });
+            return inline_snapshot_is(assertion, expected);
         }
-        (expanded && !may_have_thrown && throw_snapshot(assertion))
+        // An inline snapshot of another error matches neither version.
+        let inline = assertion.matcher == "toThrowErrorMatchingInlineSnapshot";
+        let snapshot = match thrown_snapshot.as_deref().filter(|_| inline) {
+            Some(expected) => inline_snapshot_is(assertion, expected),
+            None => expanded && !rest_may_throw && throw_snapshot(assertion),
+        };
+        snapshot
             || THROW_MATCHERS.contains(&assertion.matcher.as_str())
                 && match (&assertion.error_payload, assertion.argument_count) {
-                    (None, 0) => !may_have_thrown,
+                    (None, 0) => !rest_may_throw,
                     // The class the guard throws, written as a bare identifier.
                     (Some(payload), 1)
                         if payload.kind == TypeScriptErrorPayloadKind::ThrowsLiteral =>
@@ -546,7 +665,13 @@ pub(crate) fn ts_throw_boundary_pin_facts(
                             TypeScriptErrorPayloadKind::ThrowsClass
                                 | TypeScriptErrorPayloadKind::RejectsThrowClass
                         ) && thrown_class.as_deref() == Some(payload.expected.as_str())
-                            && !(may_have_thrown && is_builtin_error_name(&payload.expected))
+                            && !(rest_may_throw
+                                && is_builtin_error_name(&payload.expected)
+                                && (rest_calls
+                                    || matches!(
+                                        payload.expected.as_str(),
+                                        "Error" | "TypeError" | "ReferenceError"
+                                    )))
                     }
                     _ => false,
                 }
