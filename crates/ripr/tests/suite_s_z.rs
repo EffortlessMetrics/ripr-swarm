@@ -70,6 +70,8 @@ mod standard_wrapper_disclosure;
 mod starter_examples;
 #[path = "string_continuation_text_probe_family.rs"]
 mod string_continuation_text_probe_family;
+#[path = "string_exit_other_input_20831.rs"]
+mod string_exit_other_input_20831;
 #[path = "subdirectory_root_repair_route.rs"]
 mod subdirectory_root_repair_route;
 #[path = "summary_comment_ledger_row.rs"]
@@ -78,8 +80,6 @@ mod summary_comment_ledger_row;
 mod suppression_warning_pointer;
 #[path = "tail_witness_cfg_twin.rs"]
 mod tail_witness_cfg_twin;
-#[path = "text_exit_other_input_20831.rs"]
-mod text_exit_other_input_20831;
 #[path = "task_first_facade.rs"]
 mod task_first_facade;
 #[path = "terminal_guard_unfilled_expected.rs"]
