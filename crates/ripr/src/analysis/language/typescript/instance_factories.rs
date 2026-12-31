@@ -56,6 +56,7 @@
 //! same checks (an imported, called or member base refuses, because its
 //! constructor could return another object or define the member on `this`).
 
+use super::related_tests::class_alias_uses::classes_the_module_may_patch;
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -94,12 +95,19 @@ pub(crate) fn assign_instance_factories(
     // `local -> exported names` and whether an export named the default.
     let mut exports: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let static_factories = static_factories(program, text, &wanted);
+    // `export const of = BoxImpl.of;` holds whatever `of` is by then, so a
+    // module that may replace a member of the class earns no factory alias.
+    let mut aliasable = static_factories.clone();
+    if !aliasable.is_empty() {
+        let patched = classes_the_module_may_patch(program, static_factories.keys());
+        aliasable.retain(|class, _| !patched.contains(class));
+    }
     for statement in &program.body {
         collect_statement(
             statement,
             text,
             &wanted,
-            &static_factories,
+            &aliasable,
             &mut declarations,
             &mut declared_counts,
             &mut exports,

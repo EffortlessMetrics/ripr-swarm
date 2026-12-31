@@ -6,6 +6,7 @@ use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
 pub(super) use default_spy_modules::default_runner_for_root;
 use std::collections::{BTreeSet, HashMap, HashSet};
+pub(super) mod class_alias_uses;
 mod commonjs_reach;
 mod default_spy_modules;
 #[cfg(test)]
@@ -69,6 +70,9 @@ pub(crate) struct ReExportIndex {
     /// is its own export binding, so star-ambiguity checks compare it as
     /// `M`; only a finished resolution maps it to `local`'s owner.
     value_aliases: HashMap<(String, String), String>,
+    /// `(module, class)` for each changed class some module may patch through
+    /// a value alias (#20687); no alias of it is followed.
+    misused_class_aliases: HashSet<(String, String)>,
     /// `export * from './source'` hops: (intermediate_module, star_source_module).
     /// A star re-export forwards every named export (never `default`) of the
     /// source module under its original name (#4103 under-credit: the star
@@ -449,6 +453,7 @@ impl ReExportIndex {
         let mut index = Self {
             entries,
             value_aliases,
+            misused_class_aliases: HashSet::new(),
             star_edges,
             namespace_exports,
             local_exports,
@@ -1428,12 +1433,22 @@ impl ReExportIndex {
             ExportResolution::Found(target_module, target_name) => {
                 let key = (target_module, target_name);
                 match self.value_aliases.get(&key) {
-                    Some(local) => ExportResolution::Found(key.0, local.clone()),
-                    None => ExportResolution::Found(key.0, key.1),
+                    Some(local) if !self.class_alias_misused(&key.0, local) => {
+                        ExportResolution::Found(key.0, local.clone())
+                    }
+                    _ => ExportResolution::Found(key.0, key.1),
                 }
             }
             resolution => resolution,
         }
+    }
+
+    /// Whether `(module, class)` is in `misused_class_aliases`.
+    fn class_alias_misused(&self, module: &str, class: &str) -> bool {
+        !self.misused_class_aliases.is_empty()
+            && self
+                .misused_class_aliases
+                .contains(&(module.to_string(), class.to_string()))
     }
 
     fn resolve_export_binding(
@@ -2486,7 +2501,11 @@ impl ReExportIndex {
             return None;
         };
         let class = (target_module, target_name);
-        if class.0 != module || class.1 == imported || !classes.named.contains(&class) {
+        if class.0 != module
+            || class.1 == imported
+            || !classes.named.contains(&class)
+            || self.misused_class_aliases.contains(&class)
+        {
             return None;
         }
         // A value alias is recorded only over a binding the module never
@@ -2584,6 +2603,18 @@ impl ReExportIndex {
                             return None;
                         };
                         if mocked(&target_module) {
+                            return None;
+                        }
+                        // A rename or alias of a class some module may patch
+                        // through that name is not followed (#20687).
+                        let class_name = if target_name == "default" {
+                            classes.default_modules.get(&target_module)
+                        } else {
+                            Some(&target_name)
+                        };
+                        if class_name.is_some_and(|class| {
+                            class != imported && self.class_alias_misused(&target_module, class)
+                        }) {
                             return None;
                         }
                         // `export default class C {}` followed by `export { C }`

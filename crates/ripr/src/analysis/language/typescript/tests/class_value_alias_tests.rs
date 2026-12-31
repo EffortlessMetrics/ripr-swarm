@@ -25,6 +25,16 @@ fn test_file(imports: &str, body: &str) -> String {
 }
 
 fn finding(label: &str, exports: &str, test: &str) -> Result<Finding, String> {
+    finding_with(label, exports, test, &[])
+}
+
+/// [`finding`] in a workspace that also holds `files`.
+fn finding_with(
+    label: &str,
+    exports: &str,
+    test: &str,
+    files: &[(&str, &str)],
+) -> Result<Finding, String> {
     let source = format!("{CLASS}{exports}\n");
     let line = source
         .lines()
@@ -38,6 +48,9 @@ fn finding(label: &str, exports: &str, test: &str) -> Result<Finding, String> {
         "export class Box {\n  constructor(readonly v: number) {}\n  double(): number {\n    return 4;\n  }\n}\n",
     )?;
     ts_write_file(&root.join("test/box.test.ts"), test)?;
+    for (file, text) in files {
+        ts_write_file(&root.join(file), text)?;
+    }
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
@@ -270,6 +283,258 @@ fn a_name_that_may_not_hold_the_class_stays_unrelated() -> Result<(), String> {
             found.related_tests
         );
         assert_eq!(found.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
+/// A write that replaces `member` through `name`, in each spelling the
+/// class-name patch scans do not read through an alias.
+fn patches(name: &str) -> Vec<(&'static str, String)> {
+    let fake = "(() => 4) as any";
+    vec![
+        ("assign", format!("{name}.of = {fake};")),
+        ("cast", format!("({name} as any).of = {fake};")),
+        ("non-null", format!("{name}!.prototype.double = {fake};")),
+        (
+            "satisfies",
+            format!("({name} satisfies any as any).prototype.double = {fake};"),
+        ),
+        (
+            "object-assign",
+            format!("Object.assign({name}, {{ of: {fake} }});"),
+        ),
+        ("bracket", format!("({name} as any)['of'] = {fake};")),
+        (
+            "define-property",
+            format!("Object.defineProperty({name}, 'of', {{ value: {fake} }});"),
+        ),
+        ("reflect", format!("Reflect.set({name}, 'of', {fake});")),
+        (
+            "prototype",
+            format!("({name} as any).prototype.double = {fake};"),
+        ),
+        (
+            "prototype-variable",
+            format!("const P = {name}.prototype;\nP.double = {fake};"),
+        ),
+        (
+            "destructured-prototype",
+            format!("const {{ prototype }} = {name};\nprototype.double = {fake};"),
+        ),
+        (
+            "helper",
+            format!(
+                "const patch = (c: any) => {{ c.prototype.double = {fake}; }};\npatch({name});"
+            ),
+        ),
+        (
+            "instance-prototype",
+            format!("Object.getPrototypeOf(new {name}(1)).double = {fake};"),
+        ),
+    ]
+}
+
+fn assert_unrelated(found: &Finding, label: &str) {
+    assert!(
+        found.related_tests.is_empty(),
+        "{label}: no path is established, related: {:?}",
+        found.related_tests
+    );
+    assert_ne!(found.class, ExposureClass::Exposed, "{label}");
+}
+
+#[test]
+fn an_alias_a_module_may_patch_through_stays_unrelated() -> Result<(), String> {
+    let named = test_file("import { Box } from '../src/box';", BUILD);
+    let loaded = test_file(
+        "import '../src/patch';\nimport { Box } from '../src/box';",
+        BUILD,
+    );
+    let alias = "export const Box = BoxImpl;";
+    for (spelling, patch) in patches("Box") {
+        for (form, exports) in [
+            ("const", format!("{alias}\n{patch}")),
+            (
+                "listed",
+                format!("const Box = BoxImpl;\n{patch}\nexport {{ Box }};"),
+            ),
+        ] {
+            let label = format!("cva-own-{form}-{spelling}");
+            assert_unrelated(&finding(&label, &exports, &named)?, &label);
+        }
+        for (form, exports) in [
+            ("const", alias),
+            ("listed", "const Box = BoxImpl;\nexport { Box };"),
+            ("rename", "export { BoxImpl as Box };"),
+        ] {
+            let label = format!("cva-third-{form}-{spelling}");
+            let writer = format!("import {{ Box }} from './box';\n{patch}\n");
+            let files = [("src/patch.ts", writer.as_str())];
+            assert_unrelated(&finding_with(&label, exports, &loaded, &files)?, &label);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_alias_that_leaves_through_another_module_stays_unrelated() -> Result<(), String> {
+    let loaded = test_file(
+        "import '../src/patch';\nimport { Box } from '../src/box';",
+        BUILD,
+    );
+    let write = "(box as any).of = () => 4;";
+    let barrel = ("src/index.ts", "export * from './box';\n");
+    let cases: [(&str, String, &[(&str, &str)]); 10] = [
+        (
+            "namespace",
+            "import * as m from './box';\n(m.Box as any).of = () => 4;\n".into(),
+            &[],
+        ),
+        (
+            "bare-namespace",
+            "import * as box from './box';\nconst m: any = box;\nm.Box.of = () => 4;\n".into(),
+            &[],
+        ),
+        (
+            "namespace-re-export",
+            format!("import {{ ns as box }} from './ns';\n(box.Box as any).of = () => 4;\n"),
+            &[("src/ns.ts", "export * as ns from './box';\n")],
+        ),
+        (
+            "barrel",
+            format!("import {{ Box as box }} from './index';\n{write}\n"),
+            &[barrel],
+        ),
+        (
+            "renaming-barrel",
+            format!("import {{ Crate as box }} from './index';\n{write}\n"),
+            &[("src/index.ts", "export { Box as Crate } from './box';\n")],
+        ),
+        (
+            "default-over-import",
+            format!("import box from './index';\n{write}\n"),
+            &[(
+                "src/index.ts",
+                "import { Box } from './box';\nexport default Box;\n",
+            )],
+        ),
+        (
+            "dynamic-import",
+            "const m: any = await import('./box');\nm.Box.of = () => 4;\n".into(),
+            &[],
+        ),
+        (
+            "require",
+            "const m = require('./box');\nm.Box.of = () => 4;\n".into(),
+            &[],
+        ),
+        (
+            "eval",
+            "import { Box } from './box';\neval('Box.of = () => 4');\n".into(),
+            &[],
+        ),
+        (
+            "unresolved-path-alias",
+            "import { Box } from '@/box';\n(Box as any).of = () => 4;\n".into(),
+            &[],
+        ),
+    ];
+    for (name, writer, extra) in &cases {
+        let label = format!("cva-leaves-{name}");
+        let mut files = vec![("src/patch.ts", writer.as_str())];
+        files.extend_from_slice(extra);
+        let found = finding_with(&label, "export const Box = BoxImpl;", &loaded, &files)?;
+        assert_unrelated(&found, &label);
+    }
+    // A runner setup file sits in the test directory and registers no test.
+    let found = finding_with(
+        "cva-leaves-setup",
+        "export const Box = BoxImpl;",
+        &test_file("import { Box } from '../src/box';", BUILD),
+        &[
+            (
+                "test/test-setup.ts",
+                "import { Box } from '../src/box';\n(Box as any).of = () => 4;\n",
+            ),
+            (
+                "vitest.config.ts",
+                "export default { test: { setupFiles: ['./test/test-setup.ts'] } };\n",
+            ),
+        ],
+    )?;
+    assert_unrelated(&found, "cva-leaves-setup");
+    let found = finding(
+        "cva-own-eval",
+        "export const Box = BoxImpl;\neval('Box.of = () => 4');",
+        &test_file("import { Box } from '../src/box';", BUILD),
+    )?;
+    assert_unrelated(&found, "cva-own-eval");
+    Ok(())
+}
+
+/// Constructing, calling, testing, extending, typing and forwarding the alias
+/// replace no member.
+#[test]
+fn ordinary_uses_of_an_alias_keep_its_reach() -> Result<(), String> {
+    let loaded = test_file(
+        "import '../src/use';\nimport { Box } from '../src/box';",
+        BUILD,
+    );
+    for (label, user) in [
+        (
+            "cva-use-values",
+            "import { Box } from './box';\nexport const b = new Box(1);\nexport const c = Box.of(1).double();\nexport const is = (x: unknown) => x instanceof Box;\nexport class Sub extends Box {}\n",
+        ),
+        (
+            "cva-use-types",
+            "import { Box } from './box';\nexport let b: Box | undefined;\nexport type T = typeof Box;\nexport interface I extends Box {}\n",
+        ),
+        (
+            "cva-use-forward",
+            "import { Box } from './box';\nexport { Box };\nexport * from './box';\n",
+        ),
+        (
+            "cva-use-namespace",
+            "import * as m from './box';\nexport const b = new m.Box(1);\nexport const c = m.Box.of(1);\n",
+        ),
+    ] {
+        let found = finding_with(
+            label,
+            "export const Box = BoxImpl;",
+            &loaded,
+            &[("src/use.ts", user)],
+        )?;
+        assert_eq!(found.related_tests.len(), 1, "{label}: {found:?}");
+    }
+    Ok(())
+}
+
+/// `export const make = BoxImpl.of` holds whatever `of` is by then.
+#[test]
+fn a_factory_alias_of_a_class_the_module_may_patch_stays_unrelated() -> Result<(), String> {
+    let test = test_file("import { make } from '../src/box';", MAKE);
+    let fake = "(() => null) as any";
+    for (label, patch) in [
+        (
+            "cva-factory-second-name",
+            format!("const C: any = BoxImpl;\nObject.assign(C, {{ of: {fake} }});"),
+        ),
+        (
+            "cva-factory-bracket",
+            format!("(BoxImpl as any)['of'] = {fake};"),
+        ),
+        (
+            "cva-factory-computed",
+            format!("(BoxImpl as any)['o' + 'f'] = {fake};"),
+        ),
+        (
+            "cva-factory-reflect",
+            format!("Reflect.set(BoxImpl, 'of', {fake});"),
+        ),
+        ("cva-factory-eval", "eval('BoxImpl.of = null');".to_string()),
+    ] {
+        let exports = format!("{patch}\nexport const make = BoxImpl.of;");
+        assert_unrelated(&finding(label, &exports, &test)?, label);
     }
     Ok(())
 }

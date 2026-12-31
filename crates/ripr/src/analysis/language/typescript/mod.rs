@@ -1685,6 +1685,16 @@ impl TypeScriptAdapter {
         );
 
         let classes = related_tests::ExportedClasses::from_owners(&all_owners);
+        // A class some module may patch through a value alias is not reached
+        // through any alias of it (#20687).
+        reexport_index.index_misused_class_aliases(
+            &source_cache,
+            &all_tests,
+            &classes,
+            &changed_paths,
+            alias_map_ref,
+            Some(&options.root),
+        );
         reexport_index.prune_absent_class_imports(
             &mut all_tests,
             &plain_require_locals,
