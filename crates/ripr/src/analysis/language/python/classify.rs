@@ -1422,6 +1422,19 @@ fn classify_change_for_owner_inner<'a>(
     let line_facts = ChangedLineFacts {
         equality_blind,
         guard_entered,
+        order_only: owner_source.and_then(|source| {
+            super::coarse_projection::OrderOnly::of(source, old_line_text, line_text).filter(
+                |edit| {
+                    edit.is_unseen_by(&related_candidates, owner)
+                        && super::constant_arithmetic::owner_calls_all_read(
+                            owner,
+                            owner_source,
+                            &related_candidates,
+                            (owners, all_tests),
+                        )
+                },
+            )
+        }),
         result_unread_effect,
         changed_local_unread,
         chosen_lists,
