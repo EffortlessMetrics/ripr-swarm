@@ -5710,8 +5710,8 @@ line. The finding reads `weakly_exposed` when all of these hold:
   stands above it, only the exits above that one count;
 - every oracle-eligible related test that carries an exact assertion shows each
   of its owner calls, on any receiver, with literal arguments that keep the
-  line from running. A test without an exact assertion earns no such credit and
-  is not asked, unless it calls the owner on an object that the tests share, which
+  line from running. A constructor is called as `new Cart(..)` (#23166). A test
+  without an exact assertion earns no such credit and is not asked, unless it calls the owner on an object that the tests share, which
   a later one may read: made outside the tests (`const menu = new Menu()`) or in
   `beforeAll`. An object that `beforeEach` makes anew is not shared;
 - its file names the owner only in calls inside tests, no string of the file
@@ -5731,8 +5731,9 @@ it. A name put together from parts (`"a" + "dd"`) is not seen. Nor is an earlier
 writes a variable of its module that a later test reads.
 Owner: `typescript/classifier/never_reached.rs`. The production-path
 positive and controls are
-`a_line_no_exact_test_reaches_earns_no_exact_credit` and
-`a_line_an_exact_test_may_reach_keeps_its_credit` in
+`a_line_no_exact_test_reaches_earns_no_exact_credit`,
+`a_line_an_exact_test_may_reach_keeps_its_credit` and
+`a_guard_that_no_new_expression_enters_earns_no_exact_credit` in
 `crates/ripr/tests/typescript_line_never_reached.rs`, with the fixtures
 `typescript_exact_test_never_reaches_line` and
 `typescript_exact_test_reaches_line_control`.
