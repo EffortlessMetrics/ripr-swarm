@@ -42,6 +42,7 @@ mod noticed_tests;
 #[cfg(test)]
 mod order_tests;
 mod pattern;
+mod test_hooks;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -453,7 +454,7 @@ fn notices(
 ) -> Option<BTreeSet<&'static str>> {
     let named = owner.class.as_ref().unwrap_or(&owner.name);
     let test = test_scope::TestFile::read(file, named, allocator)?;
-    if !test.mocks_nothing() {
+    if !test.mocks_nothing() || test.a_hook_is_handed_something() {
         return None;
     }
     let name = (owner.class.as_deref(), owner.name.as_str());

@@ -1,5 +1,5 @@
-//! Which equality of a test passes on the changed owner alone (#22921), and
-//! the tests in which none is sure to. Then the ones that pass on both versions
+//! Which equality of a test passes on one version of the owner alone (#22921,
+//! #23586), and the tests in which none is sure to. Then the ones that pass on both versions
 //! although the two values differ (#22932).
 
 use super::*;
@@ -142,12 +142,35 @@ fn an_equality_that_holds_on_the_new_version_alone_notices_the_edit() {
 }
 
 #[test]
+fn an_equality_that_holds_on_the_old_version_alone_notices_the_edit() {
+    for (body, seen) in [
+        ("expect(f(11)).toBe(\"big\");", "f"),
+        (
+            "for (const n of [11, 12]) {\n expect(f(n)).toBe(\"big\");\n }",
+            "f",
+        ),
+        (
+            "expect([10, 11].map((n) => f(n))).toEqual([\"small\", \"big\"]);",
+            "[",
+        ),
+    ] {
+        assert_eq!(notices(SIZE, &in_a_test(body), seen), Some(true), "{body}");
+    }
+    for body in [
+        // Its other row fails on both versions.
+        "for (const n of [10, 11]) {\n expect(f(n)).toBe(\"big\");\n }",
+        "try {\n expect(f(11)).toBe(\"big\");\n } catch {}",
+        "if (f(11) === \"small\") {\n expect(f(11)).toBe(\"big\");\n }",
+    ] {
+        assert_eq!(notices(SIZE, &in_a_test(body), "f"), Some(false), "{body}");
+    }
+}
+
+#[test]
 fn an_equality_that_holds_on_both_versions_or_on_neither_notices_nothing() {
     for (body, seen) in [
         ("expect(f(20)).toBe(\"big\");", "f"),
         ("expect(f(11)).toBe(\"other\");", "f"),
-        // It holds on the old version alone.
-        ("expect(f(11)).toBe(\"big\");", "f"),
         ("expect(typeof f(11)).toBe(\"string\");", "typeof"),
         ("expect(f(11)).toBe(f(11));", "f"),
         (
@@ -191,6 +214,8 @@ fn an_equality_that_may_not_run_or_not_fail_the_test_grants_nothing() {
         "it.fails(\"t\", () => {\n expect(f(11)).toBe(\"small\");\n});",
         "it.skipIf(slow)(\"t\", () => {\n expect(f(11)).toBe(\"small\");\n});",
         "vi.mock(\"./other\");\nit(\"t\", () => {\n expect(f(11)).toBe(\"small\");\n});",
+        "beforeEach((ctx) => ctx[\"sk\" + \"ip\"]());\nit(\"t\", () => {\n expect(f(11)).toBe(\"small\");\n});",
+        "beforeEach(function () { arguments[0].n = 3; });\nit(\"t\", () => {\n expect(f(11)).toBe(\"small\");\n});",
         "vi.mock(\"./m\");\nit(\"t\", () => {\n expect(f(11)).toBe(\"small\");\n});",
     ] {
         assert_eq!(notices(SIZE, test, "f"), Some(false), "{test}");

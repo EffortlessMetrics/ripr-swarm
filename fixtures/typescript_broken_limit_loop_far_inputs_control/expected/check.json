@@ -1,0 +1,201 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/typescript_broken_limit_loop_far_inputs_control/input",
+  "config_path": "<cwd>/fixtures/typescript_broken_limit_loop_far_inputs_control/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"typescript","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:32b424dadade7435","base_revision":null,"input_identity":"sha256:0cb2b8e8489af1139e8f5bd575f449b52718c142075da119eccd6ec68aa05023","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_size.ts:typescript_preview:5445be6c",
+      "canonical_gap_id": "gap:typescript:typescript_preview:5445be6c",
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "boundary_input_not_matched", "summary": "no observed call supplies the changed boundary input"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_size.ts:typescript_preview:5445be6c",
+        "family": "predicate",
+        "delta": "control",
+        "file": "src/size.ts",
+        "line": 2,
+        "expression": "  return n > 11 ? \"big\" : \"small\";",
+        "owner": "typescript:src/size.ts::size"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `size`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `n == 11`."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `size`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `n == 11`.", "related test src/size.test.ts:4 names the size uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator n == 11: changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator"],
+      "flow_sinks": [
+      ],
+      "evidence": ["owner: size", "missing_discriminator: n == 11", "typescript_oracle_observed: size(n)", "typescript_oracle_expected: \"big\"", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: src/size.test.ts:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `n == 11` in the related test, shaped like `expect(size(n)).toBe(expected)`", "raw_evidence_ref: file=src/size.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_size.ts:typescript_preview:5445be6c;owner=size", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run src/size.test.ts"],
+      "missing": ["Related tests reach `size` with a strong oracle, but no strong assertion observes a `size(...)` call at the changed predicate boundary `n == 11`; inputs on one side of the boundary do not discriminate the changed comparison."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "n == 11",
+            "reason": "changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator",
+            "flow_sink": null
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "n == 11",
+          "reason": "changed TypeScript equality-boundary at line 2 lacks a concrete preview discriminator",
+          "flow_sink": null
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "names the size",
+          "file": "src/size.test.ts",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "expect(...).toBe(...)",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "the preview adapter could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "typescript_preview_card": {
+        "authority_boundary": "preview_advisory_only",
+        "bun_cross_language_grip": null,
+        "card_version": "typescript_preview_card.v1",
+        "changed_behavior": "predicate changed at src/size.ts:2: `return n > 11 ? \"big\" : \"small\";`",
+        "language": "typescript",
+        "language_status": "preview",
+        "limits": [
+          "Syntax-first TypeScript/JavaScript preview evidence only.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
+        ],
+        "missing_discriminator": "n == 11",
+        "oracle_kind": "exact_value",
+        "oracle_strength": "strong",
+        "owner": "size",
+        "owner_kind": "function",
+        "probe_family": "predicate",
+        "related_test": {
+          "file": "src/size.test.ts",
+          "line": 4,
+          "name": "names the size"
+        },
+        "repair_packet_ready": true,
+        "repair_route": "add a focused assertion for the missing check `n == 11` in the related test, shaped like `expect(size(n)).toBe(expected)`",
+        "source": "check_typescript_preview",
+        "static_limits": [],
+        "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+        "verify": {
+          "command": "npx --no-install vitest run src/size.test.ts"
+        },
+        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
+      },
+      "typescript_repair_packet": {
+        "allowed_edit_surface": [
+          "src/size.test.ts"
+        ],
+        "assertion_shape": "expect(size(n)).toBe(expected)",
+        "authority_boundary": "preview_advisory_only",
+        "canonical_gap_id": "gap:typescript:typescript_preview:5445be6c",
+        "file": "src/size.ts",
+        "forbidden_files": [
+          "src/size.ts"
+        ],
+        "gap_id": "probe:src_size.ts:typescript_preview:5445be6c",
+        "language": "typescript",
+        "language_status": "preview",
+        "line": 2,
+        "missing_discriminator": "n == 11",
+        "must_not_change": [
+          "Do not edit production code unless the focused proof exposes a real product defect.",
+          "Do not broaden the change beyond this GapRecord and its repair route.",
+          "Do not treat static evidence as runtime mutation, coverage, or correctness proof.",
+          "Do not generate tests or call external providers from this packet.",
+          "Do not treat preview-language evidence as gate authority."
+        ],
+        "owner": "size",
+        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:5445be6c --verify-command 'npx --no-install vitest run src/size.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A5445be6c.json'",
+        "repair_kind": "AddBoundaryAssertion",
+        "schema_version": "0.5",
+        "source": "typescript_preview_projection",
+        "target_test": "src/size.test.ts::names the size",
+        "verify_command": "npx --no-install vitest run src/size.test.ts"
+      },
+      "preview_actionability": {
+        "actionability_category": "complete_repair_packet",
+        "authority_boundary": "preview_advisory_only",
+        "evidence_needed_to_promote": "",
+        "gap_state": "actionable",
+        "missing_actionability_fields": [],
+        "missing_graph_legs": [],
+        "raw_evidence_refs": [
+          {
+            "file": "src/size.ts",
+            "kind": "typescript_preview_probe",
+            "leg": null,
+            "line": 2,
+            "owner": "size",
+            "raw": "file=src/size.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_size.ts:typescript_preview:5445be6c;owner=size",
+            "sample": null,
+            "source_id": "probe:src_size.ts:typescript_preview:5445be6c"
+          }
+        ],
+        "repair_packet_ready": true,
+        "repair_route": "add a focused assertion for the missing check `n == 11` in the related test, shaped like `expect(size(n)).toBe(expected)`",
+        "unlock_condition": null,
+        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
+      },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `n == 11`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `n == 11`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "language": "typescript",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "typescript",
+      "file_count": 1,
+      "sample_paths": ["src/size.ts"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/size.test.ts","digest":"sha256:8aafb8e0ba94cf2438e1699b7e0178b242f2803683648ada68141e2204b130e4"},{"path":"src/size.ts","digest":"sha256:3570742c47f0b030978a08db5549bd7b7a8285532186d072d03060eb4554b599"}]}
+}

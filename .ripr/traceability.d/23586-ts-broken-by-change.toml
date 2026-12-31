@@ -1,0 +1,17 @@
+# Registers credit for an equality that the change breaks (#23586).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::an_equality_that_holds_on_the_old_version_alone_notices_the_edit",
+]
+fixtures = [
+  "fixtures/typescript_broken_limit_loop_notices",
+  "fixtures/typescript_broken_limit_loop_far_inputs_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_broken_limit_loop_notices",
+  "fixtures/typescript_broken_limit_loop_far_inputs_control",
+]

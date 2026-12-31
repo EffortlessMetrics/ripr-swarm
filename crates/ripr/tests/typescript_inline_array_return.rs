@@ -89,7 +89,6 @@ fn inline_guard_needs_a_changed_literal_length_and_the_old_result() -> Result<()
         "expect(split('')).not.toEqual([]);",
         "expect(split('')).toBe([]);",
         "expect(split('')).toEqual(expected);",
-        "expect(split('').length).toEqual(0);",
         "expect(normalize(split(''))).toEqual([]);",
         "expect(split(value)).toEqual([]);",
         "split(''); expect(unrelated()).toEqual([]);",
@@ -97,6 +96,12 @@ fn inline_guard_needs_a_changed_literal_length_and_the_old_result() -> Result<()
         let row = finding(GUARD, &current, assertion)?;
         assert_ne!(row["classification"], "exposed", "{assertion}");
     }
+    // The old length is 0 and the new one is 1, so this test fails on the edit.
+    let length = "expect(split('').length).toEqual(0);";
+    assert_eq!(
+        finding(GUARD, &current, length)?["classification"],
+        "exposed"
+    );
     for replacement in ["[...other]", "[value]", "[,]", "compute()"] {
         let new = GUARD.replace("[]", replacement);
         let row = finding(GUARD, &new, PIN)?;

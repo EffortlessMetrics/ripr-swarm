@@ -213,6 +213,11 @@ impl<'a> TestFile<'a> {
         self.counts_assertions
     }
 
+    /// Whether a hook may skip a test, or change what it gets.
+    pub(super) fn a_hook_is_handed_something(&self) -> bool {
+        test_hooks::a_hook_is_handed_something(self.program)
+    }
+
     /// Whether the file leaves every module as it is.
     pub(super) fn mocks_nothing(&self) -> bool {
         self.facts.mocked.is_empty()
