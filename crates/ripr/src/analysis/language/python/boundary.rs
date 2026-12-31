@@ -69,6 +69,9 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+mod owner_call_names_tests;
+
 mod after_guards;
 mod guarded_rebinding;
 mod later_rebinding;
@@ -3459,7 +3462,10 @@ pub(super) fn owner_call_names(
     test: &PythonTest,
     method_call: bool,
 ) -> Vec<String> {
-    let mut names = vec![owner.name.clone()];
+    let mut names = Vec::new();
+    if method_call || super::related_tests::test_binds_bare_owner_name(test, owner) {
+        names.push(owner.name.clone());
+    }
     if !method_call {
         names.extend(
             test.imports
