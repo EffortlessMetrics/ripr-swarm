@@ -497,6 +497,8 @@ fn a_remainder_of_anything_but_one_plain_length_stays_unknown() -> Result<(), St
     assert!(!infection_credited(&findings), "{findings:?}");
     let joined = "    if name.len() % 2 == 0 && name != \"x\" {";
     let findings = guard_findings(joined, &direct(&[("\"ab\"", '?'), ("\"ada\"", 'A')]))?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    let findings = guard_findings(joined, &direct(&[("\"ada\"", 'A')]))?;
     assert!(!infection_credited(&findings), "{findings:?}");
     Ok(())
 }
