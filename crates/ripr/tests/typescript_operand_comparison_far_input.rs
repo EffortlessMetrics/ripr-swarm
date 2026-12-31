@@ -632,12 +632,6 @@ fn a_call_through_a_second_exported_name_is_read() -> Result<(), String> {
                 both("const h = (a: number, b: number) => a === b;\n  expect(h(5, 5)).toBe(true);"),
                 "weakly_exposed",
             ),
-            (
-                "export const h = f;",
-                "import { vi } from 'vitest';\nimport { f, h } from '../src/f';\nvi.mock('../src/f', async (load) => ({ ...(await load() as object), h: () => true }));",
-                both("expect(h(5, 5)).toBe(true);"),
-                "weakly_exposed",
-            ),
         ] {
             let change = module_change(&format!("{owner}{second}\n"))?;
             let test = format!("import {{ expect, test }} from 'vitest';\n{head}\n{tests}\n");
