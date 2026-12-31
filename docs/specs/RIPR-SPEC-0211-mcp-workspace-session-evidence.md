@@ -495,10 +495,9 @@ official SDK transport:
     changes the commitment and snapshot identity. In committed mode those same
     tracked-dirty and untracked files withhold instead (see above). Committed
     mode: workspace discovery does not apply `.gitignore`, so the inventory
-    reads a gitignored non-generated Rust file that the findings carrier
-    records as an uncaptured observation; `establish_agreement` refuses with
-    that path named (`the findings producer has no captured observation of
-    <path>`) and the card is withheld. A gitignored vendored Rust tree is
+    reads a gitignored non-generated Rust file, or one in a nested repository,
+    that the committed findings never read (#21936); the refusal names the path
+    as an uncommitted file and the card is withheld. A gitignored vendored Rust tree is
     therefore already withheld, which over-withholds a clean checkout with
     ignored vendored Rust; a gitignored non-Rust file keeps the card. The
     remedy is `git add -f` plus a commit, or removing or moving the file out

@@ -131,17 +131,26 @@ fn the_added_condition_keeps_its_own_reading() -> Result<(), String> {
     Ok(())
 }
 
+/// #21326: the text line was only indented, so the added condition is the
+/// change and answers for it.
+#[test]
+fn text_the_edit_only_moved_has_no_finding_of_its_own() -> Result<(), String> {
+    let old = with("  text += \"; HttpOnly\";\n");
+    let moved = |row| edited("one-side-moved", &old, &with(BLOCK), row, EXPECTS);
+    let text = moved("HttpOnly");
+    assert!(
+        matches!(&text, Err(reason) if reason.contains("no finding holds")),
+        "{text:?}"
+    );
+    assert_ne!(moved("if (on)")?, ExposureClass::Exposed);
+    Ok(())
+}
+
 #[test]
 fn text_that_can_come_from_elsewhere_is_not_credited() -> Result<(), String> {
     let row = "HttpOnly";
     for (label, old, new, test) in [
-        // The edit only moved the text, or spelled it another way.
-        (
-            "one-side-moved",
-            &with("  text += \"; HttpOnly\";\n"),
-            &with(BLOCK),
-            EXPECTS,
-        ),
+        // The edit only spelled the text another way.
         (
             "one-side-spelled",
             &with("  text += attr(\"HttpOnly\");\n"),

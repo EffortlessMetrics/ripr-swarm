@@ -224,7 +224,9 @@ pub(in crate::analysis) fn field_projection_receipt(
                                     .syntax()
                                     .text()
                                     .to_string()
-                                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                                    .split(|ch: char| {
+                                        !(crate::analysis::is_name_letter(ch) || ch == '_')
+                                    })
                                     .any(|word| {
                                         matches!(
                                             word,

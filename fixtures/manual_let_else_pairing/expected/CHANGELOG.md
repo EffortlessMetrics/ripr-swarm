@@ -248,3 +248,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — manual_let_else_pairing (23)
+
+Reason:
+RIPR-SPEC-0297: a test that formats a helper-built value relates to the changed `pad` below `Display::fmt`, so it is no longer a no-test-path finding (#5334)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`
