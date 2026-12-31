@@ -42,7 +42,7 @@ import {
   topLimitationNextStep,
   topLimitationReportLines
 } from './statusPlainLanguage';
-import { isFileNotFound, readReportFile } from './reportFile';
+import { isFileNotFound, readWorkspaceFile } from './reportFile';
 import {
   validateFirstPrPacket,
   firstPrSummaryPacket,
@@ -564,7 +564,7 @@ const defaultRuntime: RiprClientRuntime = {
         )
       : new LanguageClient('ripr', 'ripr', serverOptions, clientOptions),
   createFileSystemWatcher: (pattern) => vscode.workspace.createFileSystemWatcher(pattern),
-  readFile: readReportFile,
+  readFile: readWorkspaceFile,
   fileExists: fileExistsOnDisk,
   openFileInEditor: openFileInVsCodeEditor,
   runRipr,

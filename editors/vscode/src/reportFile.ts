@@ -1,5 +1,7 @@
+import { execFile } from 'child_process';
 import { createReadStream } from 'fs';
 import * as fs from 'fs/promises';
+import * as path from 'path';
 
 /** Larger than any report ripr writes; VS Code itself stops syncing a document at 50 MB. */
 export const MAX_REPORT_BYTES = 64 * 1024 * 1024;
@@ -42,6 +44,49 @@ export async function readReportFile(
     }
     throw error;
   }
+}
+
+/**
+ * Reads a file the extension shows status from. A report under `target/ripr`
+ * counts only when a command in this checkout wrote it: one that Git tracks
+ * came with the repository and can describe another checkout, so it is an
+ * error that names the next step (#17514). `ripr.toml` is read as it is.
+ */
+export async function readWorkspaceFile(filePath: string): Promise<string | undefined> {
+  const contents = await readReportFile(filePath);
+  const isReport = /[\\/]target[\\/]ripr[\\/]/.test(filePath);
+  if (contents !== undefined && isReport && !(await isKnownUntracked(filePath))) {
+    throw new Error(
+      `${filePath} is not used, because Git tracks it or could not say whether it does. `
+      + 'Run `git rm --cached` on it, then rerun the command that writes it.'
+    );
+  }
+  return contents;
+}
+
+/**
+ * Whether Git answers that it does not track `filePath`, in any letter case.
+ * A folder outside every repository has no tracked files. Any other failure is
+ * no answer. The folder goes in `-C`, not in `cwd`, because Windows looks for
+ * the `git` program in the working directory first.
+ */
+function isKnownUntracked(filePath: string): Promise<boolean> {
+  const args = [
+    '-c', 'core.fsmonitor=false',
+    '-c', 'safe.bareRepository=explicit',
+    '-C', path.dirname(filePath),
+    'ls-files', '-z', '--', `:(icase,literal)${path.basename(filePath)}`
+  ];
+  const env: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0' };
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) {
+    delete env[name];
+  }
+  const options = { cwd: path.dirname(process.execPath), env, timeout: 10_000, windowsHide: true };
+  return new Promise((resolve) => {
+    execFile('git', args, options, (error, stdout, stderr) => {
+      resolve(error === null ? stdout === '' : stderr.includes('not a git repository'));
+    });
+  });
 }
 
 export function isFileNotFound(error: unknown): boolean {

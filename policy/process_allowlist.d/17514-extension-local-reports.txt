@@ -1,0 +1,2 @@
+editors/vscode/src/reportFile.ts|child_process|1|lsp/editor|#17514: asks `git ls-files` whether Git tracks a saved report under target/ripr before the extension shows it; fixed argv, no shell, 10 s deadline, fsmonitor off.
+editors/vscode/test/suite/report_file.test.ts|child_process|1|lsp/editor-test|#17514: test fixture runs git init and git add in a temporary folder to make a tracked and an untracked saved report.
