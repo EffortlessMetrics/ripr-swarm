@@ -70,7 +70,9 @@ mod handed_on_type;
 mod helper_arguments;
 mod member_type_import;
 pub(super) use handed_on_type::function_is_handed_on;
-pub(super) use member_type_import::library_names as member_library_names;
+pub(super) use member_type_import::{
+    libraries_handing_on, library_names as member_library_names,
+};
 mod parent_declared_type;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;

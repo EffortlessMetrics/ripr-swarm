@@ -557,6 +557,17 @@ pub(in crate::analysis) fn owner_import_crate_names<'i>(
         file,
         callee,
     ));
+    // Those that hand the type on by glob, in a module or through a third
+    // library (#23665). Asked only for an import no other name explains.
+    if let (Some(owner), Some(test)) = (owner_fn, index.files().get(file)) {
+        member.extend(super::owner_pin::libraries_handing_on(
+            file,
+            &test.data().source,
+            callee,
+            (&owner.file, &member),
+            index,
+        ));
+    }
     // A `pub use` of a foreign item under the callee's name means the
     // import may bind that item instead of the owner.
     if member.iter().all(|name| index.package_names.contains(name))
