@@ -96,7 +96,13 @@ fn a_macro_that_is_given_other_names_leaves_the_credit() -> Result<(), String> {
         ("a tuple struct, no macro", TUPLE_CAP, "", ""),
         ("a tuple struct", TUPLE_CAP, &used, ""),
     ] {
-        let readings = readings(cap, rest, &named, other)?;
+        // A tuple struct is read where the test writes it out.
+        let test = if cap == TUPLE_CAP {
+            named.replace("Cap::new(5)", "Cap(5)")
+        } else {
+            named.clone()
+        };
+        let readings = readings(cap, rest, &test, other)?;
         if !is_exposed(&readings) {
             lost.push((case, readings));
         }
