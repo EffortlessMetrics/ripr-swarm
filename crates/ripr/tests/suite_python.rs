@@ -18,6 +18,8 @@ mod python_argument_raise_first;
 mod python_bom_source;
 #[path = "python_case_variant_sibling.rs"]
 mod python_case_variant_sibling;
+#[path = "python_cast_only_edit.rs"]
+mod python_cast_only_edit;
 #[path = "python_closure_argument.rs"]
 mod python_closure_argument;
 #[path = "python_collection_selection.rs"]

@@ -3639,6 +3639,14 @@ fn bind_call_arguments(
                     from_default: false,
                 },
             );
+        } else if let Some(value) = super::class_constant::test_class_constant_value(test, value) {
+            bindings.insert(
+                name,
+                Binding {
+                    value,
+                    from_default: false,
+                },
+            );
         } else if test
             .parametrize
             .as_ref()
