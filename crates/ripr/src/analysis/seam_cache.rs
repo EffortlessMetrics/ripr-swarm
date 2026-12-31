@@ -5455,6 +5455,13 @@ const WORKSPACE_SCAN_SKIPPED_DIRS: [&str; 6] = [
     "node_modules",
 ];
 
+/// [`WORKSPACE_SCAN_SKIPPED_DIRS`], where `target` follows the Rust walk's
+/// positional rule so a module or package of that name is read (#23446).
+fn workspace_scan_skips(root: &Path, directory: &Path, name: &str) -> bool {
+    WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name)
+        && (name != "target" || super::workspace::walk_skips_rust_dir(root, directory))
+}
+
 fn collect_named_workspace_files_by_name(
     root: &Path,
     directory: &Path,
@@ -5470,7 +5477,7 @@ fn collect_named_workspace_files_by_name(
             .and_then(|value| value.to_str())
             .unwrap_or("");
         if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
+            if workspace_scan_skips(root, &path, name) {
                 continue;
             }
             collect_named_workspace_files_by_name(root, &path, files);
@@ -5544,7 +5551,7 @@ pub(super) fn collect_named_workspace_files(
             .and_then(|value| value.to_str())
             .unwrap_or("");
         if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
+            if workspace_scan_skips(root, &path, name) {
                 continue;
             }
             collect_named_workspace_files(root, &path, file_name, files);
@@ -5581,7 +5588,7 @@ fn collect_manifest_dir_prefixes(root: &Path, directory: &Path, prefixes: &mut V
             .and_then(|value| value.to_str())
             .unwrap_or("");
         if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            if WORKSPACE_SCAN_SKIPPED_DIRS.contains(&name) {
+            if workspace_scan_skips(root, &path, name) {
                 continue;
             }
             collect_manifest_dir_prefixes(root, &path, prefixes);

@@ -19,7 +19,8 @@
 //!    unconfirmed filename stays a production subject;
 //! 4. package layout (`tests/`, `benches/`, `examples/`) and the
 //!    non-source directories (`fixtures/`, `target/`, `.git/`, `.ripr/`,
-//!    `node_modules/`, `editors/`);
+//!    `node_modules/`, `editors/`), where `target/`, `editors/` and `xtask/`
+//!    below a `src` are module directories (#23446);
 //! 5. everything else under a source layout is a production subject.
 //!
 //! A filename convention alone never classifies a file: without target
@@ -332,11 +333,7 @@ pub(crate) fn classify(path: &Path) -> SourceRole {
     if cargo_discoverable_under(&components, "examples") {
         return SourceRole::ExampleEvidence;
     }
-    if NON_SOURCE_DIRECTORIES
-        .iter()
-        .any(|name| has_component(name))
-        || has_component("xtask")
-    {
+    if in_non_source_directory(&components) {
         return SourceRole::FixtureOrReceiptEvidence;
     }
     // A file whose stem is exactly `tests` (e.g. `src/tests.rs`) is the
@@ -493,13 +490,39 @@ fn diff_only_candidate(path: &Path, context: &SourceRoleContext) -> Option<DiffO
     if is_repo_automation_subject(path, role) {
         return Some(DiffOnlyCandidate::Automation);
     }
-    let in_non_source_directory = normalize(path).components().any(|component| {
-        component
-            .as_os_str()
-            .to_str()
-            .is_some_and(|name| NON_SOURCE_DIRECTORIES.contains(&name))
-    });
-    (!in_non_source_directory).then_some(DiffOnlyCandidate::Declarable)
+    let normalized = normalize(path);
+    let components = normalized.components().collect::<Vec<_>>();
+    (!in_registered_directory(&components)).then_some(DiffOnlyCandidate::Declarable)
+}
+
+/// Whether a directory of `components` is a registered non-source directory
+/// or the repository automation one. `target`, `editors` and `xtask` below a
+/// `src` are module names (#23446).
+fn in_non_source_directory(components: &[std::path::Component]) -> bool {
+    in_registered_directory(components)
+        || components
+            .iter()
+            .take_while(|component| component_name(component) != "src")
+            .any(|component| component_name(component) == "xtask")
+}
+
+fn in_registered_directory(components: &[std::path::Component]) -> bool {
+    let names = components
+        .iter()
+        .map(component_name)
+        .collect::<Vec<_>>();
+    let names = names.iter().map(String::as_str).collect::<Vec<_>>();
+    names.iter().enumerate().any(|(index, name)| {
+        let before = &names[..index];
+        NON_SOURCE_DIRECTORIES.contains(name)
+            && match *name {
+                "target" => {
+                    !super::discover::is_source_target_dir(before, names.get(index + 1).copied())
+                }
+                "editors" => !before.contains(&"src"),
+                _ => true,
+            }
+    })
 }
 
 fn component_name(component: &std::path::Component) -> String {

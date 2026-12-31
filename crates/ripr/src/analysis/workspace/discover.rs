@@ -1,4 +1,5 @@
 use crate::analysis::cancellation;
+use crate::analysis::committed_source::is_file_at;
 use crate::analysis::language::{
     LanguageAdapter, LanguageId, RustAdapter, route, unanalyzed_source_language,
 };
@@ -26,16 +27,85 @@ pub(crate) fn is_ignored_dir_name(name: &str) -> bool {
     DEFAULT_IGNORED_DIRS.contains(&name)
 }
 
+/// Directories below which Cargo resolves a package's modules.
+const SOURCE_TREE_DIRS: [&str; 4] = ["src", "tests", "benches", "examples"];
+
+/// Whether a repo-relative directory path component named `target`, with the
+/// components `before` it and `next` after it, is an ordinary directory of
+/// Rust sources rather than Cargo's build output (#23446): it sits in a source
+/// tree, where `mod target;` mounts it, or it is a package that owns a `src`
+/// (Cargo never writes `target/src`). The path-only form of
+/// [`walk_skips_rust_dir`], for consumers that hold no directory to inspect.
+pub(crate) fn is_source_target_dir(before: &[&str], next: Option<&str>) -> bool {
+    next == Some("src")
+        || before
+            .iter()
+            .any(|component| SOURCE_TREE_DIRS.contains(component))
+}
+
+/// Whether the Rust source walk never enters `dir`, below the workspace
+/// `root`. The single owner of that rule for every walk that must see the same
+/// Rust files as discovery.
+///
+/// `target` is Cargo's build output only by position, never by name alone
+/// (#23446). It is skipped beside a `Cargo.toml`, when it carries the marker
+/// files Cargo writes, and outside every source tree; a `src/target/` module
+/// is entered. A `target` that holds its own `Cargo.toml` is a package of that
+/// name, and is entered; when Cargo also builds into it, only its source
+/// directories are. The other names are skipped wherever they are.
+pub(crate) fn walk_skips_rust_dir(root: &Path, dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let parent = dir.parent().unwrap_or(root);
+    if parent.file_name().is_some_and(|parent| parent == "target")
+        && !SOURCE_TREE_DIRS.contains(&name)
+        && has_build_markers(parent)
+        && is_file_at(&parent.join("Cargo.toml"))
+    {
+        return true;
+    }
+    if !is_ignored_dir_name(name) {
+        return false;
+    }
+    if name != "target" {
+        return true;
+    }
+    if is_file_at(&dir.join("Cargo.toml")) {
+        return false;
+    }
+    if is_file_at(&parent.join("Cargo.toml")) || has_build_markers(dir) {
+        return true;
+    }
+    !dir.strip_prefix(root)
+        .unwrap_or(dir)
+        .components()
+        .any(|component| {
+            component
+                .as_os_str()
+                .to_str()
+                .is_some_and(|component| SOURCE_TREE_DIRS.contains(&component))
+        })
+}
+
+fn has_build_markers(dir: &Path) -> bool {
+    dir.join("CACHEDIR.TAG").is_file() || dir.join(".rustc_info.json").is_file()
+}
+
 /// Whether any directory component of a repo-relative `/`-separated path is
 /// one the workspace walk never enters. The single owner of that rule, so a
 /// consumer deciding "would the producer have analyzed this file" cannot drift
-/// from `visit` (#9599).
+/// from `visit` (#9599). A `.rs` path follows [`is_source_target_dir`].
 pub(crate) fn path_enters_ignored_dir(path: &str) -> bool {
     let mut components = path.split('/').collect::<Vec<_>>();
     components.pop();
-    components
-        .iter()
-        .any(|component| DEFAULT_IGNORED_DIRS.contains(component))
+    let rust = path.ends_with(".rs");
+    components.iter().enumerate().any(|(index, component)| {
+        DEFAULT_IGNORED_DIRS.contains(component)
+            && !(rust
+                && *component == "target"
+                && is_source_target_dir(&components[..index], components.get(index + 1).copied()))
+    })
 }
 
 /// Changed source files that are not regular files in the working tree.
@@ -852,7 +922,7 @@ fn visit(
         // regular files are sources, as in the Python and TypeScript reads.
         let file_type = entry.file_type().ok();
         if file_type.is_some_and(|kind| kind.is_dir()) {
-            if DEFAULT_IGNORED_DIRS.contains(&name) {
+            if walk_skips_rust_dir(root, &path) {
                 continue;
             }
             visit(root, &path, adapter, out, unreadable)?;

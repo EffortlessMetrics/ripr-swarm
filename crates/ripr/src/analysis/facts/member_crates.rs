@@ -1472,7 +1472,12 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
                 return false;
             }
             if kind.is_dir() {
-                if !(current == directory && entry.file_name() == "target") {
+                if !(current == directory
+                    && entry.file_name() == "target"
+                    && crate::analysis::committed_source::is_file_at(
+                        &readable.join("Cargo.toml"),
+                    ))
+                {
                     pending.push(path);
                 }
             } else if path.extension().is_some_and(|extension| extension == "rs")

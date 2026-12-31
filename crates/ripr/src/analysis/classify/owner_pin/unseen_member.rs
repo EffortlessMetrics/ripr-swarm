@@ -228,7 +228,8 @@ fn link_carries_no_rust(link: &Path) -> bool {
     })
 }
 
-/// Every `.rs` file under `member_dir`, skipping the member's own `target/`.
+/// Every `.rs` file under `member_dir`, skipping the `target/` beside its
+/// manifest.
 /// `None` for a symlink that may carry Rust, an unlistable directory, a `.rs` entry that is not a
 /// regular file, or past [`MEMBER_FILES`].
 fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
@@ -246,7 +247,13 @@ fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
                 return None;
             }
             if kind.is_dir() {
-                if !(directory == member_dir && entry.file_name() == "target") {
+                // Only the build directory beside the manifest; a caller may
+                // hand in a library directory whose `target` is a module
+                // (#23446).
+                if !(directory == member_dir
+                    && entry.file_name() == "target"
+                    && is_file_at(&member_dir.join("Cargo.toml")))
+                {
                     directories.push(path);
                 }
             } else if path.extension().is_some_and(|extension| extension == "rs") {
