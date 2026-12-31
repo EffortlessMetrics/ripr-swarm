@@ -77,7 +77,8 @@ impl Drop for Subject {
 
 fn expect_command(test_script: &str, command: &str) -> Result<(), String> {
     let json = Subject::create(test_script)?.check_json()?;
-    if !json.contains(&format!("\"{command}\"")) {
+    let printed = serde_json::to_string(command).map_err(|e| e.to_string())?;
+    if !json.contains(&printed) {
         return Err(format!(
             "expected `{command}` for `{test_script}` in: {json}"
         ));
@@ -91,9 +92,13 @@ fn jest_verify_command_passes_the_config_that_the_test_script_names() -> Result<
         "jest --config ./scripts/jest/Jest.config.js",
         "npx --no-install jest --config ./scripts/jest/Jest.config.js --coverage=false test/age.test.js",
     )?;
+    // `cmd` keeps single quotes as part of the name, so Windows gets double ones.
+    let quote = if cfg!(windows) { '"' } else { '\'' };
     expect_command(
         "jest -c 'conf/unit jest.js' --silent",
-        "npx --no-install jest --config 'conf/unit jest.js' --coverage=false test/age.test.js",
+        &format!(
+            "npx --no-install jest --config {quote}conf/unit jest.js{quote} --coverage=false test/age.test.js"
+        ),
     )
 }
 
