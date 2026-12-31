@@ -1,0 +1,10 @@
+# A changed function or constant imported through an index file reads as the direct import (#23616), RIPR-SPEC-0095.
+[[extend]]
+id = "RIPR-SPEC-0095"
+tests = [
+  "crates/ripr/tests/typescript_value_through_package_index.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/mod.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]

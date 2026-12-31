@@ -1759,7 +1759,7 @@ impl TypeScriptAdapter {
             &mut all_tests,
         );
 
-        let classes = related_tests::ExportedClasses::from_owners(&all_owners);
+        let mut classes = related_tests::ExportedClasses::from_owners(&all_owners);
         reexport_index.prune_absent_class_imports(
             &mut all_tests,
             &plain_require_locals,
@@ -1775,8 +1775,12 @@ impl TypeScriptAdapter {
             Some(&options.root),
         );
 
-        // A named import of a class through a re-export barrel reads as the
-        // direct import of the declaring module (#13592 B3).
+        // A named import of a class, or of a changed function or constant,
+        // through a re-export barrel reads as the direct import of the
+        // declaring module (#13592 B3).
+        classes.follow_changed_values(&all_owners, |file| {
+            changed_paths.contains(&normalized_path(file))
+        });
         reexport_index.rewrite_class_barrel_imports(
             &mut all_tests,
             &classes,

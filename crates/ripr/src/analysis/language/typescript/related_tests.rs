@@ -2729,8 +2729,9 @@ fn body_declares_class(body_text: &str, name: &str) -> bool {
 /// `(module, class_name)` for named exports and the modules whose default
 /// export is a class. Only these names, and the named exported instance
 /// factories of those classes, are rewritten by
-/// [`ReExportIndex::with_class_barrel_imports`]; a barrel name that resolves
-/// to any other function, constant or type is never touched.
+/// [`ReExportIndex::with_class_barrel_imports`], with the changed functions
+/// and constants [`Self::follow_changed_values`] adds; a barrel name that
+/// resolves to any other function, constant or type is never touched.
 #[derive(Debug, Default)]
 pub(crate) struct ExportedClasses {
     named: HashSet<(String, String)>,
@@ -2742,6 +2743,9 @@ pub(crate) struct ExportedClasses {
     /// import binds, so the factory-built receiver rules see it the same way.
     /// Never consulted by [`ReExportIndex::prune_absent_class_imports`].
     factories: HashSet<(String, String)>,
+    /// `(module, name)` for each function and constant of a changed file.
+    /// Never consulted by [`ReExportIndex::prune_absent_class_imports`].
+    values: HashSet<(String, String)>,
 }
 
 impl ExportedClasses {
@@ -2773,14 +2777,41 @@ impl ExportedClasses {
         classes
     }
 
+    /// Follow the top-level functions and constants of the files `changed`
+    /// admits as well. A test that imports one through its package's index
+    /// (`import { LIMIT } from '../src'`) binds the very value a direct import
+    /// binds, so the rules that ask for a direct import read it the same way.
+    pub(crate) fn follow_changed_values(
+        &mut self,
+        owners: &[TypeScriptOwner],
+        changed: impl Fn(&Path) -> bool,
+    ) {
+        self.values.extend(
+            owners
+                .iter()
+                .filter(|owner| {
+                    owner.class_name.is_none()
+                        && matches!(
+                            owner.owner_kind,
+                            OwnerKind::Function
+                                | OwnerKind::ArrowFunction
+                                | OwnerKind::ModuleFunction
+                        )
+                        && changed(&owner.file)
+                })
+                .map(|owner| (normalized_module_path(&owner.file), owner.name.clone())),
+        );
+    }
+
     fn is_empty(&self) -> bool {
-        self.named.is_empty() && self.default_modules.is_empty()
+        self.named.is_empty() && self.default_modules.is_empty() && self.values.is_empty()
     }
 
     /// Whether `(module, name)` is a named export the barrel rewrite follows:
-    /// an owner's class or a named exported instance factory of one.
+    /// an owner's class, a named exported instance factory of one, or a
+    /// changed function or constant.
     fn follows_named(&self, key: &(String, String)) -> bool {
-        self.named.contains(key) || self.factories.contains(key)
+        self.named.contains(key) || self.factories.contains(key) || self.values.contains(key)
     }
 }
 
