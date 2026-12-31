@@ -1326,26 +1326,37 @@ boundary without changing the guards (#4104 E):
     no earlier exit. The call is wrapped in `() => ...`, or in an `async`
     arrow for a rejection matcher.
   - That assertion is one the runner reaches and reads with its own matcher
-    (#23033). It is a direct statement (bare, awaited or returned) of the
-    callback of a plain `test` or `it` whose title is a string or template
-    literal, registered at the top level or in a plain `describe`; the
-    callback takes no parameter (an AVA assertion may take its context).
-    Before it there are only inert `const` / `let`
-    declarations, owner calls with literal arguments that provably stay out of
-    the guard, value checks of such calls against literals (`toBe`,
-    `toEqual`, `toStrictEqual`, `assert.equal`, `strictEqual`, `deepEqual`,
-    `deepStrictEqual`), and error assertions that enter the guard and pass on
-    the error that assertion passes on. Anywhere in the test file, `expect` is
-    only called or used to build a matcher argument with `expect.any`,
-    `anything`, `arrayContaining`, `objectContaining`, `stringContaining` or
-    `stringMatching`, so there is no `expect.extend` and no alias of it; no
-    import renames `expect` or a hook; and every `beforeEach`, `beforeAll`,
-    `afterEach`, `afterAll`, `aroundEach` or `aroundAll` callback is written
-    there and takes no parameter. Another plain `test` or `it` may also call
-    `expect.soft`, `expect.assertions`, `expect.hasAssertions`,
-    `expect.closeTo`, a member of `expect.not` or another object's
-    `.expect(..)`: those act on the test that makes them. In the asserting
-    test, a hook or anywhere else they refuse. A runner setup file is not read.
+    (#23033). It is a direct statement (bare, awaited or returned) of a `test`
+    or `it` callback, registered at the top level or in a `describe` with no
+    parameters. The registration may use `.only`, `.concurrent` or
+    `.sequential`, and may take a number or an options object of literal
+    values without `skip`, `skipIf`, `runIf`, `todo`, `fails` or
+    `expectFailure`. The title is any value written in that place. The callback
+    takes no parameter (an AVA assertion may take its context). `.each`,
+    `.skip`, `.todo`, `.fails` and loops are not read.
+  - Before it stand only expression statements and `const` / `let`
+    declarations that the test gets past: no `if`, loop, `switch`, `try`,
+    `return`, `throw`, labeled statement or block; no call of `skip`,
+    `skipIf`, `runIf`, `todo`, `fail`, `unreachable`, `pending`, `plan` or
+    `exit`; no `this`, computed call or computed assignment; no `await` of
+    anything but an assertion; no `spyOn` of anything but `console`,
+    `process`, `Math` or `Date`; no local or assignment named `expect`,
+    `assert` or like the owner; of an AVA context, only its assertions; no
+    assertion of literals alone that fails as written (`expect(1).toBe(2)`,
+    `assert(false)`); and each `expect.assertions(n)` names the number of
+    `expect(..)` calls written in the callback. A statement that merely may
+    fail is accepted: where it fails on both versions the test is red on both,
+    which reads here as it does for a failing value check elsewhere.
+  - Anywhere in the test file, `expect` is only called, used to build a matcher
+    argument (`expect.any`, `anything`, `arrayContaining`, `closeTo`,
+    `objectContaining`, `stringContaining`, `stringMatching`, `expect.not.*`)
+    or called as `expect.soft`, `hasAssertions`, `fail`, `unreachable` or,
+    inside a test, `assertions`, so there is no `expect.extend` and no alias
+    of it; there is no `eval`, `vi.mock`, `vitest.mock`, `jest.mock`,
+    `doMock`, `vi.stubGlobal` or `replaceProperty`; no import renames `expect`
+    or a hook; and every `beforeEach`, `beforeAll`, `afterEach`, `afterAll`,
+    `aroundEach` or `aroundAll` callback is written there, takes no parameter
+    and calls nothing that skips. A runner setup file is not read.
   - That same assertion passes on exactly one of the old and new errors:
     - a string payload is a substring of the message;
     - a class payload names one of the built-ins above and is read as
@@ -1354,10 +1365,14 @@ boundary without changing the guards (#4104 E):
     - a chai class and string payload needs both;
     - a `toThrow` regex is anchored plain text equal to the message;
     - a `node:assert` regex is plain text tested against `Name: message`;
-    - a `toThrow` object holds `message` alone, and only in a test file that
-      imports `expect` from `@jest/globals`: Jest compares `message`, while
-      Vitest deep-compares the thrown `Error` with the object, which never
-      matches (#23033);
+    - a `toThrow` object holds `message` alone, and only where Jest runs the
+      test: the file imports `expect` from `@jest/globals`, or its nearest
+      `package.json` depends on `jest` or sits beside a Jest config, neither
+      that manifest nor the workspace's names Vitest, no Vitest config is
+      there, and the file imports no other runner. Jest compares `message`.
+      Vitest 3.2 refuses a plain object as the expected value and Vitest 5
+      deep-compares the thrown `Error` with it, so there the assertion fails
+      on both versions (#23033);
     - a `node:assert`, AVA or `toMatchObject` expectation is a built-in
       `new X("...")` or an object with only literal `name`, `message` and
       `instanceOf` keys.

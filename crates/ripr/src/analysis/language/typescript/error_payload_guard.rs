@@ -1534,8 +1534,9 @@ pub(crate) fn error_payload_credits(
 
 /// Whether `payload` is a `toThrow` object that no version of the change can
 /// satisfy: both sides construct a built-in error, and the test file imports
-/// Vitest, which deep-compares the thrown `Error` with the plain object
-/// (#23033). Jest compares `message` alone.
+/// Vitest, where such an assertion fails on both versions (#23033): Vitest 3.2
+/// refuses a plain object as the expected value and Vitest 5 deep-compares the
+/// thrown `Error` with it. Jest compares `message` alone.
 pub(crate) fn vitest_object_never_matches(
     payload: &TypeScriptErrorPayload,
     facts: &ErrorChangeFacts,

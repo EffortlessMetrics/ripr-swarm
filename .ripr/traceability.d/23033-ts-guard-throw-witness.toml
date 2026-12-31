@@ -3,6 +3,8 @@
 id = "RIPR-SPEC-0027"
 tests = [
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_needs_an_assertion_that_runs",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_keeps_an_assertion_that_runs",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::a_to_throw_object_counts_in_a_project_that_runs_jest",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::a_thrown_error_never_matches_a_vitest_to_throw_object",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::a_jest_to_throw_object_and_the_refusals_around_it",
 ]

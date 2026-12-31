@@ -814,57 +814,131 @@ const RUNS: &str = r#"expect(() => guard("constructor")).toThrow(/^no$/);"#;
 
 #[test]
 fn inline_guarded_throw_needs_an_assertion_that_runs() -> Result<(), Box<dyn Error>> {
-    // #23033: in each shape Vitest's result is the same before and after.
-    let skipped = [
+    // #23033: in each shape the runner's result is the same before and after,
+    // or ripr cannot show that the test reaches the assertion.
+    let body = [
+        // The assertion is not a direct statement, or something leaves first.
         format!("const z = 0; if (z) {{ {RUNS} }} guard('a');"),
         format!("try {{ guard('a'); }} catch {{ {RUNS} }}"),
+        format!("if (guard('a')) return; {RUNS}"),
+        format!("return; {RUNS}"),
+        format!("return expect(guard('a')).toBe('a'); {RUNS}"),
+        format!("for (const k of []) {{}} {RUNS}"),
+        format!("switch (1) {{ case 1: return; }} {RUNS}"),
+        format!("a: {{ break a; }} {RUNS}"),
+        format!("process.exit(0); {RUNS}"),
+        format!("await new Promise(() => {{}}); {RUNS}"),
+        // A literal check that fails as written, or a count that cannot hold.
         format!("expect(1).toBe(2); {RUNS}"),
+        format!("expect(true).not.toBeTruthy(); {RUNS}"),
+        format!("assert(false); {RUNS}"),
+        format!("assert.equal(1, 2); {RUNS}"),
+        format!("expect.fail('x'); {RUNS}"),
+        format!("assert.fail('x'); {RUNS}"),
         format!("expect.assertions(5); {RUNS}"),
         format!("{RUNS} expect.assertions(5);"),
-        format!("guard('constructor'); {RUNS}"),
-        format!("expect(guard('constructor')).toBe('a'); {RUNS}"),
-        format!("JSON.parse('{{'); {RUNS}"),
-        format!(r#"expect(() => guard("constructor")).toThrow("zz"); {RUNS}"#),
-        format!(r#"expect(() => guard("a")).toThrow(/^no$/); {RUNS}"#),
-        format!(r#"expect(() => guard("constructor")).not.toThrow("zz"); {RUNS}"#),
-        // What can skip the test or replace the matcher, anywhere in the file.
-        format!(
-            "{RUNS} }}); expect.extend({{ toThrow() {{ return {{ pass: true, message: () => '' }}; }} }}); test('u', () => {{"
-        ),
-        format!("{RUNS} }}); const e = expect; e.extend({{}}); test('u', () => {{"),
-        format!("{RUNS} }}); beforeEach((c) => c.skip()); test('u', () => {{"),
-        format!("{RUNS} }}); beforeAll((...all) => all); test('u', () => {{"),
-        // A call that acts on its own test, from a hook or the file's top.
-        format!("{RUNS} }}); beforeEach(() => {{ expect.assertions(5); }}); test('u', () => {{"),
-        format!("{RUNS} }}); afterEach(() => {{ expect.hasAssertions(); }}); test('u', () => {{"),
-        format!("{RUNS} }}); expect.assertions(5); test('u', () => {{"),
-        format!("expect.soft(1).toBe(2); {RUNS}"),
-        format!("const agent = {{ expect: (n) => n }}; agent.expect(200); {RUNS}"),
-        // A sibling can still patch the matcher.
-        format!("{RUNS} }});\ntest('u', () => {{ expect.extend({{}});"),
+        // A local or a replacement stands where the runner's name did.
+        format!("const expect = () => ({{ toThrow() {{}} }}); {RUNS}"),
+        format!("const assert = {{ throws() {{}} }}; assert.throws(() => guard('constructor'), /no/);"),
+        format!("vi.spyOn(m, 'guard').mockReturnValue('a'); {RUNS}"),
+        format!("vi.stubGlobal('expect', 1); {RUNS}"),
+        format!("eval('1'); {RUNS}"),
     ];
-    for body in &skipped {
-        assert_ne!(reads(body)?, "exposed", "{body}");
+    // What can skip the test or replace the matcher or the module, anywhere in
+    // the file.
+    let file = [
+        "expect.extend({ toThrow() { return { pass: true, message: () => '' }; } });",
+        "const e = expect; e.extend({});",
+        "expect['extend']({});",
+        "beforeEach((c) => c.skip());",
+        "beforeAll((...all) => all);",
+        "beforeEach(function () { this.skip(); });",
+        "beforeEach(() => { expect.assertions(5); });",
+        "expect.assertions(5);",
+        "vi.mock('./m', () => ({ guard: () => 'a' }));",
+        "vitest.mock('./m');",
+        "jest.mock('./m');",
+    ];
+    let elsewhere = file
+        .iter()
+        .map(|other| format!("{RUNS} }});\n{other}\ntest('u', () => {{"));
+    let registration = [
+        "test.skip('t', () => { @ });\ntest('u', () => {",
+        "test.todo('t', () => { @ });\ntest('u', () => {",
+        "test.fails('t', () => { @ });\ntest('u', () => {",
+        "test.skipIf(true)('t', () => { @ });\ntest('u', () => {",
+        "test.each([])('t', () => { @ });\ntest('u', () => {",
+        "test('t', { skip: true }, () => { @ });\ntest('u', () => {",
+        "test('t', { todo: true }, () => { @ });\ntest('u', () => {",
+        "test('t', { fails: true }, () => { @ });\ntest('u', () => {",
+        "test('t', { ...o }, () => { @ });\ntest('u', () => {",
+        "test('t', ({ skip }) => { skip(); @ });\ntest('u', () => {",
+        "describe.skip('d', () => { test('t', () => { @ }); });\ntest('u', () => {",
+        "describe('d', { skip: true }, () => { test('t', () => { @ }); });\ntest('u', () => {",
+    ];
+    // Each registration replaces the whole `test('t', () => { .. })`.
+    let registered = registration
+        .iter()
+        .map(|shape| format!("}});\n{}", shape.replace('@', RUNS)));
+    for body in body.into_iter().chain(elsewhere).chain(registered) {
+        assert_ne!(reads(&body)?, "exposed", "{body}");
     }
-    let run = [
-        RUNS.to_string(),
-        format!("guard('a'); const k = 1; {RUNS}"),
-        format!(r#"expect(() => guard("constructor")).toThrow(Error); {RUNS}"#),
-        format!("expect(guard('a')).toBe('a'); {RUNS}"),
-        format!("assert.strictEqual(guard('a'), 'a'); {RUNS}"),
-        format!("{RUNS} expect(guard('a')).toBe('a');"),
-        format!(
-            "{RUNS} }}); beforeEach(() => {{}}); test('u', () => {{ expect(1).toEqual(expect.any(Number));"
-        ),
+    Ok(())
+}
+
+/// The assertion runs in each shape, so the edit is noticed. Where a statement
+/// before it fails on both versions the test is red on both, which reads as it
+/// does for a failing value check elsewhere.
+#[test]
+fn inline_guarded_throw_keeps_an_assertion_that_runs() -> Result<(), Box<dyn Error>> {
+    let earlier = [
+        "",
+        "guard('a'); const k = 1;",
+        "const r = guard('a'); expect(r).toBe('a');",
+        "let x = String('x'); x = 'y';",
+        "expect(() => guard('a')).not.toThrow();",
+        "expect(() => guard('constructor')).toThrow(Error);",
+        "expect(guard('a')).toBeDefined();",
+        "expect(guard('a')).toBeTruthy();",
+        "expect(guard('a')).toEqual(expect.any(String));",
+        "expect([0.3]).toEqual([expect.closeTo(0.3)]);",
+        "expect({}).toEqual(expect.not.objectContaining({ a: 2 }));",
+        "expect.soft(guard('a')).toBe('a');",
+        "expect(1).toBe(1);",
+        "expect.assertions(1);",
+        "expect.assertions(2); expect(guard('a')).toBe('a');",
+        "expect.hasAssertions();",
+        "assert.ok(true); assert.strictEqual(guard('a'), 'a');",
+        "const spy = vi.fn(); spy();",
+        "const cfg = { a: 1 }; cfg.a = 2;",
+        "console.log('x'); vi.useFakeTimers(); vi.spyOn(console, 'log');",
     ];
-    // A sibling test's calls that act on the sibling alone: Vitest still
-    // fails the pinning test after the edit.
+    for statements in earlier {
+        let body = format!("{statements} {RUNS}");
+        assert_eq!(reads(&body)?, "exposed", "{body}");
+    }
+    let registration = [
+        "test.only('t', () => { @ });",
+        "it.only('t', () => { @ });",
+        "test.concurrent('t', () => { @ });",
+        "describe.only('d', () => { test('t', () => { @ }); });",
+        "describe.concurrent('d', () => { test('t', () => { @ }); });",
+        "describe(guard.name, () => { test('t', () => { @ }); });",
+        "test('t', { timeout: 1000 }, () => { @ });",
+        "test('t', () => { @ }, { retry: 0 });",
+        "test('t' + ' x', () => { @ });",
+        "const title = 't';\ntest(title, () => { @ });",
+    ];
+    for shape in registration {
+        // The shape stands in place of the file's plain test.
+        let body = format!("}});\n{}\ntest('u', () => {{", shape.replace('@', RUNS));
+        assert_eq!(reads(&body)?, "exposed", "{shape}");
+    }
+    // A sibling test's calls act on the sibling alone, and a hook with no
+    // parameter runs before the assertion does.
     let sibling = [
-        "expect.soft(1).toBe(1);",
         "expect.assertions(1); expect(1).toBe(1);",
         "expect.hasAssertions(); expect(1).toBe(1);",
-        "expect(0.3).toEqual(expect.closeTo(0.3));",
-        "expect({}).toEqual(expect.not.objectContaining({ a: 2 }));",
         "const agent = { expect: (n) => n }; agent.expect(200);",
     ];
     for other in sibling {
@@ -875,16 +949,71 @@ fn inline_guarded_throw_needs_an_assertion_that_runs() -> Result<(), Box<dyn Err
             assert_eq!(reads(&body)?, "exposed", "{body}");
         }
     }
-    for body in &run {
-        assert_eq!(reads(body)?, "exposed", "{body}");
+    let hooked = format!(
+        "{RUNS} }});\nbeforeEach(() => {{}}); afterEach(() => {{ expect.hasAssertions(); }}); test('u', () => {{"
+    );
+    assert_eq!(reads(&hooked)?, "exposed");
+    Ok(())
+}
+
+/// The classification of the inline edit under a `toThrow` object, in a
+/// project with `manifest` and no runner import.
+fn reads_jest(manifest: &str, extra: Option<(&str, &str)>) -> Result<String, Box<dyn Error>> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    fs::create_dir(root.join("src"))?;
+    fs::write(root.join("package.json"), manifest)?;
+    if let Some((name, text)) = extra {
+        fs::write(root.join(name), text)?;
     }
+    let owner = |statement: &str| FUNCTION.replace("@G", &inline(CONDITION, statement));
+    fs::write(root.join("src/m.ts"), owner(NEW))?;
+    fs::write(
+        root.join("src/m.test.ts"),
+        "import { guard } from './m';\ntest('t', () => { expect(() => guard(\"constructor\")).toThrow({ message: \"no\" }); });\n",
+    )?;
+    let patch = format!(
+        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -2,1 +2,1 @@\n-  {}\n+  {}\n",
+        inline(CONDITION, OLD),
+        inline(CONDITION, NEW),
+    );
+    fs::write(root.join("diff.patch"), patch)?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--root", ".", "--diff", "diff.patch", "--json"])
+        .output()?;
+    let report: Value = serde_json::from_slice(&output.stdout)?;
+    Ok(report["findings"][0]["classification"]
+        .as_str()
+        .ok_or("missing classification")?
+        .to_string())
+}
+
+/// Jest compares a `toThrow` object by `message` alone, so it notices the edit
+/// where the project can only be running Jest.
+#[test]
+fn a_to_throw_object_counts_in_a_project_that_runs_jest() -> Result<(), Box<dyn Error>> {
+    let jest = r#"{"devDependencies":{"jest":"^29"}}"#;
+    assert_eq!(reads_jest(jest, None)?, "exposed");
+    let config = Some(("jest.config.js", "module.exports = {};\n"));
+    assert_eq!(reads_jest("{}", config)?, "exposed");
+    for manifest in [
+        "{}",
+        r#"{"devDependencies":{"@types/jest":"^29"}}"#,
+        r#"{"devDependencies":{"jest":"^29","vitest":"^3"}}"#,
+        r#"{"scripts":{"test":"vitest run"},"devDependencies":{"jest":"^29"}}"#,
+    ] {
+        assert_eq!(reads_jest(manifest, None)?, "weakly_exposed", "{manifest}");
+    }
+    let vitest = Some(("vitest.config.mjs", "export default {};\n"));
+    assert_eq!(reads_jest(jest, vitest)?, "weakly_exposed");
     Ok(())
 }
 
 #[test]
 fn a_thrown_error_never_matches_a_vitest_to_throw_object() -> Result<(), Box<dyn Error>> {
-    // #23033: Vitest deep-compares the `Error` with the object, so the test
-    // fails on both versions, in both spellings.
+    // #23033: Vitest 3 refuses a plain object and Vitest 5 deep-compares the
+    // `Error` with it, so the test fails on both versions, in both spellings.
     for assertion in [
         r#"expect(() => guard("constructor")).toThrow({ message: "no" });"#,
         r#"expect(() => guard("constructor")).toThrow({ message: "nope" });"#,

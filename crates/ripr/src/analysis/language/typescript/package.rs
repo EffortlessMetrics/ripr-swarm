@@ -1115,6 +1115,54 @@ fn detect_config_file_framework(root: &Path) -> Option<TsFramework> {
     None
 }
 
+/// Whether the project of `test_file` provably runs it with Jest: its nearest
+/// `package.json` depends on `jest` or sits beside a Jest config, neither it
+/// nor the workspace's names Vitest, and the file imports no other runner
+/// (#23033).
+pub(super) fn only_jest_runs(
+    workspace_root: &Path,
+    test_file: &Path,
+    imports: &[super::types::TypeScriptImport],
+) -> bool {
+    if imports.iter().any(|import| {
+        matches!(
+            import.source.as_str(),
+            "vitest" | "node:test" | "test" | "ava" | "mocha" | "bun:test" | "@playwright/test"
+        )
+    }) {
+        return false;
+    }
+    let discovery = resolve_package_discovery(test_file, workspace_root);
+    let Some(package) = discovery.package_root else {
+        return false;
+    };
+    let package = workspace_root.join(package);
+    let other = discovery
+        .workspace_root
+        .map(|root| workspace_root.join(root));
+    let names_vitest = [Some(&package), other.as_ref(), Some(&workspace_root.to_path_buf())]
+        .into_iter()
+        .flatten()
+        .any(|directory| {
+            read_config_capped(workspace_root, &directory.join("package.json"))
+                .is_ok_and(|manifest| manifest.contains("vitest"))
+                || ["ts", "js", "mjs", "mts", "cjs", "cts", "json"]
+                    .iter()
+                    .any(|extension| {
+                        directory.join(format!("vitest.config.{extension}")).exists()
+                            || directory
+                                .join(format!("vitest.workspace.{extension}"))
+                                .exists()
+                    })
+        });
+    !names_vitest
+        && (detect_config_file_framework(&package) == Some(TsFramework::Jest)
+            || read_config_capped(workspace_root, &package.join("package.json"))
+                .ok()
+                .and_then(|manifest| parse_manifest_facts(&manifest))
+                .is_some_and(|facts| facts.dep_names.iter().any(|dep| dep == "jest")))
+}
+
 /// Candidate test runners whose registrations ripr does not read (#16962).
 /// Dependency names match exactly or, for `*` entries, by prefix. A candidate
 /// is flagged only when `admission::models_runner_source` also says ripr does

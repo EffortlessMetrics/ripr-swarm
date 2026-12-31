@@ -17,8 +17,9 @@ Analyze the committed change in `diff.patch` with the TypeScript adapter.
 
 ## Then
 
-One `weakly_exposed` finding. Vitest deep-compares the thrown `Error` with the
-plain object, so the test fails on both versions.
+One `weakly_exposed` finding. The test fails on both versions: Vitest 3.2
+refuses a plain object as the expected value, and Vitest 5 deep-compares the
+thrown `Error` with it.
 
 ## Must Not
 
