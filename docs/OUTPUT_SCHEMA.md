@@ -4058,6 +4058,12 @@ JSON fields:
   line. With
   it, a bare `toThrow()` packet targets `toThrow('<message>')` (RIPR-SPEC-0087
   G-C). Without it, the generic `Error` gets no packet.
+  When the previous error already matches the named class (#22005),
+  `typescript_error_class_accepts_old: <class>` rules out a bare class
+  target. This covers the same class and named same-file bases. A
+  `typescript_error_message_pin` can still supply a distinguishing literal
+  for a single replaced throw of a built-in error or empty local subclasses
+  that inherit its constructor. Otherwise the packet stays unavailable.
   Pinned error class (#22006): `typescript_error_class_pin: <Class>` evidence
   names the new class when a change swaps one built-in error class for a
   sibling, the related tests check only the message, and their calls certainly
