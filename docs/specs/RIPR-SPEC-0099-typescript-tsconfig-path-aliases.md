@@ -375,6 +375,14 @@ unreadable or invalid manifest, a non-string, absolute, root-escaping or
 unresolvable `main`, a symlink, or a join that escaped the root keeps the
 lexical module (fail-closed). The alias branch is unchanged.
 
+Node's lookup order amendment (#22594): `.`, `..` and a specifier that ends in
+`/`, `/.` or `/..` name the directory also beside a file module of the same
+name, so they never relate a test to that file. A file named exactly like the
+extensionless specifier (`lib/parse` beside `lib/parse.js`) is what such a
+specifier loads, so it does not relate a test to `lib/parse.js` either, unless
+it names `/parse` itself (`require('./parse.js')`): it may then hand that file's
+exports on, and the relation stays.
+
 Own-package build entry (#15342): when a relative directory import names the
 importer's own package and its JavaScript `main` names unindexed build output,
 the adapter can attribute the import to the manifest's single `source` or a
@@ -654,6 +662,15 @@ The candidate fails closed before any filesystem probe when the joined path
 climbs above the workspace root or carries a rooted or prefix component, and
 a `..` segment captured from the importer's specifier by a `*` is never
 applied.
+
+Bundle amendment (#22911): when no target of an entry and no `src/`
+counterpart of one is an indexed source, and every runtime target is a file
+directly in build folders whose name is the package's name (with or without its
+scope), the words of the subpath, and then only format or mode words (`cjs`,
+`esm`, `umd`, `production`, `min`), the package's one `src/index` source is the
+entry, or `src/<subpath>` for a subpath. A bundle with another name, a second
+target with another name and two such sources fail closed. A build
+target below `dist/src/` has its counterpart in `src/`.
 
 ## Metrics
 

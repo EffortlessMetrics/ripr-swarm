@@ -14,7 +14,7 @@ are separate adapters and are not part of plugin 0.1.0.
 | --- | --- | --- |
 | MCP server | `core`, stdio, `ripr mcp --stdio` | Existing [read-only MCP server](mcp.md); no new transport or source-edit/test-execution authority. |
 | Setup skill | `ripr-setup`, qualified invocation `/ripr:ripr-setup` | Binary capability, server approval, live tools, startup root, and an explicit first analysis. |
-| Repair skill | `ripr-repair`, qualified invocation `/ripr:ripr-repair` | One bounded repair with a [durable CLI attempt](../REPAIR_ATTEMPT.md) and separately executed checks. |
+| Repair skill | `ripr-repair`, qualified invocation `/ripr:ripr-repair` | One static read, then break-and-test with separately executed checks; a [durable CLI attempt](../REPAIR_ATTEMPT.md) for a repair-ready gap. |
 
 The package declares no separate commands, hooks, reminders, bundled
 executable, or credentials. Plugin version 0.1.0 is independent of the RIPR

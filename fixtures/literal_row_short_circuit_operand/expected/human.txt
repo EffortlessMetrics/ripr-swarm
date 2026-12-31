@@ -2,10 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/literal_row_short_circuit_operand/input
 
-Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 2 unclear. 2 found, 0 suppressed by your settings
+Summary: 2 changed behaviors checked on 1 candidate line: 2 unclear
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -21,17 +21,16 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
+  Next step: Trace the changed value to its output or effect, and inspect what the related test
+    actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or
+    tighten a test only if this finds a gap; compare old and new code with the project's configured
+    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   File: ./src/lib.rs:2
   Static exposure: unknown (severity: note, confidence 0.66)
   Gap ID (for scripts): gap:rust:src/lib.rs:over2:predicate_boundary:predicate:a==10_b>10
   Changed behavior: a >= 10 && b > 10
   Analyzer limit: ripr could not follow the changed value to something a test can check (a return value or side effect)
   Related test: tests/gate.rs:4 the_other_operand_is_false
-  Next step: Trace the changed value to its output or effect, and inspect what the related test
-    actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or
-    tighten a test only if this finds a gap; compare old and new code with the project's configured
-    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
   Evidence: reach yes · infection weak · propagation unknown · observation yes · assertion not established
     - reach yes: Related tests appear to reach over2: the_other_operand_is_false
     - infection weak: Every related test asserts the owner only at literal inputs where the changed owner and its baseline evaluate to the same value (for example `over2(10, 10)`), so…
@@ -46,8 +45,5 @@ No test stub here: the spot a stub would target is not a reported gap; strengthe
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:2 (unknown: propagation unclear); kind: return_value; reason: No clear propagation path from changed behavior to an observable sink
-  Hidden classes:
-    unknown: propagation unclear = ripr could not follow the change through an opaque boundary
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+  Not listed: 1 ripr could not judge
+  More: rerun with --format human-full (full evidence) or --format json (machine data)

@@ -1,0 +1,7 @@
+# Registers the other spellings of a focused registration (#17986) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_focused_registration.rs::a_test_beside_fit_fdescribe_or_the_only_option_earns_no_credit",
+  "crates/ripr/tests/typescript_focused_registration.rs::a_call_that_only_looks_like_a_focus_keeps_the_reading",
+]

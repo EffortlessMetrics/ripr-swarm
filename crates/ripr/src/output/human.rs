@@ -591,6 +591,18 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     drill_in: Option<&FindingDrillIn>,
     provenance: CheckDiffProvenance,
 ) -> String {
+    // The body returns early for a run with no findings; every return passes here.
+    let report = render_bounded_unescaped(output, config, drill_in, provenance);
+    crate::output::path::LineBreakNames::of_findings(&output.root, &output.findings)
+        .keep_on_one_line(report)
+}
+
+fn render_bounded_unescaped(
+    output: &CheckOutput,
+    config: &RiprConfig,
+    drill_in: Option<&FindingDrillIn>,
+    provenance: CheckDiffProvenance,
+) -> String {
     let triage = triage::select_human_triage(output, config);
     let all_clear = !output.findings.is_empty()
         && triage::reads_all_clear(&triage, output, drill_in, provenance);
@@ -665,6 +677,17 @@ pub(crate) fn render_full_with_config(output: &CheckOutput, config: &RiprConfig)
 /// `--format human-full` as the digest suggests never loses the commands the
 /// digest printed (#4379, #4321).
 pub(crate) fn render_full_with_config_and_navigation(
+    output: &CheckOutput,
+    config: &RiprConfig,
+    drill_in: Option<&FindingDrillIn>,
+) -> String {
+    // The body returns early for a run with no findings; every return passes here.
+    let report = render_full_unescaped(output, config, drill_in);
+    crate::output::path::LineBreakNames::of_findings(&output.root, &output.findings)
+        .keep_on_one_line(report)
+}
+
+fn render_full_unescaped(
     output: &CheckOutput,
     config: &RiprConfig,
     drill_in: Option<&FindingDrillIn>,
@@ -1278,7 +1301,7 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             } else {
                 out.push_str(&format!(
                     "  Not analyzed: {subject} in a language ripr is not set up to analyze.\n  Fix: {}\n",
-                    limitation.recovery.detail
+                    crate::output::path::prose_path_text(&limitation.recovery.detail)
                 ));
             }
             continue;
@@ -1287,11 +1310,13 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             // #13894: the operator's own scope request, not a limitation.
             out.push_str(&format!(
                 "  Scope note: {}.\n",
-                limitation
-                    .bounded_detail
-                    .as_deref()
-                    .unwrap_or_else(|| limitation.kind.plain_label())
-                    .trim_end_matches('.')
+                crate::output::path::prose_path_text(
+                    limitation
+                        .bounded_detail
+                        .as_deref()
+                        .unwrap_or_else(|| limitation.kind.plain_label())
+                        .trim_end_matches('.')
+                )
             ));
             continue;
         }
@@ -1329,7 +1354,12 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             } else {
                 detail.trim_end_matches('.')
             };
-            out.push_str(&format!("; {detail}"));
+            // A producer's cause can quote a file name; the row stays one
+            // line whichever producer wrote it (#17514).
+            out.push_str(&format!(
+                "; {}",
+                crate::output::path::prose_path_text(detail)
+            ));
         }
         let recovery = limitation.recovery.kind;
         let recovery_label = if plain || recovery.plain_label() == recovery.as_str() {
@@ -1341,7 +1371,7 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             "; recovery: {recovery_label} — {}.\n",
             // The recovery detail is often a full sentence; the line supplies
             // its own terminal period.
-            limitation.recovery.detail.trim_end_matches('.')
+            crate::output::path::prose_path_text(limitation.recovery.detail.trim_end_matches('.'))
         ));
     }
     out.push('\n');
@@ -1815,6 +1845,14 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
     };
     let mut note = if let Some(first) = no_path_note::shared_first_test(&output.findings) {
         format!("Note: {lead} {scope_summary} {}.", first.no_tests)
+    } else if output
+        .findings
+        .iter()
+        .any(crate::output::next_step::partial_reach_search)
+    {
+        format!(
+            "Note: {lead} {scope_summary} Some files were outside the search. Follow each finding's next step and rerun with a wider index before deciding whether a test is missing."
+        )
     } else {
         format!(
             "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
@@ -2068,7 +2106,7 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
             "\nTo enable, append {items} to the existing `languages.enabled` array in {target}.\n"
         );
     }
-    let enabled_line = preview_enablement_toml(output);
+    let enabled_line = preview_enablement_toml(output, config);
     match crate::config::missing_language_list_edit(config) {
         MissingLanguageListEdit::AppendTable => {
             format!("\nTo enable, add to {target}:\n\n[languages]\n{enabled_line}\n")
@@ -2089,7 +2127,7 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
 /// below it (#7648): a root with `backend/Cargo.toml` has its Rust files
 /// analyzed, and a list without `rust` would switch that off.
 ///
-fn preview_enablement_toml(output: &CheckOutput) -> String {
+fn preview_enablement_toml(output: &CheckOutput, config: &RiprConfig) -> String {
     let keep_rust = crate::domain::enablement_tip_keeps_rust(&output.root);
     // Keep the preview languages this diff shows are already on (their
     // advisories say so), then add every language still off, so one edit
@@ -2112,6 +2150,14 @@ fn preview_enablement_toml(output: &CheckOutput) -> String {
             && !enabled.contains(&id)
         {
             enabled.push(id);
+        }
+    }
+    // An explicit list replaces detection, so a language detection turned on
+    // for this root must be in the list too, also when this diff changes none
+    // of its files (#22768).
+    for id in config.languages().enabled() {
+        if *id != crate::domain::LanguageId::Rust && !enabled.contains(id) {
+            enabled.push(*id);
         }
     }
     let mut to_add = Vec::new();
@@ -2193,12 +2239,14 @@ fn capitalize_first(s: &str) -> String {
 
 /// Render one finding section for the human-readable CLI output.
 pub fn render_finding(finding: &Finding) -> String {
-    terminal_safe(render_finding_with_config(
+    let out = render_finding_with_config(
         finding,
         &RiprConfig::default(),
         Path::new("."),
         JsonPointerWording::CheckFlag,
-    ))
+    );
+    let names = crate::output::path::LineBreakNames::of_findings(Path::new("."), [finding]);
+    terminal_safe(names.keep_on_one_line(out))
 }
 
 /// Render one finding with the bounded context follow-up for the selected
@@ -2280,7 +2328,9 @@ pub(crate) fn render_finding_with_context_command_and_files(
     ));
     out.push_str(&format!("\nNext: {context_command}\n"));
     push_powershell_variant(&mut out, "", context_command);
-    terminal_safe(out)
+    terminal_safe(
+        crate::output::path::LineBreakNames::of_findings(root, [finding]).keep_on_one_line(out),
+    )
 }
 
 /// Follow a bash command line with its PowerShell form when PowerShell needs a

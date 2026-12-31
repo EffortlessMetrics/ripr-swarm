@@ -3293,7 +3293,7 @@ fn candidate_call_rows(
                             for (parameter, argname) in &measured {
                                 row.lengths.extend(
                                     case.get(argname)
-                                        .and_then(|value| length_boundary::display_length(value))
+                                        .and_then(|value| length_boundary::static_length(value))
                                         .map(|length| (parameter.clone(), length)),
                                 );
                             }
@@ -3632,6 +3632,14 @@ fn bind_call_arguments(
                 },
             );
         } else if let Some(value) = super::test_local_literal::test_module_constant(test, value) {
+            bindings.insert(
+                name,
+                Binding {
+                    value,
+                    from_default: false,
+                },
+            );
+        } else if let Some(value) = super::class_constant::test_class_constant_value(test, value) {
             bindings.insert(
                 name,
                 Binding {
@@ -4260,6 +4268,16 @@ mod setup_side;
 
 pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
 
+/// Whether code the related test bodies do not show may call the owner: a
+/// test file's module scope, class bodies, setup hooks, fixtures or helpers,
+/// or a requested fixture (`setup_side::setup_side_owner_channel`).
+pub(super) fn owner_named_outside_test_bodies(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    setup_side::setup_side_owner_channel(owner, related_candidates).is_some()
+}
+
 #[cfg(test)]
 mod numeric_coercion_tests;
 
@@ -4270,6 +4288,12 @@ mod literals_equal_tests;
 
 #[cfg(test)]
 mod call_line_text_tests;
+
+#[cfg(test)]
+mod length_boundary_static_length_tests;
+
+#[cfg(test)]
+mod length_boundary_unreadable_row_tests;
 
 /// The seed line without a trailing `#` comment. A `#` inside a quoted
 /// string (the `float("-inf")` seed) is not a comment.

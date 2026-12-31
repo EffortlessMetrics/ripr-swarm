@@ -71,13 +71,15 @@ fn locate(
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
-        let line_of = |offset: usize| text.get(..offset).map(|head| head.matches('\n').count());
+        // The changed line's own bytes, found once: counting the line breaks
+        // before every node made an 800-line `switch` quadratic (#11738).
+        let first = match changed.checked_sub(1) {
+            None => 0,
+            Some(breaks) => text.match_indices('\n').nth(breaks)?.0 + 1,
+        };
+        let last = text[first..].find('\n').map_or(text.len(), |at| first + at);
         let covers = |span: oxc_span::Span| {
-            let (start, last) = (span.start as usize, (span.end as usize).saturating_sub(1));
-            matches!(
-                (line_of(start), line_of(last)),
-                (Some(first), Some(last)) if first <= changed && changed <= last
-            )
+            span.start as usize <= last && (span.end as usize).saturating_sub(1) >= first
         };
         let mut finder = Finder {
             covers: &covers,

@@ -33,8 +33,8 @@ pub(crate) use process_readings::enable_process_assertion_readings;
 use super::parse_clean_source_file;
 use super::ra::{
     LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
-    is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
-    use_tree_binds_name,
+    is_expect_test_comparison, slice_macro_call_text, slice_text,
+    std_macro_explicit_root_unrebound, std_macro_root_is_unrebound, use_tree_binds_name,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -9963,7 +9963,7 @@ fn is_identifier(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// Whether an rstest attribute on `test` leaves each generated test running
@@ -11213,7 +11213,7 @@ fn cfg_if_macro_use_modules(tree: &ast::TokenTree) -> Option<Vec<(TextSize, Stri
                     .text()
                     .trim_start_matches("r#")
                     .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
             {
                 return None;
             }
@@ -11264,10 +11264,15 @@ fn names_candidate_assertion(path: &str) -> bool {
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
-    path.rsplit("::")
-        .next()
-        .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
-        && std_macro_root_is_unrebound(&path, call.syntax())
+    let Some(leaf) = path.rsplit("::").next() else {
+        return false;
+    };
+    if !(STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf)) {
+        return false;
+    }
+    let unrooted = path.strip_prefix("::").unwrap_or(path.as_str());
+    matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
+        && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
 
 /// Macros of the async test crates that yield a value and cannot leave the
@@ -11846,7 +11851,9 @@ pub(crate) fn dereferenced_identifier(argument: &str) -> &str {
         Some(rest)
             if !rest.is_empty()
                 && !rest.starts_with(|ch: char| ch.is_ascii_digit())
-                && rest.chars().all(|ch| ch.is_alphanumeric() || ch == '_') =>
+                && rest
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_') =>
         {
             rest
         }
@@ -13440,7 +13447,7 @@ fn std_thread_item(path: &ast::PathExpr, function: &ast::Fn) -> Option<String> {
     };
     if !item
         .chars()
-        .all(|character| character.is_alphanumeric() || character == '_')
+        .all(|character| crate::analysis::is_name_letter(character) || character == '_')
     {
         return None;
     }

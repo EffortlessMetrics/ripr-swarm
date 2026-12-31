@@ -23,7 +23,7 @@ const MODULE_HOOK: &str = "setUpModule";
 /// Special names that choose, build or look up what the runner calls, which
 /// `TestCase` itself does not define: a definition anywhere in the method
 /// resolution order counts.
-const LOOKUP_NAMES: [&str; 5] = [
+pub(super) const LOOKUP_NAMES: [&str; 5] = [
     "__class__",
     "__getattr__",
     "__getattribute__",
@@ -174,7 +174,7 @@ fn binds_module_hook(stmt: &Stmt) -> bool {
     binds
 }
 
-fn replaces_a_runner_member(name: &str) -> bool {
+pub(super) fn replaces_a_runner_member(name: &str) -> bool {
     UNITTEST_MEMBERS.contains(&name) || matches!(name, "failureException" | "__call__" | "__init__")
 }
 
