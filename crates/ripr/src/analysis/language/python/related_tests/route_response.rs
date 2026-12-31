@@ -215,7 +215,7 @@ pub(in super::super) fn withdraw_dict_annotated_routes(
 /// string (`patch`, `timeit`, `pdb`, `doctest`, `InteractiveConsole`,
 /// `resolve_name`, and the like) all count as a rebinding. An over-read only refuses.
 pub(in super::super) fn rebinds_builtin_dict(source: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     // Names that reach or write a namespace without spelling the bound
     // name, or run code or resolve a dotted target held in a string.
     const NAMESPACE_WRITERS: [&str; 48] = [

@@ -598,6 +598,11 @@ pub enum StaticLimitKind {
     /// against the asserted value. The gap is withheld and the class is
     /// `static_unknown`. See RIPR-SPEC-0231 / #7133.
     RustLogCaptureUnresolved,
+    /// A related test calls a changed `&mut self` method that returns nothing
+    /// and then compares the same object with an exact assertion, but ripr
+    /// does not follow the change through the object. The gap is withheld and
+    /// the class is `static_unknown`. See RIPR-SPEC-0240 / #22603.
+    RustReceiverStateUnresolved,
     /// A related `#[should_panic]` test with no assertion calls the owner,
     /// and the owner can panic at or after the changed line, but ripr does
     /// not resolve whether the changed code decides the panic the test
@@ -828,6 +833,7 @@ impl StaticLimitKind {
             }
             StaticLimitKind::RustAssertionContextUnresolved => "rust_assertion_context_unresolved",
             StaticLimitKind::RustLogCaptureUnresolved => "rust_log_capture_unresolved",
+            StaticLimitKind::RustReceiverStateUnresolved => "rust_receiver_state_unresolved",
             StaticLimitKind::RustPanicOutcomeUnresolved => "rust_panic_outcome_unresolved",
             StaticLimitKind::RustDebugAssertionProfileUnresolved => {
                 "rust_debug_assertion_profile_unresolved"
@@ -922,7 +928,8 @@ impl StaticLimitKind {
                  reaching path is not resolvable."
             }
             StaticLimitKind::CrossLanguageOracleVisibilityUnresolved => {
-                "This owner is exposed across a language boundary (FFI or binding); whether an \
+                "This owner is exposed across a language boundary (FFI or binding), itself or as \
+                 part of a library only another language can call; whether an \
                  external-language test observes the change is not statically known \u{2014} verify \
                  the external oracle rather than adding a same-language test."
             }
@@ -994,6 +1001,11 @@ impl StaticLimitKind {
                  the captured records, but ripr does not resolve the logger or match the log \
                  format against the asserted text. ripr does not claim a gap; this is a named \
                  limitation, not a coverage claim."
+            }
+            StaticLimitKind::RustReceiverStateUnresolved => {
+                "A related Rust test calls this method and then compares the object it changes \
+                 with an exact assertion, but ripr does not follow the change through the object. \
+                 ripr does not claim a gap; this is a named limitation, not a coverage claim."
             }
             StaticLimitKind::RustPanicOutcomeUnresolved => {
                 "A related Rust `#[should_panic]` test contains a call to this code and passes \

@@ -61,7 +61,7 @@ fn path_tail_names(text: &str) -> Vec<String> {
     while let Some(at) = rest.find("::") {
         rest = &rest[at + 2..];
         let end = rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .unwrap_or(rest.len());
         if end > 0 {
             names.push(rest[..end].to_string());

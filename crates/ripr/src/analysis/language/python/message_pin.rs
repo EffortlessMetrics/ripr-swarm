@@ -67,6 +67,9 @@
 //! `raise Exc(\n    "message"\n)` when the changed line is the lone string
 //! literal between the opening `raise Exc(` and the closing `)`, or the
 //! lone message followed by that `)` on the same line.
+//!
+//! A `raise` with several arguments is read by `several_arguments.rs`
+//! (#22772): the other arguments are unknown text around the message.
 
 use super::admission::nested_blocks;
 use super::assertion_selection::PythonAssertionFocus;
@@ -83,16 +86,19 @@ use super::related_tests::{
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use super::{PythonAssertion, PythonOwner};
+use crate::analysis::language::python::rustpython_substrate::{Mode, Parse, Tok, lexer::lex};
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
+
+pub(super) mod silent_argument;
 
 pub(super) mod argument_raise;
 pub(super) mod local_read;
 pub(super) mod membership;
 pub(super) mod other_raise;
 mod owner_run;
+mod several_arguments;
 
 /// Why a message-only change to a `raise` is not discriminated.
 pub(super) struct MessagePinGap {
@@ -125,8 +131,15 @@ pub(super) fn python_message_pin_gap(
     focus: &PythonAssertionFocus,
 ) -> Option<MessagePinGap> {
     let old_line_text = old_line_text?;
+    let lone = changed_message(line_text, old_line_text, owner, owner_source, line);
+    let argument = if lone.is_none() {
+        several_arguments::argument_message(line_text, old_line_text, owner_source, line)
+    } else {
+        None
+    };
+    let argument_raise_line = argument.as_ref().map(|argument| argument.raise_line);
     let (new_exception, old_message, new_message) =
-        changed_message(line_text, old_line_text, owner, owner_source, line)?;
+        lone.or_else(|| argument.map(|read| (read.exception, read.old, read.new)))?;
     if old_message == new_message {
         return None;
     }
@@ -235,6 +248,13 @@ pub(super) fn python_message_pin_gap(
             if !pattern_is_literal(&pattern) {
                 return None;
             }
+            // With several arguments no reader of the caught exception
+            // (`local_read.rs`) says whether a later line checks the message.
+            if argument_raise_line.is_some()
+                && several_arguments::reads_caught_exception(&candidate.test.body_text)
+            {
+                return None;
+            }
             let readings = (
                 pattern_reading(&pattern, &old_message),
                 pattern_reading(&pattern, &new_message),
@@ -246,8 +266,9 @@ pub(super) fn python_message_pin_gap(
             // non-discriminating pattern.
             if matches!(readings.0, PatternReading::Matches)
                 && !matches!(readings.1, PatternReading::Matches)
-                && let Some(raise_line) =
+                && let Some(raise_line) = argument_raise_line.or_else(|| {
                     changed_raise_start(line_text, old_line_text, owner, owner_source, line)
+                })
                 && *same_message_sibling.get_or_insert_with(|| {
                     owner_has_same_message_sibling(
                         owner,
@@ -302,13 +323,28 @@ pub(super) fn python_message_pin_gap(
     if both.is_empty() && neither.is_empty() && other_class.is_empty() && unreached.is_empty() {
         return None;
     }
+    let around = |message: &str| {
+        if argument_raise_line.is_some() {
+            shown_message(message.trim_matches(HOLE))
+        } else {
+            shown_message(message)
+        }
+    };
     let interpolated = old_message.contains(HOLE) || new_message.contains(HOLE);
-    let old_message = shown_message(&old_message);
-    let new_message = shown_message(&new_message);
-    let text = if interpolated {
+    let old_message = around(&old_message);
+    let new_message = around(&new_message);
+    let text = if argument_raise_line.is_some() {
+        " outside the other arguments"
+    } else if interpolated {
         " outside their interpolated values"
     } else {
         ""
+    };
+    // Another argument may hold the text such a pattern finds.
+    let observes = if argument_raise_line.is_some() {
+        "does not read the changed text"
+    } else {
+        "observes a different raise"
     };
     let names = |patterns: &[String]| {
         patterns
@@ -324,7 +360,7 @@ pub(super) fn python_message_pin_gap(
             names(&both)
         )),
         (true, false) => Some(format!(
-            "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it observes a different raise",
+            "no strong related error assertion pins this `{new_exception}` message: every literal message pattern ({}) matches neither the old message {old_message:?} nor the new message {new_message:?}{text}, so it {observes}",
             names(&neither)
         )),
         (false, false) => Some(format!(

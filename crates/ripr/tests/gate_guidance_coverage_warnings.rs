@@ -129,6 +129,7 @@ fn assert_carried(root: &Path, token: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn preview_only_change_reads_advisory_and_baseline_create_says_why() -> Result<(), String> {
     let fixture = new_repo(

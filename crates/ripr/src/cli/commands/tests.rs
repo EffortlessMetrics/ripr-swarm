@@ -3776,6 +3776,9 @@ fn init_generated_github_workflow_is_advisory() -> Result<(), String> {
     assert!(workflow.contains("actions/upload-artifact@v7"));
     assert!(workflow.contains("RIPR_UPLOAD_SARIF"));
     assert!(workflow.contains("RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }}"));
+    assert!(
+        workflow.contains("RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(workflow.contains("RIPR_GATE_BASELINE: ${{ vars.RIPR_GATE_BASELINE || '' }}"));
     assert!(workflow.contains("RIPR_PILOT_TIMEOUT_MS: ${{ vars.RIPR_PILOT_TIMEOUT_MS || '' }}"));
     assert!(workflow.contains("RIPR_COMMENT_MODE: ${{ vars.RIPR_COMMENT_MODE || 'off' }}"));
@@ -3903,7 +3906,7 @@ fn init_generated_github_workflow_uploads_reports_and_makes_sarif_optional() -> 
     // find.
     let root = unique_command_test_dir("ci-packet-sarif-off");
     std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
-    let (commands, _) = ci_packet::recorded_commands(&root, Default::default());
+    let (commands, _) = ci_packet::recorded_commands(&root, Default::default(), None);
     let _ = std::fs::remove_dir_all(&root);
     assert!(
         !commands.iter().any(|line| line.contains("sarif")),
@@ -4074,6 +4077,9 @@ fn init_generated_github_workflow_matches_smoke_fixture() -> Result<(), String> 
     assert!(!workflow.contains("Swatinem/rust-cache"));
     assert!(!workflow.contains("dtolnay/rust-toolchain"));
     assert!(workflow.contains("RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }}"));
+    assert!(
+        workflow.contains("RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(workflow.contains("actions/upload-artifact@v7"));
     assert!(workflow.contains("github/codeql-action/upload-sarif@v4"));
     assert_contains_all(&packet, "command", fixture.commands);

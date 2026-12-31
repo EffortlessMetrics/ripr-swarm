@@ -322,3 +322,139 @@ fn outer_closure_still_ignores_the_argument_outside_the_shadow() -> Result<(), S
     }
     Ok(())
 }
+
+const INDEXED: &str = "def lookup(flag=None):\n    def permitted(x):\n        return flag is None or x\n    return [permitted('before') for permitted in (str,)][0]\n";
+const PINNED: &str =
+    "from shop.timeline import lookup\n\ndef test_lookup():\n    assert lookup() == 'before'\n";
+
+/// An equality against the scalar at index zero sees the changed literal,
+/// even though the body starts with a list comprehension (#19111).
+#[test]
+fn indexed_singleton_result_is_pinned_by_a_scalar_assertion() -> Result<(), String> {
+    for (label, factory, old, new) in [
+        ("text", "str", "'before'", "'change'"),
+        ("number", "int", "10", "20"),
+        ("flag", "bool", "True", "False"),
+    ] {
+        let source = INDEXED
+            .replace("'before'", old)
+            .replace("(str,)", &format!("({factory},)"));
+        let test = PINNED.replace("'before'", old);
+        assert_eq!(
+            classify(label, &source, &test, old, new)?,
+            "exposed",
+            "{label}"
+        );
+    }
+    let explicit = PINNED.replace("assert lookup()", "assert lookup(None)");
+    assert_eq!(
+        classify("explicit", INDEXED, &explicit, "'before'", "'change'")?,
+        "exposed"
+    );
+    Ok(())
+}
+
+/// A same-named callable can ignore its argument. Nor does indexing a
+/// collection establish that the edited item was selected.
+#[test]
+fn indexed_return_requires_an_unshadowed_constructor_and_an_observed_result() -> Result<(), String>
+{
+    let stable = "def stable(value):\n    return 'before'\n\n";
+    let prefix = "    return [";
+    for (label, source) in [
+        ("global", format!("{stable}str = stable\n{INDEXED}")),
+        (
+            "local",
+            format!(
+                "{stable}{}",
+                INDEXED.replace(prefix, "    str = stable\n    return [")
+            ),
+        ),
+        (
+            "nested",
+            INDEXED.replace(
+                prefix,
+                "    def str(value):\n        return 'before'\n    return [",
+            ),
+        ),
+        (
+            "parameter",
+            format!(
+                "{stable}{}",
+                INDEXED.replace("flag=None", "flag=None, str=stable")
+            ),
+        ),
+        (
+            "multiple",
+            format!("{stable}{}", INDEXED.replace("(str,)", "(stable, str)")),
+        ),
+        (
+            "custom",
+            format!("{stable}{}", INDEXED.replace("(str,)", "(stable,)")),
+        ),
+        (
+            "unselected",
+            INDEXED.replace(
+                "[permitted('before') for permitted in (str,)][0]",
+                "['before', str('before')][0]",
+            ),
+        ),
+        (
+            "early",
+            INDEXED.replace(
+                prefix,
+                "    if flag is None:\n        return 'before'\n    return [",
+            ),
+        ),
+    ] {
+        assert_ne!(
+            classify(label, &source, PINNED, "('before')", "('change')")?,
+            "exposed",
+            "{label}"
+        );
+    }
+    let unchanged = PINNED.replace("lookup() == 'before'", "len(lookup()) == 6");
+    assert_ne!(
+        classify("length", INDEXED, &unchanged, "'before'", "'change'")?,
+        "exposed"
+    );
+    Ok(())
+}
+
+/// A function of the owner's module replaces the constructor before the test
+/// reads the result, so the literal is not what the owner returns (#19111).
+#[test]
+fn an_owner_module_that_reaches_the_builtins_keeps_the_weak_reading() -> Result<(), String> {
+    let test = "from shop.timeline import install, lookup\n\ndef test_lookup():\n    install()\n    assert lookup() == 'before'\n";
+    let apart = "from shop.timeline import install, lookup\n\ndef test_install():\n    install()\n\ndef test_lookup():\n    assert lookup() == 'before'\n";
+    for (label, install) in [
+        ("subscript", "    __builtins__['str'] = stable\n"),
+        (
+            "alias",
+            "    table = __builtins__\n    table['str'] = stable\n",
+        ),
+        ("update", "    __builtins__.update(str=stable)\n"),
+        ("module", "    import builtins\n    builtins.str = stable\n"),
+        ("renamed", "    import builtins as b\n    b.str = stable\n"),
+    ] {
+        let source = format!(
+            "def stable(value):\n    return 'before'\n\ndef install():\n{install}\n{INDEXED}"
+        );
+        // A call in the asserting test is a statement of its own to doubt; in
+        // a test before it, only this rule withholds the credit.
+        for (caller, test) in [("same", test), ("apart", apart)] {
+            let label = format!("{label}-{caller}");
+            assert_ne!(
+                classify(&label, &source, test, "('before')", "('change')")?,
+                "exposed",
+                "{label}"
+            );
+        }
+    }
+    let harmless = format!("def install():\n    return None\n\n{INDEXED}");
+    assert_eq!(
+        classify("harmless", &harmless, apart, "('before')", "('change')")?,
+        "exposed"
+    );
+    Ok(())
+}

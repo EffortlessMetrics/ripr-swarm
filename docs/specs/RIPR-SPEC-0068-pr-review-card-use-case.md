@@ -136,6 +136,12 @@ Every rendered review card must include:
 - `verify_command` when the card is actionable; working-set cards write its
   output to the workflow verify artifact consumed by the receipt command.
 - a receipt command when the card is actionable.
+- `boundary_read_from: "diff"` on an actionable card whose moved comparison
+  threshold was read against the reviewed diff (#20561). The brief, verify,
+  receipt and repair commands read the head source alone and would name
+  another value, so this card replaces brief and verify with `ripr check
+  --root <root> --base <base>` and carries no receipt, analysis-outcome or
+  repair command.
 - `llm_guidance.analysis_outcome_command` on current actionable working-set
   cards: the static-completeness producer writes the analysis outcome beside
   the verify artifact before receipt, using the producing review's selected
@@ -179,7 +185,7 @@ the rename is traceable string-for-string:
 | `navigation_only_cross_language_target` | implemented for review guidance; tokenizes the former free-text `summary_reason` "navigation-only cross-language target limitation; no PR repair comment emitted" | cross-language test target unresolved; navigation context only, no repair comment. |
 | `nearby_test_changed` | existing | the recommended test file changed in this PR, and the seam is not headline-eligible. Unresolved headline-eligible recommendations remain visible with their original evidence and limitations: changing a nearby test does not establish discrimination. |
 | `summary_cap` | existing | the summary item cap was reached. |
-| `static_limitation` | implemented for review guidance (#13892); replaces the warning-only disclosure for these seams | a gap-class seam on a changed line or in a changed owner was withheld from repair guidance because its evidence names a static limitation (for example a computed boundary operand on an owner no test calls). The item names the limitation; it grants no repair route and does not mean the gap is resolved. For an unresolved boundary input the producer names the typed `activation_boundary_input_unresolved` kind, and the `ripr check` finding for an owner nothing in the workspace names carries the same `static_limit_kind`, so `check`, the agent header and guidance agree that it is a withheld limit, not a gap (#14951). |
+| `static_limitation` | implemented for review guidance (#13892); replaces the warning-only disclosure for these seams | a seam on a changed line or in a changed owner was withheld from repair guidance because its class (`*_unknown`, `opaque`) or, for a gap class, its evidence names a static limitation (#20315) (for example a computed boundary operand on an owner no test calls). The item names the limitation; it grants no repair route and does not mean the gap is resolved. For an unresolved boundary input the producer names the typed `activation_boundary_input_unresolved` kind, and the `ripr check` finding for an owner nothing in the workspace names carries the same `static_limit_kind`, so `check`, the agent header and guidance agree that it is a withheld limit, not a gap (#14951). With `--check-output`, a Rust finding that is not `exposed`, not suppressed and not severity `off`, on a line no other row speaks for, is listed under the same token with its finding `id`, `class` and `on_changed_line: true`; a row about unchanged code (`no_safe_changed_line_placement`, `on_changed_line: false`) does not speak for a changed line (#20315). |
 | `suppressed_by_policy` | implemented (#13895) | an explicit `--suppression-policy` file, or a suppression recorded in `--check-output`, matched the seam. The seam leaves `comments` and `summary_only`; `suppressed[].message` names the policy entry. Opt-in only: the default `.ripr/suppressions.toml` is never applied implicitly. |
 | `missing_verification_command` | existing (emitted on the gap-ledger path today; the working-set path adopts it in the same slice) | actionable guidance requires a verify command; without one the card is suppressed, not weakened. |
 
@@ -319,6 +325,9 @@ these states as success:
   — same rule on summary-only cards.
 - `crates/ripr/src/output/review_comments/tests.rs::spec0068_actionable_card_carries_verify_and_receipt_commands`
   — actionable cards carry non-empty verify_command and receipt_command.
+- `crates/ripr/tests/moved_card_commands_20561.rs::a_moved_threshold_card_offers_only_the_check_that_reads_its_diff`
+  — a card read against its diff offers only the check that reads that diff,
+  and running it names the card's value.
 - `crates/ripr/src/output/review_comments/tests.rs::spec0068_every_card_carries_gap_state`
   — every rendered card (inline, summary-only, cross-language) carries gap_state.
 - `crates/ripr/src/output/review_comments/tests.rs::spec0068_summary_reason_is_closed_vocabulary`

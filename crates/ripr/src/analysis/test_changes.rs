@@ -13,23 +13,31 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+mod weakened;
+pub(crate) use weakened::WeakenedTest;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DiffTestChanges {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) unresolved: bool,
-    /// Test-evidence functions the diff touched, as `(file, function name)`.
+    /// Test-evidence functions the diff adds code to, as `(file, function
+    /// name)`. An edit that only adds comments or blank lines, or only deletes
+    /// lines, gives no test new evidence and is not listed (#21177).
     /// Best-effort positive evidence only: a file whose functions could not
     /// be attributed contributes nothing here, so absence never proves a
     /// test is unchanged (#13893).
     pub(crate) functions: BTreeSet<(PathBuf, String)>,
-    /// Head-side touched test functions with their head start line, so a
-    /// related test can be matched by position as well as name.
+    /// The same functions with their head start line, so a related test can
+    /// be matched by position as well as name.
     pub(crate) head_functions: BTreeSet<(PathBuf, String, usize)>,
     /// Test-evidence function names defined more than once in one file (for
     /// example `checks` in two modules), on either side of the diff. A name
     /// match alone cannot identify which of them changed, so matching such a
     /// name requires the head start line too (#13893).
     pub(crate) ambiguous_names: BTreeSet<(PathBuf, String)>,
+    /// Tests that lost assertions, when no production Rust code changed
+    /// (#21179). Empty also when that could not be established.
+    pub(crate) weakened_tests: Vec<WeakenedTest>,
 }
 
 #[cfg(test)]
@@ -75,9 +83,13 @@ pub(crate) fn diff_test_changes(
     // so the extra attribution can never turn a resolved source file into an
     // unresolved one.
     let mut test_files = Vec::new();
-    for file in parsed.changed_files {
+    // Whether every changed file could be read. A deleted file is `unresolved`
+    // above, but the diff holds its whole text.
+    let mut read_all = true;
+    for file in parsed.changed_files.iter().cloned() {
         if super::cancellation::checkpoint().is_err() {
             changes.unresolved = true;
+            read_all = false;
             break;
         }
         if file.added_lines.is_empty() && file.removed_lines.is_empty() {
@@ -96,13 +108,17 @@ pub(crate) fn diff_test_changes(
                         .is_some_and(|side| !side.touched.is_empty());
                 if !touched && (added.is_none() || removed.is_none()) {
                     changes.unresolved = true;
+                    read_all = false;
                 }
                 record_functions(&mut changes, &file.path, (added, removed));
                 if touched {
                     changes.files.push(file.path);
                 }
             }
-            None if is_rust_path(&file.path) => changes.unresolved = true,
+            None if is_rust_path(&file.path) => {
+                changes.unresolved = true;
+                read_all = false;
+            }
             None => {}
         }
     }
@@ -118,6 +134,13 @@ pub(crate) fn diff_test_changes(
     }
     changes.files.sort();
     changes.files.dedup();
+    // Every changed Rust file touched a test so far; only then is it worth
+    // asking whether the change is test code alone.
+    let deleted_rust = parsed.deleted_paths.iter().any(|path| is_rust_path(path));
+    if read_all && (deleted_rust || !changes.files.is_empty()) {
+        changes.weakened_tests =
+            weakened::weakened_tests(root, head, diff_text, &parsed, &mut budget);
+    }
     changes
 }
 
@@ -140,12 +163,13 @@ fn record_functions(changes: &mut DiffTestChanges, path: &Path, sides: ChangedSi
         for name in side.duplicate_names {
             changes.ambiguous_names.insert((path.to_path_buf(), name));
         }
-        for (name, start_line) in side.touched {
-            if head {
-                changes
-                    .head_functions
-                    .insert((path.to_path_buf(), name.clone(), start_line));
-            }
+        if !head {
+            continue;
+        }
+        for (name, start_line) in side.with_added_code {
+            changes
+                .head_functions
+                .insert((path.to_path_buf(), name.clone(), start_line));
             changes.functions.insert((path.to_path_buf(), name));
         }
     }
@@ -157,6 +181,8 @@ fn record_functions(changes: &mut DiffTestChanges, path: &Path, sides: ChangedSi
 #[derive(Debug, Default)]
 struct TouchedSide {
     touched: BTreeSet<(String, usize)>,
+    /// The touched functions in which a changed line of this side holds code.
+    with_added_code: BTreeSet<(String, usize)>,
     duplicate_names: BTreeSet<String>,
 }
 
@@ -284,21 +310,49 @@ fn touches_test(
                 && function.source_role != crate::analysis::facts::FunctionSourceRole::ProofHarness
         })
         .collect::<Vec<_>>();
+    let code_lines = lines_with_code(source);
     let mut seen = BTreeSet::new();
     let mut side = TouchedSide::default();
     for function in &evidence {
         if !seen.insert(function.name.as_str()) {
             side.duplicate_names.insert(function.name.clone());
         }
-        if lines
+        let mut inside = lines
             .iter()
-            .any(|line| function.start_line <= line.line && line.line <= function.end_line)
-        {
-            side.touched
-                .insert((function.name.clone(), function.start_line));
+            .map(|line| line.line)
+            .filter(|line| (function.start_line..=function.end_line).contains(line))
+            .peekable();
+        if inside.peek().is_some() {
+            let key = (function.name.clone(), function.start_line);
+            if inside.any(|line| code_lines.contains(&line)) {
+                side.with_added_code.insert(key.clone());
+            }
+            side.touched.insert(key);
         }
     }
     Some(side)
+}
+
+/// 1-based lines of `source` that hold more than comments and white space. A
+/// line inside a string literal counts, also when it looks like a comment.
+fn lines_with_code(source: &str) -> BTreeSet<usize> {
+    let mut lines = BTreeSet::new();
+    let mut line = 1;
+    let mut index = 0;
+    while let Some(next) = source.get(index..).and_then(|rest| rest.chars().next()) {
+        let end = super::syntax::non_code_token_end(source, index)
+            .filter(|end| *end > index)
+            .unwrap_or(index + next.len_utf8());
+        let token = source.get(index..end).unwrap_or_default();
+        let last = line + token.matches('\n').count();
+        let comment = token.starts_with("//") || token.starts_with("/*");
+        if !comment && !token.trim().is_empty() {
+            lines.extend(line..=last);
+        }
+        line = last;
+        index = end;
+    }
+    lines
 }
 
 fn is_wrapper_test_attr(attr: &str) -> bool {

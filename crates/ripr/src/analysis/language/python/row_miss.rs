@@ -102,6 +102,8 @@ pub(super) struct RowMissChange<'a> {
     /// Names the owner declares `global` (#17644).
     pub(super) module_globals: &'a [String],
     pub(super) result_selectors: Option<&'a [String]>,
+    /// The one member of the returned object the changed line stores (#17865).
+    pub(super) other_member: Option<&'a super::result_other_member::MemberStore>,
     /// The changed line is a `self` field store the returned value cannot carry (#19409).
     pub(super) unreturned_field_store: bool,
     /// The fields only a returned `self` carries (#19495 item 2).
@@ -112,6 +114,8 @@ pub(super) struct RowMissChange<'a> {
     pub(super) fields_apart: Option<&'a super::sink_alignment::field_apart::FieldsApart>,
     /// The changed store reaches no result and no test reads it (#17962).
     pub(super) unread_store: bool,
+    /// Members of the built object that cannot read the changed argument (#20390).
+    pub(super) unread_members: &'a [String],
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -335,6 +339,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            other_member: change.other_member,
             none_pins: None,
             module_globals: change.module_globals,
             feeds_return: change.feeds_return,
@@ -343,6 +348,7 @@ fn strong_row_miss(
             owner_source: change.owner_source,
             fields_apart: change.fields_apart,
             unread_store: change.unread_store,
+            unread_members: change.unread_members,
         },
         SinkAlignmentChange {
             line_text: change.line_text,
@@ -376,6 +382,7 @@ fn strong_row_miss(
         AlignmentSite {
             literal_pair: change.literal_pair,
             result_selectors: change.result_selectors,
+            other_member: change.other_member,
             none_pins: None,
             module_globals: change.module_globals,
             feeds_return: change.feeds_return,
@@ -384,6 +391,7 @@ fn strong_row_miss(
             owner_source: change.owner_source,
             fields_apart: change.fields_apart,
             unread_store: change.unread_store,
+            unread_members: change.unread_members,
         },
     );
     match row_states.first().map(|state| state.state) {
