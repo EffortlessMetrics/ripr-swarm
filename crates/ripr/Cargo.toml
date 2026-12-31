@@ -348,6 +348,7 @@ test = [
   { name = "mut_parameter_boundary", path = "tests/mut_parameter_boundary.rs", test = false },
   { name = "mutants_skip_owner_opt_out", path = "tests/mutants_skip_owner_opt_out.rs", test = false },
   { name = "name_only_related_test_miss", path = "tests/name_only_related_test_miss.rs", test = false },
+  { name = "named_scope_test_crate", path = "tests/named_scope_test_crate.rs", test = false },
   { name = "native_host_compiled_out_items", path = "tests/native_host_compiled_out_items.rs", test = false },
   { name = "native_host_test_gate", path = "tests/native_host_test_gate.rs", test = false },
   { name = "nested_block_statement_family", path = "tests/nested_block_statement_family.rs", test = false },

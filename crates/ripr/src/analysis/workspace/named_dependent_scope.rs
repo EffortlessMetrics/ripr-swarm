@@ -21,8 +21,9 @@ pub(crate) fn withheld_source_disables_crate_root_routing(_path: &Path, bytes: &
 }
 
 /// Lexical superset: `include !`, `# [ path ..]`, comments in the attribute
-/// head, non-ASCII / vertical-tab gap whitespace, and any `path` / `cfg_attr`
-/// attribute (including `#[cfg_attr(.., path = "..")]` with no static target).
+/// head, non-ASCII / vertical-tab gap whitespace, any `path` attribute, and any
+/// `cfg_attr` that may say `path` ([`attribute_may_say_path`], including
+/// `#[cfg_attr(.., path = "..")]` with no static target).
 pub(crate) fn composes_modules(bytes: &[u8]) -> bool {
     let after_space = |at: usize| skip_gap_whitespace(bytes, at);
     let word_at = |at: usize, word: &[u8]| {
@@ -55,8 +56,47 @@ pub(crate) fn composes_modules(bytes: &[u8]) -> bool {
         if bytes.get(next..next + 2) == Some(b"r#") {
             next += 2;
         }
-        word_at(next, b"path") || word_at(next, b"cfg_attr")
+        word_at(next, b"path")
+            || (word_at(next, b"cfg_attr") && attribute_may_say_path(&bytes[next..]))
     })
+}
+
+/// Whether the attribute whose text after the opening bracket `rest` starts
+/// with may hold the word `path` outside a string, without which a `cfg_attr`
+/// loads no file (`#[cfg_attr(ci, serial)]`, #23263). A raw string, a character
+/// literal, a comment or a missing bracket is not read and counts.
+fn attribute_may_say_path(rest: &[u8]) -> bool {
+    let mut depth = 0usize;
+    let mut at = 0;
+    while let Some(byte) = rest.get(at) {
+        match byte {
+            b'"' if at > 0 && matches!(rest[at - 1], b'#' | b'r') => return true,
+            b'"' => {
+                at += 1;
+                while let Some(inner) = rest.get(at).filter(|inner| **inner != b'"') {
+                    at += if *inner == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'\'' | b'/' => return true,
+            b'(' | b'[' | b'{' => depth += 1,
+            b']' if depth == 0 => return false,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ if is_identifier_byte(*byte) => {
+                let word = rest[at..]
+                    .iter()
+                    .take_while(|byte| is_identifier_byte(**byte))
+                    .count();
+                if &rest[at..at + word] == b"path" {
+                    return true;
+                }
+                at += word;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    true
 }
 
 fn skip_attribute_head_comments(bytes: &[u8], mut at: usize) -> usize {

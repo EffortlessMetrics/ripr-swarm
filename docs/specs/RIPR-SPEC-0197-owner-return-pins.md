@@ -5324,6 +5324,8 @@ file has the same limit. This is a recorded limit. The rows are in
   of a withheld binary from any admitted file, nested packages included,
   returns that binary's macros to workspace scope; quote-delimited
   segments are all read, so an unpaired quote cannot hide a composed name.
+  A `cfg_attr` that says no `path` outside a string composes nothing
+  (`#[cfg_attr(ci, serial)]`, #23263).
   Shared library/module contexts, unresolved includes,
   unknown paths, unparsed files and missing manifests keep the conservative
   refusal. The narrowed dependent-scope scan applies the same boundary only

@@ -60,3 +60,32 @@ fn composition_admission_agrees_with_the_parser_on_a_global_path_attribute() {
         b"#[vendor::path = \"lib.rs\"] mod borrowed;"
     ));
 }
+
+/// Most `cfg_attr`s load no file (#23263).
+#[test]
+fn a_cfg_attr_that_never_says_path_composes_nothing() {
+    for (source, composes) in [
+        ("#[cfg_attr(ci, serial)] fn f() {}", false),
+        ("#![cfg_attr(docsrs, feature(doc_cfg))]", false),
+        ("#[cfg_attr(a, doc = \"path]\", allow(b))] mod m;", false),
+        ("#[cfg_attr(a, doc = \"\\\"\")] use std::path::Path;", false),
+        ("#[cfg_attr(a, my_path)] mod m;", false),
+        ("#[cfg_attr(a, path = \"b.rs\")] mod m;", true),
+        ("#[cfg_attr(a, r#path = \"b.rs\")] mod m;", true),
+        (
+            "#[cfg_attr(a, allow(b), cfg_attr(c, path = \"b.rs\"))] mod m;",
+            true,
+        ),
+        (
+            "#[cfg_attr(feature = \"a]\", path = \"b.rs\")] mod m;",
+            true,
+        ),
+        ("#[cfg_attr(a, doc = r\"]\", path = \"b.rs\")] mod m;", true),
+        ("#[cfg_attr(a, /* ] */ path = \"b.rs\")] mod m;", true),
+        ("#[cfg_attr(a, b(']'), path = \"b.rs\")] mod m;", true),
+        ("#[cfg_attr(a, b", true),
+        ("#[cfg_attr(a, b = \"open", true),
+    ] {
+        assert_eq!(composes_modules(source.as_bytes()), composes, "{source}");
+    }
+}
