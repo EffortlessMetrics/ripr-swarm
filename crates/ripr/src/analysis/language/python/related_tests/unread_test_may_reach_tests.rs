@@ -267,6 +267,55 @@ fn tests_utils_support_path_is_followed() -> Result<(), String> {
 }
 
 #[test]
+fn weak_unrelated_test_does_not_promote_exposed() -> Result<(), String> {
+    let weak_tail = "\n\n\ndef test_weak():\n    assert check(0, 5) is not None\n";
+    let sources = HashMap::from([(PathBuf::from("m.py"), CHECK.to_string())]);
+    let class = classify_edit(
+        "m.py",
+        CHECK,
+        &[(
+            "tests/test_m.py",
+            &format!(
+                "from m import check\n\n\ndef test_row():\n    assert check(1, 0) == 1\n{weak_tail}"
+            ),
+        )],
+        &[],
+        &sources,
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn package_getattr_does_not_relate_concrete_helper() -> Result<(), String> {
+    let init = "from .m import check\n\n\ndef __getattr__(name):\n    return check(0, 5)\n\n\ndef helper():\n    return 3\n";
+    let sources = HashMap::from([
+        (PathBuf::from("pkg/__init__.py"), init.to_string()),
+        (PathBuf::from("pkg/m.py"), CHECK.to_string()),
+    ]);
+    let mut owners = extract_owners(Path::new("pkg/m.py"), CHECK);
+    owners.extend(extract_owners(Path::new("pkg/__init__.py"), init));
+    related_tests::apply_project_module_names(&mut owners, sources.keys(), |_| true);
+    let owner = owners
+        .iter()
+        .find(|row| row.name == "check" && row.file == Path::new("pkg/m.py"))
+        .ok_or("owner")?;
+    let test = extract_tests(
+        Path::new("tests/test_other.py"),
+        "from pkg import helper\n\n\ndef test_other():\n    assert helper() == 3\n",
+    )
+    .into_iter()
+    .next()
+    .ok_or("test")?;
+    let _guard = related_tests::push_classify_relation_scope(Some(&sources), &owners);
+    assert!(
+        related_tests::related_test_relation(&test, owner).is_none(),
+        "concrete package helper must not relate through __getattr__"
+    );
+    Ok(())
+}
+
+#[test]
 fn raising_call_set_aside_while_helper_still_exposes() -> Result<(), String> {
     const OWNER: &str = "def check(a, b):\n    if not isinstance(a, int):\n        raise TypeError\n    return bool(a or b == 2)\n";
     let helper = "from m import check\n\n\ndef run():\n    f = check\n    return f(0, 5)\n";

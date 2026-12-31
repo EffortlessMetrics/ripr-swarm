@@ -396,12 +396,12 @@ const PARALLEL_RELATION_MIN_TESTS: usize = 512;
 /// Workspace sources and owner facts for relation scans that must read package
 /// `__init__.py` or follow `__getattr__` (#22149).
 pub(super) struct ClassifyRelationScope {
-    pub(super) workspace_sources: Option<std::rc::Rc<std::collections::HashMap<PathBuf, String>>>,
-    pub(super) owners: std::rc::Rc<Vec<PythonOwner>>,
+    pub(super) workspace_sources: Option<Arc<std::collections::HashMap<PathBuf, String>>>,
+    pub(super) owners: Arc<Vec<PythonOwner>>,
 }
 
 thread_local! {
-    static CLASSIFY_RELATION_SCOPE: std::cell::RefCell<Option<std::rc::Rc<ClassifyRelationScope>>> =
+    static CLASSIFY_RELATION_SCOPE: std::cell::RefCell<Option<Arc<ClassifyRelationScope>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -429,9 +429,9 @@ pub(super) fn push_classify_relation_scope(
     if CLASSIFY_RELATION_SCOPE.with(|cell| cell.borrow().is_some()) {
         return ClassifyRelationGuard { active: false };
     }
-    let scope = std::rc::Rc::new(ClassifyRelationScope {
-        workspace_sources: workspace_sources.cloned().map(std::rc::Rc::new),
-        owners: std::rc::Rc::new(owners.to_vec()),
+    let scope = Arc::new(ClassifyRelationScope {
+        workspace_sources: workspace_sources.cloned().map(Arc::new),
+        owners: Arc::new(owners.to_vec()),
     });
     CLASSIFY_RELATION_SCOPE.with(|cell| {
         cell.replace(Some(scope));
@@ -439,8 +439,23 @@ pub(super) fn push_classify_relation_scope(
     ClassifyRelationGuard { active: true }
 }
 
-fn classify_relation_scope() -> Option<std::rc::Rc<ClassifyRelationScope>> {
+fn classify_relation_scope() -> Option<Arc<ClassifyRelationScope>> {
     CLASSIFY_RELATION_SCOPE.with(|cell| cell.borrow().clone())
+}
+
+fn with_classify_relation_scope<T>(
+    scope: Option<Arc<ClassifyRelationScope>>,
+    run: impl FnOnce() -> T,
+) -> T {
+    let Some(scope) = scope else {
+        return run();
+    };
+    CLASSIFY_RELATION_SCOPE.with(|cell| {
+        let prior = cell.replace(Some(scope));
+        let outcome = run();
+        cell.replace(prior);
+        outcome
+    })
 }
 
 pub(super) fn related_test_candidates<'a>(
@@ -480,20 +495,22 @@ fn related_test_candidates_with<'a>(
     // Every changed line of a large workspace scans every test (#10750:
     // pandas, ~23k tests). The relation is per-test and pure, and the sort
     // below fixes the order, so a large scan runs on the rayon workers.
-    let mut candidates: Vec<PythonRelatedCandidate<'a>> = if all_tests.len()
-        >= PARALLEL_RELATION_MIN_TESTS
-    {
-        let token = crate::analysis::cancellation::current_token();
-        all_tests
-            .par_iter()
-            .enumerate()
-            .filter_map(|entry| {
-                crate::analysis::cancellation::with_optional_token(token.as_ref(), || relate(entry))
-            })
-            .collect()
-    } else {
-        all_tests.iter().enumerate().filter_map(relate).collect()
-    };
+    let mut candidates: Vec<PythonRelatedCandidate<'a>> =
+        if all_tests.len() >= PARALLEL_RELATION_MIN_TESTS {
+            let token = crate::analysis::cancellation::current_token();
+            let relation_scope = classify_relation_scope();
+            all_tests
+                .par_iter()
+                .enumerate()
+                .filter_map(|entry| {
+                    crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                        with_classify_relation_scope(relation_scope.clone(), || relate(entry))
+                    })
+                })
+                .collect()
+        } else {
+            all_tests.iter().enumerate().filter_map(relate).collect()
+        };
     sort_related_candidates(&mut candidates);
     candidates
 }
@@ -1900,7 +1917,6 @@ pub(super) fn cross_module_callers_exceed_cap(owner: &PythonOwner, owners: &[Pyt
 fn star_import_binds_package_submodule(
     import: &PythonImport,
     owner: &PythonOwner,
-    may_reach: &impl Fn(&str) -> bool,
     workspace_sources: Option<&std::collections::HashMap<PathBuf, String>>,
 ) -> bool {
     if import.imported != "*" || import.source_module.is_empty() {
@@ -1909,9 +1925,6 @@ fn star_import_binds_package_submodule(
     let Some(stem) = owner.file.file_stem().and_then(|stem| stem.to_str()) else {
         return false;
     };
-    if !may_reach(stem) {
-        return false;
-    }
     let Some(parent) = owner.file.parent() else {
         return false;
     };
@@ -1937,6 +1950,17 @@ fn package_getattr_import_may_reach(
     if import.source_module.is_empty() || import.imported == "*" {
         return false;
     }
+    let imported = import
+        .imported
+        .rsplit('.')
+        .next()
+        .filter(|name| !name.is_empty());
+    let Some(imported) = imported else {
+        return false;
+    };
+    if package_defines_export_name(owner, owners, &import.source_module, imported) {
+        return false;
+    }
     owners.iter().any(|candidate| {
         candidate.name == "__getattr__"
             && candidate.file.file_name().and_then(|name| name.to_str()) == Some("__init__.py")
@@ -1948,31 +1972,52 @@ fn package_getattr_import_may_reach(
     })
 }
 
+/// A concrete export in the package's `__init__.py` tree, not a lazy `__getattr__`
+/// stand-in.
+fn package_defines_export_name(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    import_module: &str,
+    name: &str,
+) -> bool {
+    let Some(pkg_dir) = owner.file.parent() else {
+        return false;
+    };
+    let init = pkg_dir.join("__init__.py");
+    owners.iter().any(|candidate| {
+        candidate.name == name
+            && candidate.name != "__getattr__"
+            && candidate.file.parent() == Some(pkg_dir)
+            && (candidate.file == init
+                || candidate
+                    .file
+                    .strip_prefix(pkg_dir)
+                    .is_ok_and(|relative| relative.components().count() <= 2))
+            && package_init_matches_import_module(owner, &init, import_module)
+    }) || owners.iter().any(|candidate| {
+        candidate.file.parent() == Some(pkg_dir)
+            && candidate
+                .file
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| stem == name)
+    })
+}
+
 fn package_init_matches_import_module(
     owner: &PythonOwner,
     init_file: &Path,
     import_module: &str,
 ) -> bool {
+    let Some(owner_pkg) = owner.file.parent() else {
+        return false;
+    };
+    if init_file.parent() != Some(owner_pkg) {
+        return false;
+    }
     owner_import_modules_for(owner, init_file)
         .iter()
-        .any(|module| {
-            module == import_module
-                || module.starts_with(&format!("{import_module}."))
-                || import_module.starts_with(&format!("{module}."))
-        })
-        || owner.file.parent().is_some_and(|parent| {
-            init_file.parent() == Some(parent)
-                && parent
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|segment| {
-                        import_module == segment
-                            || import_module
-                                .rsplit('.')
-                                .next()
-                                .is_some_and(|tail| tail == segment)
-                    })
-        })
+        .any(|module| module == import_module)
 }
 
 fn star_import_submodule_receiver(
@@ -2046,7 +2091,7 @@ pub(super) fn unread_test_may_reach_owner(
                 || (may_reach(&import.imported) && modules.contains(source))
                 || (import.imported == "*"
                     && (modules.contains(source) || owner.reexport_modules.contains(source)))
-                || star_import_binds_package_submodule(import, owner, &may_reach, workspace_sources)
+                || star_import_binds_package_submodule(import, owner, workspace_sources)
                 || package_getattr_import_may_reach(import, owner, owners)
         })
     }) {
@@ -2647,9 +2692,10 @@ fn may_relate_without_spelling_owner_name(test: &PythonTest, owner: &PythonOwner
         return false;
     };
     test.imports.iter().any(|import| {
-        package_getattr_import_may_reach(import, owner, &scope.owners)
-            && !test_rebinds_import_alias(test, &import.alias)
+        !test_rebinds_import_alias(test, &import.alias)
             && !another_import_binds(test, import)
+            && package_getattr_import_may_reach(import, owner, &scope.owners)
+            && import_alias_observes_owner(test, owner, import)
     })
 }
 
@@ -4587,14 +4633,32 @@ fn package_getattr_import_observes_owner(
     if !package_getattr_import_may_reach(import, owner, &scope.owners) {
         return false;
     }
+    import_alias_observes_owner(test, owner, import)
+}
+
+/// Whether a test's assertions observe an import alias as a call or attribute
+/// receiver, not only as an accidental substring.
+fn import_alias_observes_owner(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    import: &PythonImport,
+) -> bool {
     let alias = import.alias.as_str();
+    let observes = |text: &str| {
+        contains_call_name(text, alias)
+            || contains_attribute_call(text, alias, &owner.name)
+            || text.contains(&format!("{alias} is "))
+            || text.contains(&format!("{alias}=="))
+            || text.contains(&format!("{alias} =="))
+    };
     test.assertions
         .iter()
-        .any(|assertion| assertion.text.contains(alias))
+        .any(|assertion| observes(&assertion.text))
         || test
             .body_text
             .lines()
-            .any(|line| line.contains(alias) && line.trim_start().starts_with("assert"))
+            .filter(|line| line.trim_start().starts_with("assert"))
+            .any(observes)
 }
 
 /// Callee spellings with which `test` calls a free-function owner with module
