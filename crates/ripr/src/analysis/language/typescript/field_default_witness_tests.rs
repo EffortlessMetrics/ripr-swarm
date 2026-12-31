@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! #23557: a test of the default of a destructured field on the signature line.
 
 use super::field_default_guard_tests::verdict_of;
