@@ -177,6 +177,10 @@ fn a_case_that_no_crate_compiles_is_no_crate_of_the_file_it_loads() -> Result<()
     // What the case itself binds stays there too.
     let own = "macro_rules! assert_eq { ($($t:tt)*) => {}; }\nfn main() {}\n";
     assert_eq!(class("", "bench/tests/ui/case.rs", own)?, "exposed");
+    // wasm-bindgen's `ui-tests/crate.rs`, beside a macro that may load files.
+    let macros =
+        "macro_rules! load { ($n:ident) => { mod $n {} } }\npub use crate::rate as speed;\n";
+    assert_eq!(class(macros, "bench/tests/ui/crate.rs", own)?, "exposed");
     // The same file, loaded by one that a macro declares in the crate of the
     // test.
     let mounts = "macro_rules! load { ($n:ident) => { #[macro_use] mod $n; } }\nload!(unnamed);\n";

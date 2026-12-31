@@ -102,3 +102,24 @@ fn metavariable_module_operands_survive_trivia() {
     assert!(!may_build_mount_operands("mod plain;\n// mod\nfn f() {}"));
     assert!(!may_build_mount_operands("include!(\"gen.rs\");"));
 }
+
+#[test]
+fn a_module_file_is_spelled_as_a_word_or_a_file_name() {
+    for (source, stem) in [
+        ("load!(case);", "case"),
+        ("load!(r#case);", "case"),
+        ("t.compile_fail(\"ui/crate.rs\")", "crate"),
+        ("load!(\"ui/my-case\")", "my-case"),
+        ("load!(\"my-case.rs\")", "my-case"),
+    ] {
+        assert!(spells_a_module_file(source, stem), "{source}");
+    }
+    for (source, stem) in [
+        ("use crate::showcase;", "crate"),
+        ("path.is_ident(\"crate\")", "crate"),
+        ("let cases = lower_case();", "case"),
+        ("let n = my-case;", "my-case"),
+    ] {
+        assert!(!spells_a_module_file(source, stem), "{source}");
+    }
+}

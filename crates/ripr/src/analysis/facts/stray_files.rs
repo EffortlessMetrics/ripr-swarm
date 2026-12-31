@@ -263,7 +263,7 @@ pub(in crate::analysis) fn may_be_compiled_unseen(index: &RustIndex, file: &Path
     let mut spelled = false;
     for (path, facts) in index.files().iter() {
         let source: &str = &facts.source;
-        if path == file || !source.to_ascii_lowercase().contains(&stem) {
+        if path == file || !spells_a_module_file(&source.to_ascii_lowercase(), &stem) {
             continue;
         }
         spelled = true;
@@ -278,6 +278,24 @@ pub(in crate::analysis) fn may_be_compiled_unseen(index: &RustIndex, file: &Path
             .files()
             .iter()
             .any(|(_, facts)| may_build_mount_operands(&facts.source))
+}
+
+/// Whether `source` holds `stem`, both in lower case, in a way that may name
+/// the module file `stem.rs`: as a word of its own, at the end of a string when
+/// no module can have that name (`"my-case"`), or before `.rs`. A `crate::`
+/// spells no `ui-tests/crate.rs` (#23307).
+fn spells_a_module_file(source: &str, stem: &str) -> bool {
+    let part_of_a_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let keyword = ["crate", "self", "super"].contains(&stem);
+    let names_a_module = !keyword
+        && stem.chars().all(part_of_a_word)
+        && !stem.starts_with(|ch: char| ch.is_ascii_digit());
+    source.match_indices(stem).any(|(at, _)| {
+        let after = &source[at + stem.len()..];
+        !source[..at].ends_with(part_of_a_word)
+            && !after.starts_with(part_of_a_word)
+            && (names_a_module || after.starts_with(".rs") || !keyword && after.starts_with('"'))
+    })
 }
 
 /// `source` with every block and line comment replaced by one space; block
