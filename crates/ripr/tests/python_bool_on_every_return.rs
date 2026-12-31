@@ -20,6 +20,11 @@ impl Drop for Scratch {
 /// Whether the edit of the one `@` in `source` from `>` to `>=` reads
 /// `exposed` with `test` as the whole test file.
 fn exposed(source: &str, test: &str) -> Result<bool, String> {
+    exposed_after(source, (">", ">="), test)
+}
+
+/// The same for the edit of `@` from the one text to the other.
+fn exposed_after(source: &str, (old, new): (&str, &str), test: &str) -> Result<bool, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-every-return-bool-{}-{}",
@@ -34,15 +39,15 @@ fn exposed(source: &str, test: &str) -> Result<bool, String> {
     let diff = format!(
         "--- a/gate.py\n+++ b/gate.py\n@@ -{0} +{0} @@\n-{1}\n+{2}\n",
         line + 1,
-        changed.replace('@', ">"),
-        changed.replace('@', ">=")
+        changed.replace('@', old),
+        changed.replace('@', new)
     );
     for (name, text) in [
         (
             "pyproject.toml",
             "[project]\nname = \"gate\"\nversion = \"0.1.0\"\n[tool.pytest.ini_options]\n",
         ),
-        ("gate.py", source.replace('@', ">=").as_str()),
+        ("gate.py", source.replace('@', new).as_str()),
         ("test_gate.py", test),
         ("change.diff", diff.as_str()),
     ] {
@@ -151,5 +156,40 @@ fn a_bare_assert_pins_nothing_where_another_value_may_come_back() -> Result<(), 
         }
     }
     assert_eq!(credited, Vec::<&str>::new());
+    Ok(())
+}
+
+/// The old value and the new one are both true, or both false, at the input of
+/// the assertion, which so passes on both versions.
+#[test]
+fn a_bare_assert_does_not_see_another_value_become_a_bool() -> Result<(), String> {
+    let last = "def over(n):\n    if n > 90:\n        return True\n    return @\n";
+    let first = "def over(n):\n    if n > 5:\n        return @\n    return False\n";
+    let sole = "def over(n):\n    return @\n";
+    let not_six = "from gate import over\n\n\ndef test_over():\n    assert not over(6)\n";
+    let six = "from gate import over\n\n\ndef test_over():\n    assert over(6)\n";
+    let six_is_true = "from gate import over\n\n\ndef test_over():\n    assert over(6) is True\n";
+    let mut wrong = Vec::new();
+    for (source, edit, test, expected) in [
+        (last, ("None", "False"), not_six, false),
+        (last, ("0", "False"), not_six, false),
+        (last, ("\"\"", "False"), not_six, false),
+        (first, ("1", "True"), six, false),
+        (first, ("n", "True"), six, false),
+        (sole, ("n", "n > 0"), six, false),
+        (sole, ("1", "n > 0"), six, false),
+        // The old value was a `bool` too, or of the other truth.
+        (last, ("True", "False"), not_six, true),
+        (last, ("None", "True"), six, true),
+        (first, ("0", "True"), six, true),
+        (sole, ("n > 6", "n > 5"), six, true),
+        // `1 is True` is false.
+        (first, ("1", "True"), six_is_true, true),
+    ] {
+        if exposed_after(source, edit, test)? != expected {
+            wrong.push((source, edit, expected));
+        }
+    }
+    assert_eq!(wrong, []);
     Ok(())
 }

@@ -2,9 +2,10 @@
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
-  "crates/ripr/tests/python_every_return_is_bool.rs",
+  "crates/ripr/tests/python_bool_on_every_return.rs",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/bool_oracle.rs",
   "crates/ripr/src/analysis/language/python/bool_oracle/every_return.rs",
+  "crates/ripr/src/analysis/language/python/bool_oracle/old_return.rs",
 ]

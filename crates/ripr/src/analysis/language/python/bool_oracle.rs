@@ -47,12 +47,16 @@
 //! when the receiver provably is an instance of the owning class: an inline
 //! `Cls(..)` or a local bound once to one (#18687).
 //!
+//! The credit holds for an edit of a return only when the old value was a
+//! `bool` too ([`old_return`]).
+//!
 //! Anything else — any other non-literal argument, a method on any other
 //! receiver, a decorated or re-exported-under-another-name owner, two
 //! candidate owners, a `bool` operand the assertion does not pin — stays smoke.
 
 mod every_return;
 mod method;
+mod old_return;
 mod patch_scope;
 #[cfg(test)]
 mod replaced_owner_tests;
@@ -62,6 +66,8 @@ pub(super) use method::closure_fact_reads;
 pub(super) use method::{
     mark_repair_blocked_by_runtime_rewrite, mark_replaced_method_owners, settle_method_receivers,
 };
+
+pub(super) use self::old_return::tests_blind_to_it;
 
 use self::every_return::every_return_is_bool;
 use super::import_source_module_matches_owner;

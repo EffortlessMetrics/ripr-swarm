@@ -16,6 +16,8 @@ mod python_20393_python_early_raise_call_branch;
 mod python_argument_raise_first;
 #[path = "python_bom_source.rs"]
 mod python_bom_source;
+#[path = "python_bool_on_every_return.rs"]
+mod python_bool_on_every_return;
 #[path = "python_caller_reach.rs"]
 mod python_caller_reach;
 #[path = "python_case_variant_sibling.rs"]
@@ -48,8 +50,6 @@ mod python_django_unittest;
 mod python_effect_only_edit_result_credit;
 #[path = "python_environment_default_cli.rs"]
 mod python_environment_default_cli;
-#[path = "python_every_return_is_bool.rs"]
-mod python_every_return_is_bool;
 #[path = "python_example_files.rs"]
 mod python_example_files;
 #[path = "python_export_list.rs"]
