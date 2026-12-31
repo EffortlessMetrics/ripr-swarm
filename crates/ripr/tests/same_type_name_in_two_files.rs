@@ -487,8 +487,10 @@ pub struct State { pub base: i32, pub log: Vec<i32> }
 
 impl State {
     pub fn new(n: i32) -> Self {
-        let base = n + 1;
-        State { base, log: Vec::new() }
+        Self {
+            base: n + 1,
+            log: Vec::new(),
+        }
     }
 
     pub fn parse(text: &str) -> Option<State> {
@@ -503,9 +505,9 @@ fn class_of_built(library: &str, test: &str) -> Result<ExposureClass, String> {
     let diff = "diff --git a/src/door.rs b/src/door.rs
 --- a/src/door.rs
 +++ b/src/door.rs
-@@ -6 +6 @@
--        let base = n + 2;
-+        let base = n + 1;
+@@ -7 +7 @@
+-            base: n + 2,
++            base: n + 1,
 ";
     classes_of(
         &[
