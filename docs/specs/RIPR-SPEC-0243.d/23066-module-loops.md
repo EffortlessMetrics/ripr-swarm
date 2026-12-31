@@ -20,13 +20,20 @@ A cast (`(lib as any)`, `<any>lib`) and a name for the module or its copy
 A loop with a cast, a helper, a copy or a worked out key does not count when:
 
 - some members are left out: `filter` or a condition on the name, `slice`, an
-  index, `break`, or a copy with a key of its own (`{ ...lib, inc: other }`).
+  index, `break`, a `return` that ends the loop, a list that is changed
+  (`keys.shift()`), or a copy with a key of its own (`{ ...lib, inc: other }`).
   Asking for the type (`typeof lib[key] === "function"`) leaves none out;
-- nothing looks at the result: the call stands alone, or only its `typeof` is
-  read;
+- nothing looks at the result: the call or the `map` around it stands alone, or
+  only its `typeof` is read;
 - the changed function returns the same value on both versions for the written
-  arguments;
+  arguments. A name in an argument stands for the value of its one `const`, of
+  the list its loop goes over, of its `each` row, or for what a helper is
+  handed; `inputs[key]` reads the row of the changed function;
+- an argument holds a name of the file whose value is not read that way;
 - the loop or the helper cannot be read.
+
+A use of the changed function by its name (`lib.pick(5)`) in the same file is
+judged as before; the loop beside it changes nothing about it.
 
 `Object.values(lib)` and `Object.entries(lib)` on the plain name keep the credit
 unless every use of them is read (#23164).

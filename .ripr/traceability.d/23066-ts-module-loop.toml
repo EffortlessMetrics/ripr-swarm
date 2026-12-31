@@ -8,6 +8,8 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/whole_module/every_member/tests.rs::a_key_put_together_of_written_parts_is_read",
   "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/whole_module/every_member/tests.rs::a_test_that_leaves_functions_out_or_looks_at_no_result_is_no_run_of_all",
   "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/whole_module/every_member/tests.rs::a_helper_of_another_file_is_read_there",
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/whole_module/every_member/tests.rs::a_name_in_an_argument_stands_for_its_written_value",
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/tests.rs::a_loop_over_the_module_hides_no_use_of_the_name_beside_it",
 ]
 fixtures = [
   "fixtures/typescript_module_loop_cast_control",
