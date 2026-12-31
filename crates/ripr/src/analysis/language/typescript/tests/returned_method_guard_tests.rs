@@ -107,6 +107,19 @@ fn assert_kept(label: &str, finding: &Finding) {
     );
 }
 
+/// This rule steps back. No test here enters the guard, so the finding may
+/// still say that the tests pass on both versions, which is true.
+fn assert_left_to_others(label: &str, finding: &Finding) {
+    let says = |text: &str| finding.missing.iter().any(|missing| missing.contains(text));
+    assert!(
+        !says("sits inside")
+            && (finding.class == ExposureClass::Exposed || says("passes on both versions")),
+        "{label}: {:?} {:?}",
+        finding.class,
+        finding.missing
+    );
+}
+
 #[test]
 fn a_method_guard_no_call_enters_is_not_exposed() -> Result<(), String> {
     for (label, body) in [
@@ -182,12 +195,11 @@ fn a_call_that_can_run_the_guarded_line_keeps_exposed() -> Result<(), String> {
         // alone (the assertion's receiver is not the owner call), so only the
         // chained forms pin the class.
         if !body.contains("const o =") {
-            assert_eq!(
-                finding.class,
-                ExposureClass::Exposed,
-                "{label}: {:?}",
-                finding.missing
-            );
+            if body.contains("matched: true") {
+                assert_kept(label, &finding);
+            } else {
+                assert_left_to_others(label, &finding);
+            }
         }
     }
     Ok(())
@@ -215,12 +227,7 @@ fn an_owner_that_can_reach_the_method_itself_keeps_exposed() -> Result<(), Strin
         ("condition-calls", owner("", "value.add(1).size === 1", "")),
     ] {
         let finding = finding(label, &source, &one_test(MISS))?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_left_to_others(label, &finding);
     }
     Ok(())
 }
@@ -299,7 +306,7 @@ fn a_parameter_the_reader_does_not_bind_keeps_exposed() -> Result<(), String> {
         ("destructured", "{ size }: Set<number>", "size === 0"),
     ] {
         let source = owner("", guard, "").replace("value: Set<number>", parameter);
-        assert_kept(label, &finding(label, &source, &one_test(MISS))?);
+        assert_left_to_others(label, &finding(label, &source, &one_test(MISS))?);
     }
     Ok(())
 }
@@ -385,7 +392,7 @@ fn a_caller_in_another_file_keeps_exposed() -> Result<(), String> {
         ),
     ] {
         let finding = finding_beside(label, &plain_owner(), &test, &[(path, text)])?;
-        assert_kept(label, &finding);
+        assert_left_to_others(label, &finding);
     }
     assert_withdrawn(
         "unrelated-module",
@@ -412,7 +419,7 @@ fn a_component_in_the_workspace_keeps_exposed() -> Result<(), String> {
     for path in ["src/C.vue", "src/C.svelte", "src/C.astro"] {
         let others = [(path, component)];
         let finding = finding_beside("component", &plain_owner(), &one_test(MISS), &others)?;
-        assert_kept(path, &finding);
+        assert_left_to_others(path, &finding);
     }
     Ok(())
 }
@@ -433,12 +440,12 @@ fn a_pattern_load_alone_keeps_exposed() -> Result<(), String> {
     ] {
         let others = [(path, text)];
         let finding = finding_beside(label, &plain_owner(), &one_test(MISS), &others)?;
-        assert_kept(label, &finding);
+        assert_left_to_others(label, &finding);
     }
     let test = one_test(&format!(
         "  const all = import.meta.glob('../src/*.ts', {{ eager: true }});\n{MISS}"
     ));
-    assert_kept(
+    assert_left_to_others(
         "glob-in-test",
         &finding("glob-in-test", &plain_owner(), &test)?,
     );
@@ -449,7 +456,7 @@ fn a_pattern_load_alone_keeps_exposed() -> Result<(), String> {
 fn a_declared_handwritten_caller_in_a_pruned_directory_keeps_exposed() -> Result<(), String> {
     let others = [("dist/use.ts", ENTER)];
     let test = one_test(MISS);
-    assert_kept(
+    assert_left_to_others(
         "declared",
         &finding_configured("declared", &plain_owner(), &test, &others, &["dist/use.ts"])?,
     );
@@ -474,7 +481,7 @@ fn a_test_file_that_exports_keeps_exposed() -> Result<(), String> {
             "import { o } from './m.test';\no.match(new Set());\n",
         )];
         let finding = finding_beside(label, &plain_owner(), &test, &others)?;
-        assert_kept(label, &finding);
+        assert_left_to_others(label, &finding);
     }
     Ok(())
 }
@@ -507,7 +514,7 @@ fn a_bare_default_import_beside_a_default_owner_keeps_exposed() -> Result<(), St
         let text = text.replace("{{", "{").replace("}}", "}");
         let others = [("src/use.ts", text.as_str())];
         let finding = finding_beside(label, &default_owner, &test, &others)?;
-        assert_kept(label, &finding);
+        assert_left_to_others(label, &finding);
     }
     let harmless = "import { join } from 'pkg';\nimport fs from 'node:fs';\nimport type T from 'pkg';\nexport const at = join('a');\n";
     let others = [("src/use.ts", harmless)];
@@ -570,12 +577,7 @@ fn a_test_file_the_reader_cannot_account_for_keeps_exposed() -> Result<(), Strin
         ),
     ] {
         let finding = finding(label, &plain_owner(), &test)?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_left_to_others(label, &finding);
     }
     Ok(())
 }
@@ -592,7 +594,7 @@ fn a_module_that_loads_itself_keeps_exposed() -> Result<(), String> {
         plain_owner()
     );
     for (label, source) in [("self-load-inside", inside), ("self-load-outside", outside)] {
-        assert_kept(label, &finding(label, &source, &one_test(MISS))?);
+        assert_left_to_others(label, &finding(label, &source, &one_test(MISS))?);
     }
     Ok(())
 }

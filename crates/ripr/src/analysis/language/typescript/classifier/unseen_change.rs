@@ -19,6 +19,7 @@ use super::{
         expected_moves_with_owner, identifier_offsets, other_names_of_owner,
         owner_call_left_unread, runs_only_by_name,
     },
+    projected_read::source_only_reads_global,
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
 use crate::analysis::language::typescript::replaced_builtins::may_replace_a_builtin;
@@ -419,47 +420,6 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     Some(format!(
         "Every related assertion calls `{run_name}` with inputs on which {same}{example}",
     ))
-}
-
-/// Whether `text` leaves the built-in `name` alone: it calls it or reads its
-/// members, and never writes, rebinds or names it in a string.
-fn source_only_reads_global(text: &str, name: &str) -> bool {
-    if ['"', '\'', '`']
-        .iter()
-        .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
-    {
-        return false;
-    }
-    let masked = ts_mask_literals_and_comments(text);
-    identifier_offsets(&masked, name).into_iter().all(|start| {
-        let before = masked[..start].trim_end();
-        let rest = masked[start + name.len()..].trim_start();
-        if before.ends_with("function") {
-            return false;
-        }
-        if rest.starts_with('(') {
-            // A method head (`parseInt(s) { .. }`) binds no variable.
-            return true;
-        }
-        let Some(member) = rest.strip_prefix('.') else {
-            return false;
-        };
-        let after = member
-            .trim_start()
-            .trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
-            .trim_start();
-        // `Math.round(..)`, or `Math.PI` in an expression; never a write.
-        after.starts_with('(')
-            || after.starts_with("==")
-            || !(before.ends_with("++")
-                || before.ends_with("--")
-                || before.ends_with("delete")
-                || after.starts_with("++")
-                || after.starts_with("--")
-                || after
-                    .trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '?'])
-                    .starts_with('='))
-    })
 }
 
 /// The matchers that compare two whole values, and whether they compare
