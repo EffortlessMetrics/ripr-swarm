@@ -19,6 +19,10 @@
 
 use super::*;
 
+mod plain_code;
+
+use plain_code::{Kind, Module, Rest, argument_is, read_rest};
+
 /// Matchers that assert only that the call throws (or rejects).
 const THROW_MATCHERS: [&str; 2] = ["toThrow", "toThrowError"];
 
@@ -212,7 +216,7 @@ struct ChangedThrow {
     /// On the version where the boundary input passes the guard, the code after
     /// it may throw as well, such as `new Array(n - 101)`. Only the message, or
     /// a class of the project, then tells the two versions apart.
-    rest_may_throw: bool,
+    rest: Rest,
     /// That code calls something. Without a call it can still throw a
     /// `TypeError` or a `ReferenceError`, but none of the other classes.
     rest_calls: bool,
@@ -270,6 +274,7 @@ fn changed_throw_guard(
     owner: &TypeScriptOwner,
     current: &str,
     (line, old): (usize, &str),
+    workspace_root: Option<&Path>,
 ) -> Option<ChangedThrow> {
     let source = owner.source_text.as_deref()?;
     let offset = line.checked_sub(owner.source_start_line())?;
@@ -284,6 +289,10 @@ fn changed_throw_guard(
             let column = old.trim().find(before)?;
             (old.trim().replacen(before, after, 1) == current.trim()).then_some(column)
         })?;
+    let module =
+        workspace_root.and_then(|root| super::classifier::owner_module_source(owner, root));
+    let owner_name = owner.name.clone();
+    let owner_line = owner.start_line;
     parse_on_worker(&owner.file, source, move |file, source, allocator| {
         let expression = Parser::new(allocator, source, source_type_for(file))
             .parse_expression()
@@ -358,19 +367,32 @@ fn changed_throw_guard(
             _ => None,
         };
         let message = literal_error_message(&throw.argument);
-        let mut bound = params
-            .items
-            .iter()
-            .filter_map(|item| bound_name(&item.pattern))
-            .collect::<Vec<_>>();
-        let rest_may_throw = !body
-            .statements
-            .iter()
-            .skip(1)
-            .all(|statement| is_plain_statement(statement, &mut bound));
-        let rest = source.get(branch.span.end as usize..)?;
-        let rest_calls = rest.contains('`') || {
-            let code = ts_mask_literals_and_comments(rest);
+        let compared = [&test.left, &test.right]
+            .into_iter()
+            .find_map(|side| match side {
+                Expression::Identifier(name) => Some(name.name.as_str()),
+                _ => None,
+            });
+        // The names of the file decide what a call or a constant there means.
+        let program = module.as_deref().and_then(|text| {
+            nesting_over_budget(text, true)
+                .is_none()
+                .then(|| Parser::new(allocator, text, source_type_for(file)).parse())
+                .filter(|parsed| !parsed.panicked && parsed.errors.is_empty())
+                .map(|parsed| (text, parsed.program))
+        });
+        let names = program
+            .as_ref()
+            .and_then(|(text, program)| Module::read(&program.body, text, &owner_name, owner_line));
+        let rest = read_rest(
+            params,
+            compared,
+            body.statements.get(1..).unwrap_or_default(),
+            names.as_ref(),
+        );
+        let after = source.get(branch.span.end as usize..)?;
+        let rest_calls = after.contains('`') || {
+            let code = ts_mask_literals_and_comments(after);
             code.contains('(') || code.split(|c| !is_identifier_char(c)).any(|w| w == "new")
         };
         let integer_snapshot = match &branch.test {
@@ -382,7 +404,7 @@ fn changed_throw_guard(
         Some(ChangedThrow {
             class,
             message,
-            rest_may_throw,
+            rest,
             rest_calls,
             integer_snapshot,
         })
@@ -397,97 +419,6 @@ fn changed_throw_guard(
         change.message = change.message.filter(|_| message_is_known);
         change
     })
-}
-
-fn bound_name<'s>(pattern: &'s oxc_ast::ast::BindingPattern<'_>) -> Option<&'s str> {
-    match pattern {
-        oxc_ast::ast::BindingPattern::BindingIdentifier(name) => Some(name.name.as_str()),
-        _ => None,
-    }
-}
-
-/// A statement that cannot throw for number and string arguments: a `return`,
-/// a declaration of one name or an `if`, over plain values only.
-fn is_plain_statement<'s>(statement: &'s Statement<'_>, bound: &mut Vec<&'s str>) -> bool {
-    match statement {
-        Statement::ReturnStatement(result) => result
-            .argument
-            .as_ref()
-            .is_none_or(|value| is_plain_value(value, bound)),
-        Statement::VariableDeclaration(declaration) => {
-            declaration.declarations.iter().all(|declared| {
-                let plain = declared
-                    .init
-                    .as_ref()
-                    .is_some_and(|value| is_plain_value(value, bound));
-                match bound_name(&declared.id) {
-                    Some(name) if plain => {
-                        bound.push(name);
-                        true
-                    }
-                    _ => false,
-                }
-            })
-        }
-        Statement::BlockStatement(block) => {
-            let outer = bound.len();
-            let plain = block
-                .body
-                .iter()
-                .all(|statement| is_plain_statement(statement, bound));
-            bound.truncate(outer);
-            plain
-        }
-        Statement::IfStatement(branch) => {
-            is_plain_value(&branch.test, bound)
-                && is_plain_statement(&branch.consequent, bound)
-                && branch
-                    .alternate
-                    .as_ref()
-                    .is_none_or(|other| is_plain_statement(other, bound))
-        }
-        _ => false,
-    }
-}
-
-/// Literals, names the owner bound before, and operators on them. A call, a
-/// member, a spread, `in`, `instanceof` and a name from elsewhere may throw.
-fn is_plain_value(value: &Expression<'_>, bound: &[&str]) -> bool {
-    use oxc_ast::ast::BinaryOperator;
-    match value {
-        Expression::NumericLiteral(_)
-        | Expression::StringLiteral(_)
-        | Expression::BooleanLiteral(_)
-        | Expression::NullLiteral(_) => true,
-        Expression::Identifier(name) => {
-            name.name == "undefined" || bound.contains(&name.name.as_str())
-        }
-        Expression::TemplateLiteral(text) => text
-            .expressions
-            .iter()
-            .all(|value| is_plain_value(value, bound)),
-        Expression::ParenthesizedExpression(inner) => is_plain_value(&inner.expression, bound),
-        Expression::UnaryExpression(unary) => {
-            unary.operator != oxc_ast::ast::UnaryOperator::Delete
-                && is_plain_value(&unary.argument, bound)
-        }
-        Expression::BinaryExpression(binary) => {
-            !matches!(
-                binary.operator,
-                BinaryOperator::In | BinaryOperator::Instanceof
-            ) && is_plain_value(&binary.left, bound)
-                && is_plain_value(&binary.right, bound)
-        }
-        Expression::LogicalExpression(join) => {
-            is_plain_value(&join.left, bound) && is_plain_value(&join.right, bound)
-        }
-        Expression::ConditionalExpression(choice) => {
-            is_plain_value(&choice.test, bound)
-                && is_plain_value(&choice.consequent, bound)
-                && is_plain_value(&choice.alternate, bound)
-        }
-        _ => false,
-    }
 }
 
 /// Whether an inline snapshot holds exactly `expected`.
@@ -548,9 +479,11 @@ fn callback_call(body: &str) -> &str {
 }
 
 /// Read the complete list, including arguments after a spread. A dynamic
-/// neighbor could itself throw before the owner runs.
-fn literal_call(file: &Path, text: &str) -> bool {
-    parse_on_worker(file, text, |file, text, allocator| {
+/// neighbor could itself throw before the owner runs. Each argument also has
+/// the kind that `kinds` names for its position.
+fn literal_call(file: &Path, text: &str, kinds: &[Kind]) -> bool {
+    let kinds = kinds.to_vec();
+    parse_on_worker(file, text, move |file, text, allocator| {
         let Ok(Expression::CallExpression(call)) =
             Parser::new(allocator, text, source_type_for(file)).parse_expression()
         else {
@@ -559,6 +492,10 @@ fn literal_call(file: &Path, text: &str) -> bool {
         call.arguments
             .iter()
             .all(|arg| is_scalar_literal_argument(arg) || is_literal_array_argument(arg))
+            && kinds
+                .iter()
+                .enumerate()
+                .all(|(index, kind)| argument_is(call.arguments.get(index), *kind))
     })
     .unwrap_or(false)
 }
@@ -594,14 +531,19 @@ pub(crate) fn ts_throw_boundary_pin_facts(
     {
         return facts;
     }
-    let changed = replacement.and_then(|edit| changed_throw_guard(owner, line_text, edit));
+    let changed =
+        replacement.and_then(|edit| changed_throw_guard(owner, line_text, edit, workspace_root));
     let expanded = changed.is_some();
-    let rest_may_throw = changed.as_ref().is_some_and(|guard| guard.rest_may_throw);
     let rest_calls = changed.as_ref().is_some_and(|guard| guard.rest_calls);
-    let (thrown_class, thrown_message, integer_snapshot) = match changed {
-        Some(guard) => (guard.class, guard.message, guard.integer_snapshot),
+    let (thrown_class, thrown_message, integer_snapshot, rest) = match changed {
+        Some(guard) => (
+            guard.class,
+            guard.message,
+            guard.integer_snapshot,
+            guard.rest,
+        ),
         None => match guarded_throw_class(line_text) {
-            Some(class) => (class, None, None),
+            Some(class) => (class, None, None, Rest::Plain),
             None => return facts,
         },
     };
@@ -632,7 +574,7 @@ pub(crate) fn ts_throw_boundary_pin_facts(
         .as_deref()
         .zip(thrown_message.as_deref())
         .map(|(class, message)| format!("[{class}: {message}]"));
-    let pins = |assertion: &TypeScriptAssertion| {
+    let pins = |assertion: &TypeScriptAssertion, rest_may_throw: bool| {
         if let Some((_, expected)) = &integer_snapshot {
             return inline_snapshot_is(assertion, expected);
         }
@@ -711,7 +653,17 @@ pub(crate) fn ts_throw_boundary_pin_facts(
         });
         let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
         let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
-        for assertion in test.assertions.iter().filter(|a| pins(a)) {
+        for assertion in test
+            .assertions
+            .iter()
+            .filter(|a| pins(a, matches!(rest, Rest::MayThrow)))
+        {
+            // The kinds the arguments need, for a check that counts only over
+            // plain code.
+            let kinds: &[Kind] = match &rest {
+                Rest::PlainFor(kinds) if !pins(assertion, true) => kinds,
+                _ => &[],
+            };
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 continue;
             };
@@ -737,7 +689,7 @@ pub(crate) fn ts_throw_boundary_pin_facts(
                 ts_observed_owner_call_arguments(test, &call, &names, owner, &receivers)
                     .is_some_and(|arguments| {
                         (if expanded {
-                            literal_call(&test.file, call_text)
+                            literal_call(&test.file, call_text, kinds)
                         } else {
                             arguments
                                 .iter()
