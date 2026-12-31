@@ -2230,7 +2230,10 @@ pub(super) fn python_comprehension_filter(line_text: &str) -> Option<Comprehensi
 /// an exact oracle on an input far from `a == b` (`is_large(500) == True`)
 /// returns the same value before and after a `>=` -> `>` change.
 pub(super) fn python_return_comparison(line_text: &str) -> Option<&str> {
-    let expression = line_text.trim().strip_prefix("return ")?.trim();
+    let expression = super::truthiness_swap::strip_trailing_comment(line_text)
+        .trim()
+        .strip_prefix("return ")?
+        .trim();
     let [(start, len)] = relational_operators(expression)[..] else {
         return None;
     };
@@ -3323,6 +3326,19 @@ fn candidate_call_rows(
             }
         }
     }
+    // A literal the forwarder adds is an input, not an owner default (#22645).
+    // A test call that passes that parameter too raises and is no input.
+    if let Some(fixed) = candidate
+        .forwarder
+        .and_then(|forwarder| super::forwarder_rows::fixed_arguments(forwarder.owner, owner))
+    {
+        for parameter in fixed.iter().filter_map(|(at, _)| owner.parameters.get(*at)) {
+            rows.retain_mut(|row| match row.bindings.get_mut(&parameter.name) {
+                Some(binding) => std::mem::replace(&mut binding.from_default, false),
+                None => true,
+            });
+        }
+    }
     (rows, gaps, unbound)
 }
 
@@ -3632,6 +3648,14 @@ fn bind_call_arguments(
                 },
             );
         } else if let Some(value) = super::test_local_literal::test_module_constant(test, value) {
+            bindings.insert(
+                name,
+                Binding {
+                    value,
+                    from_default: false,
+                },
+            );
+        } else if let Some(value) = super::class_constant::test_class_constant_value(test, value) {
             bindings.insert(
                 name,
                 Binding {
@@ -4259,6 +4283,16 @@ mod moved_bound;
 mod setup_side;
 
 pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
+
+/// Whether code the related test bodies do not show may call the owner: a
+/// test file's module scope, class bodies, setup hooks, fixtures or helpers,
+/// or a requested fixture (`setup_side::setup_side_owner_channel`).
+pub(super) fn owner_named_outside_test_bodies(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    setup_side::setup_side_owner_channel(owner, related_candidates).is_some()
+}
 
 #[cfg(test)]
 mod numeric_coercion_tests;

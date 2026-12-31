@@ -274,6 +274,7 @@ struct CurrentDecision {
     /// The row records a seam the tests already catch, so it is not a gap an
     /// entry can still name (#20367).
     already_observed: bool,
+    open_ledger_gap: bool,
     path: Option<String>,
     line: Option<u64>,
     static_class: Option<String>,
@@ -1332,6 +1333,7 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
         identity,
         check_gap_id: check_gap_id_from_value(value),
         already_observed: is_already_observed(value),
+        open_ledger_gap: is_open_ledger_gap(value),
         path,
         line,
         static_class,
@@ -1726,7 +1728,10 @@ fn matched_item(
 }
 
 fn current_matched_bucket(current: &CurrentDecision) -> Bucket {
-    if is_suppressed(current) {
+    // #21191: the ledger still lists the reviewed gap as open.
+    if current.open_ledger_gap {
+        Bucket::StillPresent
+    } else if is_suppressed(current) {
         Bucket::Suppressed
     } else if current.decision == "acknowledged" {
         Bucket::Acknowledged
@@ -2851,6 +2856,28 @@ fn item_headline(item: &DeltaItem) -> String {
 pub(super) fn is_already_observed(value: &Value) -> bool {
     string_field(value.get("gap_state")).as_deref()
         == Some(crate::domain::EvidenceState::AlreadyObserved.as_str())
+}
+
+/// Whether a current gate decision is a gap ledger's record of a gap that is
+/// still open. The gate does not judge a whole-workspace ledger's records
+/// (`repo_scoped_not_pr_local`), so each reads `not_applicable`; that says
+/// nothing about the gap, which is neither suppressed nor closed (#21191).
+pub(super) fn is_open_ledger_gap(value: &Value) -> bool {
+    use crate::domain::EvidenceState;
+    let state = string_field(value.get("gap_state"));
+    let evidence = evidence_from_value(value);
+    string_field(value.get("decision")).as_deref() == Some("not_applicable")
+        && string_field(value.get("source")).as_deref() == Some("gap_decision_ledger")
+        && [
+            EvidenceState::Actionable,
+            EvidenceState::StaticLimitation,
+            EvidenceState::Unknown,
+        ]
+        .iter()
+        .any(|open| state.as_deref() == Some(open.as_str()))
+        && string_field(value.get("severity")).as_deref() != Some("off")
+        && !evidence.suppressed
+        && !evidence.configured_off
 }
 
 /// The current side's `check_gap_id` (#20363).

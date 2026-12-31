@@ -2229,7 +2229,11 @@ mod replay {
         set: &[(&str, &str)],
     ) -> TestResult<Output> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
-        command.args(args).current_dir(dir).stdin(Stdio::null());
+        command
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .env_remove("RIPR_SUPPRESSION_POLICY");
         for name in removed {
             command.env_remove(name);
         }
@@ -2257,6 +2261,7 @@ mod replay {
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", script])
             .current_dir(dir)
             .env("PATH", path_with_ripr()?)
+            .env_remove("RIPR_SUPPRESSION_POLICY")
             .stdin(Stdio::null());
         for (key, value) in env {
             command.env(key, value);

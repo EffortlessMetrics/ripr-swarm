@@ -3625,7 +3625,8 @@ The evidence-first fields are additive in schema `0.2`:
     `typescript_framework_hint` when a framework is detected. Absent when no
     framework is found (fail-closed). Detected from `devDependencies`,
     `dependencies`, and `scripts.test` value (script-name fallback handles
-    composite scripts like `"xo && npm run build && ava"`). Additive: does not
+    composite scripts like `"xo && npm run build && ava"`), or from another
+    script that runs Vitest or Jest (#22857). Additive: does not
     change any existing field. A later item uses this field to infer verify
     commands for runners not yet handled by `verify_command_for_discovery`
     (TS must-use roadmap item 3; RIPR-SPEC-0085).
@@ -12294,6 +12295,13 @@ Field contract:
   caps, or missing guidance.
 - `summary.unchanged_tests` - `true` when selected recommendations did not have
   a nearby test change in the pull request.
+- A `warnings` entry starting with `weakened_tests:` - no production Rust code
+  changed, and the named tests lost assertions or had them replaced by weaker
+  ones. An assertion that moved, or that another at least as strong in the same
+  test replaced, does not count. A deleted test file or inline test module counts
+  with all its assertions; a test switched off by an attribute (`#[ignore]`) does
+  not. `gate evaluate` repeats the entry, so the result
+  is `advisory`, not `pass`, and exits 0 (#21179).
 - `comments[]` - line-placeable advisory recommendations. These are the only
   items eligible for check annotations or inline review comments.
 - `comments[].id` - stable report-local ID derived from the seam when possible.
@@ -12448,9 +12456,11 @@ Field contract:
   `navigation_only_cross_language_target`, `nearby_test_changed`,
   `summary_cap`, `missing_verification_command`. Free-text values are
   forbidden per RIPR-SPEC-0068; adding a new token requires amending the spec.
-- `suppressed[]` - bounded records for recommendations hidden by caps,
-  nearby test changes on non-headline-eligible seams, or an explicit
-  suppression policy. Nearby test changes do not hide unresolved
+- `suppressed[]` - records for recommendations hidden by caps, nearby test
+  changes on non-headline-eligible seams, or an explicit suppression policy,
+  and for changed behavior listed for manual review as `static_limitation`.
+  The array has no item cap: the `static_limitation` rows grow with the seams
+  and findings of the diff. Nearby test changes do not hide unresolved
   headline-eligible recommendations or strengthen their evidence;
   `summary.unchanged_tests` still records that tests changed. A record with
   `reason: "suppressed_by_policy"` was matched by `--suppression-policy` (or a
@@ -12471,8 +12481,9 @@ Field contract:
   "already_observed"` when the tests are read as already observing the change.
   The summary surfaces word a row from `finding` and do not count an
   already-observed one (#20330, #20331).
-  A gap-class seam on a changed line or in a changed owner that selection
-  withholds as a static limitation is itemized here with `seam_id`, `file`,
+  A seam on a changed line or in a changed owner that selection withholds as a
+  static limitation (a gap class with limited evidence, or an `*_unknown` or
+  `opaque` class; #20315) is itemized here with `seam_id`, `file`,
   `line`, its grip `class` (`ungripped`, `weakly_gripped`, ...; the vocabulary
   gate policy reads), `reason = "static_limitation"` and a `message` naming the
   limitation category in exposure words (for example `no_static_path`) (#13892).
@@ -12481,6 +12492,16 @@ Field contract:
   in `warnings[]` and `omitted_by_policy`. The record is not a repair card and
   does not mean the gap is resolved; `ripr gate evaluate --pr-guidance`
   evaluates it as `suppressed` under that reason and never blocks on it.
+  With `--check-output`, a Rust finding that is not `exposed`, not suppressed
+  and not severity `off`, and that no other row speaks for, is listed with
+  `reason = "static_limitation"`, `id` (the check finding id; there is no
+  `seam_id`), `file`, `line`, `class` (the finding classification),
+  `on_changed_line: true`, `message` and, when the finding names them, `owner`
+  and `canonical_gap_id`. A row speaks for a finding when it sits on the
+  finding's line, or its seam expression runs across that line and contains the
+  finding's expression. Each changed-line `static_limitation` row also yields
+  one notice annotation per file and line; RIPR does not cap those notices,
+  although GitHub limits how many annotations it shows (#20315).
 - `warnings[]` - selection warnings from the agent brief selection path.
 - `limits_note` - static-evidence boundary text for downstream summaries.
 
@@ -13856,7 +13877,11 @@ Options:
 
 The command includes `advisory`, `acknowledged`, and `blocking` gate decisions.
 It skips `suppressed`, configured-off, `not_applicable`, and malformed
-decisions. The command refuses to overwrite an existing baseline unless
+decisions. One `not_applicable` decision is included: a gap ledger's record of a
+gap that is still open (`source = "gap_decision_ledger"` with `gap_state`
+`actionable`, `static_limitation`, or `unknown`), which the gate does not judge
+because the ledger covers the whole workspace (#21191). `baseline diff` counts a
+reviewed entry with such a record as `still_present`. The command refuses to overwrite an existing baseline unless
 `--force` is supplied. It does not run analysis, change gate policy, edit
 source, generate tests, run mutation testing, or make CI blocking by default.
 

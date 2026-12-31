@@ -282,6 +282,16 @@ package and hold only ASCII letters, digits, spaces and `.` `_` `/` `-` `@`
 command without the flag would load a different config. The command validators
 apply the same path test and accept the flag once, in that place only.
 
+The runner may stand in another script than `scripts.test` (#22857). A `test`
+that only calls scripts of the same manifest without arguments, joined by `&&`,
+takes the framework and the config from the first of them that starts Vitest or
+Jest. A manifest without a `test` script takes the framework from a `test:*`,
+`test-*` or `unit` script that is one plain `vitest` or `jest` command without
+a config, unless such scripts name both runners. A script with a watch flag, a
+filter, an environment variable or an unknown option names no runner this way.
+This also holds for a package that lists only `@types/node`.
+A test file that names `node:test` keeps `node --test <file>`.
+
 `npm test -- <file>`, `pnpm test -- <file>` and `yarn test <file>` run the
 manifest's `scripts.test`, so they are never emitted when that script is the
 `npm init` placeholder (`echo "Error: no test specified" && exit 1`).

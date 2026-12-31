@@ -15,6 +15,8 @@ const OWNER: &str = ".github/workflows/rust-gates.yml";
 const PRODUCT_CONTRACT: &str = ".ci/contabo-product-contract.json";
 const COMMAND_RECEIPT: &str = "target/ripr/contabo/commands.json";
 const CLIPPY_BUILD_JOBS: &str = "${{ inputs.use-scratch && inputs.cargo-build-jobs || '3' }}";
+const COVERED_BY_IN_TEST_SHARDS: &str =
+    " ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}";
 const PORTFOLIO: &[&str] = &[
     "Formatting preflight",
     "Agent skill contracts",
@@ -239,12 +241,19 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
         {
             return Err("missing owned Rustup projection".into());
         }
-        if runs[0].text.contains("${{") {
+        // `test-shards` is 1 in this rehearsal, so the option that leaves test
+        // selectors to the shards is empty and the policy step lists them itself.
+        let script = if *name == "Repository policy preflight" {
+            runs[0].text.replacen(COVERED_BY_IN_TEST_SHARDS, "", 1)
+        } else {
+            runs[0].text.clone()
+        };
+        if script.contains("${{") {
             return Err(format!("unsupported run expression: {name}"));
         }
         result.push(Step {
             name: (*name).to_owned(),
-            script: runs[0].text.clone(),
+            script,
             environment,
         });
     }
@@ -698,6 +707,20 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn the_rehearsed_policy_step_lists_its_test_selectors_itself() -> Result<(), String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let source = fs::read_to_string(root.join(OWNER)).map_err(|e| e.to_string())?;
+        let steps = portfolio(&source, self_hosted_build_jobs("true", "6")?)?;
+        let policy = steps
+            .iter()
+            .find(|step| step.name == "Repository policy preflight")
+            .ok_or("missing policy step")?;
+        assert!(policy.script.contains(" -- ci-policy\n"));
+        assert!(!policy.script.contains("covered-by-in-test-shards"));
+        Ok(())
+    }
+
+    #[test]
     fn unsupported_owner_projections_and_metadata_refuse() -> Result<(), String> {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let source = fs::read_to_string(root.join(OWNER)).map_err(|e| e.to_string())?;
@@ -727,6 +750,14 @@ mod tests {
                 "if: github.event_name == 'pull_request' || github.event_name == 'merge_group'",
                 "if: false",
             ), "unsupported selected owner metadata: PR evidence: if: false"),
+            (source.replace(
+                COVERED_BY_IN_TEST_SHARDS.trim_start(),
+                "${{ inputs.unknown && '--covered-by-in-test-shards' || '' }}",
+            ), "unsupported run expression: Repository policy preflight"),
+            (source.replace(
+                COVERED_BY_IN_TEST_SHARDS,
+                &COVERED_BY_IN_TEST_SHARDS.repeat(2),
+            ), "unsupported run expression: Repository policy preflight"),
         ] {
             assert_ne!(source, changed);
             assert_eq!(portfolio(&changed, jobs).err().as_deref(), Some(expected));

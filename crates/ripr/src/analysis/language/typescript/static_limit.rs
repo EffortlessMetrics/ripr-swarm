@@ -176,6 +176,7 @@ fn conditional_registration_named(
         // #17986: a file the `node --test` script leaves out has its own text.
         why_not_actionable: super::node_test_selection::why_not_actionable(file, condition)
             .or_else(|| super::vitest_config_selection::why_not_actionable(file, condition))
+            .or_else(|| super::jest_config_selection::why_not_actionable(file, condition))
             .unwrap_or_else(|| format!(
             "the recognized test file `{}` registers a test under the unevaluated condition or loop `{condition}` (e.g. a platform or environment guard, or a loop over data static analysis cannot enumerate); static analysis cannot tell whether, or how many times, that registration runs, so the test is indexed for reach but its assertions earn no credit",
             normalized_path(file),
@@ -686,6 +687,14 @@ pub(crate) fn alias_gap_for_unresolved_import(
                     None => alias_map.and_then(|map| map.workspace_package_dir_for(&import.source)),
                 }
             };
+            // A package that neither holds the owner nor depends on the one that
+            // does exports another function of the same name (#22910).
+            if package_dir.is_some()
+                && let Some(map) = nested_map.or(alias_map)
+                && !map.workspace_package_may_load(&import.source, &owner.file)
+            {
+                continue;
+            }
             // A tsconfig/import map that resolves the specifier to a concrete workspace
             // module (including a same-named decoy) is not an unresolved alias gap.
             if package_dir.is_none() {
@@ -1369,7 +1378,7 @@ fn container_holds_identifier(text: &str) -> bool {
             _ if c.is_alphabetic() || c == '_' || c == '$' => {
                 let start = i;
                 while i < chars.len()
-                    && (chars[i].is_alphanumeric() || matches!(chars[i], '_' | '$'))
+                    && (crate::analysis::is_name_letter(chars[i]) || matches!(chars[i], '_' | '$'))
                 {
                     i += 1;
                 }
@@ -1840,10 +1849,10 @@ pub(crate) fn derived_boundary_operand_limitation(
     let is_identifier = |text: &str| {
         text.chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '$')
             && text
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
             && !matches!(text, "true" | "false" | "null" | "undefined")
     };
     let is_literal = |text: &str| {
@@ -1884,16 +1893,16 @@ pub(crate) fn derived_boundary_operand_limitation(
         let callee = initializer.get(..open)?;
         let args = initializer.get(open + 1..)?.strip_suffix(')')?;
         if callee.is_empty()
-            || !callee
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == '.')
+            || !callee.chars().all(|ch| {
+                crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.'
+            })
             || args.contains(['(', ')', '`'])
             || args.contains("...")
         {
             return None;
         }
         let mentions_parameter = args
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'))
             .any(|token| owner.params.iter().any(|param| param == token));
         if mentions_parameter {
             return None;

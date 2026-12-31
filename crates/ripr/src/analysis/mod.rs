@@ -119,7 +119,7 @@ pub(crate) mod verus;
 /// Process-wide real-parse counts behind the same opt-in trace (#17484), so a
 /// per-change test can budget parse work without judging wall time.
 pub(crate) use ripr_contract::analysis::work_counts;
-pub(crate) use test_changes::{DiffTestChanges, diff_test_changes};
+pub(crate) use test_changes::{DiffTestChanges, WeakenedTest, diff_test_changes};
 pub(crate) mod test_grip_evidence;
 pub(crate) mod test_stub;
 mod value_resolution;
@@ -635,7 +635,11 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
             // alone names no runner for a file without `node:test` (#20823).
             let names_node_test = !discovery.node_test_from_typings_only
                 || file_names_node_test(root, &root.join(file));
-            let discovery = discovery.clone().for_test_file(names_node_test);
+            let mut discovery = discovery.clone().for_test_file(names_node_test);
+            if discovery.framework_from_named_script && file_names_node_test(root, &root.join(file))
+            {
+                discovery = discovery.for_node_test_file();
+            }
             if verify_command_for_test_file(&discovery, file, || {
                 file_has_node_test_registration(root, &root.join(file))
             })

@@ -10,10 +10,11 @@
 //!
 //! The rule reads one line shape: `return <expr>` or `<name> = <expr>`,
 //! where the old and new expressions have the same supported shape except
-//! one or more `int` or `float` literals, and `<expr>` uses only literals,
+//! one or more `int` or `float` literals or comparison operators (`0 <= n <
+//! 10` to `0 <= n <= 10`, #22036), and `<expr>` uses only literals,
 //! owner parameters the body never rebinds, arithmetic, comparisons,
-//! conditional expressions, the unshadowed builtin `round` with one argument
-//! or a bounded non-negative digit count, and one plain f-string replacement
+//! conditional expressions, the unshadowed builtins `bool` and `round`, the
+//! latter with one argument or a bounded non-negative digit count, and one plain f-string replacement
 //! field. Each strong related call (`boundary.rs`) must bind every parameter
 //! the expression names to a literal or pure integer constant; both versions
 //! are evaluated with the module-value evaluator (`module_value.rs`), and
@@ -92,6 +93,21 @@ pub(super) fn python_constant_arithmetic_evidence(
             focus,
         );
     };
+    let names_one_edge = match (&old_expr, &new_expr) {
+        (Expr::Compare(old), Expr::Compare(new)) => {
+            old.ops != new.ops && super::boundary::python_return_comparison(new_line).is_some()
+        }
+        (Expr::IfExp(old), Expr::IfExp(new)) => matches!(
+            (old.test.as_ref(), new.test.as_ref()),
+            (Expr::Compare(old), Expr::Compare(new)) if old.ops != new.ops && new.ops.len() == 1
+        ),
+        _ => false,
+    };
+    if names_one_edge {
+        // `return n < 10` to `return n <= 10`, or `a if n < 10 else b`: the
+        // boundary reading names the one edge itself.
+        return None;
+    }
     let mut params = Vec::new();
     if !readable(&old_expr, &mut params) || !readable(&new_expr, &mut params) {
         return None;
@@ -112,10 +128,12 @@ pub(super) fn python_constant_arithmetic_evidence(
             return None;
         }
     }
-    if calls_round(&old_expr) || calls_round(&new_expr) {
-        // A bare `round` is the builtin only when nothing in the owner's
-        // file rebinds the name.
-        if !owner_source.is_some_and(|source| builtin_names_intact(owner, source, &["round"])) {
+    if calls_builtin(&old_expr) || calls_builtin(&new_expr) {
+        // A bare `round` or `bool` is the builtin only when nothing in the
+        // owner's file rebinds the name.
+        if !owner_source
+            .is_some_and(|source| builtin_names_intact(owner, source, &["round", "bool"]))
+        {
             return None;
         }
     }
@@ -271,8 +289,8 @@ pub(super) fn changed_expression_is_equivalent(
     }
     names.sort();
     names.dedup();
-    if (calls_round(&old_expr) || calls_round(&new_expr))
-        && !builtin_names_intact(owner, source, &["round"])
+    if (calls_builtin(&old_expr) || calls_builtin(&new_expr))
+        && !builtin_names_intact(owner, source, &["round", "bool"])
     {
         return false;
     }
@@ -1783,18 +1801,21 @@ fn shape_difference(old: &Expr, new: &Expr) -> Option<bool> {
             .into_iter(),
         ),
         (Expr::Compare(old), Expr::Compare(new)) => {
-            if old.ops != new.ops || old.comparators.len() != new.comparators.len() {
+            if old.comparators.len() != new.comparators.len() {
                 return None;
             }
-            fold_shape_difference(
+            // `0 <= n < 10` to `0 <= n <= 10` (#22036): the operands stay and
+            // an operator changes.
+            let operands = fold_shape_difference(
                 [(old.left.as_ref(), new.left.as_ref())]
                     .into_iter()
                     .chain(old.comparators.iter().zip(&new.comparators)),
-            )
+            )?;
+            Some(operands || old.ops != new.ops)
         }
         (Expr::Call(old), Expr::Call(new)) => {
-            if !matches!(old.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
-                || !matches!(new.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
+            if modeled_builtin(&old.func).is_none()
+                || modeled_builtin(&old.func) != modeled_builtin(&new.func)
                 || !old.keywords.is_empty()
                 || !new.keywords.is_empty()
                 || old.args.len() != new.args.len()
@@ -1868,7 +1889,7 @@ pub(super) fn statement_expression(line: &str) -> Option<(Option<String>, Expr, 
 }
 
 /// Whether the evaluator models every node of the expression, collecting the
-/// names it reads. Calls other than `round` are refused here, so the
+/// names it reads. Calls other than `round` and `bool` are refused here, so the
 /// evaluator's model, receiver and forwarder paths never apply.
 fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
     match expr {
@@ -1898,11 +1919,12 @@ fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
                     .all(|comparator| readable(comparator, names))
         }
         Expr::Call(call) => {
-            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
-                && call.keywords.is_empty()
-                && match call.args.as_slice() {
-                    [argument] => readable(argument, names),
-                    [argument, digits] => readable(argument, names) && readable(digits, names),
+            call.keywords.is_empty()
+                && match (modeled_builtin(&call.func), call.args.as_slice()) {
+                    (Some(_), [argument]) => readable(argument, names),
+                    (Some("round"), [argument, digits]) => {
+                        readable(argument, names) && readable(digits, names)
+                    }
                     _ => false,
                 }
         }
@@ -1928,22 +1950,30 @@ fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
     }
 }
 
-fn calls_round(expr: &Expr) -> bool {
+/// The builtin a call names, when the evaluator models it.
+fn modeled_builtin(func: &Expr) -> Option<&str> {
+    match func {
+        Expr::Name(name) if matches!(name.id.as_str(), "round" | "bool") => Some(name.id.as_str()),
+        _ => None,
+    }
+}
+
+fn calls_builtin(expr: &Expr) -> bool {
     match expr {
         Expr::Call(_) => true,
-        Expr::UnaryOp(unary) => calls_round(&unary.operand),
-        Expr::BinOp(binary) => calls_round(&binary.left) || calls_round(&binary.right),
-        Expr::BoolOp(bool_op) => bool_op.values.iter().any(calls_round),
+        Expr::UnaryOp(unary) => calls_builtin(&unary.operand),
+        Expr::BinOp(binary) => calls_builtin(&binary.left) || calls_builtin(&binary.right),
+        Expr::BoolOp(bool_op) => bool_op.values.iter().any(calls_builtin),
         Expr::IfExp(conditional) => {
-            calls_round(&conditional.test)
-                || calls_round(&conditional.body)
-                || calls_round(&conditional.orelse)
+            calls_builtin(&conditional.test)
+                || calls_builtin(&conditional.body)
+                || calls_builtin(&conditional.orelse)
         }
         Expr::Compare(compare) => {
-            calls_round(&compare.left) || compare.comparators.iter().any(calls_round)
+            calls_builtin(&compare.left) || compare.comparators.iter().any(calls_builtin)
         }
-        Expr::JoinedStr(joined) => joined.values.iter().any(calls_round),
-        Expr::FormattedValue(formatted) => calls_round(&formatted.value),
+        Expr::JoinedStr(joined) => joined.values.iter().any(calls_builtin),
+        Expr::FormattedValue(formatted) => calls_builtin(&formatted.value),
         _ => false,
     }
 }
@@ -1981,6 +2011,14 @@ fn run_for_comparison(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value
 }
 
 fn comparison_value(expr: &Expr, scope: &Scope<'_>) -> Option<Value> {
+    // `return bool(n < 10)`: only the whole expression, since the evaluator
+    // does not model the call.
+    if let Expr::Call(call) = expr
+        && modeled_builtin(&call.func) == Some("bool")
+        && let [argument] = call.args.as_slice()
+    {
+        return Some(Value::Bool(evaluate(argument, scope)?.truthy()));
+    }
     let Expr::JoinedStr(joined) = expr else {
         return evaluate(expr, scope);
     };

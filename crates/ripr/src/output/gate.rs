@@ -481,6 +481,13 @@ pub(crate) fn build_gate_decision_report_for(
         // clean result either.
         warnings.extend(super::review_comments::config_scope_warnings(scope));
         warnings.extend(static_limited_scope_warning(scope));
+        // #20315: changed-line `ripr check` findings the seam route did not
+        // project are suppressed candidates; name them so the run says why.
+        // With a gap ledger the decisions come from its records, so those
+        // rows are not listed as suppressed decisions.
+        if input.gap_ledger.is_none() {
+            warnings.extend(unprojected_check_findings_warning(&pr_guidance));
+        }
         // #12940: a review stopped by its budget listed only changed-line and
         // changed-owner seams; warning-only like the static limitation, since
         // the changed lines themselves were judged. With a gap ledger the
@@ -521,6 +528,9 @@ pub(crate) fn build_gate_decision_report_for(
     };
     let gate_root = display_path(&input.root);
     let today = crate::output::suppressions::current_iso_date();
+    // #21179: a change that only takes assertions out of tests has no changed
+    // behavior to judge. It never blocks, and it never reads as `pass`.
+    warnings.extend(weakened_tests_warnings(&pr_guidance).map(str::to_string));
     let legacy_acknowledgement_label = acknowledgement_label(&policy, &labels);
     let mut acknowledgement_match_counters = structured_acknowledgements::MatchCounters::default();
     let structured_loaded = structured_acknowledgements.is_some();
@@ -2168,6 +2178,24 @@ fn static_limited_scope_warning(scope: &Value) -> Option<String> {
     })
 }
 
+/// The gate warning for `suppressed` rows that carry a check finding id and
+/// no seam: `ripr check` reported them and review guidance has no entry for
+/// them (#20315). Seam rows are counted by [`static_limited_scope_warning`].
+fn unprojected_check_findings_warning(pr_guidance: &Value) -> Option<String> {
+    let count = pr_guidance["suppressed"]
+        .as_array()?
+        .iter()
+        .filter(|row| row["reason"] == "static_limitation" && row["id"].is_string())
+        .count();
+    (count > 0).then(|| {
+        format!(
+            "{count} changed-line finding(s) from `ripr check` have no review guidance; they are \
+             listed as suppressed decisions, are not blocking candidates, and are not evidence \
+             that the changes are tested; inspect them in the `ripr check` output"
+        )
+    })
+}
+
 /// The gate warning for a review-comments scope whose cap dropped seams
 /// (`cap_omitted_seams`, #21204). The gate judges only the listed seams, so a
 /// dropped seam got no decision. Silent when the key is absent (a scope that
@@ -2318,6 +2346,19 @@ fn has_advisory_evidence(summary: &GateSummary, warnings: &[String]) -> bool {
         || summary.suppressed > 0
         || summary.unknown_confidence > 0
         || !warnings.is_empty()
+}
+
+/// The guidance document's warning about tests that lost assertions.
+fn weakened_tests_warnings(pr_guidance: &Value) -> impl Iterator<Item = &str> {
+    pr_guidance
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning["message"].as_str())
+        .filter(|message| {
+            super::review_comments::test_weakening::is_weakened_tests_warning(message)
+        })
 }
 
 /// Whether a report reads `advisory` only because visible-only mode never

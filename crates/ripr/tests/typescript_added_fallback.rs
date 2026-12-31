@@ -519,16 +519,17 @@ fn a_fallback_on_a_field_reads_the_object_literal_argument() -> Result<(), Strin
 
 #[test]
 fn a_fallback_on_a_computed_operand_is_never_read_as_supplied() -> Result<(), String> {
+    // The argument is empty, the operand is not: both versions return `'-'`.
     let owner =
-        "export function pick(a: string, b: string): string {\n  return a.trim() || b;\n}\n";
+        "export function pick(a: string, b: string): string {\n  return a.concat('-') || b;\n}\n";
     assert_rows(
         "pick",
         owner,
-        (2, "  return a.trim();"),
-        "a.trim()",
+        (2, "  return a.concat('-');"),
+        "a.concat('-')",
         &[(
             "computed-operand",
-            "expect(pick('', 'z')).toBe('z');",
+            "expect(pick('', 'z')).toBe('-');",
             "weakly_exposed",
         )],
     )
@@ -697,7 +698,8 @@ fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Resu
             "weakly_exposed",
         )],
     )?;
-    let reassigned = "export function label(name: string): string {\n  name = name.trim();\n  return name || 'anon';\n}\n";
+    // The argument is empty, the reassigned operand is not.
+    let reassigned = "export function label(name: string): string {\n  name = 'n' + name;\n  return name || 'anon';\n}\n";
     assert_rows(
         "label",
         reassigned,
@@ -705,7 +707,7 @@ fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Resu
         "name",
         &[(
             "reassigned-empty",
-            "expect(label('')).toBe('anon');",
+            "expect(label('')).toBe('n');",
             "weakly_exposed",
         )],
     )

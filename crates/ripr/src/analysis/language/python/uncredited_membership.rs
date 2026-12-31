@@ -27,19 +27,19 @@ use crate::domain::{OracleStrength, OwnerKind};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use rustpython_parser::{Mode, parse};
 
-/// The first uncredited membership assertion whose member operand calls
-/// `owner`, as `(test name, assertion text)`.
-pub(super) fn uncredited_membership_assertion(
-    owner: &PythonOwner,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-) -> Option<(String, String)> {
-    if owner.owner_kind != Some(OwnerKind::Function) || owner.name.is_empty() {
-        return None;
-    }
+/// The uncredited membership assertions whose member operand calls `owner`,
+/// the first of each test, with their test.
+pub(super) fn uncredited_membership_assertions<'a, 'b>(
+    owner: &'a PythonOwner,
+    related_candidates: &'a [PythonRelatedCandidate<'b>],
+) -> impl Iterator<Item = (&'a PythonRelatedCandidate<'b>, String)> {
+    let reads = owner.owner_kind == Some(OwnerKind::Function) && !owner.name.is_empty();
     related_candidates
         .iter()
-        .filter(|candidate| candidate.relation.uses_oracle() && candidate.forwarder.is_none())
-        .find_map(|candidate| {
+        .filter(move |candidate| {
+            reads && candidate.relation.uses_oracle() && candidate.forwarder.is_none()
+        })
+        .filter_map(|candidate| {
             let test = candidate.test;
             test.assertions.iter().find_map(|assertion| {
                 // `in`, `assertIn` and `assertNotIn` all spell one of these;
@@ -57,7 +57,7 @@ pub(super) fn uncredited_membership_assertion(
                 if unittest && !assertion.stock_unittest_receiver {
                     return None;
                 }
-                Some((test.name.clone(), assertion.text.trim().to_string()))
+                Some((candidate, assertion.text.trim().to_string()))
             })
         })
 }

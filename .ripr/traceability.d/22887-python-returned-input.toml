@@ -1,0 +1,20 @@
+# RIPR-SPEC-0238: a field a changed return only reads is no evidence of its result (#22887).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/returned_inputs.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/returned_inputs/tests.rs::a_check_of_a_field_the_changed_return_reads_earns_nothing",
+  "crates/ripr/src/analysis/language/python/sink_alignment/returned_inputs/tests.rs::a_check_of_the_result_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/sink_alignment/returned_inputs/tests.rs::only_fields_read_outside_calls_are_inputs",
+]
+fixtures = [
+  "fixtures/python_returned_field_checked_as_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_returned_field_checked_as_input",
+]

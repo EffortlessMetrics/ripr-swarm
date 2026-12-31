@@ -18,6 +18,8 @@ mod python_argument_raise_first;
 mod python_bom_source;
 #[path = "python_case_variant_sibling.rs"]
 mod python_case_variant_sibling;
+#[path = "python_cast_only_edit.rs"]
+mod python_cast_only_edit;
 #[path = "python_closure_argument.rs"]
 mod python_closure_argument;
 #[path = "python_collection_selection.rs"]
@@ -56,6 +58,8 @@ mod python_guarded_rebinding_boundary;
 mod python_helper_chain_reach_limit;
 #[path = "python_hypothesis_state_machine_registration.rs"]
 mod python_hypothesis_state_machine_registration;
+#[path = "python_if_condition_added.rs"]
+mod python_if_condition_added;
 #[path = "python_imported_raise_class_sole_site.rs"]
 mod python_imported_raise_class_sole_site;
 #[path = "python_installed_package_cross_project.rs"]
@@ -108,6 +112,8 @@ mod python_receiver_rebound_targets;
 mod python_repair_attempt;
 #[path = "python_repair_route_format_parity.rs"]
 mod python_repair_route_format_parity;
+#[path = "python_result_other_member_credit.rs"]
+mod python_result_other_member_credit;
 #[path = "python_runpy_module_entry.rs"]
 mod python_runpy_module_entry;
 #[path = "python_src_layout_verify_confidence.rs"]
