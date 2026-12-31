@@ -3946,14 +3946,29 @@ pub(crate) struct DiffCoverage {
     pub(crate) renames: Vec<(std::path::PathBuf, std::path::PathBuf)>,
 }
 
-/// The probes of each of `files` (indices into the changed files), read on a
-/// pool of workers. Empty, so the caller reads each file in line, for fewer
-/// than two files or when the pool cannot be built. A cancelled run leaves
-/// out the files it did not reach.
-fn probes_read_ahead(
+/// The changed files with every function end that Git matched with appended
+/// code read as unchanged, in the order given (#21997). Deciding that can need
+/// a file's whole old side parsed, so several files are read side by side.
+fn with_function_ends_realigned(files: &[ChangedFile], index: &RustIndex) -> Vec<ChangedFile> {
+    let realigned =
+        |file: &ChangedFile| analysis_probes::realign_function_ends(file, index).into_owned();
+    let every_file: Vec<usize> = (0..files.len()).collect();
+    let mut read_ahead = files_read_ahead(&every_file, |file| realigned(&files[file]));
+    files
+        .iter()
+        .enumerate()
+        .map(|(at, file)| read_ahead.remove(&at).unwrap_or_else(|| realigned(file)))
+        .collect()
+}
+
+/// What `read` answers for each of `files` (indices into the changed files),
+/// read on a pool of workers. Empty, so the caller reads each file in line,
+/// for fewer than two files or when the pool cannot be built. A cancelled run
+/// leaves out the files it did not reach.
+fn files_read_ahead<T: Send>(
     files: &[usize],
-    read: impl Fn(usize) -> Vec<analysis_probes::SeededProbe> + Sync,
-) -> BTreeMap<usize, Vec<analysis_probes::SeededProbe>> {
+    read: impl Fn(usize) -> T + Sync,
+) -> BTreeMap<usize, T> {
     if files.len() < 2 {
         return BTreeMap::new();
     }
@@ -4484,10 +4499,8 @@ impl RustAdapter {
         // #21997: code appended after an edited function can take that
         // function's unchanged end as its own in Git's diff. Every line-level
         // reader below sees the function's end as unchanged instead.
-        let analyzable_changed_files = analyzable_changed_files
-            .iter()
-            .map(|changed| analysis_probes::realign_function_ends(changed, &index).into_owned())
-            .collect::<Vec<_>>();
+        let analyzable_changed_files =
+            with_function_ends_realigned(&analyzable_changed_files, &index);
         // #8387: tests this diff adds or changes lead their relation tier.
         // Ranking only; nothing is admitted or lifted.
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
@@ -4767,7 +4780,7 @@ impl RustAdapter {
             })
             .map(|(changed_index, _)| changed_index)
             .collect();
-        let mut read_ahead = probes_read_ahead(&seeding, |changed_index| {
+        let mut read_ahead = files_read_ahead(&seeding, |changed_index| {
             analysis_probes::probes_for_file_with_relations(
                 &options.root,
                 &analyzable_changed_files[changed_index],
