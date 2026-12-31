@@ -23,7 +23,7 @@ mod source_role;
 
 pub(crate) use assertion_dependency::{
     AnyhowIdentity, JsonRootEligibilityMemo, MetadataProbeFailure, ProviderPass,
-    config_snapshot_identity, locked_audited_version,
+    config_snapshot_identity, locked_audited_version, locked_audited_versions,
 };
 #[cfg(test)]
 pub(crate) use assertion_dependency::{
