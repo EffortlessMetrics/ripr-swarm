@@ -5092,6 +5092,24 @@ fn analyze_related_assertions(
         .flat_map(changed_number_values)
         .collect();
     changed_floats.sort_by(f64::total_cmp);
+    // #22721: function tokens the changed line names only as a call head
+    // (`store(..)`). A capitalized head is a tuple struct or variant
+    // constructor (`Size(n * 1000, n)`), whose type name an assertion names
+    // through a path (`Size::kb(2)`), so it keeps main's reading.
+    let call_head_tokens: Vec<String> = probe_tokens
+        .iter()
+        .filter(|token| token.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_'))
+        .filter(|token| {
+            std::iter::once(probe.expression.as_str())
+                .chain(probe.before.as_deref())
+                .all(|line| {
+                    owner_call_name::names_only_as_call_head(line, token)
+                        || !contains_as_whole_word(line, token)
+                })
+                && owner_call_name::names_only_as_call_head(&probe.expression, token)
+        })
+        .cloned()
+        .collect();
     let match_context = RevealMatchContext {
         probe_tokens: &probe_tokens,
         changed_floats: &changed_floats,
@@ -5117,6 +5135,8 @@ fn analyze_related_assertions(
             .is_some_and(|name| {
                 !name.is_empty() && owner_call_name::calls_owner(&probe.expression, name)
             }),
+        call_head_tokens: &call_head_tokens,
+        owner_result_locals: &[],
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
             && matches!(probe.family, ProbeFamily::MatchArm),
@@ -5139,6 +5159,8 @@ fn analyze_related_assertions(
             .map(|(qualifier, variant)| (qualifier.as_str(), variant.as_str())),
         removed_variant_exit_payload: removed_variant_exit_payload.as_deref(),
         removed_variant_selected: false,
+        owner_is_free_function: return_admission.owner_is_free_function,
+        resolve_expected_operand: None,
     };
     let confirm_required = needs_token_confirmation(&probe.family);
     let predicate_family = matches!(probe.family, ProbeFamily::Predicate);
@@ -5545,6 +5567,19 @@ fn analyze_related_assertions(
             .filter(|token| !loop_names.contains(token))
             .cloned()
             .collect();
+        let owner_result_locals: Vec<String> = match_context
+            .call_head_tokens
+            .iter()
+            .filter(|token| {
+                oracle_binds_sink_identity(
+                    token,
+                    &test.body,
+                    match_context.owner_callee,
+                    return_admission.owner_is_free_function,
+                )
+            })
+            .cloned()
+            .collect();
         let match_context = RevealMatchContext {
             probe_tokens: if loop_names.is_empty() {
                 match_context.probe_tokens
@@ -5559,6 +5594,7 @@ fn analyze_related_assertions(
                 .owner_callee
                 .is_some_and(|owner| super::arm_selection::test_shadows_owner(test, owner)),
             proximity_token_withheld,
+            owner_result_locals: &owner_result_locals,
             ..match_context
         };
         // Refusing credit must not manufacture the singleton-test fallback
@@ -5836,6 +5872,9 @@ fn analyze_related_assertions(
                             && standard_equality(test, assertion)
                     },
                 ),
+                resolve_expected_operand: Some(&|operand| {
+                    (return_admission.expected_operand_value)(test, operand)
+                }),
                 ..match_context
             };
             let (matched, mut has_token_match) = assertion_matches_probe_detail_with_literals(
@@ -7345,6 +7384,16 @@ struct RevealMatchContext<'a> {
     /// #20336: the changed expression calls its own owner (`n + cut(n - 1)`),
     /// so the owner's name in an asserted owner call is also its token.
     owner_recurses: bool,
+    /// #22721: probe tokens the changed expression names only as the head of
+    /// a call (`store` in `store(&mut self.rows, key, value + 1)`). Such a
+    /// token names a function, so an assertion confirms through it only
+    /// where it calls that name too; a test local of the same name
+    /// (`store.len()`) is a different entity.
+    call_head_tokens: &'a [String],
+    /// #22721: the `call_head_tokens` the current test binds as locals from
+    /// a call of the owner (`let size = P { size: 2 }.grow()`). Such a local
+    /// holds the owner's result, so it confirms like any other name for it.
+    owner_result_locals: &'a [String],
     /// RIPR-SPEC-0229: the changed arm's pattern and the owner-call input
     /// position its `match` reads, when established. An assertion whose
     /// compared operand is a direct owner call passing an input that
@@ -7429,6 +7478,12 @@ struct RevealMatchContext<'a> {
     /// #12110: the current assertion is an exact pin of the removed variant
     /// on an owner call whose input selects the changed arm.
     removed_variant_selected: bool,
+    /// #17998 / #21945: whether the probe owner is a module-level free
+    /// function. Method owners refuse token confirmation from their own name
+    /// on the asserted `.owner(` call.
+    owner_is_free_function: bool,
+    /// Resolves a name in the expected operand to its bound initializer text.
+    resolve_expected_operand: Option<&'a method_owner_name::ExpectedOperandResolver<'a>>,
 }
 
 /// The field a `field_construction` expression assigns: the identifier
@@ -7616,6 +7671,7 @@ mod bound_wrapped_operand;
 mod collection_view;
 mod helper_literal_argument;
 mod local_namesake;
+mod method_owner_name;
 mod opaque_ranges;
 mod twin_resolve;
 mod use_tree;
@@ -7624,6 +7680,7 @@ use opaque_ranges::OpaqueRanges;
 
 mod moved_expectation;
 pub(in crate::analysis) use self::moved_expectation::MovedExpectations;
+pub(in crate::analysis) use self::moved_expectation::OwnerGuardChange;
 
 mod owner_selected_expected;
 
@@ -8704,6 +8761,8 @@ fn assertion_matches_probe_detail_with_literals(
         wrapper_seam,
         owner_callee,
         owner_recurses,
+        call_head_tokens,
+        owner_result_locals,
         arm_selector,
         arm_inputs_readable,
         arm_pattern_pinned,
@@ -8721,6 +8780,7 @@ fn assertion_matches_probe_detail_with_literals(
         removed_variant_exit: _,
         removed_variant_exit_payload: _,
         removed_variant_selected,
+        ..
     } = *context;
     // #4748: use the same operand boundary as extraction, including token and
     // exact-variant matching. A genuine error oracle cannot borrow its changed
@@ -8748,14 +8808,29 @@ fn assertion_matches_probe_detail_with_literals(
     });
     let assertion = compared_assertion.as_ref().unwrap_or(assertion);
     let assertion_floats = std::cell::OnceCell::new();
-    // #20336: the owner's own name as the head of the asserted owner call
-    // names the function under test, not the changed expression's same-named
-    // method (`max` calling `.max()`).
-    let names_probe_token = |text: &str, token: &str, floats| {
+    // #20336, #21945: the owner's own name as the head of the asserted owner
+    // call names the function under test, not the changed expression's
+    // same-named method (`max` calling `.max()`, `capacity` calling
+    // `.capacity()` on a field).
+    let names_probe_token = |text: &str, token: &str, floats: &std::cell::OnceCell<_>| {
         names_token(text, token, floats, changed_floats)
+            && (owner_callee != Some(token)
+                || context.owner_is_free_function
+                || method_owner_name::method_owner_name_confirms_probe(
+                    text,
+                    token,
+                    context.resolve_expected_operand,
+                ))
             && (owner_callee != Some(token)
                 || owner_recurses
                 || owner_call_name::names_owner_outside_its_calls(text, token))
+            // #22721: a callee name the changed line only calls confirms
+            // through a call of that name, or through a test local bound to
+            // the owner's own result (`let size = p.grow()`), not through an
+            // unrelated local that shares it (`store.len()`).
+            && (!call_head_tokens.iter().any(|head| head == token)
+                || owner_result_locals.iter().any(|local| local == token)
+                || owner_call_name::calls_name(text, token))
     };
     let token_match = probe_tokens
         .iter()
@@ -9092,6 +9167,8 @@ fn assertion_matches_probe_detail(
             wrapper_seam: false,
             owner_callee,
             owner_recurses: false,
+            call_head_tokens: &[],
+            owner_result_locals: &[],
             arm_selector: None,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
@@ -9109,6 +9186,8 @@ fn assertion_matches_probe_detail(
             removed_variant_exit: None,
             removed_variant_exit_payload: None,
             removed_variant_selected: false,
+            owner_is_free_function: false,
+            resolve_expected_operand: None,
         },
         assertion,
         assertion_count,
@@ -10208,7 +10287,9 @@ pub(in crate::analysis) fn contains_as_whole_word(text: &str, token: &str) -> bo
 /// delimiter (`assert_eq![..]`, `assert_eq!{..}`, #19539). `None` for any
 /// other statement shape, including a macro under another path, whose
 /// operands this reading cannot tell from its diagnostic.
-fn return_confirmation_operands(assertion_text: &str) -> Option<String> {
+pub(in crate::analysis::classify) fn return_confirmation_operands(
+    assertion_text: &str,
+) -> Option<String> {
     const MACROS: &[&str] = &[
         "assert",
         "assert_eq",

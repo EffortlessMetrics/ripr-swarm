@@ -125,6 +125,34 @@ pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 pub(in crate::analysis) use test_file_type::qualified_calls_bind_test_file_type;
 
+/// File, first line, last line, name and call kind of a function whose
+/// unindexed rivals are asked for.
+pub(super) type UnindexedRivalKey = (
+    std::path::PathBuf,
+    usize,
+    usize,
+    String,
+    super::owner_pin::CallKind,
+);
+
+/// Test file, first line and name of a test, the imported name and what is
+/// asked about it.
+type TestModuleImportKey = (std::path::PathBuf, usize, String, String, TestModuleImport);
+
+/// The index's storage identity, the slots of an owner and a test in it,
+/// whether a formatting dispatch already bound the call, and whether the index
+/// spans the workspace.
+pub(super) type OwnerRelationKey = ((usize, usize, u64), usize, usize, bool, bool);
+
+/// A question about the `use` items of the modules around a test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TestModuleImport {
+    /// Whether one may rebind a free function of the name.
+    RebindsFreeFunction,
+    /// Whether one names the file root's tuple struct of the name.
+    ParentTupleStruct,
+}
+
 /// `(bare name, enum name, test file)`.
 type EnumVariantValueKey = (String, String, std::path::PathBuf, String);
 
@@ -411,6 +439,21 @@ pub(crate) struct CallIdentityMemos {
     /// its name without a `r#` prefix, built once per index so a per-(seam,
     /// test) free-function lookup reads one bucket instead of every function.
     functions_by_unraw_name: std::sync::OnceLock<std::collections::HashMap<String, Vec<usize>>>,
+    /// #8629: whether some file holds a competing `fn name` the parser never
+    /// indexed, per (file, first line, last line, name, call kind) of the
+    /// function asked about. Each answer reads every indexed source and
+    /// depends on the index alone.
+    unindexed_rivals: Mutex<BTreeMap<UnindexedRivalKey, bool>>,
+    /// #8629: what the modules around a test import, per (test file, first
+    /// line, test name, imported name, question). Each answer walks the whole
+    /// test file to find the test, and is asked per receiver.
+    test_module_imports: Mutex<BTreeMap<TestModuleImportKey, bool>>,
+    /// #8629: how a test that names an owner relates to it, read once per
+    /// (owner, test) instead of once per changed expression of the owner.
+    owner_relations: Mutex<BTreeMap<OwnerRelationKey, crate::domain::RelationReason>>,
+    /// #8629 test witness: how many of the answers above were computed.
+    #[cfg(test)]
+    pub(super) repeated_scan_reads: std::sync::atomic::AtomicUsize,
     /// #12886: the cross-file resolver for assertion-forwarding workspace
     /// macros, built on first use by a gap that needs it.
     assertion_wrapper_visibility:
@@ -565,6 +608,67 @@ impl CallIdentityMemos {
             })
             .get(unraw_name)
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// The memoized answer of [`Self::unindexed_rivals`] for `key`, computed by
+    /// `compute` on first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn unindexed_rival(
+        &self,
+        key: UnindexedRivalKey,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        self.scan_once(&self.unindexed_rivals, key, compute)
+    }
+
+    /// The memoized answer of [`Self::test_module_imports`] for `name` in the
+    /// modules around `test`, computed by `compute` on first use (recomputed,
+    /// not cached, if the lock is poisoned).
+    pub(super) fn test_module_import(
+        &self,
+        test: &TestSummary,
+        name: &str,
+        question: TestModuleImport,
+        compute: impl FnOnce() -> bool,
+    ) -> bool {
+        let key = (
+            test.file.clone(),
+            test.start_line,
+            test.name.clone(),
+            name.to_string(),
+            question,
+        );
+        self.scan_once(&self.test_module_imports, key, compute)
+    }
+
+    /// The memoized answer of [`Self::owner_relations`] for `key`, computed by
+    /// `compute` on first use (recomputed, not cached, if the lock is poisoned).
+    pub(super) fn owner_relation(
+        &self,
+        key: OwnerRelationKey,
+        compute: impl FnOnce() -> crate::domain::RelationReason,
+    ) -> crate::domain::RelationReason {
+        self.scan_once(&self.owner_relations, key, compute)
+    }
+
+    fn scan_once<K: Ord, V: Copy>(
+        &self,
+        memo: &Mutex<BTreeMap<K, V>>,
+        key: K,
+        compute: impl FnOnce() -> V,
+    ) -> V {
+        if let Ok(cache) = memo.lock()
+            && let Some(found) = cache.get(&key)
+        {
+            return *found;
+        }
+        #[cfg(test)]
+        self.repeated_scan_reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let answer = compute();
+        if let Ok(mut cache) = memo.lock() {
+            cache.insert(key, answer);
+        }
+        answer
     }
 
     /// The memoized std-impl source answer for (`trait_name`, `head`),
@@ -3969,7 +4073,20 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, false, None)
+        self.binds_entry_type(test, index, method, false, true, None)
+    }
+
+    /// [`Self::binds_inherent_entry_type`] for a receiver whose type a test
+    /// factory's declared return type already gives (#5330): the test file
+    /// need not name the type, but its imports and traits must still leave the
+    /// method alone.
+    pub(super) fn leaves_factory_receiver_method(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        method: &str,
+    ) -> bool {
+        self.binds_entry_type(test, index, method, false, false, None)
     }
 
     /// [`Self::binds_inherent_entry_type`] for a spelled associated-function
@@ -3983,7 +4100,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, true, None)
+        self.binds_entry_type(test, index, method, true, true, None)
     }
 
     /// [`Self::binds_assoc_entry_type`] for the `from_str` of `impl FromStr
@@ -3999,7 +4116,7 @@ impl OwnerCallIdentity {
     ) -> bool {
         let own_file = (test.file == entry.file && declared_at_file_top_level(index, entry))
             .then_some(entry.file.as_path());
-        self.binds_entry_type(test, index, &entry.name, true, own_file)
+        self.binds_entry_type(test, index, &entry.name, true, true, own_file)
     }
 
     fn binds_entry_type(
@@ -4008,6 +4125,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
         assoc_path: bool,
+        names_type: bool,
         parent_glob_file: Option<&Path>,
     ) -> bool {
         use ra_ap_syntax::{AstNode, ast, ast::HasName};
@@ -4132,7 +4250,8 @@ impl OwnerCallIdentity {
         }) {
             return false;
         }
-        parent_glob_file.is_some() && super_glob_reaches_own_declaration(scopes, &self.name)
+        !names_type
+            || parent_glob_file.is_some() && super_glob_reaches_own_declaration(scopes, &self.name)
             || self.target_of(&self.resolve_bare(
                 context.file_segments.as_deref(),
                 scopes,

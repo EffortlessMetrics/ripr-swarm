@@ -19,7 +19,7 @@ mod tests;
 
 use super::*;
 use machine::{Module, Value, literal_value, shown};
-use oxc_ast::ast::VariableDeclarationKind;
+use oxc_ast::ast::{CallExpression, ObjectPropertyKind, PropertyKind, VariableDeclarationKind};
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeSet, HashMap};
 
@@ -148,13 +148,6 @@ pub(crate) fn entry_differential_witness(
     let source = read_source(root, &owner.file)?;
     if source.split('\n').nth(line.checked_sub(1)?)?.trim() != line_text.trim()
         || !module_text_is_closed(&source)
-    {
-        return None;
-    }
-    // A test under a condition may never be registered.
-    if candidates
-        .iter()
-        .any(|candidate| candidate.test.conditional_registration.is_some())
     {
         return None;
     }
@@ -488,30 +481,24 @@ fn identifier_tokens(masked: &str) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// Names through which code can replace a built-in or a binding from outside
-/// the statements the evaluator runs.
-const REFLECTIVE: [&str; 12] = [
-    "globalThis",
-    "global",
-    "window",
-    "self",
-    "eval",
-    "Function",
-    "prototype",
-    "__proto__",
-    "defineProperty",
-    "Reflect",
-    "with",
-    // Hoisted past the block that declares it.
-    "var",
+/// the statements the evaluator runs, or reach the runner: an export a test
+/// calls must not patch what another test asserts with.
+#[rustfmt::skip]
+const REFLECTIVE: [&str; 20] = [
+    "globalThis", "global", "window", "self", "eval", "Function", "prototype", "__proto__",
+    "constructor", "defineProperty", "Reflect", "with", "var", "require", "process", "expect",
+    "assert", "vi", "jest", "chai",
 ];
 
 /// `Math` and `Number` appear only as the object of a property read, and no
-/// reflective name appears at all.
+/// reflective name or `import(` / `import.meta` appears at all.
 fn module_text_is_closed(source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
     identifier_tokens(&masked).all(|(token, after)| {
+        let after = after.trim_start();
         !REFLECTIVE.contains(&token)
-            && (!matches!(token, "Math" | "Number") || after.trim_start().starts_with('.'))
+            && (!matches!(token, "Math" | "Number") || after.starts_with('.'))
+            && !(token == "import" && after.starts_with(['(', '.']))
     })
 }
 
@@ -610,146 +597,7 @@ fn rebinds_nothing(program: &oxc_ast::ast::Program<'_>) -> bool {
         && !writes
             .names
             .iter()
-            .any(|name| top.contains(name) || RUNNER_NAMES.contains(&name.as_str()))
-}
-
-/// Globals a case is registered or asserted through.
-const RUNNER_NAMES: [&str; 5] = ["describe", "it", "test", "expect", "assert"];
-
-/// Globals a literal in a test is read as.
-const LITERAL_NAMES: [&str; 3] = ["undefined", "NaN", "Infinity"];
-
-/// Whether an import from `from` may bind `local`: a name the reader reads as
-/// a literal is never imported, and a name it registers or asserts through
-/// comes only from the runner that exports it.
-fn import_keeps_meaning(local: &str, exported: Option<&str>, from: &str) -> bool {
-    match local {
-        "describe" | "it" | "test" => {
-            TEST_MODULES.contains(&from)
-                && (exported == Some(local) || (from == "node:test" && exported == Some("default")))
-        }
-        "expect" => matches!(from, "vitest" | "@jest/globals") && exported == Some(local),
-        "assert" => TEST_MODULES.contains(&from),
-        _ => !LITERAL_NAMES.contains(&local),
-    }
-}
-
-/// Test-runner and assertion modules a read test file may import.
-const TEST_MODULES: [&str; 9] = [
-    "vitest",
-    "@jest/globals",
-    "mocha",
-    "chai",
-    "node:test",
-    "node:assert",
-    "node:assert/strict",
-    "assert",
-    "assert/strict",
-];
-
-/// Names that mock, stub, focus, skip or patch what a test calls. A setup
-/// hook can skip the test that follows it.
-const INTERFERING: [&str; 24] = [
-    "before",
-    "beforeAll",
-    "beforeEach",
-    "vi",
-    // The alias `vitest` exports for `vi`, and the stubs it offers, which
-    // name what they replace in a string.
-    "vitest",
-    "stubGlobal",
-    "stubEnv",
-    "jest",
-    "mock",
-    "spyOn",
-    "sinon",
-    "extend",
-    "addEqualityTesters",
-    "only",
-    "fit",
-    "fdescribe",
-    "rewire",
-    "proxyquire",
-    "esmock",
-    "testdouble",
-    "skip",
-    "skipIf",
-    "runIf",
-    "process",
-];
-
-fn test_text_is_closed(source: &str) -> bool {
-    let masked = ts_mask_literals_and_comments(source);
-    module_text_is_closed(source)
-        && identifier_tokens(&masked).all(|(token, _)| !INTERFERING.contains(&token))
-}
-
-/// Objects whose members decide what a test asserts or calls.
-const RUNNER_OBJECTS: [&str; 5] = ["expect", "assert", "vi", "vitest", "jest"];
-
-/// Whether every use of a runner object, and of any name a test module exports,
-/// is the root of a call through members written out. A computed key, an alias,
-/// an assignment or a renaming binding would change a matcher or a module under
-/// a name the token scan above cannot see.
-fn runner_members_are_written(program: &oxc_ast::ast::Program<'_>, imports: &TestImports) -> bool {
-    struct Reach<'n> {
-        guarded: BTreeSet<&'n str>,
-        named: usize,
-        called: usize,
-        renamed: bool,
-    }
-    impl Reach<'_> {
-        fn guards(&self, name: &str) -> bool {
-            self.guarded.contains(name)
-        }
-    }
-    impl<'a> Visit<'a> for Reach<'_> {
-        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
-            self.named += usize::from(self.guards(&id.name));
-        }
-        // `context.expect` names the object as well as the bare identifier.
-        fn visit_static_member_expression(
-            &mut self,
-            member: &oxc_ast::ast::StaticMemberExpression<'a>,
-        ) {
-            self.named += usize::from(self.guards(&member.property.name));
-            walk::walk_static_member_expression(self, member);
-        }
-        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-            let mut callee = call.callee.get_inner_expression();
-            while let Expression::StaticMemberExpression(member) = callee {
-                self.called += usize::from(self.guards(&member.property.name));
-                callee = member.object.get_inner_expression();
-            }
-            if let Expression::Identifier(id) = callee {
-                self.called += usize::from(self.guards(&id.name));
-            }
-            walk::walk_call_expression(self, call);
-        }
-        // `({ expect: e }) => e['extend']` renames a runner object.
-        fn visit_binding_property(&mut self, property: &oxc_ast::ast::BindingProperty<'a>) {
-            self.renamed |= property.computed
-                || (!property.shorthand
-                    && property
-                        .key
-                        .static_name()
-                        .is_some_and(|name| self.guards(&name)));
-            walk::walk_binding_property(self, property);
-        }
-    }
-    let exported = imports
-        .bound
-        .iter()
-        .filter(|name| !imports.entries.contains_key(*name))
-        .map(String::as_str);
-    let mut reach = Reach {
-        guarded: RUNNER_OBJECTS.into_iter().chain(exported).collect(),
-        named: 0,
-        called: 0,
-        renamed: false,
-    };
-    reach.visit_program(program);
-    !reach.renamed && reach.named == reach.called
+            .any(|name| top.contains(name) || RESERVED.contains(&name.as_str()))
 }
 
 /// The one workspace file a relative `specifier` written in `from` can name.
@@ -802,23 +650,61 @@ fn resolves_only_to(root: &Path, from: &Path, specifier: &str, target: &Path) ->
     present.next().map(String::as_str) == Some(target) && present.next().is_none()
 }
 
-/// Imports of a test file: each local name bound to an export of the owner's
-/// module, and every local name an import binds.
+/// Names a registration or assertion is made through, and the names read as
+/// literals. No test file binds one, and no read module writes one.
+#[rustfmt::skip]
+const RESERVED: [&str; 8] = [
+    "describe", "it", "test", "expect", "assert", "undefined", "NaN", "Infinity",
+];
+
+/// The runner modules a read test file may import, each only the names listed
+/// and only under those names.
+const RUNNER_IMPORTS: [(&str, &[&str]); 3] = [
+    ("vitest", &["describe", "it", "test", "expect"]),
+    ("@jest/globals", &["describe", "it", "test", "expect"]),
+    ("node:test", &["describe", "it", "test"]),
+];
+
+/// Node's assertion modules, each imported whole as a default or a namespace.
+const ASSERT_MODULES: [&str; 4] = [
+    "node:assert",
+    "node:assert/strict",
+    "assert",
+    "assert/strict",
+];
+
+/// Members of those that only compare or inspect their arguments.
+#[rustfmt::skip]
+const ASSERTIONS: [&str; 7] = [
+    "strictEqual", "deepStrictEqual", "equal", "deepEqual", "notStrictEqual", "notDeepStrictEqual", "ok",
+];
+
+/// Matchers that compare or inspect the value `expect` was given.
+#[rustfmt::skip]
+const MATCHERS: [&str; 18] = [
+    "toBe", "toEqual", "toStrictEqual", "toBeNull", "toBeUndefined", "toBeDefined", "toBeNaN",
+    "toBeTruthy", "toBeFalsy", "toThrow", "toContain", "toHaveLength", "toMatch",
+    "toBeGreaterThan", "toBeGreaterThanOrEqual", "toBeLessThan", "toBeLessThanOrEqual",
+    "toBeCloseTo",
+];
+
+/// What a test file binds by import.
+#[derive(Default)]
 struct TestImports {
+    /// Local name to export of the owner's module.
     entries: HashMap<String, String>,
-    bound: BTreeSet<String>,
-    assert_objects: BTreeSet<String>,
+    /// Local names of an assertion module.
+    asserts: BTreeSet<String>,
 }
 
+/// `None` when the file imports anything but the owner's module, the listed
+/// runner names, an assertion module and types. Another module's top level
+/// could patch a matcher or a built-in.
 fn test_imports(
     program: &oxc_ast::ast::Program<'_>,
     owner_specifiers: &BTreeSet<String>,
 ) -> Option<TestImports> {
-    let mut imports = TestImports {
-        entries: HashMap::new(),
-        bound: BTreeSet::new(),
-        assert_objects: BTreeSet::new(),
-    };
+    let mut imports = TestImports::default();
     for statement in &program.body {
         let Statement::ImportDeclaration(import) = statement else {
             continue;
@@ -827,12 +713,26 @@ fn test_imports(
             continue;
         }
         let from = import.source.value.as_str();
-        let owner = owner_specifiers.contains(from);
-        if !owner && !TEST_MODULES.contains(&from) {
+        let runner = RUNNER_IMPORTS.iter().find(|(module, _)| *module == from);
+        let assert = ASSERT_MODULES.contains(&from);
+        if runner.is_none() && !assert && !owner_specifiers.contains(from) {
             return None;
         }
         // A bare `import './x'` of the owner's module adds no binding.
         for specifier in import.specifiers.iter().flatten() {
+            if assert {
+                let (ImportDeclarationSpecifier::ImportDefaultSpecifier(_)
+                | ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)) = specifier
+                else {
+                    return None;
+                };
+                let local = specifier.local().name.to_string();
+                if local != "assert" && RESERVED.contains(&local.as_str()) {
+                    return None;
+                }
+                imports.asserts.insert(local);
+                continue;
+            }
             let (local, exported) = match specifier {
                 ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
                     if specifier.import_kind.is_type() {
@@ -840,76 +740,77 @@ fn test_imports(
                     }
                     (
                         specifier.local.name.to_string(),
-                        Some(specifier.imported.name().to_string()),
+                        specifier.imported.name().to_string(),
                     )
                 }
-                ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => (
-                    specifier.local.name.to_string(),
-                    Some("default".to_string()),
-                ),
-                ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
-                    (specifier.local.name.to_string(), None)
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier)
+                    if runner.is_none() =>
+                {
+                    (specifier.local.name.to_string(), "default".to_string())
                 }
+                _ => return None,
             };
-            if !import_keeps_meaning(&local, exported.as_deref(), from) {
-                return None;
-            }
-            imports.bound.insert(local.clone());
-            if owner {
-                if let Some(exported) = exported {
-                    imports.entries.insert(local, exported);
+            match runner {
+                Some((_, names)) if local == exported && names.contains(&local.as_str()) => {}
+                Some(_) => return None,
+                None if RESERVED.contains(&local.as_str())
+                    || imports.entries.insert(local, exported).is_some() =>
+                {
+                    return None;
                 }
-            } else if from.contains("assert")
-                && exported.as_deref().is_none_or(|name| name == "default")
-            {
-                imports.assert_objects.insert(local);
+                None => {}
             }
         }
     }
     Some(imports)
 }
 
-/// No declaration other than an import binds a name a case is read through.
-fn names_are_unshadowed(program: &oxc_ast::ast::Program<'_>, imports: &TestImports) -> bool {
-    #[derive(Default)]
-    struct Bindings {
-        names: Vec<String>,
-    }
-    impl<'a> Visit<'a> for Bindings {
-        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
-            self.names.push(id.name.to_string());
-        }
-    }
-    let mut bindings = Bindings::default();
-    bindings.visit_program(program);
-    bindings.names.iter().all(|name| {
-        let guarded = RUNNER_NAMES.contains(&name.as_str())
-            || LITERAL_NAMES.contains(&name.as_str())
-            || imports.entries.contains_key(name)
-            || imports.assert_objects.contains(name);
-        // An import's own binding identifier is visited too.
-        !guarded
-            || (imports.bound.contains(name)
-                && bindings.names.iter().filter(|other| *other == name).count() == 1)
-    })
-}
-
-/// Runner settings under which a test may not run, or may not run this
-/// module: none is read further here.
-const RUNNER_SETTINGS: [&str; 7] = [
-    "setupFiles",
-    "setupFilesAfterEnv",
-    "setupTestFrameworkScriptFile",
-    "globalSetup",
-    "automock",
-    "exclude",
-    "testPathIgnorePatterns",
+/// Runner settings under which a test may not run, may not run this module,
+/// or may run it beside code this reading does not see.
+#[rustfmt::skip]
+const RUNNER_SETTINGS: [&str; 10] = [
+    "setupFiles", "setupFilesAfterEnv", "setupTestFrameworkScriptFile", "globalSetup",
+    "automock", "exclude", "testPathIgnorePatterns", "nvironment", "extends", "isolate",
 ];
 
-/// Whether no runner config beside or above `file` names one of
-/// `RUNNER_SETTINGS`.
+/// The modules a read runner config may import values from.
+const CONFIG_MODULES: [&str; 4] = ["vitest/config", "vitest", "vite", "jest"];
+
+/// Whether a config names none of `RUNNER_SETTINGS`, replaces no name with
+/// `define` and imports no other file, whose settings are not followed here.
+fn config_is_plain(file: &Path, text: &str) -> bool {
+    if RUNNER_SETTINGS.iter().any(|key| text.contains(key))
+        || identifier_tokens(text).any(|(token, _)| token == "define")
+        || text.contains("require(")
+        || text.contains("import(")
+    {
+        return false;
+    }
+    if file
+        .extension()
+        .is_some_and(|extension| extension == "json")
+    {
+        return true;
+    }
+    let text = text.to_string();
+    parse_on_worker(file, "", move |file, _, allocator| {
+        let parsed = Parser::new(allocator, &text, source_type_for(file)).parse();
+        parsed.errors.is_empty()
+            && parsed.program.body.iter().all(|statement| match statement {
+                Statement::ImportDeclaration(import) => {
+                    import.import_kind.is_type()
+                        || CONFIG_MODULES.contains(&import.source.value.as_str())
+                }
+                Statement::ExportNamedDeclaration(export) => export.source.is_none(),
+                Statement::ExportAllDeclaration(_) => false,
+                _ => true,
+            })
+    })
+    .unwrap_or(false)
+}
+
+/// Whether every runner config beside or above `file` is plain.
 fn runner_config_is_plain(root: &Path, file: &Path) -> bool {
-    let plain = |text: &str| !RUNNER_SETTINGS.iter().any(|key| text.contains(key));
     file.ancestors().skip(1).all(|directory| {
         let in_config = [
             "vitest.config",
@@ -924,20 +825,22 @@ fn runner_config_is_plain(root: &Path, file: &Path) -> bool {
                 .chain(&["json"])
                 .map(move |extension| directory.join(format!("{stem}.{extension}")))
         })
-        .filter_map(|config| read_source(root, &config))
-        .all(|text| plain(&text));
+        .all(|config| {
+            read_source(root, &config).is_none_or(|text| config_is_plain(&config, &text))
+        });
+        let package = directory.join("package.json");
         in_config
-            && read_source(root, &directory.join("package.json")).is_none_or(|text| {
-                serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|package| {
-                    package
-                        .get("jest")
-                        .is_none_or(|jest| plain(&jest.to_string()))
+            && read_source(root, &package).is_none_or(|text| {
+                serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|json| {
+                    json.get("jest")
+                        .is_none_or(|jest| config_is_plain(&package, &jest.to_string()))
                 })
             })
     })
 }
 
-/// The exact assertions of the related `tests` of one file.
+/// The exact assertions of the related `tests` of one file, none when any
+/// statement of the file is outside what `Reader` reads.
 fn test_file_cases(
     root: &Path,
     file: &Path,
@@ -947,297 +850,369 @@ fn test_file_cases(
     let Some(source) = read_source(root, file) else {
         return Vec::new();
     };
-    if !test_text_is_closed(&source) || !runner_config_is_plain(root, file) {
+    if !runner_config_is_plain(root, file) {
         return Vec::new();
     }
-    let specifiers = {
-        let text = source.clone();
-        parse_on_worker(file, "", move |file, _, allocator| {
-            Parser::new(allocator, &text, source_type_for(file))
-                .parse()
-                .program
-                .body
-                .iter()
-                .filter_map(|statement| match statement {
-                    Statement::ImportDeclaration(import) => Some(import.source.value.to_string()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
-    };
-    let owner_specifiers: BTreeSet<String> = specifiers
-        .into_iter()
-        .filter(|specifier| resolves_only_to(root, file, specifier, owner_file))
-        .collect();
-    if owner_specifiers.is_empty() {
-        return Vec::new();
-    }
-    let (path, tests) = (file.to_path_buf(), tests.to_vec());
+    let (root, path, owner_file) = (
+        root.to_path_buf(),
+        file.to_path_buf(),
+        owner_file.to_path_buf(),
+    );
+    let tests = tests.to_vec();
     parse_on_worker(file, "", move |file, _, allocator| {
         let parsed = Parser::new(allocator, &source, source_type_for(file)).parse();
         if !parsed.errors.is_empty() {
             return Vec::new();
         }
-        let Some(imports) = test_imports(&parsed.program, &owner_specifiers) else {
-            return Vec::new();
-        };
-        if !names_are_unshadowed(&parsed.program, &imports)
-            || !rebinds_nothing(&parsed.program)
-            || !runner_members_are_written(&parsed.program, &imports)
-            || !registers_all(&parsed.program.body, 0)
-        {
+        let owner_specifiers: BTreeSet<String> = parsed
+            .program
+            .body
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::ImportDeclaration(import) => Some(import.source.value.to_string()),
+                _ => None,
+            })
+            .filter(|specifier| resolves_only_to(&root, file, specifier, &owner_file))
+            .collect();
+        if owner_specifiers.is_empty() {
             return Vec::new();
         }
-        let mut reader = CaseReader {
+        let Some(TestImports { entries, asserts }) =
+            test_imports(&parsed.program, &owner_specifiers)
+        else {
+            return Vec::new();
+        };
+        let mut reader = Reader {
             source: &source,
             file: path,
             tests,
-            imports,
+            entries,
+            asserts,
+            locals: Vec::new(),
             cases: Vec::new(),
         };
-        reader.suite(&parsed.program.body, 0);
-        reader.cases
+        match reader.suite(&parsed.program.body, 0) {
+            Some(()) => reader.cases,
+            None => Vec::new(),
+        }
     })
     .unwrap_or_default()
 }
 
-struct CaseReader<'s> {
+/// Reads a whole test file from a whitelist, so that no statement of it can
+/// patch a matcher or a built-in, rebind a name, or stop a registration: each
+/// method gives `None` on anything it does not read.
+struct Reader<'s> {
     source: &'s str,
     file: PathBuf,
     tests: Vec<(usize, String)>,
-    imports: TestImports,
+    /// Local name to owner export.
+    entries: HashMap<String, String>,
+    /// Local names of an assertion module.
+    asserts: BTreeSet<String>,
+    /// Names declared by the `const` / `let` in scope.
+    locals: Vec<String>,
     cases: Vec<Case>,
 }
 
-/// The function a `describe` / `it` call runs: exactly a title and a
-/// parameterless callback, with an optional numeric timeout.
+/// The body a `describe` / `it` call runs, and whether it is `async`: exactly a
+/// written title, a parameterless function and at most a numeric timeout.
 fn suite_callback<'p, 'a>(
-    call: &'p oxc_ast::ast::CallExpression<'a>,
-) -> Option<&'p oxc_ast::ast::FunctionBody<'a>> {
+    call: &'p CallExpression<'a>,
+) -> Option<(&'p oxc_ast::ast::FunctionBody<'a>, bool)> {
     let (title, callback) = match call.arguments.as_slice() {
         [title, callback] => (title, callback),
         [title, callback, Argument::NumericLiteral(_)] => (title, callback),
         _ => return None,
-    };
-    if !matches!(
-        title,
-        Argument::StringLiteral(_) | Argument::TemplateLiteral(_)
-    ) {
-        return None;
-    }
-    match callback {
-        Argument::ArrowFunctionExpression(arrow)
-            if arrow.params.items.is_empty() && arrow.params.rest.is_none() =>
-        {
-            Some(&arrow.body)
-        }
-        Argument::FunctionExpression(function)
-            if function.params.items.is_empty()
-                && function.params.rest.is_none()
-                && !function.generator =>
-        {
-            function.body.as_deref()
-        }
-        _ => None,
-    }
-}
-
-/// Whether loading the file, and running every `describe` body in it,
-/// provably reaches every registration: nothing else is allowed, so nothing
-/// can return, throw or branch past a test.
-fn registers_all(statements: &[Statement<'_>], depth: usize) -> bool {
-    statements.iter().all(|statement| match statement {
-        Statement::EmptyStatement(_)
-        | Statement::FunctionDeclaration(_)
-        | Statement::TSTypeAliasDeclaration(_)
-        | Statement::TSInterfaceDeclaration(_) => true,
-        // `test_imports` has read the sources; only the file's top has them.
-        Statement::ImportDeclaration(_) => depth == 0,
-        Statement::VariableDeclaration(declaration) => literal_declaration(declaration),
-        Statement::ExpressionStatement(statement) => {
-            let Expression::CallExpression(call) = &statement.expression else {
-                return false;
-            };
-            let Expression::Identifier(callee) = &call.callee else {
-                return false;
-            };
-            match callee.name.as_str() {
-                "it" | "test" => registration_arguments(call),
-                "describe" => {
-                    depth < 8
-                        && registration_arguments(call)
-                        && !async_callback(call)
-                        && suite_callback(call)
-                            .is_some_and(|body| registers_all(&body.statements, depth + 1))
-                }
-                _ => false,
-            }
-        }
-        _ => false,
-    })
-}
-
-/// Jest refuses a `describe` that returns a promise.
-fn async_callback(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
-    match call.arguments.get(1) {
-        Some(Argument::ArrowFunctionExpression(arrow)) => arrow.r#async,
-        Some(Argument::FunctionExpression(function)) => function.r#async,
-        _ => false,
-    }
-}
-
-/// A written title, a function and at most a numeric timeout: evaluating
-/// them runs no code.
-fn registration_arguments(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
-    let (title, callback) = match call.arguments.as_slice() {
-        [title, callback] => (title, callback),
-        [title, callback, Argument::NumericLiteral(_)] => (title, callback),
-        _ => return false,
     };
     let written = match title {
         Argument::StringLiteral(_) => true,
         Argument::TemplateLiteral(template) => template.expressions.is_empty(),
         _ => false,
     };
-    written
-        && !call.optional
-        && matches!(
-            callback,
-            Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
-        )
+    if !written || call.optional {
+        return None;
+    }
+    match callback {
+        Argument::ArrowFunctionExpression(arrow)
+            if arrow.params.items.is_empty() && arrow.params.rest.is_none() =>
+        {
+            Some((&arrow.body, arrow.r#async))
+        }
+        Argument::FunctionExpression(function)
+            if function.params.items.is_empty()
+                && function.params.rest.is_none()
+                && !function.generator =>
+        {
+            Some((function.body.as_deref()?, function.r#async))
+        }
+        _ => None,
+    }
 }
 
-/// `const` / `let` names bound to literals, which cannot throw.
-fn literal_declaration(declaration: &VariableDeclaration<'_>) -> bool {
-    matches!(
-        declaration.kind,
-        VariableDeclarationKind::Const | VariableDeclarationKind::Let
-    ) && declaration.declarations.iter().all(|declarator| {
-        matches!(declarator.id, BindingPattern::BindingIdentifier(_))
-            && declarator
-                .init
-                .as_ref()
-                .is_some_and(|init| literal_value(init, 0).is_some())
-    })
-}
-
-impl CaseReader<'_> {
-    /// Walk a body `registers_all` has accepted.
-    fn suite(&mut self, statements: &[Statement<'_>], depth: usize) {
+impl Reader<'_> {
+    /// The file's top, or a `describe` body: literal declarations and
+    /// registrations, so nothing can return or throw past a test.
+    fn suite(&mut self, statements: &[Statement<'_>], depth: usize) -> Option<()> {
+        let scope = self.locals.len();
         for statement in statements {
-            let Statement::ExpressionStatement(statement) = statement else {
-                continue;
-            };
-            let Expression::CallExpression(call) = &statement.expression else {
-                continue;
-            };
-            let Expression::Identifier(callee) = &call.callee else {
-                continue;
-            };
-            let Some(body) = suite_callback(call) else {
-                continue;
-            };
-            match callee.name.as_str() {
-                "describe" if depth < 8 => self.suite(&body.statements, depth + 1),
-                "it" | "test" => {
-                    let line = line_of(self.source, call.span.start);
-                    let name = self
-                        .tests
-                        .iter()
-                        .find(|(test_line, _)| *test_line == line)
-                        .map(|(_, name)| name.clone());
-                    if let Some(name) = name {
-                        self.test(body, &name, call.span.start);
+            match statement {
+                Statement::EmptyStatement(_)
+                | Statement::TSTypeAliasDeclaration(_)
+                | Statement::TSInterfaceDeclaration(_) => {}
+                // `test_imports` has read the sources.
+                Statement::ImportDeclaration(_) if depth == 0 => {}
+                Statement::VariableDeclaration(declaration) => {
+                    self.declaration(declaration, false)?;
+                }
+                Statement::ExpressionStatement(statement) => {
+                    let Expression::CallExpression(call) = &statement.expression else {
+                        return None;
+                    };
+                    let Expression::Identifier(callee) = &call.callee else {
+                        return None;
+                    };
+                    let (body, is_async) = suite_callback(call)?;
+                    match callee.name.as_str() {
+                        // Jest refuses a `describe` that returns a promise.
+                        "describe" if depth < 8 && !is_async => {
+                            self.suite(&body.statements, depth + 1)?;
+                        }
+                        "it" | "test" => self.test(body, call.span.start)?,
+                        _ => return None,
                     }
                 }
-                _ => {}
+                _ => return None,
             }
+        }
+        self.locals.truncate(scope);
+        Some(())
+    }
+
+    /// `const` / `let` names bound to values that run no code, or in a test a
+    /// `const` bound to a call of an owner export, for which it gives `true`.
+    fn declaration(
+        &mut self,
+        declaration: &VariableDeclaration<'_>,
+        in_test: bool,
+    ) -> Option<bool> {
+        let constant = declaration.kind == VariableDeclarationKind::Const;
+        if !constant && declaration.kind != VariableDeclarationKind::Let {
+            return None;
+        }
+        let mut calls = false;
+        for declarator in &declaration.declarations {
+            let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+                return None;
+            };
+            let name = id.name.as_str();
+            let init = declarator.init.as_ref()?;
+            if RESERVED.contains(&name)
+                || self.entries.contains_key(name)
+                || self.asserts.contains(name)
+            {
+                return None;
+            }
+            if !self.reads(init, false, 0) {
+                if !(in_test && constant && self.owner_call(init, 0)) {
+                    return None;
+                }
+                calls = true;
+            }
+            self.locals.push(name.to_string());
+        }
+        Some(calls)
+    }
+
+    /// A literal, a declared local, an array or plain object of these, or with
+    /// `calls` a call of an owner export: evaluating it runs no test-file code.
+    fn reads(&self, expression: &Expression<'_>, calls: bool, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        let next = depth + 1;
+        match expression {
+            Expression::ParenthesizedExpression(inner) => {
+                self.reads(&inner.expression, calls, next)
+            }
+            Expression::TSAsExpression(inner) => self.reads(&inner.expression, calls, next),
+            Expression::Identifier(id)
+                if self.locals.iter().any(|name| name == id.name.as_str()) =>
+            {
+                true
+            }
+            Expression::RegExpLiteral(_) => true,
+            Expression::ArrayExpression(array) => array.elements.iter().all(|element| {
+                element
+                    .as_expression()
+                    .is_some_and(|element| self.reads(element, calls, next))
+            }),
+            Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
+                matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                    if !property.computed
+                        && !property.method
+                        && property.kind == PropertyKind::Init
+                        && property.key.static_name().is_some_and(|key| key != "__proto__")
+                        && self.reads(&property.value, calls, next))
+            }),
+            Expression::CallExpression(_) => calls && self.owner_call(expression, next),
+            _ => literal_value(expression, next).is_some(),
         }
     }
 
-    /// Read assertions while every earlier statement of the test is a read
-    /// assertion (`decide` requires it to pass) or a literal declaration, so
-    /// none can skip or end it.
-    fn test(&mut self, body: &oxc_ast::ast::FunctionBody<'_>, name: &str, test: u32) {
+    fn owner_call(&self, expression: &Expression<'_>, depth: usize) -> bool {
+        let Expression::CallExpression(call) = expression else {
+            return false;
+        };
+        matches!(&call.callee, Expression::Identifier(id) if self.entries.contains_key(id.name.as_str()))
+            && !call.optional
+            && call.arguments.iter().all(|argument| {
+                argument
+                    .as_expression()
+                    .is_some_and(|argument| self.reads(argument, true, depth + 1))
+            })
+    }
+
+    /// `() => f(1)` or `() => { f(1); }`: only owner exports run.
+    fn thunk(&self, expression: &Expression<'_>) -> bool {
+        matches!(expression, Expression::ArrowFunctionExpression(arrow)
+            if !arrow.r#async
+                && arrow.params.items.is_empty()
+                && arrow.params.rest.is_none()
+                && arrow.body.statements.iter().all(|statement| matches!(statement,
+                    Statement::ExpressionStatement(statement)
+                        if self.owner_call(&statement.expression, 0))))
+    }
+
+    /// A test body: declarations and assertions. Cases are read while every
+    /// earlier statement is a literal declaration or an exact assertion
+    /// (`decide` requires it to pass), so none can skip or end the test.
+    fn test(&mut self, body: &oxc_ast::ast::FunctionBody<'_>, test: u32) -> Option<()> {
+        let line = line_of(self.source, test);
+        let mut name = self
+            .tests
+            .iter()
+            .find(|(test_line, _)| *test_line == line)
+            .map(|(_, name)| name.clone());
+        let scope = self.locals.len();
         let mut place = 0;
         for statement in &body.statements {
             match statement {
+                Statement::EmptyStatement(_) => {}
+                Statement::VariableDeclaration(declaration) => {
+                    if self.declaration(declaration, true)? {
+                        name = None;
+                    }
+                }
                 Statement::ExpressionStatement(statement) => {
                     let Expression::CallExpression(call) = &statement.expression else {
-                        return;
+                        return None;
                     };
-                    if !self.assertion(call, name, (test, place)) {
-                        return;
+                    let exact = self.assertion(call)?;
+                    match (exact, &name) {
+                        (Some((actual, expected)), Some(test_name))
+                            if self.record(
+                                call.span.start,
+                                actual,
+                                expected,
+                                test_name.clone(),
+                                (test, place),
+                            ) =>
+                        {
+                            place += 1;
+                        }
+                        _ => name = None,
                     }
-                    place += 1;
                 }
-                Statement::VariableDeclaration(declaration) if literal_declaration(declaration) => {
-                }
-                _ => return,
+                _ => return None,
             }
         }
+        self.locals.truncate(scope);
+        Some(())
     }
 
-    /// Record `call` as a case; `false` when it is not one this reads.
-    fn assertion(
-        &mut self,
-        call: &oxc_ast::ast::CallExpression<'_>,
-        name: &str,
-        test: (u32, usize),
-    ) -> bool {
-        match &call.callee {
-            Expression::StaticMemberExpression(member) => {
-                let mut object = &member.object;
-                // `expect(x).not.toBe(y)`, `expect(x).to.equal(y)`.
-                let direct = matches!(object, Expression::CallExpression(_));
-                while let Expression::StaticMemberExpression(inner) = object {
-                    object = &inner.object;
-                }
-                match object {
-                    Expression::CallExpression(subject) if matches!(&subject.callee, Expression::Identifier(id) if id.name == "expect") =>
-                    {
-                        if direct
-                            && matches!(
-                                member.property.name.as_str(),
-                                "toBe" | "toEqual" | "toStrictEqual"
-                            )
-                            && let [actual] = subject.arguments.as_slice()
-                            && let [expected] = call.arguments.as_slice()
-                        {
-                            return self.record(call.span.start, actual, expected, name, test);
-                        }
-                        false
-                    }
-                    // `assert.other.strictEqual` is not the imported one.
-                    Expression::Identifier(id)
-                        if matches!(member.object, Expression::Identifier(_))
-                            && self.imports.assert_objects.contains(id.name.as_str()) =>
-                    {
-                        if matches!(
-                            member.property.name.as_str(),
-                            "strictEqual" | "deepStrictEqual"
-                        ) && let [actual, expected, rest @ ..] = call.arguments.as_slice()
-                            // A message argument runs before the comparison.
-                            && rest.iter().all(|message| matches!(message, Argument::StringLiteral(_)))
-                        {
-                            return self.record(call.span.start, actual, expected, name, test);
-                        }
-                        false
-                    }
-                    _ => false,
-                }
-            }
-            _ => false,
+    /// `None` for a statement that is not an assertion; for one, the actual and
+    /// expected arguments when it is exact.
+    fn assertion<'c, 'a>(&self, call: &'c CallExpression<'a>) -> Option<Exact<'c, 'a>> {
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return None;
+        };
+        let mut object = &member.object;
+        if let Expression::Identifier(id) = object
+            && self.asserts.contains(id.name.as_str())
+        {
+            return self.node_assertion(member.property.name.as_str(), &call.arguments);
         }
+        let mut negated = false;
+        if let Expression::StaticMemberExpression(not) = object
+            && not.property.name == "not"
+        {
+            object = &not.object;
+            negated = true;
+        }
+        let Expression::CallExpression(subject) = object else {
+            return None;
+        };
+        let matcher = member.property.name.as_str();
+        let [actual] = subject.arguments.as_slice() else {
+            return None;
+        };
+        let value = actual.as_expression()?;
+        if !matches!(&subject.callee, Expression::Identifier(id) if id.name == "expect")
+            || !MATCHERS.contains(&matcher)
+            || !(self.reads(value, true, 0) || (matcher == "toThrow" && self.thunk(value)))
+            || !call.arguments.iter().all(|argument| {
+                argument
+                    .as_expression()
+                    .is_some_and(|argument| self.reads(argument, true, 0))
+            })
+        {
+            return None;
+        }
+        // `expect(x).toBe(y)`, never `expect(x).not.toBe(y)`.
+        Some(match call.arguments.as_slice() {
+            [expected] if !negated && matches!(matcher, "toBe" | "toEqual" | "toStrictEqual") => {
+                Some((actual, expected))
+            }
+            _ => None,
+        })
     }
 
+    /// `assert.strictEqual(x, y)` and its like. A message argument runs before
+    /// the comparison, so an exact one has only a written one.
+    fn node_assertion<'c, 'a>(
+        &self,
+        member: &str,
+        arguments: &'c [Argument<'a>],
+    ) -> Option<Exact<'c, 'a>> {
+        let read = |argument: &Argument<'_>| {
+            argument
+                .as_expression()
+                .is_some_and(|argument| self.reads(argument, true, 0))
+        };
+        if !ASSERTIONS.contains(&member) || !arguments.iter().all(read) {
+            return None;
+        }
+        Some(match arguments {
+            [actual, expected, rest @ ..]
+                if matches!(member, "strictEqual" | "deepStrictEqual")
+                    && rest
+                        .iter()
+                        .all(|message| matches!(message, Argument::StringLiteral(_))) =>
+            {
+                Some((actual, expected))
+            }
+            _ => None,
+        })
+    }
+
+    /// Record the assertion as a case; `false` when it is not one this reads.
     fn record(
         &mut self,
         offset: u32,
         actual: &Argument<'_>,
         expected: &Argument<'_>,
-        name: &str,
+        test_name: String,
         test: (u32, usize),
     ) -> bool {
         let Some(Expression::CallExpression(call)) = actual.as_expression() else {
@@ -1246,7 +1221,7 @@ impl CaseReader<'_> {
         let Expression::Identifier(callee) = &call.callee else {
             return false;
         };
-        let Some(export) = self.imports.entries.get(callee.name.as_str()) else {
+        let Some(export) = self.entries.get(callee.name.as_str()) else {
             return false;
         };
         let arguments = call
@@ -1267,7 +1242,7 @@ impl CaseReader<'_> {
                 expected,
                 call: text.split_whitespace().collect::<Vec<_>>().join(" "),
                 test,
-                test_name: name.to_string(),
+                test_name,
                 file: self.file.clone(),
                 line: line_of(self.source, offset),
             });
@@ -1276,3 +1251,6 @@ impl CaseReader<'_> {
         false
     }
 }
+
+/// The actual and expected arguments of an exact assertion.
+type Exact<'c, 'a> = Option<(&'c Argument<'a>, &'c Argument<'a>)>;

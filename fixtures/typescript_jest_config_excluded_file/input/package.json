@@ -1,0 +1,5 @@
+{
+  "name": "probe",
+  "scripts": { "test": "jest" },
+  "devDependencies": { "@types/jest": "^30.0.0", "jest": "^30.0.0", "ts-jest": "^29.0.0" }
+}

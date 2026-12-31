@@ -343,20 +343,36 @@ pub(super) fn test_module_imports_parent_tuple_struct(
     test: &TestSummary,
     name: &str,
 ) -> bool {
-    match test_function_node(index, test) {
-        Err(()) => true,
-        Ok(None) => false,
-        Ok(Some(function)) => function.syntax().ancestors().skip(1).any(|ancestor| {
-            ast::Module::cast(ancestor).is_some_and(|module| {
-                module.item_list().is_some_and(|list| {
-                    list.syntax()
-                        .children()
-                        .filter_map(ast::Use::cast)
-                        .any(|item| imports_parent_tuple_struct(&item, name))
-                })
-            })
-        }),
-    }
+    let question = super::super::call_identity::TestModuleImport::ParentTupleStruct;
+    index
+        .call_identity_memos
+        .test_module_import(test, name, question, || {
+            match test_function_node(index, test) {
+                Err(()) => true,
+                Ok(None) => false,
+                Ok(Some(function)) => function.syntax().ancestors().skip(1).any(|ancestor| {
+                    ast::Module::cast(ancestor).is_some_and(|module| {
+                        module.item_list().is_some_and(|list| {
+                            list.syntax()
+                                .children()
+                                .filter_map(ast::Use::cast)
+                                .any(|item| imports_parent_tuple_struct(&item, name))
+                        })
+                    })
+                }),
+            }
+        })
+}
+
+/// [`super::test_module_rebinds_free_function`], asked once per test and name
+/// (#8629): every receiver in a test asks it again, for each changed line.
+pub(super) fn rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+    let question = crate::analysis::classify::call_identity::TestModuleImport::RebindsFreeFunction;
+    index
+        .call_identity_memos
+        .test_module_import(test, name, question, || {
+            super::test_module_rebinds_free_function(index, test, name)
+        })
 }
 
 /// The test's own `fn` node in its indexed file: `Err` when the file's source

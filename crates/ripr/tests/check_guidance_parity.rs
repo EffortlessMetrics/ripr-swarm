@@ -1123,6 +1123,111 @@ mod surcharge_tests {
 }
 "#;
 
+/// #21681: a review its cap cut short blocks `calibrated-gate`. Beside a gap
+/// ledger the gate judged the same findings from the review, but dropped the
+/// review's own limits, and passed.
+#[test]
+fn a_capped_review_beside_a_gap_ledger_keeps_its_limits() -> Result<(), String> {
+    let fixture = build_repo_from_source(
+        "ledger-capped",
+        WEAK_TEST_SOURCE,
+        "amount > 100",
+        "amount >= 100",
+    )?;
+    let root = &fixture.0;
+    review_comments(root)?;
+    let mut capped = read_json(&root.join(COMMENTS_JSON))?;
+    let limits = [
+        ("cap_omitted_seams", Value::from(4)),
+        (
+            "cap_omitted_seams_may_include_changed_lines",
+            Value::from(true),
+        ),
+        ("static_limited_omitted_seams", Value::from(2)),
+        ("budget_stopped_seams", Value::from(3)),
+    ];
+    for (key, value) in &limits {
+        capped["analysis_scope"][*key] = value.clone();
+    }
+    let finding = capped["comments"]
+        .as_array()
+        .into_iter()
+        .chain(capped["summary_only"].as_array())
+        .flatten()
+        .next()
+        .ok_or("fixture: the review must list a finding")?
+        .clone();
+    const LEDGER: &str = "target/ripr/ledger.json";
+    const BASELINE: &str = "target/ripr/empty-baseline.json";
+    for (path, text) in [
+        (COMMENTS_JSON, capped.to_string()),
+        (
+            BASELINE,
+            r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","reviewed":true,"entries":[]}"#
+                .to_string(),
+        ),
+    ] {
+        std::fs::write(root.join(path), text).map_err(|e| e.to_string())?;
+    }
+    // Suppressed by the ledger, so the ledger decides the only finding.
+    let decided = serde_json::json!({"gap_records": [{
+        "gap_id": "gap:decided",
+        "seam_id": finding["seam_id"],
+        "canonical_gap_id": finding["canonical_gap_id"],
+        "policy_state": "suppressed"
+    }]});
+    for (ledger, limits_apply) in [
+        (None, true),
+        (Some(serde_json::json!({"gap_records": []})), true),
+        (Some(decided), false),
+    ] {
+        let mut args = vec![
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+            "--baseline",
+            BASELINE,
+            "--mode",
+            "calibrated-gate",
+            "--out",
+            GATE_JSON,
+        ];
+        if let Some(ledger) = &ledger {
+            std::fs::write(root.join(LEDGER), ledger.to_string()).map_err(|e| e.to_string())?;
+            args.extend(["--gap-ledger", LEDGER]);
+        }
+        let output = run_ripr(root, &args)?;
+        let gate = read_json(&root.join(GATE_JSON))
+            .map_err(|error| format!("{error}\n{}", diagnose("gate", &output)))?;
+        let warnings = gate["warnings"].to_string();
+        for (key, value) in &limits {
+            if (gate["analysis_scope"][*key] == *value) != limits_apply {
+                return Err(format!("{key} with {ledger:?}: {gate:#}"));
+            }
+        }
+        for warned in [
+            "cap_omitted_seams: 4 seam(s)",
+            "static_limited_omitted_seams: 2 seam(s)",
+            "budget_stopped_seams: 3 scoped seam(s)",
+        ] {
+            if warnings.contains(warned) != limits_apply {
+                return Err(format!("`{warned}` with {ledger:?}: {gate:#}"));
+            }
+        }
+        let expected = if limits_apply { Some(3) } else { Some(0) };
+        if output.status.code() != expected {
+            return Err(format!(
+                "exit with {ledger:?}: {}",
+                diagnose("gate", &output)
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// #21215: with `--gap-ledger` the gate takes its candidates from the ledger,
 /// and a guidance finding the ledger has no record for used to get no
 /// decision: `pass`, exit 0, no warning. Such a finding is now judged from
@@ -1454,7 +1559,7 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
         }
     }
     // The gap is still there, so a baseline diff of that gate report must
-    // not call the reviewed entry resolved or stale.
+    // not call the reviewed entry resolved, stale or suppressed (#21191).
     const DELTA: &str = "target/ripr/reports/restated-delta.json";
     for args in [
         &[
@@ -1494,10 +1599,11 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
     let delta = read_json(&root.join(DELTA))?;
     if delta["delta"]["resolved"] != 0
         || delta["delta"]["stale_baseline_entry"] != 0
-        || delta["delta"]["suppressed"] != 1
+        || delta["delta"]["suppressed"] != 0
+        || delta["delta"]["still_present"] != 1
     {
         return Err(format!(
-            "a gap the ledger still records must not read as resolved baseline debt: {delta:#}"
+            "a gap the ledger still records must read as still present, not as resolved baseline debt: {delta:#}"
         ));
     }
     Ok(())

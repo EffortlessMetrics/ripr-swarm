@@ -39,12 +39,22 @@
 use super::{OracleFact, RustIndex, SourceText, TestFact};
 use crate::analysis::cancellation;
 use crate::analysis::classify::SpelledPathIdentities;
+use crate::analysis::process_text_memo::{self, ProcessTextMemo, TextAnswers};
+use crate::analysis::syntax::NameScopes;
 use crate::analysis::syntax::renamed_import::{
     Alias, drop_aliases_macro_input_may_bind, rewrite_alias_calls, spells_a_bare_call_of,
     spells_a_renaming_import, unambiguous_aliases,
 };
+use std::sync::{Arc, LazyLock};
 
 pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<(), String> {
+    normalize_renamed_import_calls_through(index, scope_memo())
+}
+
+fn normalize_renamed_import_calls_through(
+    index: &mut RustIndex,
+    memo: Option<&ScopeMemo>,
+) -> Result<(), String> {
     let mut rewrites = Vec::new();
     let mut identities = SpelledPathIdentities::default();
     for facts in index.files.values() {
@@ -52,16 +62,18 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
         if !spells_a_renaming_import(&facts.source) {
             continue;
         }
+        let mut kept = KeptScopes::of(memo, &facts.source);
         for &id in &facts.tests {
             let test = &index.test_facts[id];
             if test.generated.is_some() || !test.body.contains('(') {
                 continue;
             }
-            let Some(scopes) = index
-                .source_syntax
-                .get(index, &test.file)
-                .and_then(|snapshot| snapshot.name_scopes(test))
-            else {
+            let Some(scopes) = kept.name_scopes(test, || {
+                index
+                    .source_syntax
+                    .get(index, &test.file)
+                    .and_then(|snapshot| snapshot.name_scopes(test))
+            }) else {
                 continue;
             };
             let mut aliases = unambiguous_aliases(&scopes);
@@ -98,6 +110,82 @@ pub(super) fn normalize_renamed_import_calls(index: &mut RustIndex) -> Result<()
         rewrite_facts(test, &aliases);
     }
     Ok(())
+}
+
+type ScopeKey = (String, usize, usize);
+type KeptAnswer = Option<Arc<NameScopes>>;
+type ScopeMemo = ProcessTextMemo<ScopeKey, KeptAnswer>;
+
+/// The name-scope memo of a long-lived server; `None` in one-shot commands.
+fn scope_memo() -> Option<&'static ScopeMemo> {
+    static MEMO: LazyLock<ScopeMemo> = LazyLock::new(ProcessTextMemo::default);
+    process_text_memo::enabled(&MEMO)
+}
+
+/// The name scopes around one file's tests, kept between index builds by a
+/// long-lived server (#13754). The scopes around a test are a pure reading
+/// of the file's text (the text the source snapshot parses) and of the
+/// test's name and lines, so a save no longer parses every unchanged file
+/// that renames an import in both of its index builds. The file's text is
+/// looked up once, on the first test that asks, and not once per test.
+struct KeptScopes<'a> {
+    memo: Option<&'a ScopeMemo>,
+    source: &'a str,
+    /// Unset until the first test asks; then the file text's entry, or
+    /// `None` when the text cannot be remembered.
+    text: Option<Option<TextAnswers<ScopeKey, KeptAnswer>>>,
+}
+
+impl<'a> KeptScopes<'a> {
+    fn of(memo: Option<&'a ScopeMemo>, source: &'a str) -> Self {
+        Self {
+            memo,
+            source,
+            text: None,
+        }
+    }
+
+    /// `read`'s answer for `test`, from the memo when there is one. A
+    /// generated test is not in the key, so it always reads.
+    fn name_scopes(
+        &mut self,
+        test: &TestFact,
+        read: impl FnOnce() -> Option<Arc<NameScopes>>,
+    ) -> Option<Arc<NameScopes>> {
+        let Some(memo) = self.memo.filter(|_| test.generated.is_none()) else {
+            return read();
+        };
+        let source = self.source;
+        let Some(text) = self.text.get_or_insert_with(|| memo.text(source)) else {
+            return read();
+        };
+        memo.answer_in(
+            text,
+            &(test.name.clone(), test.start_line, test.end_line),
+            |scopes| scopes.as_deref().map_or(1, scopes_weight),
+            read,
+        )
+    }
+}
+
+/// A cheap size for the byte limit. Function-body scopes belong to one
+/// test and are counted by their entries; module scopes are shared between
+/// a file's tests and count as a pointer each.
+fn scopes_weight(scopes: &NameScopes) -> usize {
+    scopes
+        .scopes
+        .iter()
+        .map(|scope| {
+            if !scope.fn_body {
+                return 16;
+            }
+            64 + 48
+                * (scope.local_bindings.len()
+                    + scope.imports.len()
+                    + scope.globs.len()
+                    + scope.defines.len())
+        })
+        .sum()
 }
 
 /// Carry the body rewrite to the facts built from the same text: call

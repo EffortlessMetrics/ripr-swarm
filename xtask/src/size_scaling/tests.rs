@@ -83,9 +83,9 @@ fn no_samples_or_flat_sizes_fail_closed() {
 #[test]
 fn the_matrix_covers_every_language_role_and_shape() {
     let all = cells(&[]);
-    assert_eq!(all.len(), 11);
+    assert_eq!(all.len(), 12);
     let only = cells(&["python".to_string()]);
-    assert_eq!(only.len(), 3);
+    assert_eq!(only.len(), 4);
     assert!(only.iter().all(|cell| cell.language == "python"));
     assert!(
         !only
@@ -93,6 +93,78 @@ fn the_matrix_covers_every_language_role_and_shape() {
             .any(|cell| cell.role == "test" && cell.shape == "one-line"),
         "a Python test cannot be a single line"
     );
+}
+
+#[test]
+fn python_calls_the_changed_function_in_a_separate_test_cell() -> TestResult {
+    let python = cells(&["python".to_string()]);
+    let test_file = |shape: &str| -> Result<String, String> {
+        let cell = python
+            .iter()
+            .find(|cell| cell.role == "test" && cell.shape == shape)
+            .ok_or_else(|| format!("missing Python test shape {shape}"))?;
+        String::from_utf8(largest(&cell.files(64 * 1024), cell)?).map_err(|error| error.to_string())
+    };
+    assert!(!test_file("lines")?.contains("small("));
+    let callers = test_file("lines-calls")?;
+    assert!(callers.starts_with("from pkg.small import small\n"));
+    let count = callers.matches("def test_").count();
+    assert!(count > 100);
+    assert_eq!(callers.matches("assert small(").count(), count);
+    Ok(())
+}
+
+#[test]
+fn a_fast_check_must_still_report_the_generated_callers() -> TestResult {
+    let cell = Cell {
+        language: "python",
+        role: "test",
+        shape: super::cells::CALLS,
+    };
+    let evidence: Vec<_> = (0..12)
+        .map(|n| format!("related_test_relation: syntactic_call (test_small_{n})"))
+        .collect();
+    let report = serde_json::json!({
+        "analysis_outcome":{"analysis_complete":true},
+        "findings":[{
+            "probe":{"file":cell.changed_path()},
+            "classification":"exposed",
+            "related_tests_total":12,
+            "related_tests":[{"name":"test_small_0","file":cell.big_path(),
+                              "oracle_kind":"exact_value","oracle_strength":"strong"}],
+            "evidence":evidence
+        }]
+    });
+    let analyzed = |report: &serde_json::Value, count| {
+        super::analyzed(report.to_string().as_bytes(), &cell, count)
+    };
+    analyzed(&report, 12)?;
+    assert!(analyzed(&report, 13).is_err());
+    let mut duplicate = evidence.clone();
+    duplicate.push(evidence[0].clone());
+    for (path, value) in [
+        ("/findings/0/evidence", serde_json::json!(&evidence[..11])),
+        ("/findings/0/evidence", serde_json::Value::Null),
+        ("/findings/0/evidence", serde_json::json!(duplicate)),
+        ("/findings/0/evidence/11", evidence[0].clone().into()),
+        (
+            "/findings/0/evidence/11",
+            "related_test_relation: syntactic_call (test_small_12)".into(),
+        ),
+        ("/analysis_outcome/analysis_complete", false.into()),
+        ("/findings/0/related_tests/0/name", "test_unrelated".into()),
+        (
+            "/findings/0/related_tests/0/file",
+            "tests/test_other.py".into(),
+        ),
+        ("/findings/0/related_tests/0/oracle_strength", "weak".into()),
+        ("/findings/0/related_tests", serde_json::json!([])),
+    ] {
+        let mut broken = report.clone();
+        *broken.pointer_mut(path).ok_or(path)? = value;
+        assert!(analyzed(&broken, 12).is_err(), "accepted invalid {path}");
+    }
+    Ok(())
 }
 
 #[test]

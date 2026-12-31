@@ -519,16 +519,17 @@ fn a_fallback_on_a_field_reads_the_object_literal_argument() -> Result<(), Strin
 
 #[test]
 fn a_fallback_on_a_computed_operand_is_never_read_as_supplied() -> Result<(), String> {
+    // The argument is empty, the operand is not: both versions return `'-'`.
     let owner =
-        "export function pick(a: string, b: string): string {\n  return a.trim() || b;\n}\n";
+        "export function pick(a: string, b: string): string {\n  return a.concat('-') || b;\n}\n";
     assert_rows(
         "pick",
         owner,
-        (2, "  return a.trim();"),
-        "a.trim()",
+        (2, "  return a.concat('-');"),
+        "a.concat('-')",
         &[(
             "computed-operand",
-            "expect(pick('', 'z')).toBe('z');",
+            "expect(pick('', 'z')).toBe('-');",
             "weakly_exposed",
         )],
     )
@@ -697,7 +698,8 @@ fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Resu
             "weakly_exposed",
         )],
     )?;
-    let reassigned = "export function label(name: string): string {\n  name = name.trim();\n  return name || 'anon';\n}\n";
+    // The argument is empty, the reassigned operand is not.
+    let reassigned = "export function label(name: string): string {\n  name = 'n' + name;\n  return name || 'anon';\n}\n";
     assert_rows(
         "label",
         reassigned,
@@ -705,7 +707,7 @@ fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Resu
         "name",
         &[(
             "reassigned-empty",
-            "expect(label('')).toBe('anon');",
+            "expect(label('')).toBe('n');",
             "weakly_exposed",
         )],
     )
@@ -1368,6 +1370,116 @@ fn join_separator_tuple_rows_supply_the_array_separator_and_expected_value_toget
         join_separator_class("joiner ?? '_'", split)?,
         "weakly_exposed"
     );
+    Ok(())
+}
+
+/// A function handed to Angular's `assertInInjectionContext(..)` is only read
+/// for its name, and a returned function may be declared under the same name
+/// (Hono): neither calls the owner, so the missing boundary is named (#20486).
+/// The same shapes with a call of the name keep the recursive reading.
+#[test]
+fn a_mention_that_runs_nothing_is_not_recursion() -> Result<(), String> {
+    const ANGULAR: &str = "import { assertInInjectionContext } from '@angular/core';\n";
+    const RENAMED: &str =
+        "import { assertInInjectionContext as inContext } from '@angular/core';\n";
+    const OWN: &str = "import { assertInInjectionContext } from './own';\n";
+    const RUN: &str = "return size > 10 ? 2 : 1;";
+    let plain = |first: &str| {
+        format!("export function charge(size: number): number {{\n  {first}\n  {RUN}\n}}\n")
+    };
+    let returned = |name: &str, first: &str| {
+        format!(
+            "export function charge(rate: number) {{\n  return function {name}(size: number): number {{\n    {first}\n    {RUN}\n  }};\n}}\n"
+        )
+    };
+    // (label, imports, owner, the call the test checks, read as recursion)
+    let cases = [
+        (
+            "angular",
+            ANGULAR,
+            plain("assertInInjectionContext(charge);"),
+            "charge(5)",
+            false,
+        ),
+        (
+            "angular-renamed",
+            RENAMED,
+            plain("inContext(charge);"),
+            "charge(5)",
+            false,
+        ),
+        (
+            "angular-and-call",
+            ANGULAR,
+            plain("assertInInjectionContext(charge); if (size < 0) charge(-size);"),
+            "charge(5)",
+            true,
+        ),
+        (
+            "angular-called",
+            ANGULAR,
+            plain("assertInInjectionContext(charge(1));"),
+            "charge(5)",
+            true,
+        ),
+        (
+            "own-function",
+            OWN,
+            plain("assertInInjectionContext(charge);"),
+            "charge(5)",
+            true,
+        ),
+        (
+            "member",
+            ANGULAR,
+            plain("own.assertInInjectionContext(charge);"),
+            "charge(5)",
+            true,
+        ),
+        (
+            "returned",
+            "",
+            returned("charge", "note(size);"),
+            "charge(1)(5)",
+            false,
+        ),
+        (
+            "returned-and-call",
+            "",
+            returned("charge", "if (size < 0) charge(-size);"),
+            "charge(1)(5)",
+            true,
+        ),
+    ];
+    for (label, imports, body, call, recursion) in cases {
+        let owner = format!("{imports}{body}");
+        let line = owner
+            .lines()
+            .position(|line| line.trim() == RUN)
+            .ok_or("missing comparison")?;
+        let old = owner
+            .lines()
+            .nth(line)
+            .ok_or("missing comparison")?
+            .replacen('>', ">=", 1);
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ charge }} from '../src/lib';\ntest('charge', () => {{\n  expect({call}).toBe(1);\n}});\n"
+        );
+        let found = owner_finding(
+            label,
+            &[("src/lib.ts", &owner), ("tests/lib.test.ts", &test)],
+            "src/lib.ts",
+            (line + 1, &old),
+            "charge",
+        )?;
+        assert_eq!(found.class, "weakly_exposed", "{label}: {}", found.text);
+        assert_eq!(
+            found.text.contains("refers to its own name"),
+            recursion,
+            "{label}: {}",
+            found.text
+        );
+    }
     Ok(())
 }
 
