@@ -136,14 +136,14 @@ mod rust_generic_instantiation_receiver;
 mod rust_include_compilation_unit;
 #[path = "rust_macro_crate_scope.rs"]
 mod rust_macro_crate_scope;
-#[path = "rust_method_name_of_two_types.rs"]
-mod rust_method_name_of_two_types;
 #[path = "rust_moved_item.rs"]
 mod rust_moved_item;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
+#[path = "rust_other_types_method.rs"]
+mod rust_other_types_method;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_second_crate_type.rs"]
