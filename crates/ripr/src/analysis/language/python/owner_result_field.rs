@@ -18,7 +18,9 @@
 
 use super::bool_oracle::count_bindings;
 use super::module_constants::visit_exprs_in_statements;
-use super::related_tests::{PythonRelatedCandidate, owner_class_locals, owner_module_paths};
+use super::related_tests::{
+    PythonRelatedCandidate, owner_class_locals, owner_defining_modules_for,
+};
 use super::source_facts::parse_module_result;
 use super::{PythonFramework, PythonOwner, PythonTest};
 use crate::domain::{OracleStrength, OwnerKind, ProbeFamily, RelatedTest};
@@ -631,7 +633,7 @@ fn binding_of_owner_result(
     {
         return None;
     }
-    let owner_modules = owner_module_paths(&owner.file);
+    let owner_modules = owner_defining_modules_for(owner, &test.file);
     let mut class_imports = test
         .imports
         .iter()

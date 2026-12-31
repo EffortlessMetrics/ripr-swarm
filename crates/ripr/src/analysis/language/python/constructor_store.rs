@@ -36,7 +36,9 @@ use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::owner_result_field::{
     class_level_binds, dedent, names_identifier, plain_identifier, text_of,
 };
-use super::related_tests::{PythonRelatedCandidate, owner_class_locals, owner_module_paths};
+use super::related_tests::{
+    PythonRelatedCandidate, owner_class_locals, owner_defining_modules_for,
+};
 use super::source_facts::parse_module_result;
 use super::{PythonAssertion, PythonFramework, PythonOwner, PythonTest};
 use crate::domain::{OracleStrength, OwnerKind};
@@ -838,7 +840,7 @@ fn flipped_assertions(
     }
     // The class reaches the test through exactly one `from <owner module>
     // import <Class>` under its own name.
-    let owner_modules = owner_module_paths(&owner.file);
+    let owner_modules = owner_defining_modules_for(owner, &test.file);
     let mut class_imports = test
         .imports
         .iter()

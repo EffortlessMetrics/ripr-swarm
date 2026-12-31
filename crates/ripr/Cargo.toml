@@ -497,6 +497,7 @@ test = [
   { name = "python_moved_bound", path = "tests/python_moved_bound.rs", test = false },
   { name = "python_multiline_def_boundary", path = "tests/python_multiline_def_boundary.rs", test = false },
   { name = "python_multiline_separator", path = "tests/python_multiline_separator.rs", test = false },
+  { name = "python_nested_flat_package", path = "tests/python_nested_flat_package.rs", test = false },
   { name = "python_nested_packages_default_on", path = "tests/python_nested_packages_default_on.rs", test = false },
   { name = "python_nested_packages_root_hint", path = "tests/python_nested_packages_root_hint.rs", test = false },
   { name = "python_nested_project_verify_cwd", path = "tests/python_nested_project_verify_cwd.rs", test = false },

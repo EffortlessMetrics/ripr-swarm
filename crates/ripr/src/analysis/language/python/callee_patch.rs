@@ -23,7 +23,7 @@ use super::assertion_selection::PythonAssertionFocus;
 use super::literal_patch::{literal_patch_calls, literal_patch_targets, mentions_substitution};
 use super::related_tests::{
     PythonRelatedCandidate, is_python_identifier_char, module_name_identifies_owner_for,
-    owner_module_paths,
+    owner_defining_modules_for,
 };
 use super::static_limits::{property_inputs_limit, test_has_mocked_module};
 use super::{PythonOwner, PythonTest};
@@ -132,7 +132,7 @@ pub(super) fn callee_only_patch(
         return false;
     }
     let owner_segments: Vec<&str> = owner.qualified_name.split('.').collect();
-    let module_paths = owner_module_paths(&owner.file);
+    let module_paths = owner_defining_modules_for(owner, &test.file);
     let mut patched = Vec::new();
     for target in &targets {
         let segments: Vec<&str> = target.split('.').collect();
@@ -749,7 +749,7 @@ fn test_patches_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
     {
         return false;
     }
-    let module_paths = owner_module_paths(&owner.file);
+    let module_paths = owner_defining_modules_for(owner, &test.file);
     let targets_owner_name = |target: &str| {
         target.rsplit_once('.').is_some_and(|(prefix, name)| {
             name == owner.name && module_paths.iter().any(|module| module == prefix)

@@ -24,7 +24,7 @@
 use super::related_tests::{
     PythonRelationKind, body_calls_method_on_owner_bound_receiver, contains_attribute_call,
     contains_call_name, helper_owner_call_candidates, import_source_module_matches_owner,
-    module_name_identifies_owner_for, owner_class_locals, owner_module_paths,
+    module_name_identifies_owner_for, owner_class_locals, owner_defining_modules_for,
     related_test_relation,
 };
 use super::setup_receivers::rebinds_path;
@@ -633,7 +633,7 @@ fn import_provenanced_class_locals(
     owner: &PythonOwner,
     class: &str,
 ) -> Vec<String> {
-    let owner_modules = owner_module_paths(&owner.file);
+    let owner_modules = owner_defining_modules_for(owner, &test.file);
     let mut locals = Vec::new();
     for import in &test.imports {
         if import.imported == class

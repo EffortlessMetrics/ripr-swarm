@@ -78,6 +78,8 @@ mod python_moved_bound;
 mod python_multiline_def_boundary;
 #[path = "python_multiline_separator.rs"]
 mod python_multiline_separator;
+#[path = "python_nested_flat_package.rs"]
+mod python_nested_flat_package;
 #[path = "python_nested_packages_default_on.rs"]
 mod python_nested_packages_default_on;
 #[path = "python_nested_packages_root_hint.rs"]
