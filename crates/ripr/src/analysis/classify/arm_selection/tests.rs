@@ -2,7 +2,7 @@
 use super::*;
 use crate::domain::{DeltaKind, ProbeFamily, ProbeId, SourceLocation, SymbolId};
 
-fn owner(body: &str, name: &str) -> FunctionSummary {
+pub(super) fn owner(body: &str, name: &str) -> FunctionSummary {
     FunctionSummary {
         id: SymbolId(format!("src/lib.rs::{name}")),
         name: name.to_string(),
