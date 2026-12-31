@@ -12,7 +12,7 @@
 //! same length, so every offset still holds.
 
 use super::classifier::ts_mask_literals_and_comments;
-use super::offpath_mocks::ModuleGraphInputs;
+use super::offpath_mocks::{ModuleGraphInputs, import_specifiers};
 use super::paths::normalized_path;
 use super::related_tests::{
     ImportSourceResolution, ReExportIndex, import_source_resolution, is_javascript_identifier_char,
@@ -96,39 +96,46 @@ fn names_a_rival(
         .imports_in_file
         .iter()
         .partition(|import| import.local == owner.name);
-    let mut aliases = others.into_iter().filter(|import| leads(import)).peekable();
-    if aliases.peek().is_none() {
+    if !others.into_iter().any(leads) {
         return false;
     }
-    if own.is_empty() {
-        // `const pick = (n) => 0;` in the test file, not `(n) => mm(n)`.
-        let aliases: Vec<&str> = aliases.map(|import| import.local.as_str()).collect();
-        return test.masked_file_text.iter().any(|text| {
-            declared_function(text, &owner.name)
-                .is_some_and(|text| !aliases.iter().any(|alias| names(text, alias).count() > 0))
-        });
-    }
-    own.into_iter().all(|import| {
+    let external = |file: &std::path::Path, specifier: &str| {
         let reach = WorkspaceReach {
             sources: None,
             reexport_index: reexports,
             alias_map,
             workspace_root: root,
         };
+        is_external_package(file, specifier, reach)
+    };
+    if own.is_empty() {
+        // `const pick = (n) => 0;` in the test file, not `(n) => mm(n)`, nor
+        // with another function of the project in it.
+        let aliases: Vec<&str> = (test.imports_in_file.iter())
+            .filter(|import| !external(&test.file, &import.source))
+            .map(|import| import.local.as_str())
+            .collect();
+        return test.masked_file_text.iter().any(|text| {
+            declared_function(text, &owner.name)
+                .is_some_and(|text| !aliases.iter().any(|alias| names(text, alias).count() > 0))
+        });
+    }
+    own.into_iter().all(|import| {
         !import.namespace
             && !leads(import)
-            && (is_another_function(import, test, owner, inputs)
-                || is_external_package(&test.file, &import.source, reach))
+            && (is_another_function(import, test, inputs, external)
+                || external(&test.file, &import.source))
     })
 }
 
-/// Whether `import` is a function that its module declares itself, in code that
-/// does not load the owner's module.
+/// Whether `import` is a function that its module declares itself. A module
+/// that loads another one of the project may still get to the owner through it,
+/// as a public function around an inner one of the same name does.
 fn is_another_function(
     import: &TypeScriptImport,
     test: &TypeScriptTest,
-    owner: &TypeScriptOwner,
     inputs: &ModuleGraphInputs<'_>,
+    external: impl Fn(&std::path::Path, &str) -> bool,
 ) -> bool {
     let module = normalized_relative_import_module(
         &test.file,
@@ -139,16 +146,18 @@ fn is_another_function(
     let Some(module) = module else {
         return false;
     };
-    let stem = owner.file.file_stem().unwrap_or_default().to_string_lossy();
     let declared = import.imported.as_deref().unwrap_or(&import.local);
     let mut sources = inputs
         .sources
         .iter()
         .filter(|(file, _)| strip_typescript_module_extension(&normalized_path(file)) == module);
-    let (Some((_, source)), None) = (sources.next(), sources.next()) else {
+    let (Some((file, source)), None) = (sources.next(), sources.next()) else {
         return false;
     };
-    !source.contains(&format!("/{stem}"))
+    let loads_nothing_here = import_specifiers(source)
+        .iter()
+        .all(|specifier| external(file, specifier));
+    loads_nothing_here
         && declared_function(&ts_mask_literals_and_comments(source), declared).is_some()
 }
 

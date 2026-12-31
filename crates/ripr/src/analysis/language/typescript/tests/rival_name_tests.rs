@@ -21,6 +21,14 @@ fn class_of(label: &str, (old, new): (&str, &str), test: &str) -> Result<Exposur
         ),
         ("src/index.js", "export { pick } from \"./pick\";\n"),
         (
+            "src/mid.js",
+            "import { pick } from \"./index\";\nexport const go = (n) => pick(n);\n",
+        ),
+        (
+            "src/outer.js",
+            "import { go } from \"./mid\";\nexport function pick(n) {\n  return go(n);\n}\n",
+        ),
+        (
             "package.json",
             "{\"name\":\"r\",\"devDependencies\":{\"jest\":\"29\",\"lodash\":\"4\"}}\n",
         ),
@@ -69,6 +77,8 @@ fn an_assertion_on_another_function_of_the_name_earns_nothing() -> Result<(), St
         ("rival-none-barrel", boundary, "import { pick } from \"../src/index\";", limit, true),
         ("rival-none-same", boundary, "import { pick } from \"../src/pick\";", limit, true),
         ("rival-none-module", value, "import { pick } from \"../src/through\";", above, true),
+        ("rival-none-third", boundary, "import { pick } from \"../src/outer\";", limit, true),
+        ("rival-none-third-local", value, "import { go } from \"../src/mid\";\nconst pick = (n) => go(n);", above, true),
         ("rival-none-local", value, "const pick = (n) => mm(n);", above, true),
     ];
     for (label, change, second, body, expected) in rows {
