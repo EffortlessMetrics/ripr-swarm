@@ -171,6 +171,13 @@ fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
         }
         (depth == 0).then_some(at)
     })?;
+    // Brackets that follow a name or a value hold arguments, not a receiver.
+    if before[..open]
+        .trim_end()
+        .ends_with(|ch: char| ch.is_alphanumeric() || "_)]>!?".contains(ch))
+    {
+        return None;
+    }
     let inside = before[open + 1..].trim();
     let borrowed = inside.trim_start_matches('&').trim_start();
     let borrowed = borrowed
@@ -178,6 +185,9 @@ fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
         .filter(|_| borrowed.len() < inside.len())
         .unwrap_or(borrowed)
         .trim();
+    if borrowed.starts_with('(') {
+        return receiver_expression(borrowed, borrowed.len());
+    }
     // The whole of the brackets has to be that one receiver.
     helper_transfer::receiver_expression(borrowed, borrowed.len())
         .filter(|receiver| receiver.trim() == borrowed)
