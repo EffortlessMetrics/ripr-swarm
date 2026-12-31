@@ -108,3 +108,82 @@ fn a_private_var_read_by_an_inline_export_is_reached_never_exposed() -> Result<(
     assert_eq!(finding.class, ExposureClass::NoStaticPath);
     Ok(())
 }
+
+/// `exports.wide = function ..` is the value of the slot `wide`, also beside a
+/// plain declaration, as in express's `lib/utils.js` (#23588).
+#[test]
+fn an_inline_export_keeps_its_tests_beside_other_declarations() -> Result<(), String> {
+    let class = |label: &str, source: &str| -> Result<ExposureClass, String> {
+        let root = ts_unique_tempdir(label)?;
+        ts_write_file(&root.join("lib/utils.js"), source)?;
+        ts_write_file(
+            &root.join("package.json"),
+            "{\"name\":\"r\",\"version\":\"1.0.0\",\"devDependencies\":{\"mocha\":\"10\"}}\n",
+        )?;
+        ts_write_file(
+            &root.join("test/utils.js"),
+            "const assert = require('node:assert');\nconst utils = require('../lib/utils');\n\ndescribe('wide', function () {\n  it('adds', function () {\n    assert.strictEqual(utils.wide(1), 2);\n  });\n});\n",
+        )?;
+        let changed = "return n + 1;";
+        let line = source.lines().position(|line| line.contains(changed));
+        let line = line.ok_or_else(|| format!("{label}: no changed line"))? + 1;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines(
+                "lib/utils.js",
+                &[(line, &format!("  {changed}"))],
+            )],
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        let found = result?.findings.into_iter().next();
+        Ok(found
+            .ok_or_else(|| format!("{label}: expected a finding"))?
+            .class)
+    };
+    let named = "exports.wide = function wide(n) {\n  return n + 1;\n};\n";
+    let arrow = "module.exports.wide = (n) => {\n  return n + 1;\n};\n";
+    for (label, source) in [
+        ("cjs-slot-alone", named.to_string()),
+        (
+            "cjs-slot-require",
+            format!("var etag = require('etag');\n\n{named}"),
+        ),
+        (
+            "cjs-slot-function",
+            format!("{named}\nfunction other() {{\n  return 1;\n}}\n"),
+        ),
+        ("cjs-slot-arrow", format!("const size = 1;\n\n{arrow}")),
+    ] {
+        assert_eq!(class(label, &source)?, ExposureClass::Exposed, "{label}");
+    }
+    // The slot may hold another value when the test runs.
+    for (label, tail) in [
+        (
+            "cjs-slot-in-function",
+            "function swap() {\n  exports.wide = () => 2;\n}\nswap();\n",
+        ),
+        (
+            "cjs-slot-whole-in-function",
+            "function swap() {\n  module.exports = { wide: () => 2 };\n}\nswap();\n",
+        ),
+        (
+            "cjs-slot-computed",
+            "for (const key of ['wide']) {\n  exports[key] = () => 2;\n}\nfunction other() {}\n",
+        ),
+        (
+            "cjs-slot-assigned",
+            "function other() {}\nObject.assign(exports, { wide: () => 2 });\n",
+        ),
+    ] {
+        let found = class(label, &format!("{named}\n{tail}"))?;
+        assert_ne!(found, ExposureClass::Exposed, "{label}");
+    }
+    // The slot holds another function, and the declaration is not exported.
+    let hidden = "function wide(n) {\n  return n + 1;\n}\n\nexports.wide = function (n) {\n  return 2;\n};\n";
+    assert_eq!(
+        class("cjs-slot-hidden", hidden)?,
+        ExposureClass::NoStaticPath
+    );
+    Ok(())
+}

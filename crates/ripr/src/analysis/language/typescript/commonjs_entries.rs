@@ -273,7 +273,7 @@ fn is_exports_object(object: &Expression<'_>) -> bool {
 /// the masked code (`Object.assign(exports, ...)`, `Object.assign(\n
 /// exports, ...)`, `mixin(target, exports)`), where the callee may write any
 /// slot.
-fn exports_object_passed(code: &str) -> bool {
+pub(super) fn exports_object_passed(code: &str) -> bool {
     code.match_indices("exports").any(|(at, needle)| {
         // `module.exports` is the same object; step back over `module.`.
         let start = code[..at]
@@ -306,7 +306,7 @@ fn is_module_exports(member: &oxc_ast::ast::StaticMemberExpression<'_>) -> bool 
 }
 
 /// `module.exports` followed by a plain `=` in the masked code.
-fn module_exports_writes_in_text(code: &str) -> usize {
+pub(super) fn module_exports_writes_in_text(code: &str) -> usize {
     let needle = "module.exports";
     code.match_indices(needle)
         .filter(|(at, _)| {

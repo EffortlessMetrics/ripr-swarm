@@ -133,6 +133,40 @@ pub(super) fn module_rebound_exports(statements: &[Statement<'_>]) -> ModuleRebo
     }
 }
 
+/// Whether one write in the whole file (`code`, masked) fills the export
+/// `slot`: the top-level one that makes its owner. A second write, wherever
+/// it stands, a computed key, `exports` handed to a call and a
+/// `module.exports =` below the top level may each put another value there.
+pub(super) fn slot_is_written_once(statements: &[Statement<'_>], code: &str, slot: &str) -> bool {
+    let named = code
+        .match_indices("exports")
+        .filter_map(|(at, word)| {
+            let rest = code[at + word.len()..].trim_start().strip_prefix('.')?;
+            let rest = rest.trim_start().strip_prefix(slot)?;
+            (!rest.starts_with(super::is_javascript_identifier_char)).then(|| rest.trim_start())
+        })
+        .filter(|rest| {
+            let operator = rest.trim_start_matches(['|', '&', '?', '+']);
+            operator.starts_with('=') && !operator.starts_with("==")
+        })
+        .count();
+    let computed = code
+        .match_indices("exports")
+        .any(|(at, word)| code[at + word.len()..].trim_start().starts_with('['));
+    let whole = statements
+        .iter()
+        .filter(|statement| {
+            matches!(statement, Statement::ExpressionStatement(expression)
+                if matches!(&expression.expression, Expression::AssignmentExpression(assign)
+                    if chain_writes(assign, is_module_exports_target)))
+        })
+        .count();
+    named == 1
+        && !computed
+        && !super::commonjs_entries::exports_object_passed(code)
+        && super::commonjs_entries::module_exports_writes_in_text(code) == whole
+}
+
 /// Whether `assign` or an assignment chained on its right side writes a
 /// target matching `matches`.
 fn chain_writes(
