@@ -253,6 +253,7 @@ test = [
   { name = "first_pr_run_chain", path = "tests/first_pr_run_chain.rs", test = false },
   { name = "first_test_preview_languages", path = "tests/first_test_preview_languages.rs", test = false },
   { name = "fixture_git_helper", path = "tests/fixture_git_helper.rs", test = false },
+  { name = "fixture_pack_go", path = "tests/fixture_pack_go.rs", test = false },
   { name = "flat_bin_module_identity", path = "tests/flat_bin_module_identity.rs", test = false },
   { name = "float_literal_token_fragments", path = "tests/float_literal_token_fragments.rs", test = false },
   { name = "float_neither_version_pin", path = "tests/float_neither_version_pin.rs", test = false },
