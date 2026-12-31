@@ -32,7 +32,9 @@
 //! A write that needs the syntax tree is read by [`super::replacement_flow`]
 //! (#21857): an index write (`ns[key] = fake`) and a write through another
 //! binding of the module (`const o = ns`, or a parameter of a local helper
-//! called with `ns`).
+//! called with `ns`). `require('../src/m')[key] = fake` is read there too.
+//! `replace('../src/m', { owner: fake })` names the module by its path and
+//! counts wherever the helper is written (#22786).
 //!
 //! Not modeled: a module object read back out of another object
 //! (`const o = { ns }; o.ns.owner = fake`) or array, `Reflect.set`,
@@ -48,6 +50,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::Visit;
 
+use super::paths::is_relative_specifier;
 use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
     owner_spy_call_fabricated,
@@ -196,6 +199,9 @@ pub(crate) fn replaced_function_member_names(source: &str, program: &Program<'_>
                 continue;
             }
             let arguments = top_level_arguments(&inner[..end]);
+            if let ("replace", [specifier, members]) = (word, arguments.as_slice()) {
+                names.extend(module_helper_writes(specifier, members, before));
+            }
             let replaces = match word {
                 "stub" => !arguments.is_empty(),
                 "replace" | "replaceProperty" => arguments.len() >= 3,
@@ -374,6 +380,25 @@ pub(crate) fn owner_replacement_beside(
         note(OwnerReplacement::NotRuledOut);
     }
     found
+}
+
+/// The writes of a helper that replaces members of the module a path names:
+/// `replace('../src/m', { total: fake })` (#22786). The same call on a text,
+/// `path.replace('../src/m', to)`, never passes an object literal.
+fn module_helper_writes(specifier: &str, members: &str, before: Option<char>) -> Vec<String> {
+    let Some(path) = plain_string_literal(specifier).filter(|path| is_relative_specifier(path))
+    else {
+        return Vec::new();
+    };
+    let module = loaded_module_name(path);
+    match object_literal_keys(members) {
+        Some(keys) => keys
+            .into_iter()
+            .map(|key| replacement_entry(Some(&module), Some(key)))
+            .collect(),
+        None if before == Some('.') && !members.starts_with('{') => Vec::new(),
+        None => vec![replacement_entry(Some(&module), None)],
+    }
 }
 
 /// Whether `target` is an array, object, string or number literal (#20913).
