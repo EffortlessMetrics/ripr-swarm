@@ -12,7 +12,7 @@ use super::super::owner_pin::lexical_file_module_count;
 use super::super::related_tests::normalize_path;
 use super::{
     RustIndex, custom_lib_root_placement, file_module_segments, has_path_attribute, package_key,
-    path_attributes_stay_in_test_dir, src_body,
+    path_attribute_literal, path_attributes_stay_in_test_dir, src_body,
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use std::collections::BTreeMap;
@@ -41,13 +41,9 @@ pub(super) fn module_moves(file: &Path, source: &str) -> Option<Vec<ModuleMove>>
         let ast::Item::Module(module) = item else {
             continue;
         };
-        let mut literals = module.attrs().filter_map(|attr| {
-            let compact: String = attr.to_string().split_whitespace().collect();
-            compact
-                .strip_prefix("#[path=\"")?
-                .strip_suffix("\"]")
-                .map(str::to_string)
-        });
+        let mut literals = module
+            .attrs()
+            .filter_map(|attr| path_attribute_literal(&attr));
         let Some(literal) = literals.next() else {
             continue;
         };

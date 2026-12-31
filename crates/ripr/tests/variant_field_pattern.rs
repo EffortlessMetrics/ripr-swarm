@@ -312,23 +312,33 @@ fn a_test_side_build_or_input_stays_unconfirmed() -> Result<(), String> {
 }
 
 #[test]
-fn a_production_namesake_under_a_path_remap_stays_unconfirmed() -> Result<(), String> {
-    // `#[path]` makes `shared_owner_call_identity` return `None` even when
-    // a same-package namesake exists; the fallback then requires exactly
-    // one production function of the owner's name. The remapped module
+fn a_production_namesake_under_a_path_remap_needs_a_settled_path() -> Result<(), String> {
+    // An unsettled `#[path]` makes `shared_owner_call_identity` return `None`
+    // even when a same-package namesake exists; the fallback then requires
+    // exactly one production function of the owner's name. The remapped module
     // holds that namesake and does not spell `BadDigit {`, so uniqueness
-    // of variant heads is not the refusal.
-    let finding = pos_finding_at(
-        "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));",
-        "\n#[path = \"elsewhere.rs\"]\nmod moved;\n",
-        "",
-        None,
-        &[(
-            "src/elsewhere.rs",
-            "pub fn parse_num(_s: &str) -> u32 {\n    0\n}\n",
-        )],
-    )?;
-    assert_ne!(finding["classification"], "exposed", "{finding}");
+    // of variant heads is not the refusal. A literal path places the namesake
+    // in `moved`, which `use super::*` does not bring in (#21838).
+    for (attribute, exposed) in [
+        ("cfg_attr(unix, path = \"elsewhere.rs\")", false),
+        ("path = \"elsewhere.rs\"", true),
+    ] {
+        let finding = pos_finding_at(
+            "assert_matches!(parse_num(\"x1\"), Err(ParseError::BadDigit { pos: 0 }));",
+            &format!("\n#[{attribute}]\nmod moved;\n"),
+            "",
+            None,
+            &[(
+                "src/elsewhere.rs",
+                "pub fn parse_num(_s: &str) -> u32 {\n    0\n}\n",
+            )],
+        )?;
+        assert_eq!(
+            finding["classification"] == "exposed",
+            exposed,
+            "{attribute}: {finding}"
+        );
+    }
     Ok(())
 }
 

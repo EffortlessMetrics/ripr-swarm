@@ -2447,8 +2447,8 @@ fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
 
 /// Whether every `#[path]` in a `tests/` file is a plain `#[path = ".."]` on
 /// a module declaration whose literal stays below the declaring directory: no
-/// `..` segment, no absolute or drive path, no backslash (#12771). Such a remap
-/// only mounts files below that directory into its integration-test crate, so
+/// `..` segment, no absolute or drive path, no backslash in its value
+/// (#12771). Such a remap only mounts files below that directory into its integration-test crate, so
 /// it cannot move the module path of an owner or rival read from `src/`
 /// (a file mounted from a nested `src/` under `tests/` is classified by its
 /// own package key, as it was before this rule). A `#[path]` inside a macro body, a `cfg_attr` carrier, a
@@ -2477,11 +2477,7 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
             if !attribute_sets_path(&text) {
                 continue;
             }
-            let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-            let Some(value) = compact
-                .strip_prefix("#[path=\"")
-                .and_then(|rest| rest.strip_suffix("\"]"))
-            else {
+            let Some(value) = path_attribute_literal(&attr) else {
                 return false;
             };
             if value.is_empty()
@@ -2501,6 +2497,23 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
         .filter(|attr| attribute_sets_path(&attr.syntax().text().to_string()))
         .count();
     accepted > 0 && total == accepted
+}
+
+/// The file name a `#[path = "file.rs"]` holds, its escapes read as rustc
+/// reads them.
+fn path_attribute_literal(attr: &ra_ap_syntax::ast::Attr) -> Option<String> {
+    use ra_ap_syntax::{AstNode, AstToken, ast};
+    let compact: String = attr.to_string().split_whitespace().collect();
+    if !(compact.starts_with("#[path=\"") && compact.ends_with("\"]")) {
+        return None;
+    }
+    let mut literals = attr
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| ast::String::cast(element.into_token()?));
+    let literal = literals.next()?;
+    literals.next().is_none().then_some(())?;
+    literal.value().ok().map(|value| value.into_owned())
 }
 
 pub(super) fn has_path_attribute(source: &str) -> bool {

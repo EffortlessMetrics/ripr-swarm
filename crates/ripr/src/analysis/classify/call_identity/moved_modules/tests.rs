@@ -23,10 +23,21 @@ fn a_plain_literal_names_the_file_beside_its_declaration() {
 }
 
 #[test]
+fn a_file_name_keeps_its_spaces_and_escapes() {
+    for (literal, name) in [("a b.rs", "a b.rs"), (r"a\nb.rs", "a\nb.rs")] {
+        assert_eq!(
+            moves(&format!("#[path = \"{literal}\"]\nmod x;\n")),
+            Some(vec![("x".to_string(), Path::new("src").join(name))])
+        );
+    }
+}
+
+#[test]
 fn any_other_path_settles_nothing() {
     for source in [
         "#[path = \"../b.rs\"]\nmod a;\n",
         "#[path = \"/b.rs\"]\nmod a;\n",
+        "#[path = \"t\\\\b.rs\"]\nmod a;\n",
         "#[cfg_attr(unix, path = \"b.rs\")]\nmod a;\n",
         "#[path = \"b.rs\"]\nmod a;\n#[cfg(unix)]\nmod a;\n",
         "#[path = \"b\"]\nmod a {\n    mod c;\n}\n",
