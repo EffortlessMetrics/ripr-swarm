@@ -19,7 +19,8 @@
 use super::super::module_callees::own_scope_binds;
 use super::super::related_tests::{
     contains_member_reference, contains_name_reference, import_module_may_be_owners,
-    import_source_module_matches_owner, owner_module_paths, submodule_receivers, test_binds_local,
+    import_source_module_matches_owner, owner_module_paths, star_export_submodule_receivers,
+    submodule_receivers, test_binds_local,
 };
 use super::super::source_facts::parse_module_result;
 use super::super::test_activation::never_runs;
@@ -118,6 +119,7 @@ fn used_name(
         let root = import.alias.split('.').next().unwrap_or_default();
         if let Some(receiver) = submodule_receivers(import, owner, &test.file)
             .into_iter()
+            .chain(star_export_submodule_receivers(import, owner, test))
             .find(|receiver| body.contains(receiver.as_str()) && uses_local(root))
         {
             return Some(receiver);

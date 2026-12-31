@@ -261,6 +261,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
     pub(super) pytest_import_unshadowed: bool,
+    /// Workspace sources for unread reach checks on package `__all__` star exports
+    /// (#22149).
+    pub(super) workspace_sources: Option<&'a std::collections::HashMap<std::path::PathBuf, String>>,
     /// The changed line edits one literal of a `raise HTTPException(...)` in a
     /// route handler, and the workspace scan found a value only that raise can
     /// answer (`raised_response::raised_literal_edit`, #20407).
@@ -415,6 +418,9 @@ fn classify_change_full<'a>(
     value_origins: Option<&mut crate::value_origins::ValueOrigins>,
     related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
+    let _relation_scope = super::related_tests::install_classify_relation_scope_if_needed(
+        no_behavior.workspace_sources,
+    );
     // No-op / no-behavior-delta guard (#1279): a docstring-only, comment-only, or
     // blank-line change has no runtime behavior, so there is nothing for a test to
     // discriminate. Emit no probe — crediting `exposed` here would falsely imply the
