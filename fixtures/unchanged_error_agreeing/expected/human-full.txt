@@ -47,7 +47,7 @@ Weakness
   - No exact error variant discriminator was detected
 
 Next step
-  Assert the exact error variant or payload instead of only is_err()
+  Assert the exact error the change returns: its variant and any values it carries
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/unchanged_error_agreeing/input --diff <cwd>/fixtures/unchanged_error_agreeing/diff.patch --mode fast probe:src_lib.rs:error_path:2cbb3367
