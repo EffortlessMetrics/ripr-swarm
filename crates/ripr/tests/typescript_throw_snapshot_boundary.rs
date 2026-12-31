@@ -238,6 +238,11 @@ fn a_throw_check_at_an_input_that_starts_to_throw_closes_the_gap() -> Result<(),
         let row = starts(guard, assertion)?;
         assert_eq!(row["classification"], "exposed", "{assertion}");
     }
+    let template = starts(
+        &BLOCK.replace("'bad'", "`bad`"),
+        "expect(() => chunk([], 0)).toThrow('bad');",
+    )?;
+    assert_eq!(template["classification"], "exposed");
     // The message is read in the other direction too.
     let stops = finding(
         BLOCK,
@@ -256,6 +261,7 @@ fn a_throw_check_at_an_input_that_starts_to_throw_closes_the_gap() -> Result<(),
         "expect(async () => chunk([], 0)).toThrow('bad');",
         "expect(() => { chunk([], -1); chunk([], 0); }).toThrow('bad');",
         "if (false) { expect(() => chunk([], 0)).toThrow('bad'); }",
+        "expect(() => chunk([], 0)).toThrowErrorMatchingInlineSnapshot(`[Error: other]`);",
     ] {
         let row = starts(BLOCK, assertion)?;
         assert_ne!(row["classification"], "exposed", "{assertion}");

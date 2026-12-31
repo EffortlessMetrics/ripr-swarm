@@ -524,10 +524,13 @@ fn literal_error_message(thrown: &Expression<'_>) -> Option<String> {
     let Expression::NewExpression(new) = thrown else {
         return None;
     };
-    let Some(Argument::StringLiteral(message)) = new.arguments.first() else {
-        return None;
-    };
-    Some(message.value.to_string())
+    match new.arguments.first()? {
+        Argument::StringLiteral(message) => Some(message.value.to_string()),
+        Argument::TemplateLiteral(text) if text.expressions.is_empty() => {
+            Some(text.quasis.first()?.value.cooked.as_ref()?.to_string())
+        }
+        _ => None,
+    }
 }
 
 /// The call of a callback body: `f(0)`, `{ f(0); }` or `{ return f(0); }`.
@@ -633,10 +636,13 @@ pub(crate) fn ts_throw_boundary_pin_facts(
         if let Some((_, expected)) = &integer_snapshot {
             return inline_snapshot_is(assertion, expected);
         }
-        (expanded && !rest_may_throw && throw_snapshot(assertion))
-            || thrown_snapshot
-                .as_deref()
-                .is_some_and(|expected| inline_snapshot_is(assertion, expected))
+        // An inline snapshot of another error matches neither version.
+        let inline = assertion.matcher == "toThrowErrorMatchingInlineSnapshot";
+        let snapshot = match thrown_snapshot.as_deref().filter(|_| inline) {
+            Some(expected) => inline_snapshot_is(assertion, expected),
+            None => expanded && !rest_may_throw && throw_snapshot(assertion),
+        };
+        snapshot
             || THROW_MATCHERS.contains(&assertion.matcher.as_str())
                 && match (&assertion.error_payload, assertion.argument_count) {
                     (None, 0) => !rest_may_throw,
