@@ -1081,6 +1081,7 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         mock_spread_sources_in_file: Default::default(),
         conditional_registration: None,
         factory_call_line: None,
+        runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         masked_file_text: Default::default(),
         imports_in_file: vec![TypeScriptImport {
@@ -1121,4 +1122,27 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         "parse",
         &[],
     ));
+}
+
+#[test]
+fn the_word_before_a_position_is_read_back_across_whitespace() {
+    let before = |text: &str, word: &str| {
+        let chars = text.chars().collect::<Vec<_>>();
+        word_before_is(&chars, chars.len(), word)
+    };
+    assert!(before("const m = new", "new"));
+    assert!(before("const m = new \n ", "new"));
+    assert!(!before("const m = ", "new"));
+    assert!(!before("ew", "new"));
+    assert!(!before("", "new"));
+}
+
+#[test]
+fn only_a_try_keyword_opens_a_try_block() {
+    let inside = |text: &str| inside_try_block(&text.chars().collect::<Vec<_>>(), text.len());
+    assert!(inside("{ try { a("));
+    assert!(inside("try{ if (b) { a("));
+    assert!(!inside("{ try { } a("));
+    assert!(!inside("{ retry { a("));
+    assert!(!inside("{ x.try { a("));
 }

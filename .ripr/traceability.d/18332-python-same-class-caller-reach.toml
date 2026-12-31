@@ -1,9 +1,9 @@
 [[extend]]
 id = "RIPR-SPEC-0201"
 tests = [
-  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_calls_public_method_when_private_callee_changes_then_weakly_exposed_without_oracle",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_calls_public_method_when_private_callee_changes_then_reached_without_a_gap_without_oracle",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_two_self_hops_when_innermost_method_changes_then_related_through_the_entry",
-  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_constructs_class_when_helper_called_from_init_changes_then_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_constructs_class_when_helper_called_from_init_changes_then_reached_without_a_gap",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_same_named_class_from_another_module_when_helper_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_only_imports_class_when_helper_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_subclass_in_file_overrides_helper_when_base_helper_changes_then_unrelated",

@@ -236,7 +236,7 @@ fn operand_rebound(owner_body: &str, param: &str) -> bool {
         return true;
     }
     body.match_indices(param).any(|(at, _)| {
-        let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         if body[..at].chars().next_back().is_some_and(ident)
             || body[at + param.len()..].chars().next().is_some_and(ident)
         {

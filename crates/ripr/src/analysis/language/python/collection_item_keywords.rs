@@ -114,7 +114,7 @@ fn package_marks(root: &Path, file: &Path) -> bool {
 
 /// Whether `source`, a conftest or a plugin module of the project, can add
 /// `keyword` to a collected item. An `add_marker` call that names another mark
-/// cannot.
+/// cannot, unless the tokenizer cannot read the module (#22134).
 pub(super) fn may_add_keyword(source: &str, keyword: &str) -> bool {
     if ["keywords[", "keywords.update", "extra_keyword_matches"]
         .iter()
@@ -125,10 +125,14 @@ pub(super) fn may_add_keyword(source: &str, keyword: &str) -> bool {
     if !source.contains("add_marker") {
         return false;
     }
-    let tokens: Vec<Tok> = lex(source, Mode::Module)
-        .flatten()
-        .map(|(token, _)| token)
-        .collect();
+    // Stop at the first error: at the end of a text with an open bracket the
+    // tokenizer returns the same error for ever.
+    let Ok(tokens) = lex(source, Mode::Module)
+        .map(|token| token.map(|(token, _)| token))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return true;
+    };
     (0..tokens.len())
         .filter(|index| name_of(&tokens, *index) == Some("add_marker"))
         .any(|index| {
@@ -552,7 +556,7 @@ impl<'a> Reader<'a> {
             return true;
         }
         let names: BTreeSet<&str> = text
-            .split(|char: char| !(char.is_alphanumeric() || char == '_'))
+            .split(|char: char| !(crate::analysis::is_name_letter(char) || char == '_'))
             .collect();
         if !self.stars.is_empty()
             && names

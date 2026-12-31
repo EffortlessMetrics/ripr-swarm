@@ -326,6 +326,7 @@ fn guarded_arm_gap(
     let GuardWalk {
         conditions,
         else_chains,
+        changes_elif,
     } = walk_guards(owner, owner_source, changed_line).unwrap_or_default();
     let exits = earlier_exits(owner, owner_source, changed_line);
     if let Some((keyword, line)) = exits.always {
@@ -643,8 +644,18 @@ fn guarded_arm_gap(
                 ", and {each} strong related test input is kept off it by this chain or an enclosing guard"
             )
         };
+        let place = if changes_elif {
+            "the changed line is reached only when no earlier arm of its `if`/`elif` chain is taken"
+        } else {
+            "the changed line sits in the `else` arm of an `if`/`elif` chain"
+        };
+        let entered = if changes_elif {
+            ""
+        } else {
+            " that is entered only when none of them hold"
+        };
         parts.push(format!(
-            "the changed line sits in the `else` arm of an `if`/`elif` chain ({}) that is entered only when none of them hold{kept_off}{}",
+            "{place} ({}){entered}{kept_off}{}",
             quoted(&else_chains),
             observed_in(&[&else_chains])
         ));
@@ -984,8 +995,11 @@ struct GuardWalk {
     conditions: Vec<(usize, String)>,
     /// Conditions of the `if`/`elif` chains whose `else` arm encloses the
     /// line: the arm is taken only when every chain condition fails, so a row
-    /// is excluded when any one is provably true (#9184).
+    /// is excluded when any one is provably true (#9184). An `elif` the change
+    /// edits is tested only then too, so the arms before it are here as well.
     else_chains: Vec<(usize, String)>,
+    /// Whether some of `else_chains` stand before a changed `elif`.
+    changes_elif: bool,
 }
 
 /// The `if`/`while` conditions enclosing `changed_line` inside its owner,
@@ -1027,8 +1041,18 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
     let mut threshold = lines.indent(changed_index)?;
     let mut conditions = Vec::new();
     let mut else_chains = Vec::new();
+    let mut changes_elif = false;
     // Docstring text that reads like `else:` / `if X:` is not a branch.
     let body_start = owner_body_start(owner_source, owner);
+    // A changed `elif` is tested only when no arm before it was taken:
+    // `f(3)` never compares `3` in `if x > 1: ... elif x in (1, 3):`.
+    if changed.trim_start().starts_with("elif ")
+        && !lines.triple(changed_index)?.0
+        && let Some(arms) = else_chain_conditions(&lines, changed_index, body_start)
+    {
+        else_chains.extend(arms);
+        changes_elif = true;
+    }
     for index in (body_start..changed_index).rev() {
         let (masked, starts_in_code) = lines.triple(index)?;
         let trimmed = lines.line(index)?.trim();
@@ -1056,6 +1080,14 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
             // An `elif X:` arm is taken by exactly the rows `X` accepts (a
             // row an earlier arm caught is a fail-open over-approximation,
             // never a false exclusion), so it reads like an `if`.
+            if !condition.trim_end().ends_with(':') && trimmed.starts_with("elif ") {
+                // A condition on several lines, which may hold the changed
+                // line: only the arms before it are read.
+                else_chains.extend(else_chain_conditions(&lines, index, body_start)?);
+                changes_elif = true;
+                threshold = indent;
+                continue;
+            }
             let condition = condition.trim_end().strip_suffix(':')?.trim();
             conditions.push((index, condition.to_string()));
             threshold = indent;
@@ -1102,6 +1134,7 @@ fn walk_guards(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> 
     (!conditions.is_empty() || !else_chains.is_empty()).then_some(GuardWalk {
         conditions,
         else_chains,
+        changes_elif,
     })
 }
 
@@ -1186,7 +1219,7 @@ fn masked_header_opens_string(trimmed: &str, masked: bool, starts_in_code: bool)
     // Read the keyword boundary, not a required ASCII space: Python accepts
     // `for\ts in ...`, `for(s)in ...` and `while(...)` on these headers.
     let keyword = trimmed
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .next();
     masked
         && starts_in_code
@@ -1266,7 +1299,7 @@ fn for_iterable(trimmed: &str) -> Option<&str> {
     (!iterable.is_empty()
         && iterable
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !iterable.starts_with(|ch: char| ch.is_ascii_digit()))
     .then_some(iterable)
 }
@@ -1432,7 +1465,7 @@ pub(super) fn keyword_outside_quotes(text: &str, keyword: &str) -> bool {
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// True when `line` contains an assignment `=` — one not part of `==`,
@@ -1533,9 +1566,9 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
     false
 }
 
-/// Whether any of the zero-based `lines` of `source` holds a non-ASCII
-/// character in code (outside comments and strings; a fullwidth low line
-/// folds to `_`, so letters and digits are not the whole set). Python folds
+/// Whether any of the zero-based `lines` of `source` holds a character in code
+/// that does not fold to itself (outside comments and strings; a fullwidth low
+/// line folds to `_`, so letters and digits are not the whole set). Python folds
 /// identifiers by NFKC, so such a spelling may bind a parameter without
 /// containing its text (`\u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = "error"`
 /// binds `kind`). A reader that only refuses on a rebinding takes such a
@@ -1545,7 +1578,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
 /// cannot follow the text to its end (an f-string whose quote pairing it
 /// cannot prove), a non-ASCII character it took for string text counts as
 /// code: a missed rebinding here is a wrong gap.
-fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
+fn folding_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
     if source.is_ascii() || lines.is_empty() {
         return false;
     }
@@ -1555,7 +1588,7 @@ fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool 
         .lines()
         .skip(lines.start)
         .take(lines.len())
-        .all(str::is_ascii)
+        .all(|line| line.chars().all(crate::analysis::folds_to_itself))
     {
         return false;
     }
@@ -1568,7 +1601,7 @@ fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool 
             if line >= lines.end {
                 break;
             }
-        } else if !ch.is_ascii() && line >= lines.start {
+        } else if !crate::analysis::folds_to_itself(ch) && line >= lines.start {
             if !hidden.hides(idx) {
                 return true;
             }
@@ -1624,7 +1657,7 @@ pub(super) fn parameter_rebound_before(
     } else {
         guard_line
     };
-    if non_ascii_code_in_lines(owner_source, owner_start..scan_end) {
+    if folding_code_in_lines(owner_source, owner_start..scan_end) {
         return true;
     }
     for raw in lines.get(owner_start..scan_end).unwrap_or(&[]) {
@@ -1801,9 +1834,9 @@ fn def_header_end(owner_source: &str, start_line: usize, end_line: usize) -> Opt
             .strip_prefix("async")
             .unwrap_or(trimmed)
             .trim_start();
-        trimmed
-            .strip_prefix("def")
-            .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        trimmed.strip_prefix("def").is_some_and(|rest| {
+            !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+        })
     };
     let earlier_definition = owner_source
         .lines()
@@ -1822,7 +1855,7 @@ pub(super) fn name_may_be_rebound_in_owner(
     name: &str,
 ) -> bool {
     name_rebound_in_owner(owner_source, owner, name)
-        || non_ascii_code_in_lines(
+        || folding_code_in_lines(
             owner_source,
             owner_body_start(owner_source, owner)..owner.end_line,
         )
@@ -2074,7 +2107,7 @@ fn resolved_comparison(
             && operand
                 .chars()
                 .next()
-                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
             && parameter_rebound_before(owner_source, owner_start, condition_line, operand)
         {
             return None;
