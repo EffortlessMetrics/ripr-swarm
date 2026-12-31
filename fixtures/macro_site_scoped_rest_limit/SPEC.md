@@ -12,7 +12,8 @@ fixture uses the built-in alloc crate, with an explicit extern declaration,
 so the foreign witness compiles without a new Cargo dependency. An unrelated
 inline module in the integration-test file defines `vec`, outside the real `vec!` call's
 scope. The glob cannot rebind `assert_eq!` (rustc E0659, #16060), so the
-test's `vec!` call carries the uncertainty, and the scoped definition must not
+test's `vec!` call carries the uncertainty (the test crate may be `no_std`,
+where the prelude does not hold `vec!`, #23502), and the scoped definition must not
 become the refusal.
 
 ## When

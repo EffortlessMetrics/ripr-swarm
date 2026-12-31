@@ -7406,9 +7406,11 @@ fn pretty_assertions_imported_under_its_own_name_is_the_standard_assertion() -> 
         "use other as pretty_assertions;\nuse pretty_assertions::assert_eq;",
         "extern crate other as pretty_assertions;\nuse ::pretty_assertions::assert_eq;",
     ] {
+        // #23470: an import counts in its own file alone.
+        let own = format!("{other}\n{outside}");
         assert!(
             matches!(
-                weight_refusal(outside, &[("src/other.rs", other)]),
+                weight_refusal(&own, &[]),
                 Some(AssertionRefusal::Syntax(
                     AssertionContextRefusal::MacroBinding(_)
                 ))
@@ -8174,7 +8176,8 @@ fn trusted_macro_scan_skips_files_only_once_every_name_is_ambiguous() {
                     &|_| false,
                 )
             })
-            .filter(|(_, site)| site.scope.is_none())
+            // #23502: a glob gives a `std`-only name to some crates alone.
+            .filter(|(name, site)| site.scope.is_none() && !std_glob_site(name, site))
             .map(|(name, _)| name)
             .collect::<BTreeSet<_>>()
     };

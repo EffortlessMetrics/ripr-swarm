@@ -1,4 +1,4 @@
-mod unrelated {
+#![cfg_attr(slim, no_std)] mod unrelated {
     macro_rules! vec {
         ($($tokens:tt)*) => {};
     }

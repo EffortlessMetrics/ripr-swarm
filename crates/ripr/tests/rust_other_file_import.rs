@@ -220,3 +220,15 @@ fn a_glob_keeps_its_doubt_without_the_standard_prelude() -> Result<(), String> {
     assert_eq!(credited, Vec::<&str>::new());
     Ok(())
 }
+
+#[test]
+fn a_crate_that_gives_std_away_gives_no_credit_in_any_file() -> Result<(), String> {
+    // `use std::assert_eq;` names a macro of `outer` here, whichever file it is in.
+    let checks = "use super::high;\nuse std::assert_eq;\n\n#[test]\nfn at_the_limit() {\n    assert_eq!(high(6), [2]);\n    assert_eq!(high(7), [1]);\n}\n";
+    let more = [("crates/gauge/src/checks.rs", checks)];
+    let own = "#[cfg(test)]\nmod checks;\n";
+    assert!(exposed(own, "", &more)?, "premise: the standard `std`");
+    let alias = format!("extern crate outer as std;\n{own}");
+    assert!(!exposed(&alias, "", &more)?);
+    Ok(())
+}
