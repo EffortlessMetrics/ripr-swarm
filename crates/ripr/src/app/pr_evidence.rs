@@ -6,11 +6,14 @@
 //! shim until downstream consumers migrate.
 //!
 //! Unlike the xtask, this command does NOT shell out to `cargo run -p ripr --
-//! check ...`. It calls [`crate::check_workspace`] directly and renders the
+//! check ...`. It calls [`crate::check_workspace_with_config`] directly and renders the
 //! resulting [`crate::CheckOutput`] as JSON via `crate::app::render_check_json_unbounded`.
 //! This avoids recompilation and keeps the analysis in-process.
 
-use crate::app::{CheckInput, Mode, OutputFormat, check_workspace};
+use crate::analysis_outcome::AnalysisOutcome;
+use crate::app::{CheckInput, Mode, OutputFormat, check_workspace_with_config};
+use crate::config::{ConfigLoadFailure, RiprConfig};
+use crate::domain::LanguageId;
 use crate::output::markdown::{code_span, inline_prose, table_cell_text, table_code_span};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -269,15 +272,20 @@ fn write_workspace_delta(
 }
 
 fn write_pr_evidence(repo: &Path, options: &PrEvidenceOptions) -> Result<(), String> {
-    write_pr_evidence_with_runner(repo, options, |root, patch| {
-        run_ripr_check(root, patch, options)
+    write_pr_evidence_with_runner(repo, options, |root, patch, config| {
+        run_ripr_check(root, patch, config, options)
     })
+}
+
+struct PrCheck {
+    json: String,
+    coverage_warning: Option<String>,
 }
 
 fn write_pr_evidence_with_runner(
     repo: &Path,
     options: &PrEvidenceOptions,
-    run_check: impl FnOnce(&Path, &Path) -> Result<String, String>,
+    run_check: impl FnOnce(&Path, &Path, &RiprConfig) -> Result<PrCheck, String>,
 ) -> Result<(), String> {
     // The directory, not the file: the write replaces a link at the file's
     // own name instead of following it.
@@ -289,7 +297,7 @@ fn write_pr_evidence_with_runner(
     let changed_files = changed_files(repo, options)?;
     write_diff(repo, options)?;
     let result = check_selected_root(repo, options, run_check).and_then(|(check, outside)| {
-        write_pr_evidence_packet(repo, options, &changed_files, check.as_deref(), &outside)
+        write_pr_evidence_packet(repo, options, &changed_files, check.as_ref(), &outside)
             .map_err(|err| {
                 // The error packet keeps only the first line, including the recovery step.
                 format!(
@@ -313,17 +321,71 @@ fn git_prefix(root: &Path) -> Result<String, String> {
     Ok(prefix.strip_suffix('\n').unwrap_or(prefix).to_owned())
 }
 
+/// Check the selected workspace with the same language adapters and source
+/// selection as `check`. Other options stay fixed for PR evidence. In
+/// particular a repository setting must not start an external producer.
+fn pr_check_config(root: &Path) -> Result<RiprConfig, String> {
+    let loaded = crate::config::load_for_root_failure(root)
+        .map_err(|failure| pr_config_error(root, failure))?;
+    Ok(RiprConfig {
+        languages: loaded.languages,
+        languages_enabled_explicit: loaded.languages_enabled_explicit,
+        // Keep the loaded-text identity distinct from the effective settings.
+        source_path: loaded.source_path,
+        source_text: loaded.source_text,
+        ..RiprConfig::default()
+    })
+}
+
+/// A shared packet must not quote source lines or rejected values.
+fn pr_config_error(root: &Path, failure: ConfigLoadFailure) -> String {
+    let retry = "rerun `ripr pr-evidence` with the same --root, --base and --head";
+    let problem = match failure {
+        ConfigLoadFailure::DetectedLanguageUnavailable { language, .. } => {
+            return format!(
+                "The detected {} adapter is unavailable. Please {} and {retry}.",
+                language.as_str(),
+                language.unavailable_adapter_recovery()
+            );
+        }
+        ConfigLoadFailure::Parse { diagnostic, .. } if diagnostic.kind == "config_syntax" => {
+            crate::config::config_error_summary(&diagnostic.message)
+        }
+        ConfigLoadFailure::Parse { diagnostic, .. } => diagnostic.location.map_or_else(
+            || "Invalid ripr.toml".to_string(),
+            |loc| {
+                format!(
+                    "Invalid ripr.toml at line {}, column {}",
+                    loc.start.line, loc.start.column
+                )
+            },
+        ),
+        ConfigLoadFailure::Read(_) => "Cannot use ripr.toml for the selected workspace".to_string(),
+    };
+    let validate = crate::output::limited_check::config_validate_command(root);
+    format!(
+        "{problem}. Run {}, fix the reported problem and {retry}.",
+        code_span(&validate)
+    )
+}
+
 /// The packet keeps repository paths. The checker opens files relative to
 /// its selected root, so a nested workspace needs Git's own scoped patch.
 fn check_selected_root(
     repo: &Path,
     range: &PrEvidenceOptions,
-    run_check: impl FnOnce(&Path, &Path) -> Result<String, String>,
-) -> Result<(Option<String>, Vec<String>), String> {
+    run_check: impl FnOnce(&Path, &Path, &RiprConfig) -> Result<PrCheck, String>,
+) -> Result<(Option<PrCheck>, Vec<String>), String> {
     let root = command_root_path(repo, &range.root);
+    // An explicit base, empty patch or outside-only range still needs a
+    // usable selected workspace (#21942).
+    let config = pr_check_config(&root)?;
     let prefix = git_prefix(&root)?;
     if prefix.is_empty() {
-        return Ok((Some(run_check(&root, &repo.join(PR_DIFF))?), Vec::new()));
+        return Ok((
+            Some(run_check(&root, &repo.join(PR_DIFF), &config)?),
+            Vec::new(),
+        ));
     }
 
     // Include deletions and both sides of moves in the disclosure, without
@@ -357,7 +419,7 @@ fn check_selected_root(
         return Ok((None, outside));
     }
     let patch = super::temp_diff::write_temporary_diff_file(&text)?;
-    let result = run_check(&root, &patch);
+    let result = run_check(&root, &patch, &config);
     let _ = fs::remove_file(&patch);
     if let Some(parent) = patch.parent() {
         let _ = fs::remove_dir(parent);
@@ -376,18 +438,22 @@ fn write_pr_evidence_from_check_json(
 
     let changed_files = changed_files(repo, options)?;
     write_diff(repo, options)?;
-    write_pr_evidence_packet(repo, options, &changed_files, Some(check_json), &[])
+    let check = PrCheck {
+        json: check_json.to_string(),
+        coverage_warning: None,
+    };
+    write_pr_evidence_packet(repo, options, &changed_files, Some(&check), &[])
 }
 
 fn write_pr_evidence_packet(
     repo: &Path,
     options: &PrEvidenceOptions,
     changed_files: &[String],
-    check_json: Option<&str>,
+    check: Option<&PrCheck>,
     outside: &[String],
 ) -> Result<(), String> {
-    let check_value: Option<Value> = check_json
-        .map(serde_json::from_str)
+    let check_value: Option<Value> = check
+        .map(|check| serde_json::from_str(&check.json))
         .transpose()
         .map_err(|err| format!("ripr check output was not valid JSON: {err}"))?;
     // A downstream consumer may run the candidate from the packet directory's
@@ -402,6 +468,7 @@ fn write_pr_evidence_packet(
         options,
         changed_files,
         check_value.as_ref(),
+        check.and_then(|check| check.coverage_warning.as_deref()),
         outside,
         local_commands,
     );
@@ -622,13 +689,75 @@ fn write_diff(repo: &Path, options: &PrEvidenceOptions) -> Result<(), String> {
     write_parented_file(&out, PR_DIFF, diff)
 }
 
+/// A check can be complete for the requested language scope while the
+/// PR packet describes a wider diff. Use the adapter's actual decisions,
+/// including partial language rows, without matching the patterns again.
+fn coverage_warning(outcome: Option<&AnalysisOutcome>) -> Option<String> {
+    let unavailable = || {
+        Some(
+            "Language coverage is unavailable. Verify coverage before interpreting the gap counts."
+                .to_string(),
+        )
+    };
+    let Some(AnalysisOutcome {
+        language_view: Some(view),
+        changed_lines: Some(index),
+        limitations,
+        ..
+    }) = outcome
+    else {
+        return unavailable();
+    };
+    if view.rows.is_empty() {
+        return unavailable();
+    }
+    let limited: Vec<_> = view
+        .rows
+        .iter()
+        .filter(|row| !row.status.is_complete_for_aggregate())
+        .map(|row| format!("{} ({})", row.label, row.status.as_str()))
+        .collect();
+    if !limited.is_empty() {
+        return Some(format!(
+            "Analysis was incomplete for {}. Verify the affected changes before interpreting the gap counts.",
+            limited.join(", ")
+        ));
+    }
+
+    // A scope note also covers files excluded before adapter intake, such
+    // as generated sources marked by Git attributes. Only files retained
+    // for dispatch have entries we can use to name a language setting.
+    if !limitations
+        .iter()
+        .any(|note| note.kind.is_requested_scope_note())
+    {
+        return None;
+    }
+    let settings: BTreeSet<_> = index
+        .changed_files()
+        .filter_map(|(path, _)| index.configured_exclusion_of(path))
+        .collect();
+    let detail = if settings.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " Matching settings include {}.",
+            settings.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    };
+    Some(format!(
+        "The requested check scope excluded changed files.{detail} The counts cover only the selected files. Review the remaining changes separately."
+    ))
+}
+
 /// Run the RIPR check in-process and return the JSON rendering. This replaces
-/// the xtask's subprocess with a direct call to [`crate::check_workspace`].
+/// the xtask's subprocess with a direct call to [`crate::check_workspace_with_config`].
 fn run_ripr_check(
     root: &Path,
     patch: &Path,
+    config: &RiprConfig,
     options: &PrEvidenceOptions,
-) -> Result<String, String> {
+) -> Result<PrCheck, String> {
     let input = CheckInput {
         root: root.to_path_buf(),
         base: None,
@@ -648,13 +777,16 @@ fn run_ripr_check(
         &options.head,
         crate::analysis::GitRangeScope::WholeRepository,
         typed_root,
-        || check_workspace(input),
+        || check_workspace_with_config(input, config),
     )?;
     // #5203: the internal packet input renders unbounded. Routing counts
     // the full finding set; the external findings-array byte budget must
     // not silently truncate the counts this packet routes from (Codex P1:
     // a bounded prefix under-counted severe gaps with no disclosure).
-    Ok(crate::app::render_check_json_unbounded(&output))
+    Ok(PrCheck {
+        json: crate::app::render_check_json_unbounded(&output),
+        coverage_warning: coverage_warning(output.analysis_outcome.as_ref()),
+    })
 }
 
 /// `pr-evidence` reads Git history and writes `target/ripr/pr/` from the
@@ -788,13 +920,14 @@ fn pr_evidence_packet(
     changed_files: &[String],
     check_value: &Value,
 ) -> Value {
-    scoped_pr_evidence_packet(options, changed_files, Some(check_value), &[], true)
+    scoped_pr_evidence_packet(options, changed_files, Some(check_value), None, &[], true)
 }
 
 fn scoped_pr_evidence_packet(
     options: &PrEvidenceOptions,
     changed_files: &[String],
     check: Option<&Value>,
+    coverage_warning: Option<&str>,
     outside: &[String],
     local_commands: bool,
 ) -> Value {
@@ -845,11 +978,17 @@ fn scoped_pr_evidence_packet(
             "path": path,
         }));
     }
-    let incomplete = crate::output::gate::discloses_incomplete_analysis_outcome(check_value);
-    if incomplete {
+    let warning = if crate::output::gate::discloses_incomplete_analysis_outcome(check_value) {
+        Some(
+            "Analysis was incomplete. Inspect `ripr diff` for limitations before interpreting the gap counts.",
+        )
+    } else {
+        coverage_warning
+    };
+    if let Some(message) = warning {
         warnings.push(json!({
             "kind": "other",
-            "message": "Analysis was incomplete. Inspect `ripr diff` for limitations before interpreting the gap counts.",
+            "message": message,
             "path": null
         }));
     }
@@ -861,7 +1000,7 @@ fn scoped_pr_evidence_packet(
         }));
     }
 
-    let limited = incomplete || !outside.is_empty();
+    let limited = warning.is_some() || !outside.is_empty();
     let routing_reason = if ripr_severe_gap {
         json!("ripr severe gap")
     } else if limited {
@@ -1005,6 +1144,20 @@ fn targeted_mutation_route(check_value: &Value, required: bool) -> Value {
             }));
             continue;
         };
+        // The gap still requires targeted review. A predicate in another
+        // language cannot supply a Rust mutation command.
+        if crate::analysis::route(Path::new(file)) != Some(LanguageId::Rust)
+            || finding
+                .get("language")
+                .is_some_and(|language| language != "rust")
+        {
+            limitations.push(json!({
+                "kind": "no_safe_candidate",
+                "family": family,
+                "message": "Only Rust source supports a Cargo mutation command. Review this gap with the source language's tools."
+            }));
+            continue;
+        }
         let Some(line) = line else {
             limitations.push(json!({
                 "kind": "no_safe_candidate",
@@ -1105,7 +1258,7 @@ fn pr_evidence_error_packet(
                 "available": true
             },
             {
-                "label": "Analyzed PR diff",
+                "label": "Repository PR diff",
                 "path": PR_DIFF,
                 "kind": "other",
                 "scope": "diff",

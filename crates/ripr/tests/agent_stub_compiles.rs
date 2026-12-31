@@ -410,6 +410,22 @@ pub fn shout(text: &mut str, n: usize) {
     if n > 77 { text.make_ascii_uppercase(); }
 }
 
+#[derive(Debug, PartialEq)]
+pub enum PairError {
+    Both(String, String),
+    At { left: usize, right: usize },
+}
+
+pub fn pair(a: &str, b: &str) -> Result<usize, PairError> {
+    if a.len() > 88 {
+        return Err(PairError::At { left: b.len(), right: 0 });
+    }
+    if a != b {
+        return Err(PairError::Both(b.into(), a.into()));
+    }
+    Ok(a.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,6 +618,16 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
             "n > 77",
             Expect::WritesInput("let expected_text: std::string::String = "),
         ),
+        // A changed payload is asserted value by value; a variant check alone
+        // passes on the old and the new code (#20742).
+        (
+            "return Err(PairError::Both(b.into(), a.into()))",
+            Expect::WritesInput("assert_eq!(actual, Err(PairError::Both(todo!("),
+        ),
+        (
+            "return Err(PairError::At {",
+            Expect::WritesInput("assert_eq!(actual, Err(PairError::At { left: todo!("),
+        ),
         // `#[derive(Default)]` beside an inherent `default(hits)`.
         (
             "n > 21",
@@ -631,7 +657,11 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("src/lib.rs"), fixture).map_err(|error| error.to_string())?;
 
-        let stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+        let mut stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+        // The line also holds a return-value seam, which `--at` prefers.
+        if needle.starts_with("return Err(PairError::") {
+            stub.args(["--kind", "error_path"]);
+        }
         let output = run_bounded(stub, &root, "stub", Duration::from_mins(2))?;
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -1482,6 +1512,121 @@ fn seam_id_stub_names_a_repair_start_only_when_the_capped_before_phase_finds_it(
     scratch.cleanup()
 }
 
+/// #20912: a repair starts from the committed test file, so once the stub is
+/// in that file its start command is refused, and `agent stub` names none.
+#[test]
+fn a_stub_in_its_file_names_no_repair_start() -> Result<(), String> {
+    const OWNER: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+    const INLINE: &str = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn small() {\n        assert_eq!(clamp_to(5), 5);\n    }\n}\n";
+    const INTEGRATION: &str = "use stub_in_file::clamp_to;\n\n#[test]\nfn small() {\n    assert_eq!(clamp_to(5), 5);\n}\n";
+    for (lib, integration, target) in [
+        (format!("{OWNER}{INLINE}"), None, "src/lib.rs"),
+        (OWNER.to_string(), Some(INTEGRATION), "tests/lib.rs"),
+    ] {
+        let scratch = Scratch::new()?;
+        let root = scratch.directory.clone();
+        let streams = scratch.directory.clone();
+        let write = |file: &str, text: &str| {
+            let path = root.join(file);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            std::fs::write(path, text).map_err(|error| error.to_string())
+        };
+        write(
+            "Cargo.toml",
+            "[package]\nname = \"stub_in_file\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )?;
+        write("src/lib.rs", &lib)?;
+        if let Some(text) = integration {
+            write("tests/lib.rs", text)?;
+        }
+        git(&streams, &root, &["init", "-q"])?;
+        git(&streams, &root, &["add", "Cargo.toml", "src/lib.rs"])?;
+        if integration.is_some() {
+            git(&streams, &root, &["add", "tests/lib.rs"])?;
+        }
+        git(&streams, &root, &["commit", "-qm", "base"])?;
+        let run = |args: &[&str]| -> Result<Output, String> {
+            let mut command = ripr_command();
+            isolate_from_outer_repo(&mut command)
+                .args(["agent", args[0], "--root"])
+                .arg(&root)
+                .args(&args[1..]);
+            run_bounded(command, &streams, args[0], Duration::from_mins(2))
+        };
+        let stub = |extra: &[&str]| -> Result<String, String> {
+            let args = [&["stub", "--at", "src/lib.rs:2"], extra].concat();
+            let output = run(&args)?;
+            assert!(output.status.success(), "{output:?}");
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+
+        // Control: before the write the start is named.
+        let before = stub(&[])?;
+        assert!(before.contains("Next repair: "), "{before}");
+        assert!(!before.contains("first: the repair starts"), "{before}");
+
+        // The start refuses uncommitted work in the code or in its test file,
+        // so the command comes with the files to commit.
+        for dirty in ["src/lib.rs", target] {
+            let text =
+                std::fs::read_to_string(root.join(dirty)).map_err(|error| error.to_string())?;
+            write(dirty, &format!("{text}\n// edited\n"))?;
+            let human = stub(&[])?;
+            let commit = format!(
+                "Commit `{dirty}` first: the repair starts only from committed files.\nNext repair: "
+            );
+            assert!(human.contains(&commit), "{human}");
+            let json: serde_json::Value =
+                serde_json::from_str(&stub(&["--json"])?).map_err(|error| error.to_string())?;
+            let next = &json["next_repair"];
+            assert_eq!(
+                next["uncommitted_files"],
+                serde_json::json!([dirty]),
+                "{json}"
+            );
+            let seam = json["seam_id"].as_str().ok_or("a seam id")?;
+            let start = run(&["repair", "--seam-id", seam, "--phase", "before"])?;
+            let refusal = String::from_utf8_lossy(&start.stderr).into_owned();
+            assert!(!start.status.success(), "{refusal}");
+            assert!(refusal.contains(dirty), "{refusal}");
+            git(&streams, &root, &["checkout", "-q", "--", dirty])?;
+        }
+
+        for (pass, extra) in [("written", &["--write"][..]), ("already present", &[][..])] {
+            let human = stub(extra)?;
+            assert!(!human.contains("Next repair"), "{pass}: {human}");
+            // The command names the project, so it works from any directory.
+            let check = human
+                .lines()
+                .find_map(|line| line.strip_prefix("Then: fill it in, run it, and rerun `"))
+                .and_then(|rest| rest.strip_suffix("`."))
+                .ok_or_else(|| format!("{pass}: {human}"))?;
+            let named = check
+                .strip_prefix("ripr check --root ")
+                .ok_or_else(|| format!("{pass}: {check}"))?;
+            let named = std::fs::canonicalize(named.trim_matches('\''))
+                .map_err(|error| format!("{pass}: {named}: {error}"))?;
+            assert_eq!(
+                named,
+                std::fs::canonicalize(&root).map_err(|error| error.to_string())?,
+                "{pass}"
+            );
+        }
+        let present = stub(&["--json"])?;
+        git(&streams, &root, &["checkout", "-q", "--", target])?;
+        for json in [present, stub(&["--write", "--json"])?] {
+            let json: serde_json::Value =
+                serde_json::from_str(&json).map_err(|error| error.to_string())?;
+            assert_eq!(json["state"], "ready", "{json}");
+            assert!(json.get("next_repair").is_none(), "{json}");
+        }
+        scratch.cleanup()?;
+    }
+    Ok(())
+}
+
 /// #10683: a weak-oracle boundary finding must not advertise a stub command
 /// that `agent stub` now refuses. `check` prints the refusal reason instead,
 /// and running the stub at the finding's own location agrees with it.
@@ -1641,7 +1786,14 @@ fn bare_at_stubs_only_a_reported_gap() -> Result<(), String> {
         !pinned.status.success(),
         "a seam the tests pin is no gap to stub: {stdout}{stderr}"
     );
-    assert!(stderr.contains("no reported gap"), "{stderr}");
+    assert!(
+        stderr.contains("no gap ripr can stub is in the function at src/lib.rs:2"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`ripr check` can still report a changed line there"),
+        "{stderr}"
+    );
 
     let open = stub_at("src/lib.rs:6")?;
     let stdout = String::from_utf8_lossy(&open.stdout).to_string();

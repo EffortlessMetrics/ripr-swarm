@@ -3,7 +3,6 @@
 
 use super::pattern::Pattern;
 use super::*;
-use std::rc::Rc;
 
 /// The value of `expression` as text, `None` when it is not read.
 fn read(expression: &str) -> Option<String> {

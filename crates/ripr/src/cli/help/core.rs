@@ -444,9 +444,8 @@ Options:
                            or malformed policy fails the run. Every other
                            format (json-terse, badge and repo formats)
                            refuses the flag as a usage error. Without the
-                           flag, sarif,
-                           sarif-compact, badge-json, badge-shields and the
-                           badge-plus formats read [suppressions] path from
+                           flag, sarif, sarif-compact, every badge format and
+                           repo-exposure-summary-json read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
                            flag replaces that file for sarif.
   --output-dir DIR         With a named --diff file, write native badge.json,
@@ -525,7 +524,9 @@ Progress:
   github, missed-txt) keep stdout byte-clean. With json, json-compact, sarif,
   missed-txt, badge-*
   or agent selected and stderr not a terminal, the stream is off by default;
-  `RIPR_PROGRESS=1` restores it. A terminal keeps it. A human format on a
+  `RIPR_PROGRESS=1` restores it. Piped machine `check` with an explicit
+  `--base` (and no `--diff` / candidate tree) may turn the stream on without
+  `RIPR_PROGRESS`; `--quiet` and `RIPR_QUIET` still suppress it. A terminal keeps it. A human format on a
   non-terminal stderr holds it for the first 2s, so a run that finishes
   sooner prints nothing; `RIPR_PROGRESS=1` makes those lines immediate. Unknown totals
   never become a percentage or ETA. Progress does not mean analysis is faster

@@ -44,6 +44,8 @@ use crate::output::python_repair_card::{
 use std::collections::BTreeMap;
 use std::path::Path;
 
+mod hidden_rows;
+
 /// Suppressed-finding preview lines when an explicit `--suppression-policy`
 /// ran (#13185). Further entries keep an exact omitted count.
 pub(super) const MAX_SUPPRESSED_PREVIEW_LINES: usize = 5;
@@ -69,7 +71,7 @@ const UNTRACED_LIMIT_STOP: &str = "stop=ripr cannot tell from reading the code w
 /// #20302: the same limits before this diff adds a test that calls the
 /// changed function. Non-terminal, so the documented loop writes that one
 /// test instead of stopping with none.
-const AWAITING_TEST_OPEN: &str = "open=ripr cannot tell from reading the code whether a test notices this change, and it sees no test added by this diff that calls the changed function directly; not a confirmed gap. Add one test that calls it directly, not through a helper or macro, on the changed line and asserts the exact result (for a changed condition, one input on each side), then run this check again: the rows may stay limits and the loop can still finish; static advisory, not runtime proof\n";
+const AWAITING_TEST_OPEN: &str = "open=ripr cannot tell from reading the code whether a test notices this change, and it sees no test added by this diff that calls the changed function directly; not a confirmed gap. Add one test that calls it directly, not through a helper or macro, on the changed line and asserts the exact result (for a changed condition, one input on each side), and confirm it fails when you break the line; the rows may stay limits, so no second check is needed; static advisory, not runtime proof\n";
 /// #20302: the same limits once the completion verdict accepts them. The
 /// route the untraced-limit stop names has been taken, so it is not repeated.
 const ACCEPTED_LIMIT_STOP: &str = "stop=a test calls the changed function and asserts exact values, and ripr still cannot tell from reading the code whether it notices the change; these rows are analyzer limits, so finish and report them; static advisory, not runtime proof\n";
@@ -323,10 +325,7 @@ fn render_report(
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
     if rows.len() > budget {
-        out.push_str(&format!(
-            "+{} more gaps not shown; `--format json` lists all\n",
-            rows.len() - budget
-        ));
+        out.push_str(&hidden_rows::line(&output.root, "gaps", &rows[budget..]));
     }
     push_limits(&mut out, &considered, &gaps);
     if let Some(line) = next {
@@ -1025,9 +1024,10 @@ fn render_open_limited(
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
     if open.len() > MIN_GAP_LINES {
-        out.push_str(&format!(
-            "+{} more open findings not shown; `--format json` lists all\n",
-            open.len() - MIN_GAP_LINES
+        out.push_str(&hidden_rows::line(
+            &output.root,
+            "open findings",
+            &open[MIN_GAP_LINES..],
         ));
     }
     push_limits(&mut out, considered, &[]);
@@ -1160,10 +1160,20 @@ fn render_limited_records(
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
     if records.len() > MIN_GAP_LINES {
-        out.push_str(&format!(
-            "+{} more limited findings not shown; `--format json` lists all\n",
-            records.len() - MIN_GAP_LINES
-        ));
+        // The header counts `unconfirmed_gaps=` apart from other limited
+        // findings, so the hidden ones are named apart too.
+        let (unconfirmed, other): (Vec<&Finding>, Vec<&Finding>) = records[MIN_GAP_LINES..]
+            .iter()
+            .copied()
+            .partition(|finding| is_unconfirmed_preview_gap(finding));
+        for (kind, hidden) in [
+            ("unconfirmed gaps", unconfirmed),
+            ("limited findings", other),
+        ] {
+            if !hidden.is_empty() {
+                out.push_str(&hidden_rows::line(&output.root, kind, &hidden));
+            }
+        }
     }
     out.push_str(terminal);
     push_limits(&mut out, considered, &[]);
@@ -1619,8 +1629,14 @@ pub(super) fn explain_next_line(
         (Some(FindingDrillIn::Commands(navigation)), true) => {
             navigation.explain_command(finding_id)
         }
-        (None, false) => format!("ripr explain --format agent {finding_id}"),
-        (None, true) => format!("ripr explain {finding_id}"),
+        (None, false) => format!(
+            "ripr explain --format agent {}",
+            crate::output::path::prose_path_text(finding_id)
+        ),
+        (None, true) => format!(
+            "ripr explain {}",
+            crate::output::path::prose_path_text(finding_id)
+        ),
     };
     Some(format!("next={command}"))
 }
@@ -1643,7 +1659,7 @@ fn intern_test(tests: &mut Vec<TestRef>, root: &Path, test: &RelatedTest) -> usi
     }
     let mut line = format!(
         "{}:{} {} {}",
-        key.0,
+        field(&key.0),
         key.1,
         field(&test.name),
         test.oracle_kind.as_str()
@@ -1923,7 +1939,7 @@ fn gap_row(
         ))),
         gap,
         test,
-        finding.id
+        crate::output::path::prose_path_text(&finding.id)
     )
 }
 

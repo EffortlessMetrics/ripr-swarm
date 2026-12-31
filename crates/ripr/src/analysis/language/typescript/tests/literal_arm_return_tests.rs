@@ -603,13 +603,7 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "    expect(dir('gold')).toBe(7);\n    expect(dir('silver')).toBe(7);\n",
         ),
     ] {
-        let finding = run(label, body)?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_arm_rule_left(label, &run(label, body)?);
     }
     // A spread is no plain argument, and a comma inside a block or line comment
     // is not an argument slot: the argument list stays unreadable, so the shared-result exclusion does not

@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_strictness_pair.rs|Command::new|1|typescript-preview|#22428: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare calls that pass alike and loosely-but-not-strictly equal value pairs to an equality made strict or loose; no shell, network, or user-repository mutation.

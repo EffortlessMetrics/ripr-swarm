@@ -457,7 +457,7 @@ fn absorb_src_import_module(
         if depth >= LOCAL_HELPER_IMPORT_DEPTH || chain.contains(&path) {
             return SrcImportNeed::HelperBound;
         }
-        let helper_text = match std::fs::read_to_string(&path) {
+        let helper_text = match crate::bounded_input::read_repository_artifact(&path) {
             Ok(text) => text,
             Err(_) => return SrcImportNeed::Unreadable,
         };

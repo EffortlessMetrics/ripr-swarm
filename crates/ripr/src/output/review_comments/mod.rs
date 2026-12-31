@@ -27,7 +27,8 @@ mod scope;
 mod suppression;
 
 pub(crate) use config_scope::{
-    CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, ReviewConfigScope, config_scope_warnings,
+    CONFIG_CHANGED_FILES, CONFIG_EXCLUDED_FILES, GITATTRIBUTES_EXCLUDED_FILES, ReviewConfigScope,
+    config_scope_warnings,
 };
 pub(crate) use scope::ReviewCommentsAnalysisScope;
 use scope::ReviewPlacement;
@@ -37,15 +38,17 @@ pub(crate) use suppression::{
 };
 
 pub(crate) use placement::{
-    displaced_seam_location, displaced_seam_prefix, normalize_path_text, placement_for,
-    placement_json,
+    displaced_seam_location, displaced_seam_prefix, is_test_like_path, normalize_path_text,
+    placement_for, placement_json,
 };
 pub(crate) use render::display_paths;
 
 use markdown::render_review_comments_markdown_value;
+pub(crate) use publish_plan::{CheckOutputOpenFinding, check_output_open_findings};
 use publish_plan::{
     card_is_actionable, changed_reaching_tests, changed_test_paths, gap_record_cap_suppressed_json,
-    review_warnings_json, suppressed_json, withheld_changed_gap_json,
+    review_warnings_json, suppressed_json, unprojected_check_findings_json,
+    withheld_changed_gap_json,
 };
 use render::{
     analysis_scope_json, gap_record_comment_json, gap_record_dedupe_key,
@@ -81,6 +84,8 @@ pub(crate) struct ReviewCommentsRenderContext<'a> {
     /// Explicit `--suppression-policy` and/or `--check-output` suppressions
     /// (#13895). `None` applies nothing.
     pub(crate) suppression: Option<&'a ReviewCommentsSuppression>,
+    /// Open Rust findings of the `--check-output` run (#20315).
+    pub(crate) check_findings: &'a [CheckOutputOpenFinding],
 }
 
 #[cfg(test)]
@@ -102,6 +107,7 @@ pub(crate) fn render_review_comments_json(
         mode,
         config,
         suppression: None,
+        check_findings: &[],
     };
     render_review_comments_json_with_scope(&context, working_set, selection, &analysis_scope, None)
 }
@@ -291,6 +297,16 @@ pub(crate) fn render_review_comments_json_for_subject(
             .iter()
             .map(withheld_changed_gap_json),
     );
+    // The seam route and `ripr check` can disagree about a changed line. A
+    // finding check reports that no row above speaks for is listed too.
+    let unprojected = unprojected_check_findings_json(
+        context.check_findings,
+        &comments,
+        &summary_only,
+        &suppressed,
+        &selection.withheld_changed_gaps,
+    );
+    suppressed.extend(unprojected);
 
     let mut scope_json = analysis_scope_json(analysis_scope);
     // Seams dropped by the brief cap are absent from this document without
@@ -578,6 +594,16 @@ fn render_gap_record_review_comments_json_bound(
     ordered_suppressed.sort_by_key(|(slot, _)| *slot);
     suppressed.extend(ordered_suppressed.into_iter().map(|(_, item)| item));
 
+    let mut scope_json = analysis_scope_json(&analysis_scope);
+    let cap_omitted = suppressed
+        .iter()
+        .filter(|item| item.get("reason").and_then(Value::as_str) == Some("summary_cap"))
+        .count() as u64;
+    scope_json["cap_omitted_seams"] = json!(cap_omitted);
+    if cap_omitted > 0 {
+        scope_json["cap_omitted_seams_may_include_changed_lines"] = json!(true);
+    }
+
     let value = json!({
         "schema_version": REVIEW_COMMENTS_SCHEMA_VERSION,
         "tool": "ripr",
@@ -589,7 +615,7 @@ fn render_gap_record_review_comments_json_bound(
         "inputs": {
             "gap_ledger": gap_ledger_path
         },
-        "analysis_scope": analysis_scope_json(&analysis_scope),
+        "analysis_scope": scope_json,
         "rendering_limits": {
             "max_inline_comments": DEFAULT_REVIEW_MAX_INLINE_COMMENTS,
             "max_summary_items": DEFAULT_REVIEW_MAX_SUMMARY_ITEMS,
@@ -657,6 +683,7 @@ pub(crate) fn render_review_comments_markdown(
         mode,
         config,
         suppression: None,
+        check_findings: &[],
     };
     render_review_comments_markdown_with_scope(
         &context,
@@ -836,5 +863,7 @@ fn outer_function_spans_a_change(working_set: &AgentBriefResolvedWorkingSet) -> 
     })
 }
 
+#[cfg(test)]
+mod receipt_build_identity_tests;
 #[cfg(test)]
 mod tests;

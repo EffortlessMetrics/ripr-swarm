@@ -179,7 +179,7 @@ fn other_export_shapes_are_not_default_function_exports() {
         "const obj = { a: 1 };\nmodule.exports = obj;\n",
         "function f(x) { return x; }\nmodule.exports = { f };\n",
         "exports.x = function (x) {\n  return x;\n};\n",
-        "const triple = (x) => x * 3;\nmodule.exports = triple;\n",
+        "let triple = (x) => x * 3;\nmodule.exports = triple;\n",
         "class Triple {}\nmodule.exports = Triple;\n",
         "function f(x) { return x; }\nexport = f;\n",
     ] {
@@ -259,7 +259,7 @@ fn a_reassigned_require_binding_is_not_credited() -> Result<(), String> {
 
 /// Tails that make `module.exports` unknowable; each is valid JavaScript on its
 /// own, so a refusal cannot come from a parse failure.
-const SHAPES: &[(&str, &str)] = &[
+pub(super) const SHAPES: &[(&str, &str)] = &[
     (
         "second",
         "function other(x) { return x; }\nmodule.exports = other;\n",
@@ -639,6 +639,96 @@ fn own_arguments_and_exports_passed_to_a_call_keep_the_whole_export() -> Result<
                 &format!("cjs-own-arguments-{form}-{name}"),
                 &format!("{head}{tail}"),
             )?;
+        }
+    }
+    Ok(())
+}
+
+/// jonschlinkert/kind-of: a word in a message, a comparison or a returned
+/// value reaches nothing, though it spells `arguments` or `module`.
+#[test]
+fn words_in_text_keep_the_whole_export() -> Result<(), String> {
+    for (form, head) in [
+        ("inline", INLINE_OWN_ARGUMENTS),
+        ("declared", DECLARED_OWN_ARGUMENTS),
+    ] {
+        for (name, tail) in [
+            (
+                "error",
+                "function no(n) { throw new TypeError('wrong number of arguments: ' + n); }\n",
+            ),
+            (
+                "error-template",
+                "function no(n) { throw RangeError(`no module ${n} to require`); }\n",
+            ),
+            (
+                "console",
+                "function no() { console.warn('no such module'); }\n",
+            ),
+            (
+                "compared",
+                "function kind(v) { return typeof v === 'arguments' ? 1 : 2; }\n",
+            ),
+            (
+                "case",
+                "function kind(v) { switch (v) { case 'arguments': return 1; } }\n",
+            ),
+            (
+                "returned",
+                "function kind(v) { return v ? 'arguments' : 'array'; }\n",
+            ),
+        ] {
+            exposed_with_control(
+                &format!("cjs-words-{form}-{name}"),
+                &format!("{head}{tail}"),
+            )?;
+        }
+    }
+    // `callee` in the file refuses a function's own `arguments` (rule 19), so
+    // these heads read none; the word in the text is still no code.
+    for (form, head) in [("inline", ANONYMOUS), ("declared", DECLARED)] {
+        exposed_with_control(
+            &format!("cjs-words-{form}-returned-beside-callee"),
+            &format!(
+                "{head}function is(v) {{ return typeof v.callee === 'function'; }}\nfunction kind(v) {{ return is(v) ? 'arguments' : 'array'; }}\n"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// Text that can become code or a key still refuses, and so does code inside
+/// a message.
+#[test]
+fn text_that_can_reach_the_module_still_refuses() -> Result<(), String> {
+    for (name, tail) in [
+        (
+            "key",
+            "function own(f) { return f['arguments'][2]; }\nown(own).exports = 0;\n",
+        ),
+        (
+            "returned-eval",
+            "function name() { return 'eval'; }\nglobalThis[name()]('0');\n",
+        ),
+        (
+            "returned-beside-caller",
+            "function key() { return 'arguments'; }\nfunction walk() { walk['caller'][key()][2].exports = 0; }\nwalk();\n",
+        ),
+        (
+            "other-call",
+            "function run(text) { return new Function(text)(); }\nrun('module.exports = 0');\n",
+        ),
+        (
+            "code-in-message",
+            "function no() { return new Error(`${(module.exports = 0)}`); }\nno();\n",
+        ),
+        (
+            "code-in-comparison",
+            "if ('module' + (module.exports = 0) === 'module0') {}\n",
+        ),
+    ] {
+        for (form, head) in [("inline", ANONYMOUS), ("declared", DECLARED)] {
+            refused(&format!("cjs-text-{form}-{name}"), &format!("{head}{tail}"))?;
         }
     }
     Ok(())

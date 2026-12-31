@@ -19,10 +19,35 @@ use super::super::{
     literal_owner_instance_fixture, owner_class_locals,
 };
 use super::{
-    NameBindings, calls_caller_on_class_bound_receiver, contains_word, dotted_name,
-    has_patch_writer, is_method, parsed_replaces_name, writes_into_class,
+    NameBindings, contains_word, dotted_name, has_patch_writer, is_method, parsed_replaces_name,
+    writes_into_class,
 };
-use rustpython_parser::ast::Expr;
+use rustpython_parser::ast::{Expr, Stmt};
+use std::collections::BTreeMap;
+
+type ParsedTestScope = (Vec<String>, Vec<Stmt>);
+
+/// Parsed test bodies for one [`nested_class_candidates`] pass; a cached
+/// refusal is not parsed again (#21965).
+struct ParsedTestScopeCache(BTreeMap<*const PythonTest, Option<ParsedTestScope>>);
+
+impl ParsedTestScopeCache {
+    fn new() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    fn get_or_parse(&mut self, test: &PythonTest) -> Option<&ParsedTestScope> {
+        use std::collections::btree_map::Entry;
+        match self.0.entry(test as *const _) {
+            Entry::Occupied(slot) => slot.into_mut().as_ref(),
+            Entry::Vacant(slot) => slot
+                .insert(
+                    super::super::super::sink_alignment::parse_test_function_scope(&test.body_text),
+                )
+                .as_ref(),
+        }
+    }
+}
 
 /// The weak candidates for `owner` through its nested-class entries, for the
 /// tests `related` does not hold yet. The first entry to reach a test wins.
@@ -33,6 +58,7 @@ pub(in super::super) fn nested_class_candidates<'a>(
     related: &[HelperOwnerCallCandidate<'a>],
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
     let mut found: Vec<HelperOwnerCallCandidate<'a>> = Vec::new();
+    let mut scopes = ParsedTestScopeCache::new();
     for entry in &owner.class_facts.nested_class_entries {
         let Some(caller) = entry_caller(owner, owners, entry) else {
             continue;
@@ -42,8 +68,8 @@ pub(in super::super) fn nested_class_candidates<'a>(
                 .iter()
                 .chain(&found)
                 .any(|seen| std::ptr::eq(seen.candidate.test, test))
-                || !runs_entry(test, &caller)
                 || may_replace_route(test, owner, entry)
+                || !runs_entry_scoped(test, &mut scopes, &caller)
             {
                 continue;
             }
@@ -96,7 +122,11 @@ fn entry_caller(
     Some(caller)
 }
 
-fn runs_entry(test: &PythonTest, caller: &PythonOwner) -> bool {
+fn runs_entry_scoped(
+    test: &PythonTest,
+    scopes: &mut ParsedTestScopeCache,
+    caller: &PythonOwner,
+) -> bool {
     if !test.body_text.contains(caller.class_path.as_str())
         && test.setup_receivers.is_empty()
         && test.fixtures.is_empty()
@@ -107,16 +137,23 @@ fn runs_entry(test: &PythonTest, caller: &PythonOwner) -> bool {
     {
         return false;
     }
+    let Some(scope) = scopes.get_or_parse(test) else {
+        return false;
+    };
     if caller.name == "__init__" {
-        constructs_class_of(test, caller)
+        constructs_class_of_scoped(test, caller, scope)
     } else {
-        calls_caller_on_class_bound_receiver(test, caller, caller)
+        super::calls_caller_on_class_bound_receiver_scoped(test, caller, caller, Some(scope))
     }
 }
 
 /// Whether the test builds an instance of the caller's class: in its body,
 /// in a setup hook of its class, or through a literal instance fixture.
-fn constructs_class_of(test: &PythonTest, caller: &PythonOwner) -> bool {
+fn constructs_class_of_scoped(
+    test: &PythonTest,
+    caller: &PythonOwner,
+    scope: &ParsedTestScope,
+) -> bool {
     let class = caller.class_path.as_str();
     let mut spellings = owner_class_locals(test, caller, class);
     if spellings.is_empty() {
@@ -133,18 +170,14 @@ fn constructs_class_of(test: &PythonTest, caller: &PythonOwner) -> bool {
     {
         return true;
     }
-    let Some((parameters, statements)) =
-        super::super::super::sink_alignment::parse_test_function_scope(&test.body_text)
-    else {
-        return false;
-    };
+    let (parameters, statements) = (&scope.0, &scope.1);
     spellings.retain(|spelling| {
         let root = spelling.split('.').next().unwrap_or_default();
         !parameters.iter().any(|parameter| parameter == root)
-            && !NameBindings::read(&statements, root, &[]).other
+            && !NameBindings::read(statements, root, &[]).other
     });
     let mut constructs = false;
-    super::super::super::module_callees::own_scope_expressions(&statements, &mut |expr| {
+    super::super::super::module_callees::own_scope_expressions(statements, &mut |expr| {
         constructs |= matches!(expr, Expr::Call(call)
             if dotted_name(&call.func).is_some_and(|name| spellings.contains(&name)));
     });

@@ -307,3 +307,16 @@ Command:
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_conditional_version_attribute_write (26)
+
+Reason:
+RIPR-SPEC-0028: the replaced-version arms own their lines and name the ambiguity, still static_unknown (#20409)
+
+Command:
+`cargo xtask goldens bless python_conditional_version_attribute_write --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
