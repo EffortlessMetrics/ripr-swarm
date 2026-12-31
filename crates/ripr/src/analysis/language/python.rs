@@ -596,6 +596,7 @@ mod template_registration;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
+mod unpassed_keyword;
 mod unrelated_patch;
 use static_limits::{
     PrefixScan, PythonStaticLimit, has_identifier_boundary, line_prefix_before,
@@ -2722,6 +2723,13 @@ impl PythonAdapter {
             &workspace_read.sources,
             &all_tests,
         );
+        unpassed_keyword::mark_unpassed_keywords(
+            &mut all_owners,
+            python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path()),
+            &workspace_read.sources,
+        );
         let glob_doctests = std::cell::OnceCell::new();
         let typing_shadowed =
             type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
@@ -3776,6 +3784,8 @@ mod loop_entry_tests;
 mod negated_guard_tests;
 #[cfg(test)]
 mod str_affix_guard_tests;
+#[cfg(test)]
+mod unpassed_keyword_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;

@@ -241,12 +241,12 @@ fn last_name(dotted: &str) -> &str {
 
 /// The workspace files, each with its dotted path, by the last name of that
 /// path.
-struct Modules<'s> {
+pub(super) struct Modules<'s> {
     files: HashMap<String, Vec<(String, &'s Path, &'s str)>>,
 }
 
 impl<'s> Modules<'s> {
-    fn of(sources: &'s HashMap<PathBuf, String>) -> Self {
+    pub(super) fn of(sources: &'s HashMap<PathBuf, String>) -> Self {
         let mut files: HashMap<String, Vec<_>> = HashMap::new();
         for (file, source) in sources {
             if let Some(dotted) = owner_module_paths(file).into_iter().next() {
@@ -286,7 +286,7 @@ impl<'s> Modules<'s> {
     /// Whether `from <module> import <owner's name>` may give the owner. A
     /// module of the workspace that defines another function of that name, or
     /// does not hold the name, does not; nor does one outside the workspace.
-    fn may_give(
+    pub(super) fn may_give(
         &self,
         module: &str,
         importer: &Path,

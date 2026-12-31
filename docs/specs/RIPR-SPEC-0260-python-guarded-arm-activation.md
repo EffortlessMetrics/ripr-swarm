@@ -328,7 +328,22 @@ an `and` chain (split outside quotes and brackets) may be:
   `if not (weight is None or express):`, and `grade(9)` never enters
   `if not a > 5:`. An operand that was not read stays unread under `not`.
   The parentheses must enclose the whole operand and hold one expression: a
-  tuple, an empty pair, a generator expression and a lambda are not read.
+  tuple, an empty pair, a generator expression and a lambda are not read;
+- a test for a keyword of the owner's `**kwargs` that no code of the workspace
+  passes (`unpassed_keyword.rs`, #23186): `"k" in kwargs`, `"k" not in kwargs`,
+  and `kwargs.get("k"[, default])`, or a local that one statement at the top of
+  the body binds to such a `get` or `pop`, read as its default in `X is None`,
+  `X is SENTINEL` for the default's own name, `X == literal` and as a truth
+  value. The owner may only read `kwargs`, pass it on as `**kwargs`, or store
+  other literal keys in it. The keyword counts as passed when any function,
+  method or statement of a workspace file, other than the owner, names the owner
+  and spells the keyword (`f(x, k=1)`, `partial(f, k=1)`, the string `"k"`) or
+  passes `**` of a value that is not its own `**` parameter. A piece of code that
+  uses the owner as a value, or forwards its own `**` parameter to it, hands it
+  on: code that names that piece is read in the same way. Names are followed, not
+  objects, except that a file which only imports another module's function of the
+  owner's name is not read. The keywords of `sorted`, `min`, `max` and `.sort` do not count. A
+  dunder method and a decorated owner are not read.
 
 A row is excluded exactly as for a comparison: the conjunct is provably false.
 Everything else keeps the existing verdict, documented as the known limit: a
