@@ -88,6 +88,8 @@ mod owner_module_constant;
 mod owner_pin_execution;
 #[path = "owner_pin_helper_wrapped_call.rs"]
 mod owner_pin_helper_wrapped_call;
+#[path = "owner_pin_named_expected.rs"]
+mod owner_pin_named_expected;
 #[path = "owner_result_binding_rebinding.rs"]
 mod owner_result_binding_rebinding;
 #[path = "owner_result_field_unicode_receiver.rs"]
