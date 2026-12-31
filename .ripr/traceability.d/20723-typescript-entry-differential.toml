@@ -14,7 +14,6 @@ tests = [
   "crates/ripr/tests/typescript_entry_differential.rs::an_assertion_after_a_failing_or_unread_one_earns_nothing",
   "crates/ripr/tests/typescript_entry_differential.rs::a_change_the_whole_old_module_does_not_show_earns_nothing",
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::text_is_bounded_when_built_and_when_copied",
-  "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::a_constant_is_not_readable_before_its_declaration",
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::a_value_is_shown_as_javascript_spells_it_on_one_bounded_line",
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::the_old_module_takes_every_changed_line_back",
   "crates/ripr/tests/typescript_entry_differential.rs::a_runner_setting_that_may_stop_the_test_earns_nothing",

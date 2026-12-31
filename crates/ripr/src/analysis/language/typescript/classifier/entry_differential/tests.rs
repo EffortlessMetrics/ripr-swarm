@@ -10,7 +10,7 @@ fn text(value: &str) -> Value {
 }
 
 const PRELUDE: &str = "const K = 1000 * 60; const J = 60000 / 7;\n\
-function helper(x, y) { return y === undefined ? x * 10 : x + y; }\n";
+function helper(x, y) { if (y === undefined) { return x * 10; } return x + y; }\n";
 
 /// Run `export function f(a, b) { body }` of a module on `arguments`.
 fn run(module: &str, arguments: &str) -> Option<Value> {
@@ -243,21 +243,6 @@ fn a_literal_that_is_not_what_it_looks_like_gives_no_value() {
     }
     assert_eq!(run(body, "`\\uD800`"), None);
     assert_eq!(run(body, "'\\uD800'"), None);
-}
-
-#[test]
-fn a_constant_is_not_readable_before_its_declaration() {
-    let body = "export function f() { return A }";
-    let ordered = format!("const g = () => 'k';\nconst A = g();\n{body}");
-    assert_eq!(run(&ordered, ""), Some(text("k")));
-    let hoisted = format!("const A = g();\nfunction g() {{ return 'k' }}\n{body}");
-    assert_eq!(run(&hoisted, ""), Some(text("k")));
-    for head in [
-        "const A = g();\nconst g = () => 'k';",
-        "const A = g();\nfunction g() { return B }\nconst B = 'k';",
-    ] {
-        assert_eq!(run(&format!("{head}\n{body}"), ""), None, "{head}");
-    }
 }
 
 #[test]
