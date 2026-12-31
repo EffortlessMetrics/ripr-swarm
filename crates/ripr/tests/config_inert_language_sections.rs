@@ -41,6 +41,17 @@ fn validate(toml: &str) -> Result<(Option<i32>, String), String> {
 }
 
 fn warning(section: &str, language: &str) -> String {
+    // A preview adapter this build lacks cannot be listed (#20845).
+    let missing = match language {
+        "python" if !cfg!(feature = "lang-python") => Some("lang-python"),
+        "typescript" if !cfg!(feature = "lang-typescript") => Some("lang-typescript"),
+        _ => None,
+    };
+    if let Some(feature) = missing {
+        return format!(
+            "warning: {section} has no effect because languages.enabled does not list `{language}`, and this ripr binary was built without Cargo feature `{feature}`, so adding `{language}` there would be refused; keep the section for a ripr build with that feature, or remove it"
+        );
+    }
     format!(
         "warning: {section} has no effect because languages.enabled does not list `{language}`; add `{language}` to languages.enabled, or remove the section"
     )

@@ -3951,6 +3951,7 @@ tests = [
   "crates/ripr/tests/inherited_config_reduced_build.rs::doctor_without_a_config_names_the_missing_feature_not_an_invalid_file",
   "crates/ripr/tests/inherited_config_reduced_build.rs::doctor_without_a_config_skips_rust_checks_without_blaming_a_file",
   "crates/ripr/tests/inherited_config_reduced_build.rs::doctor_with_a_malformed_config_still_calls_the_file_invalid",
+  "crates/ripr/tests/inherited_config_reduced_build.rs::check_inert_preview_sections_do_not_advise_an_uncompiled_language",
   "xtask/src/reports/pr_evidence.rs::tests::repository_language_policy_admits_real_mixed_language_change",
   "crates/ripr-contract/src/analysis/source_kind/tests.rs::ts_js_extension_authority_classifies_exactly_the_routed_surface",
   "crates/ripr/src/cli/rerun/tests.rs::typescript_rerun_covers_every_accepted_extension",

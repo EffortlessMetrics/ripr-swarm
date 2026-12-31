@@ -9,7 +9,8 @@
 //! apply, so nothing is said. Of `[perl]` only `producer` is named (#20507):
 //! the list switches the managed exporter off, while `--perl-facts` can still
 //! enable Perl from the command line and use the other keys. Text is built
-//! from fixed names only.
+//! from fixed names only. A binary built without a preview adapter does not
+//! tell the user to add that language to the list.
 
 use super::RawConfig;
 use crate::domain::LanguageId;
@@ -54,11 +55,11 @@ impl LanguageSections {
             warnings.push(inert("[languages.rust]", "rust"));
         }
         if self.python && !listed.contains(&LanguageId::Python) {
-            warnings.push(inert("[languages.python]", "python"));
+            warnings.push(inert_preview("[languages.python]", LanguageId::Python));
         }
         if !listed.contains(&LanguageId::TypeScript) {
             for section in self.typescript {
-                warnings.push(inert(section, "typescript"));
+                warnings.push(inert_preview(section, LanguageId::TypeScript));
             }
         }
         if self.perl_producer && !listed.contains(&LanguageId::Perl) {
@@ -71,5 +72,19 @@ impl LanguageSections {
 fn inert(section: &str, language: &str) -> String {
     format!(
         "{section} has no effect because languages.enabled does not list `{language}`; add `{language}` to languages.enabled, or remove the section"
+    )
+}
+
+/// The warning for a preview adapter's section. Adding the language to the
+/// list is offered only when this binary includes the adapter: a listed
+/// language it was built without is refused at load (#20845).
+fn inert_preview(section: &str, language: LanguageId) -> String {
+    if language.is_available() {
+        return inert(section, language.as_str());
+    }
+    format!(
+        "{section} has no effect because languages.enabled does not list `{name}`, and this ripr binary was built without Cargo feature `{feature}`, so adding `{name}` there would be refused; keep the section for a ripr build with that feature, or remove it",
+        name = language.as_str(),
+        feature = language.required_feature(),
     )
 }

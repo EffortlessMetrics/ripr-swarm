@@ -331,6 +331,44 @@ fn doctor_without_a_config_skips_rust_checks_without_blaming_a_file() -> Result<
     Ok(())
 }
 
+/// A Rust-only list beside preview-language sections: the warning must not tell
+/// the user to list a language this binary would then refuse (#20845).
+#[cfg(not(any(feature = "lang-python", feature = "lang-typescript")))]
+#[test]
+fn check_inert_preview_sections_do_not_advise_an_uncompiled_language() -> Result<(), String> {
+    let repo = Repo::new()?;
+    let member = repo.0.join("member");
+    std::fs::write(
+        member.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n\n[languages.python]\n\n[typescript]\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let output = ripr()
+        .arg("check")
+        .arg("--root")
+        .arg(&member)
+        .arg("--diff")
+        .arg(member.join("diff.patch"))
+        .output()
+        .map_err(|error| format!("run ripr check: {error}"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+    for (section, language, feature) in [
+        ("[languages.python]", "python", "lang-python"),
+        ("[typescript]", "typescript", "lang-typescript"),
+    ] {
+        let expected = format!(
+            "{section} has no effect because languages.enabled does not list `{language}`, and this ripr binary was built without Cargo feature `{feature}`"
+        );
+        assert!(stderr.contains(&expected), "{stderr}");
+        assert!(
+            !stderr.contains(&format!("add `{language}` to languages.enabled")),
+            "{stderr}"
+        );
+    }
+    Ok(())
+}
+
 /// The alternate: a `ripr.toml` that does not parse is still the file's fault,
 /// in every build.
 #[test]
