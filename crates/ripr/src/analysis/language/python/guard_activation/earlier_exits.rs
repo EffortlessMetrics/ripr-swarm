@@ -22,7 +22,7 @@ use super::super::arm_activation::builtin_classes_intact;
 use super::super::arm_activation::{ScalarKind, scalar_kind};
 use super::super::boundary::{CallRow, literal_value};
 use super::super::guard_atoms::{RowSubject, guard_condition_holds, row_subject};
-use super::super::module_constants::PythonModuleConstant;
+use super::super::module_constants::{PythonModuleConstant, mentions_identifier};
 use super::super::module_parse::parse_module_shared;
 use super::super::oracles::constant_truth;
 use super::compare_literal_values;
@@ -142,64 +142,19 @@ impl EarlierExit {
             ExitKind::Condition(condition) => {
                 guard_condition_holds(owner, condition, self.line, row, constants, owner_source)
             }
-            ExitKind::Loop { iterable, name, .. } => {
-                let enters = |iterable: &str| {
-                    super::loop_iterable::loop_iterable_enters(
-                        iterable,
-                        row,
-                        constants,
-                        owner,
-                        owner_source,
-                        self.line,
-                    )
-                };
-                if let Some(name) = name {
-                    if super::parameter_rebound_before(
-                        owner_source,
-                        owner.start_line,
-                        self.line,
-                        name,
-                    ) {
-                        if let Some(literal) = owner_reassigned_iterable(
-                            owner_source,
-                            owner.start_line,
-                            self.line,
-                            name,
-                        ) && !super::loop_iterable::iterable_name_unreliable_before(
-                            owner_source,
-                            owner.start_line,
-                            self.line,
-                            name,
-                        ) {
-                            return enters(&literal);
-                        }
-                        return None;
-                    }
-                    if let Some(literal) =
-                        owner_reassigned_iterable(owner_source, owner.start_line, self.line, name)
-                        && !super::loop_iterable::iterable_name_unreliable_before(
-                            owner_source,
-                            owner.start_line,
-                            self.line,
-                            name,
-                        )
-                    {
-                        return enters(&literal);
-                    }
-                    guard_condition_holds(
-                        owner,
-                        &format!("len({name}) > 0"),
-                        self.line,
-                        row,
-                        constants,
-                        owner_source,
-                    )
-                } else {
-                    enters(iterable)
-                }
-            }
+            ExitKind::Loop { iterable, .. } => super::loop_iterable::loop_iterable_enters(
+                iterable,
+                row,
+                constants,
+                owner,
+                owner_source,
+                self.line,
+            ),
             ExitKind::Match { subject, cases } => {
                 if !owner.parameters.iter().any(|p| p.name == *subject) {
+                    return None;
+                }
+                if match_subject_used_before(owner_source, owner.start_line, self.line, subject) {
                     return None;
                 }
                 let value = row_subject(owner, subject, self.line, row, constants, owner_source)?;
@@ -383,6 +338,10 @@ fn mapping_matches(
         let key_text = source.get(std::ops::Range::<usize>::from(key_expr.range()))?;
         let key_literal = literal_value(key_text)?;
         if !key_set.contains(key_literal.as_str()) {
+            if mapping_keys_may_still_match(&key_literal, &keys) {
+                unknown = true;
+                continue;
+            }
             return Some(false);
         }
         let Some(entry_value) = entries.get(&key_literal) else {
@@ -515,27 +474,45 @@ fn match_capture_name(pattern: &Pattern) -> Option<&str> {
     }
 }
 
-fn owner_reassigned_iterable(
+fn match_subject_used_before(
     owner_source: &str,
     owner_start: usize,
-    loop_line: usize,
-    name: &str,
-) -> Option<String> {
-    if !super::parameter_rebound_before(owner_source, owner_start, loop_line, name) {
-        return None;
-    }
-    let lines: Vec<&str> = owner_source.lines().collect();
-    let owner_start = super::def_header_end(owner_source, owner_start, loop_line.saturating_add(1))
+    match_line: usize,
+    subject: &str,
+) -> bool {
+    let body_start = super::def_header_end(owner_source, owner_start, match_line.saturating_add(1))
         .unwrap_or(owner_start);
-    let prefix = format!("{name} =");
-    let mut last = None;
-    for raw in lines.get(owner_start..loop_line).unwrap_or(&[]) {
-        let trimmed = raw.trim();
-        if let Some(rest) = trimmed.strip_prefix(&prefix) {
-            last = Some(rest.trim().to_string());
-        }
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let end = match_line.min(lines.len());
+    if body_start >= end {
+        return false;
     }
-    last
+    lines[body_start..end]
+        .iter()
+        .any(|line| mentions_identifier(line, subject))
+}
+
+/// Python may treat `{1: _}` as matching `{True: 2}`; unlike keys must fail open.
+fn mapping_keys_may_still_match(pattern_key: &str, dict_keys: &[String]) -> bool {
+    let pattern_kind = scalar_kind(pattern_key);
+    dict_keys.iter().any(|key| {
+        key != pattern_key
+            && pattern_kind.is_some()
+            && scalar_kind(key).is_some()
+            && python_scalar_keys_may_alias(pattern_key, key)
+    })
+}
+
+fn python_scalar_keys_may_alias(left: &str, right: &str) -> bool {
+    left == right
+        || matches!(
+            (left, right),
+            ("0", "False") | ("False", "0") | ("1", "True") | ("True", "1")
+        )
+        || (scalar_kind(left) == Some(ScalarKind::Int)
+            && scalar_kind(right) == Some(ScalarKind::Bool))
+        || (scalar_kind(left) == Some(ScalarKind::Bool)
+            && scalar_kind(right) == Some(ScalarKind::Int))
 }
 
 /// The exits above 1-based `changed_line` within its innermost function.

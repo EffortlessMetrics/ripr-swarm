@@ -108,6 +108,75 @@ fn a_worktree_that_is_not_head_withdraws_the_reusable_identity() -> Result<(), S
     Ok(())
 }
 
+/// #19107: a receipt that ends before the working-tree comparison found a
+/// match has not shown that the files it read are `head_sha`. It offers no
+/// identity, and the shared reader takes it as not verified. Control: once
+/// the comparison matched, a later timeout or failure keeps the identity and
+/// reads as bound.
+#[test]
+fn a_run_that_ends_before_the_worktree_matched_head_offers_no_identity() -> Result<(), String> {
+    use crate::output::review_comments_receipt::HeadUnbound;
+    type End = fn(&mut ReviewCommentsReceiptRun);
+    let endings: [(&str, &str, End); 3] = [
+        ("failed", "failed", |run: &mut ReviewCommentsReceiptRun| {
+            run.failed("diff_discovery", "analysis_failed", "git diff failed")
+        }),
+        (
+            "limited_timeout",
+            "limited_timeout",
+            |run: &mut ReviewCommentsReceiptRun| run.limited_timeout("diff_discovery"),
+        ),
+        (
+            "oversized",
+            "failed",
+            |run: &mut ReviewCommentsReceiptRun| run.oversized("diff_discovery", "too large"),
+        ),
+    ];
+    for (label, status, end) in endings {
+        let mut early = sample_receipt();
+        assert!(early.reusable_cache_identity.is_some(), "{label}");
+        end(&mut early);
+        let value = serde_json::to_value(&*early).map_err(|err| err.to_string())?;
+        assert_eq!(value["status"], status, "{label}");
+        assert!(
+            value["reusable_cache_identity"].is_null(),
+            "{label}: {value}"
+        );
+        assert_eq!(
+            HeadUnbound::of_receipt(&value),
+            Some(HeadUnbound::Unverified),
+            "{label}"
+        );
+        // Only the ending's own limitation: nothing is invented.
+        assert_eq!(
+            value["limitations"].as_array().map(Vec::len),
+            Some(1),
+            "{label}: {value}"
+        );
+
+        let mut matched = sample_receipt();
+        let identity = matched.reusable_cache_identity.clone();
+        matched.worktree_matches_head();
+        end(&mut matched);
+        let value = serde_json::to_value(&*matched).map_err(|err| err.to_string())?;
+        assert_eq!(value["status"], status, "{label}");
+        assert_eq!(
+            value["reusable_cache_identity"].as_str(),
+            identity.as_deref(),
+            "{label}: {value}"
+        );
+        assert_eq!(HeadUnbound::of_receipt(&value), None, "{label}");
+
+        // A match that a later comparison result withdrew stays withdrawn.
+        let mut withdrawn = sample_receipt();
+        withdrawn.worktree_matches_head();
+        withdrawn.worktree_differs_from_head();
+        end(&mut withdrawn);
+        assert!(withdrawn.reusable_cache_identity.is_none(), "{label}");
+    }
+    Ok(())
+}
+
 fn non_claims_of(value: &Value) -> Vec<String> {
     value["non_claims"]
         .as_array()
@@ -799,6 +868,7 @@ fn in_progress_checkpoint_persists_the_open_phase_and_step() -> Result<(), Strin
         ("root_identity", Value::from("<root>")),
         ("base_sha", Value::from("<base>")),
         ("head_sha", Value::from("<head>")),
+        ("analyzer_version", Value::from("<build>")),
         ("reusable_cache_identity", Value::from("<cache>")),
         ("phase_timings_measured_through_unix_ms", Value::from(0)),
     ] {

@@ -1,0 +1,10 @@
+diff --git a/policy.go b/policy.go
+--- a/policy.go
++++ b/policy.go
+@@ -1,5 +1,5 @@
+ package policy
+ 
+ func Eligible(âge int) bool {
+-	return âge > 18 && âge <= 65
++	return âge >= 18 && âge <= 65
+ }

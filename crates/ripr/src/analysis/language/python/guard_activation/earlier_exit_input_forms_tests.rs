@@ -334,7 +334,11 @@ fn owner_reassignment_to_empty_with_parametrize_row_credits() -> Result<(), Stri
         ),
         "owner reassignment to empty list",
     )?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "parameter rebound before loop is not a plain unmentioned binding ({finding:?})"
+    );
     Ok(())
 }
 
@@ -481,9 +485,13 @@ fn local_list_filled_before_the_loop_stays_weakly_exposed() -> Result<(), String
 
 #[test]
 fn dict_filled_before_values_loop_stays_weakly_exposed() -> Result<(), String> {
-    for fill in ["    d.update(a=7)\n", "    d.setdefault(\"a\", 7)\n"] {
+    for fill in [
+        "    d.update(a=7)\n",
+        "    d.setdefault(\"a\", 7)\n",
+        "    d[x] = 7\n",
+    ] {
         let owner = format!(
-            "def total(d):\n{fill}    for v in d.values():\n        return v\n    return 0\n"
+            "def total(d, x=1):\n{fill}    for v in d.values():\n        return v\n    return 0\n"
         );
         let tests =
             "from src.subject import total\n\ndef test_total():\n    assert total({}) == 7\n";
@@ -494,5 +502,33 @@ fn dict_filled_before_values_loop_stays_weakly_exposed() -> Result<(), String> {
             "{fill}{finding:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn untouched_local_empty_list_still_credits_the_tail_return() -> Result<(), String> {
+    let owner = "def first(x):\n    items = []\n    for item in items:\n        return item\n    return 0\n";
+    let tests = "from src.subject import first\n\ndef test_first():\n    assert first(7) == 7\n";
+    let finding = classify_owner_tail_return(owner, tests, "local [] never reassigned")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn shadowed_range_builtin_stays_weakly_exposed() -> Result<(), String> {
+    let above = "def range(n):\n    return [n]\n\n";
+    let owner = "def first(n):\n    for item in range(n):\n        return item\n    return 0\n";
+    let tests = "from src.subject import first\n\ndef test_first():\n    assert first(0) == 7\n";
+    let finding = classify_owner_tail_return(&format!("{above}{owner}"), tests, "shadowed range")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn match_after_subject_mutation_stays_weakly_exposed() -> Result<(), String> {
+    let owner = "def pick(x):\n    x[\"a\"] = 1\n    match x:\n        case {\"a\": 1}:\n            return 1\n    return 0\n";
+    let tests = "from src.subject import pick\n\ndef test_pick():\n    assert pick({}) == 7\n";
+    let finding = classify_owner_tail_return(owner, tests, "mutated match subject")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }

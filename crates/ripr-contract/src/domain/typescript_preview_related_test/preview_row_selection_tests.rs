@@ -109,6 +109,7 @@ fn finding(related_tests: Vec<RelatedTest>, evidence: &[&str]) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 

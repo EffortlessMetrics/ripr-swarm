@@ -349,7 +349,7 @@ impl GuardEntry {
         // `} else {`: the block before the `else` must be the `if`'s own
         // block, and that `if` must not be an `else if` (an earlier
         // condition also decides whether this `else` runs).
-        if rest.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
+        if rest.ends_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_') {
             return None;
         }
         let rest = rest.trim_end();

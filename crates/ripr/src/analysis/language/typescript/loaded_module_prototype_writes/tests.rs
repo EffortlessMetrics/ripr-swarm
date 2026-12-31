@@ -1,4 +1,4 @@
-use super::module_facts;
+use super::{LOADS_RESOLVED, loaded_writes, module_facts};
 
 fn writes(source: &str) -> Vec<String> {
     module_facts("src/plugin.ts", source)
@@ -125,4 +125,44 @@ fn loads_keep_relative_literal_specifiers_at_any_depth() {
         "import a from './a';\nimport type { T } from './types';\nimport 'vitest';\nexport * from '../b';\nfunction f(name: string) {\n  require('./c');\n  require(name);\n  return import('./d');\n}\n",
     );
     assert_eq!(facts.loads, ["./a", "../b", "./c", "./d"]);
+}
+
+#[test]
+fn a_module_many_tests_load_is_resolved_once() {
+    use std::collections::{BTreeMap, HashMap};
+    let mut sources = HashMap::from([
+        (
+            "src/cart.js".to_string(),
+            "exports.Cart = class {};\n".to_string(),
+        ),
+        (
+            "src/plugin.js".to_string(),
+            "const { Cart } = require('./cart');\nCart.prototype.first = () => 1;\n".to_string(),
+        ),
+    ]);
+    let tests: Vec<String> = (0..10)
+        .map(|index| format!("test/t{index}.test.js"))
+        .collect();
+    for test in &tests {
+        sources.insert(test.clone(), "require('../src/plugin');\n".to_string());
+    }
+    let sources: HashMap<String, &String> = sources
+        .iter()
+        .map(|(file, source)| (file.clone(), source))
+        .collect();
+    let (mut facts, mut entries) = (HashMap::new(), HashMap::new());
+    LOADS_RESOLVED.with(|count| count.set(0));
+    for test in &tests {
+        let written = loaded_writes(
+            &sources,
+            &mut facts,
+            &mut entries,
+            test,
+            Vec::new(),
+            &BTreeMap::new(),
+        );
+        assert_eq!(written.into_iter().collect::<Vec<_>>(), ["first"]);
+    }
+    // Ten test files, the plugin and the class module: once each.
+    assert_eq!(LOADS_RESOLVED.with(std::cell::Cell::get), tests.len() + 2);
 }

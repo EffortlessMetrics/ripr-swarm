@@ -2,10 +2,12 @@
 //! (#21452).
 
 use super::super::PythonOwner;
+use super::super::arm_activation::builtin_names_intact;
 use super::super::boundary::{CallRow, empty_collection_length, resolve_operand};
 use super::super::module_constants::{PythonModuleConstant, mentions_identifier};
 use rustpython_parser::Parse;
 use rustpython_parser::ast::{self, Expr, Ranged};
+use std::collections::BTreeSet;
 
 /// `Some(true)` when the iterable certainly has an element, `Some(false)` when
 /// it is certainly empty, `None` when static evidence cannot tell.
@@ -17,7 +19,7 @@ pub(super) fn loop_iterable_enters(
     owner_source: &str,
     loop_line: usize,
 ) -> Option<bool> {
-    if iterable_depends_on_unreliable_names(owner, owner_source, loop_line, iterable) {
+    if iterable_names_unproven(owner, owner_source, loop_line, iterable) {
         return None;
     }
     let compact: String = iterable.split_whitespace().collect();
@@ -36,7 +38,7 @@ pub(super) fn loop_iterable_enters(
     )
 }
 
-fn iterable_depends_on_unreliable_names(
+fn iterable_names_unproven(
     owner: &PythonOwner,
     owner_source: &str,
     loop_line: usize,
@@ -48,127 +50,100 @@ fn iterable_depends_on_unreliable_names(
     };
     let mut names = Vec::new();
     expr_parameter_names(&expr, &mut names);
-    let parameters: std::collections::BTreeSet<&str> = owner
+    let parameters: BTreeSet<&str> = owner
         .parameters
         .iter()
         .map(|parameter| parameter.name.as_str())
         .collect();
     names.iter().any(|name| {
-        iterable_name_unreliable_before(owner_source, owner.start_line, loop_line, name)
-            || parameters.contains(name.as_str())
-                && super::parameter_rebound_before(owner_source, owner.start_line, loop_line, name)
+        !name_readable_at_loop(owner_source, owner.start_line, loop_line, name, &parameters)
     })
 }
 
-/// Before a `for` loop, a name used in its iterable may no longer match an
-/// assignment spelling such as `[]` after in-place updates or calls that take
-/// the name as an argument (#21452).
-pub(super) fn iterable_name_unreliable_before(
+/// A parameter is readable only when it is not mentioned between the header
+/// and the loop; a local only when it appears once as a plain literal assign.
+fn name_readable_at_loop(
     owner_source: &str,
     owner_start: usize,
     loop_line: usize,
     name: &str,
+    parameters: &BTreeSet<&str>,
 ) -> bool {
-    owner_inplace_mutation_before(owner_source, owner_start, loop_line, name)
-        || name_passed_to_call_before_loop(owner_source, owner_start, loop_line, name)
-}
-
-fn owner_inplace_mutation_before(
-    owner_source: &str,
-    owner_start: usize,
-    loop_line: usize,
-    name: &str,
-) -> bool {
-    let owner_start = super::def_header_end(owner_source, owner_start, loop_line.saturating_add(1))
-        .unwrap_or(owner_start);
-    let lines: Vec<&str> = owner_source.lines().collect();
-    const METHODS: &[&str] = &[
-        "extend",
-        "append",
-        "insert",
-        "clear",
-        "pop",
-        "remove",
-        "sort",
-        "reverse",
-        "update",
-        "setdefault",
-        "popitem",
-        "add",
-        "discard",
-    ];
-    METHODS.iter().any(|method| {
-        lines
-            .get(owner_start..loop_line)
-            .unwrap_or(&[])
-            .iter()
-            .any(|line| line.contains(&format!("{name}.{method}")))
-    }) || lines
-        .get(owner_start..loop_line)
-        .unwrap_or(&[])
-        .iter()
-        .any(|line| {
-            mentions_identifier(line, name)
-                && (line.contains(&format!("{name} +="))
-                    || line.contains(&format!("{name} *="))
-                    || line.contains(&format!("{name} |="))
-                    || line.contains(&format!("{name} &="))
-                    || line.contains(&format!("{name} ^=")))
-        })
-}
-
-fn name_passed_to_call_before_loop(
-    owner_source: &str,
-    owner_start: usize,
-    loop_line: usize,
-    name: &str,
-) -> bool {
-    let owner_start = super::def_header_end(owner_source, owner_start, loop_line.saturating_add(1))
-        .unwrap_or(owner_start);
-    let lines: Vec<&str> = owner_source.lines().collect();
-    lines
-        .get(owner_start..loop_line)
-        .unwrap_or(&[])
-        .iter()
-        .any(|line| {
-            if !mentions_identifier(line, name) || !line.contains('(') {
-                return false;
-            }
-            let trimmed = line.trim();
-            if trimmed
-                .strip_prefix("return ")
-                .is_some_and(|rest| rest.trim() == name)
-            {
-                return false;
-            }
-            for prefix in ["if ", "elif ", "while ", "assert "] {
-                if trimmed.starts_with(prefix) && line_contains_plain_name_use(trimmed, name) {
-                    return false;
-                }
-            }
-            line_mentions_name_in_call_argument(line, name)
-        })
-}
-
-fn line_contains_plain_name_use(line: &str, name: &str) -> bool {
-    // A guard/header line may mention the name without mutating it (`if items:`).
-    mentions_identifier(line, name) && !line.contains(&format!("{name}(")) && !line.contains('.')
-}
-
-fn line_mentions_name_in_call_argument(line: &str, name: &str) -> bool {
-    if line.contains(&format!("{name}.")) {
-        return false;
+    if parameters.contains(name) {
+        return parameter_unmentioned_before_loop(owner_source, owner_start, loop_line, name);
     }
-    [
-        format!("({name})"),
-        format!("({name},"),
-        format!(", {name})"),
-        format!(", {name},"),
-        format!(" {name})"),
-        format!("({name} "),
+    local_single_plain_literal_assign(owner_source, owner_start, loop_line, name).is_some()
+}
+
+fn parameter_unmentioned_before_loop(
+    owner_source: &str,
+    owner_start: usize,
+    loop_line: usize,
+    name: &str,
+) -> bool {
+    !region_lines(owner_source, owner_start, loop_line)
+        .iter()
+        .any(|line| mentions_identifier(line, name))
+}
+
+fn local_single_plain_literal_assign(
+    owner_source: &str,
+    owner_start: usize,
+    loop_line: usize,
+    name: &str,
+) -> Option<String> {
+    let mut literal = None;
+    for line in region_lines(owner_source, owner_start, loop_line) {
+        if !mentions_identifier(line, name) {
+            continue;
+        }
+        let rhs = plain_name_literal_assign_rhs(line, name)?;
+        if literal.is_some() {
+            return None;
+        }
+        literal = Some(rhs);
+    }
+    literal
+}
+
+/// Lines from the end of the owner's header up to (not including) the loop,
+/// using the same 0-based line indices as [`super::earlier_exits::read_loop`].
+fn region_lines(owner_source: &str, owner_start: usize, loop_line: usize) -> Vec<&str> {
+    let body_start = super::def_header_end(owner_source, owner_start, loop_line.saturating_add(1))
+        .unwrap_or(owner_start);
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let end = loop_line.min(lines.len());
+    if body_start >= end {
+        return Vec::new();
+    }
+    lines.get(body_start..end).unwrap_or(&[]).to_vec()
+}
+
+fn plain_name_literal_assign_rhs(line: &str, name: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.contains(":=") {
+        return None;
+    }
+    let prefix = format!("{name} =");
+    let rest = trimmed.strip_prefix(&prefix)?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    if [
+        "+=", "-=", "*=", "/=", "//=", "%=", "**=", "|=", "&=", "^=", "<<=", ">>=",
     ]
     .iter()
-    .any(|pattern| line.contains(pattern))
+    .any(|op| trimmed.contains(op))
+    {
+        return None;
+    }
+    if trimmed.contains(&format!("{name}.")) || trimmed.contains(&format!("{name}[")) {
+        return None;
+    }
+    if rest.contains('(') {
+        return None;
+    }
+    Some(rest.to_string())
 }
 
 fn expr_parameter_names(expr: &Expr, out: &mut Vec<String>) {
@@ -176,7 +151,6 @@ fn expr_parameter_names(expr: &Expr, out: &mut Vec<String>) {
         Expr::Name(name) => out.push(name.id.to_string()),
         Expr::Attribute(attribute) => expr_parameter_names(&attribute.value, out),
         Expr::Call(call) => {
-            expr_parameter_names(&call.func, out);
             for argument in &call.args {
                 expr_parameter_names(argument, out);
             }
@@ -207,10 +181,24 @@ fn expr_enters(
     loop_line: usize,
 ) -> Option<bool> {
     match expr {
-        Expr::Name(name) => parameter_non_empty(name.id.as_str(), row, constants),
+        Expr::Name(name) => {
+            if let Some(literal) = local_single_plain_literal_assign(
+                owner_source,
+                owner.start_line,
+                loop_line,
+                name.id.as_str(),
+            ) {
+                return empty_collection_length(&literal.split_whitespace().collect::<String>())
+                    .map(|length| length > 0);
+            }
+            parameter_non_empty(name.id.as_str(), row, constants)
+        }
         Expr::Call(call) if call.keywords.is_empty() => {
             let callee = slice(source, &call.func)?;
             if callee == "range" {
+                if !builtin_names_intact(owner, owner_source, &["range"]) {
+                    return None;
+                }
                 return range_enters(&call.args, source, row, constants);
             }
             if matches!(callee, "list" | "set" | "tuple" | "dict" | "iter") && call.args.len() == 1
@@ -228,11 +216,16 @@ fn expr_enters(
             for suffix in [".values", ".keys", ".items"] {
                 if let Some(base) = callee.strip_suffix(suffix) {
                     let base = base.trim();
-                    if iterable_name_unreliable_before(
+                    if !name_readable_at_loop(
                         owner_source,
                         owner.start_line,
                         loop_line,
                         base,
+                        &owner
+                            .parameters
+                            .iter()
+                            .map(|parameter| parameter.name.as_str())
+                            .collect(),
                     ) {
                         return None;
                     }

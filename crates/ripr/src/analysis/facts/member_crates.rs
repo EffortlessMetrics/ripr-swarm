@@ -553,10 +553,28 @@ impl MemberCrates {
     /// Without manifest authority, or with an unreadable or virtual
     /// manifest, the answer is no.
     pub(crate) fn auto_discovers_target_root(&self, file: &Path) -> bool {
+        file.parent()
+            .is_some_and(|directory| self.auto_discovers_targets_in(directory, None))
+    }
+
+    /// [`Self::auto_discovers_target_root`] for Cargo's directory form,
+    /// `tests/<name>/main.rs` and the same under `benches/` and `examples/`
+    /// (#22636). A target placed in `<name>/` could declare `mod main;`, so
+    /// that directory may hold none either.
+    fn auto_discovers_main_rs_target_root(&self, file: &Path) -> bool {
+        file.file_name().is_some_and(|name| name == "main.rs")
+            && file.parent().is_some_and(|named| {
+                named
+                    .parent()
+                    .is_some_and(|directory| self.auto_discovers_targets_in(directory, Some(named)))
+            })
+    }
+
+    /// Whether automatic discovery makes the target files of `directory`
+    /// (a package's `tests/`, `benches/` or `examples/`) crate roots, with no
+    /// target `path` in the package directory, in `directory` or in `named`.
+    fn auto_discovers_targets_in(&self, directory: &Path, named: Option<&Path>) -> bool {
         let Some(root) = &self.root else {
-            return false;
-        };
-        let Some(directory) = file.parent() else {
             return false;
         };
         let flag = match directory.file_name().and_then(|name| name.to_str()) {
@@ -588,12 +606,18 @@ impl MemberCrates {
         // this target directory may declare `file` as a module. A path that
         // is not plain text is not trusted either.
         let target_directory = directory.file_name().and_then(|name| name.to_str());
+        let named = named
+            .and_then(Path::file_name)
+            .zip(target_directory)
+            .map(|(name, target_directory)| Path::new(target_directory).join(name));
         let shadows = |target: &toml::Value| {
             target.get("path").is_some_and(|path| {
                 path.as_str().is_none_or(|text| {
                     let parent = Path::new(text.trim_start_matches("./")).parent();
                     parent.is_none_or(|parent| {
-                        parent.as_os_str().is_empty() || parent.to_str() == target_directory
+                        parent.as_os_str().is_empty()
+                            || parent.to_str() == target_directory
+                            || named.as_deref() == Some(parent)
                     })
                 })
             })
@@ -902,15 +926,16 @@ impl MemberCrates {
     /// macro it defines or exports stays in it: a binary root
     /// ([`Self::is_binary_target_root`]), an integration test, bench or
     /// example root that automatic discovery alone makes a root
-    /// ([`Self::auto_discovers_target_root`]), or one its manifest declares
-    /// by `[[test]]`, `[[bench]]` or `[[example]]` `path` (ripgrep's
+    /// (directly in its directory or as `<name>/main.rs`), or one its manifest
+    /// declares by `[[test]]`, `[[bench]]` or `[[example]]` `path` (ripgrep's
     /// `autotests = false` plus `[[test]] path = "tests/tests.rs"`, #5940).
     /// A test harness is a binary too, and Cargo has no dependency edge to
     /// an example, so nothing can name any of them as a dependency.
     pub(crate) fn is_non_importable_target_root(&self, crate_root: &Path) -> bool {
         self.is_binary_target_root(crate_root)
             || self.is_explicit_target_root(crate_root, &["test", "bench", "example"], false)
-            || (self.auto_discovers_target_root(crate_root)
+            || ((self.auto_discovers_target_root(crate_root)
+                || self.auto_discovers_main_rs_target_root(crate_root))
                 && !self.may_be_selected_library_root(crate_root))
     }
 
@@ -1296,9 +1321,10 @@ impl MemberCrates {
             if manifest.get("lib").is_some_and(|lib| {
                 lib.get("proc-macro").is_some() || lib.get("proc_macro").is_some()
             }) || chain.iter().any(|directory| {
+                use crate::analysis::committed_source::exists_at;
                 ["config.toml", "config"]
                     .iter()
-                    .any(|name| directory.join(".cargo").join(name).exists())
+                    .any(|name| exists_at(&directory.join(".cargo").join(name)))
             }) {
                 return false;
             }
@@ -1431,7 +1457,7 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
         } else {
             current.as_path()
         };
-        let Ok(entries) = std::fs::read_dir(readable) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(readable) else {
             return false;
         };
         for entry in entries {
@@ -1734,18 +1760,12 @@ impl MemberCrates {
         let package_index = chain.iter().position(|dir| *dir == package.directory)?;
         for directory in chain.iter().skip(package_index) {
             for name in ["config", "config.toml"] {
-                match std::fs::symlink_metadata(directory.join(".cargo").join(name)) {
+                let config = directory.join(".cargo").join(name);
+                match crate::analysis::committed_source::entry_kind_at(&config) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     _ => return None,
                 }
             }
-        }
-        if [root.as_path(), read_root.as_path()].iter().any(|root| {
-            crate::analysis::committed_source::committed_workspace_paths_missing_on_disk(root)
-                .iter()
-                .any(|path| path.ends_with("Cargo.toml"))
-        }) {
-            return None;
         }
         let manifests = self
             .tree_manifests
@@ -2349,7 +2369,7 @@ fn resolve(
         && owner_chain
             .iter()
             .chain(&test_chain)
-            .any(|directory| cargo_config_differs(root, directory))
+            .any(|directory| cargo_config_is_irregular(root, directory))
     {
         return None;
     }
@@ -2811,7 +2831,9 @@ fn read_manifest(root: &Path, directory: &Path, snapshot: bool) -> std::io::Resu
         .transpose()
 }
 
-fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
+/// Whether the Cargo configuration in `directory` is anything but a regular
+/// file or absent, in the analysed snapshot.
+fn cargo_config_is_irregular(root: &Path, directory: &Path) -> bool {
     let Some(read_root) = snapshot_root(root) else {
         return true;
     };
@@ -2836,12 +2858,10 @@ fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
                     Err(error) => error.kind() != std::io::ErrorKind::NotFound,
                 }
             }
-            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => {
-                !crate::analysis::committed_source::ignored_authority_file_is_absent(
-                    &read_root, &path,
-                )
-            }
-            crate::analysis::committed_source::CommittedSourceRead::Committed(_) => true,
+            // `config_mentions` reads the committed text of an edited file, and
+            // HEAD has no configuration where the tree has an uncommitted one.
+            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead
+            | crate::analysis::committed_source::CommittedSourceRead::Committed(_) => false,
         }
     })
 }

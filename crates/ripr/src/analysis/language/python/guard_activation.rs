@@ -1247,7 +1247,7 @@ fn masked_header_opens_string(trimmed: &str, masked: bool, starts_in_code: bool)
     // Read the keyword boundary, not a required ASCII space: Python accepts
     // `for\ts in ...`, `for(s)in ...` and `while(...)` on these headers.
     let keyword = trimmed
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .next();
     masked
         && starts_in_code
@@ -1327,7 +1327,7 @@ fn for_iterable(trimmed: &str) -> Option<&str> {
     (!iterable.is_empty()
         && iterable
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !iterable.starts_with(|ch: char| ch.is_ascii_digit()))
     .then_some(iterable)
 }
@@ -1493,7 +1493,7 @@ pub(super) fn keyword_outside_quotes(text: &str, keyword: &str) -> bool {
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// True when `line` contains an assignment `=` — one not part of `==`,
@@ -1594,9 +1594,9 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
     false
 }
 
-/// Whether any of the zero-based `lines` of `source` holds a non-ASCII
-/// character in code (outside comments and strings; a fullwidth low line
-/// folds to `_`, so letters and digits are not the whole set). Python folds
+/// Whether any of the zero-based `lines` of `source` holds a character in code
+/// that does not fold to itself (outside comments and strings; a fullwidth low
+/// line folds to `_`, so letters and digits are not the whole set). Python folds
 /// identifiers by NFKC, so such a spelling may bind a parameter without
 /// containing its text (`\u{1d4f4}\u{1d4f2}\u{1d4f7}\u{1d4ed} = "error"`
 /// binds `kind`). A reader that only refuses on a rebinding takes such a
@@ -1606,7 +1606,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
 /// cannot follow the text to its end (an f-string whose quote pairing it
 /// cannot prove), a non-ASCII character it took for string text counts as
 /// code: a missed rebinding here is a wrong gap.
-fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
+fn folding_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
     if source.is_ascii() || lines.is_empty() {
         return false;
     }
@@ -1616,7 +1616,7 @@ fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool 
         .lines()
         .skip(lines.start)
         .take(lines.len())
-        .all(str::is_ascii)
+        .all(|line| line.chars().all(crate::analysis::folds_to_itself))
     {
         return false;
     }
@@ -1629,7 +1629,7 @@ fn non_ascii_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool 
             if line >= lines.end {
                 break;
             }
-        } else if !ch.is_ascii() && line >= lines.start {
+        } else if !crate::analysis::folds_to_itself(ch) && line >= lines.start {
             if !hidden.hides(idx) {
                 return true;
             }
@@ -1685,7 +1685,7 @@ pub(super) fn parameter_rebound_before(
     } else {
         guard_line
     };
-    if non_ascii_code_in_lines(owner_source, owner_start..scan_end) {
+    if folding_code_in_lines(owner_source, owner_start..scan_end) {
         return true;
     }
     for raw in lines.get(owner_start..scan_end).unwrap_or(&[]) {
@@ -1862,9 +1862,9 @@ fn def_header_end(owner_source: &str, start_line: usize, end_line: usize) -> Opt
             .strip_prefix("async")
             .unwrap_or(trimmed)
             .trim_start();
-        trimmed
-            .strip_prefix("def")
-            .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        trimmed.strip_prefix("def").is_some_and(|rest| {
+            !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+        })
     };
     let earlier_definition = owner_source
         .lines()
@@ -1883,7 +1883,7 @@ pub(super) fn name_may_be_rebound_in_owner(
     name: &str,
 ) -> bool {
     name_rebound_in_owner(owner_source, owner, name)
-        || non_ascii_code_in_lines(
+        || folding_code_in_lines(
             owner_source,
             owner_body_start(owner_source, owner)..owner.end_line,
         )
@@ -2135,7 +2135,7 @@ fn resolved_comparison(
             && operand
                 .chars()
                 .next()
-                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
             && parameter_rebound_before(owner_source, owner_start, condition_line, operand)
         {
             return None;
