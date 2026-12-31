@@ -261,29 +261,29 @@ pub(super) fn another_test_may_run_owner(
         let given = handed.given_to(path, text, sources);
         let path = normalized_path(path);
         let reads = judged.iter().find(|(judged, _)| *judged == path);
-        match given {
-            callers::Given::Unread => true,
-            callers::Given::Calls(calls) => {
-                calls
-                    .iter()
-                    .any(|call| match call.name.as_deref() == Some(&owner.name) {
-                        true => tells_apart(&call.arguments) != Some(false),
-                        false => true,
-                    })
-                    && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
+        let callers::Given::Uses { names, calls } = given else {
+            return true;
+        };
+        let may_replace =
+            || replaces_module(owner, &path, text, sources, handed.a_caller_requires());
+        let calls_unnamed = calls.iter().any(|call| {
+            call.name.as_deref() != Some(&owner.name) || tells_apart(&call.arguments) != Some(false)
+        });
+        if calls_unnamed && !may_replace() {
+            return true;
+        }
+        // A file may use the owner by its name as well.
+        match reads {
+            None => {
+                !names.is_empty()
+                    && !(has_skipped && only_imports(text, &names))
+                    && !(handed.callers_only_compute() && only_runs(text, &names))
+                    && !may_replace()
             }
-            callers::Given::Names(names) => match reads {
-                None => {
-                    !names.is_empty()
-                        && !(has_skipped && only_imports(text, &names))
-                        && !(handed.callers_only_compute() && only_runs(text, &names))
-                        && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
-                }
-                Some((_, reads)) => {
-                    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-                    owner_call_left_unread(text, &owner.name, &names, reads)
-                }
-            },
+            Some((_, reads)) => {
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                owner_call_left_unread(text, &owner.name, &names, reads)
+            }
         }
     })
 }

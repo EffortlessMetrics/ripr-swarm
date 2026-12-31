@@ -4,7 +4,12 @@ use super::*;
 
 fn found(body: &str) -> Found {
     let source = format!("import * as lib from '../src';\n{body}\n");
-    calls_of_members(Path::new("t.test.ts"), &source, &["lib".to_string()])
+    calls_of_members(
+        Path::new("t.test.ts"),
+        &source,
+        &["lib".to_string()],
+        Some("inc"),
+    )
 }
 
 fn calls(body: &str) -> Vec<(Option<String>, String)> {
@@ -75,6 +80,14 @@ fn a_test_that_leaves_functions_out_or_looks_at_no_result_is_no_run_of_all() {
         "function run(f: any) { f(5); }\nfor (const f of Object.values(lib)) run(f);",
         "Object.values(lib).forEach((f) => f(5));",
         "for (const k of Object.keys(other)) out.push(other[k](5));",
+        "Object.keys(lib).map((k) => lib[k](5));",
+        "lib['in' + 'c'](5);",
+        "for (const k of Object.keys(lib)) { expect(lib[k](5)).toBe(1); return; }",
+        "for (const f of Object.values(lib)) expect(f(5)).not.toBeUndefined();",
+        "const keys = Object.keys(lib);\nkeys.shift();\nfor (const k of keys) out[k] = lib[k](5);",
+        "const keys = Object.keys(lib);\nkeys.length = 0;\nfor (const k of keys) out[k] = lib[k](5);",
+        "const out = Object.keys(lib).filter((k, i) => i > 0).map((k) => lib[k](5));",
+        "const out = Object.keys(lib).filter(() => false).map((k) => lib[k](5));",
     ] {
         assert!(calls(body).is_empty(), "{body}");
     }
@@ -89,15 +102,69 @@ fn a_helper_of_another_file_is_read_there() {
         return;
     };
     assert_eq!(helper.module, "./h");
-    let read = |source: &str| calls_of_helper(Path::new("h.ts"), source, helper);
+    let read = |source: &str| calls_of_helper(Path::new("h.ts"), source, helper, Some("inc"));
     let runs = "export function runAll(n: number, m: any) { return Object.values(m).map((f: any) => f(n)); }";
     assert_eq!(
         read(runs),
         [MemberCall {
             name: None,
-            arguments: vec!["n".to_string()],
+            arguments: vec!["1".to_string()],
         }]
     );
     assert!(read("export const runAll = (n: number, m: any) => Object.keys(m).length;").is_empty());
     assert!(read("export { runAll } from './other';").is_empty());
+}
+
+#[test]
+fn a_name_in_an_argument_stands_for_its_written_value() {
+    for (body, arguments) in [
+        (
+            "const input = 0;\nout = Object.keys(lib).map((k) => lib[k](input));",
+            vec!["0"],
+        ),
+        (
+            "const n = 2;\nconst input = n + 1;\nout = Object.keys(lib).map((k) => lib[k](input));",
+            vec!["(2) + 1"],
+        ),
+        (
+            "const n = 2;\nout = Object.keys(lib).map((k) => lib[k]({ n }));",
+            vec!["{ n: (2) }"],
+        ),
+        (
+            "for (const n of [0, 5]) for (const k in lib) out.push(lib[k](n));",
+            vec!["0", "5"],
+        ),
+        (
+            "it.each([[0, 'a'], [5, 'b']])('%s', (n, s) => { for (const k in lib) out.push(lib[k](n)); });",
+            vec!["0", "5"],
+        ),
+        (
+            "const table = { inc: 5 };\nfor (const k in lib) out.push(lib[k](table[k]));",
+            vec!["({ inc: 5 })[(\"inc\")]"],
+        ),
+        (
+            "const run = (m: any, n: number) => Object.keys(m).map((k) => m[k](n));\nexpect(run(lib, 5)).toBe(1);",
+            vec!["5"],
+        ),
+        (
+            "for (const k in lib) out.push(lib[k](Math.PI));",
+            vec!["Math.PI"],
+        ),
+        // More than one value, or none that is written down.
+        (
+            "let n = 0;\nfor (const k in lib) out.push(lib[k](n));",
+            vec![],
+        ),
+        (
+            "const n = 0;\n{ const n = 5; use(n); }\nfor (const k in lib) out.push(lib[k](n));",
+            vec![],
+        ),
+        (
+            "import { n } from './n';\nfor (const k in lib) out.push(lib[k](n));",
+            vec![],
+        ),
+    ] {
+        let read: Vec<String> = calls(body).into_iter().map(|(_, given)| given).collect();
+        assert_eq!(read, arguments, "{body}");
+    }
 }

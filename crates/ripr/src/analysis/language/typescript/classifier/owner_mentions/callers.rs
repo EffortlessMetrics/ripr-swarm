@@ -35,12 +35,14 @@ const MOST_BYTES_GONE_OVER: usize = 32 * 1024 * 1024;
 
 /// What a text can use of the files that hand the owner on.
 pub(super) enum Given {
-    Names(BTreeSet<String>),
     /// It loads a file that uses the owner in a way this reader cannot name.
     Unread,
-    /// It calls what it is given without the name (`lib[key](5)`), here with
-    /// the owner's name where only the owner is given.
-    Calls(Vec<MemberCall>),
+    Uses {
+        names: BTreeSet<String>,
+        /// What it calls without the name (`lib[key](5)`), here with the
+        /// owner's name where only the owner is given.
+        calls: Vec<MemberCall>,
+    },
 }
 
 pub(super) struct HandedOn<'a> {
@@ -549,7 +551,9 @@ impl<'a> HandedOn<'a> {
         self.files.iter().any(names_one) || calls_any_member(text.code()) || {
             let whole = namespace_names(text.code());
             runs_members_unnamed(text.code(), &whole)
-                && !calls_of_members(path, text.raw, &whole).calls.is_empty()
+                && !calls_of_members(path, text.raw, &whole, None)
+                    .calls
+                    .is_empty()
         }
     }
 
@@ -600,11 +604,7 @@ impl<'a> HandedOn<'a> {
             .flat_map(|name| renamed(text.code(), name))
             .collect();
         names.extend(other);
-        if calls.is_empty() {
-            Given::Names(names)
-        } else {
-            Given::Calls(calls)
-        }
+        Given::Uses { names, calls }
     }
 }
 
@@ -618,14 +618,19 @@ impl HandedFile {
         whole: &[String],
         sources: &HashMap<PathBuf, String>,
     ) -> Vec<MemberCall> {
-        let found = calls_of_members(path, text, whole);
+        // A loop over all runs the only function that matters here.
+        let only = match self.names.len() {
+            1 => self.names.iter().next().map(String::as_str),
+            _ => None,
+        };
+        let found = calls_of_members(path, text, whole, only);
         let mut calls = found.calls;
         for helper in &found.helpers {
             let file = sources
                 .iter()
                 .find(|(file, _)| leads_to(path, &helper.module, file));
             if let Some((file, text)) = file {
-                calls.extend(calls_of_helper(file, text, helper));
+                calls.extend(calls_of_helper(file, text, helper, only));
             }
         }
         calls.retain(|call| {
@@ -633,10 +638,9 @@ impl HandedFile {
                 .as_ref()
                 .is_none_or(|name| self.names.contains(name))
         });
-        // A loop over all runs the only function that matters here.
-        if let (1, Some(only)) = (self.names.len(), self.names.iter().next()) {
+        if let Some(only) = only {
             for call in &mut calls {
-                call.name = Some(only.clone());
+                call.name = Some(only.to_string());
             }
         }
         calls
