@@ -44,12 +44,32 @@ use std::rc::Rc;
 const MAX_PLACES: usize = 4_000;
 const MAX_RUN_PLACES: usize = 12_000;
 const MAX_MODULES: usize = 1_500;
+/// The same bounds for the reading of a class and of the calls of a method
+/// name apart (#21884), which has a count of its own, and how many
+/// definitions that call the name are followed to a test.
+const MAX_APART_PLACES: usize = 12_000;
+const MAX_METHOD_CALLERS: usize = 24;
+/// How many methods on the way to an owner are read apart from their class.
+const MAX_APART_METHODS: usize = 8;
 
 /// The test file and the name it uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CallerReach {
     pub(super) caller: String,
     pub(super) test_file: PathBuf,
+    /// Set where the test's code leads to a class on the way and, apart from
+    /// that, to a call of one of its methods' names on some object (#21884).
+    pub(super) apart: Option<Apart>,
+}
+
+/// A class that tested code names, and a call of a method's name that nothing
+/// ties to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Apart {
+    pub(super) class: String,
+    pub(super) method: String,
+    /// The definition or test file that calls the name.
+    pub(super) called_in: String,
 }
 
 /// What one file defines, imports and uses, by name only.
@@ -147,7 +167,14 @@ pub(super) struct CallerReachIndex<'a> {
     dead_ends: RefCell<HashSet<Place>>,
     /// Places followed so far, for all owners.
     followed: Cell<usize>,
+    /// Places followed for classes and method names read apart.
+    followed_apart: Cell<usize>,
+    /// The test files that lead to code naming a class, with what they use.
+    class_tests: RefCell<HashMap<(PathBuf, String), ClassTests>>,
 }
+
+/// Test files with what each uses; `None` past a bound.
+type ClassTests = Option<Rc<BTreeMap<PathBuf, String>>>;
 
 impl<'a> CallerReachIndex<'a> {
     pub(super) fn new(sources: &'a HashMap<PathBuf, String>, tests: &'a [PythonTest]) -> Self {
@@ -207,6 +234,8 @@ impl<'a> CallerReachIndex<'a> {
             read: RefCell::default(),
             dead_ends: RefCell::default(),
             followed: Cell::new(0),
+            followed_apart: Cell::new(0),
+            class_tests: RefCell::default(),
         }
     }
 
@@ -229,8 +258,198 @@ impl<'a> CallerReachIndex<'a> {
         Some(names)
     }
 
-    /// The nearest test file that uses something whose code leads to `owner`.
+    /// The nearest test file that uses something whose code leads to `owner`;
+    /// for a method no such code names with its class, a test file that leads
+    /// to both apart.
     pub(super) fn reach(&self, owner: &PythonOwner) -> Option<CallerReach> {
+        let mut methods = Vec::new();
+        if let Some(found) = self.reach_together(owner, &mut methods) {
+            return Some(found);
+        }
+        for method in methods.iter().take(MAX_APART_METHODS) {
+            match self.reach_apart(method) {
+                Ok(Some(found)) => return Some(found),
+                Ok(None) => {}
+                // Past a bound nothing more is read.
+                Err(()) => return None,
+            }
+        }
+        None
+    }
+
+    /// A method on the way to the owner (or the owner itself) whose class one
+    /// piece of tested code names and whose name another calls on some object
+    /// (#21884): `def parse(): return Result()` and `parse().search("dot")`.
+    /// Nothing shows the object is of the class, so this says less than
+    /// [`Self::reach_together`], and only that ripr cannot tell. `Err` past a
+    /// bound.
+    fn reach_apart(&self, method: &Place) -> Result<Option<CallerReach>, ()> {
+        let (class, Some(member)) = (method.name.as_str(), method.member.as_deref()) else {
+            return Ok(None);
+        };
+        let class_tests = self.tests_of_class(&method.file, class).ok_or(())?;
+        if class_tests.is_empty() {
+            return Ok(None);
+        }
+        let found = |test_file: &Path, called_in: String| {
+            Some(CallerReach {
+                caller: class_tests.get(test_file)?.clone(),
+                test_file: test_file.to_path_buf(),
+                apart: Some(Apart {
+                    class: written(class).to_string(),
+                    method: member.to_string(),
+                    called_in,
+                }),
+            })
+        };
+        // A test file that calls the name itself.
+        let dotted = format!(".{member}");
+        for test_file in class_tests.keys() {
+            let calls = self
+                .sources
+                .get(test_file)
+                .is_some_and(|source| source.contains(&dotted))
+                && self.module(test_file).is_some_and(|module| {
+                    let reads = |uses: &Uses| self.reads_member(&module, uses, member);
+                    reads(&module.loose)
+                        || module.definitions.iter().any(|defined| {
+                            (reads(&defined.uses) && !self.is_idle(test_file, defined))
+                                || defined.members.iter().any(|(key, uses)| {
+                                    reads(uses) && !self.never_runs(test_file, defined, key)
+                                })
+                        })
+                });
+            if calls {
+                return Ok(found(test_file, normalized_path(test_file)));
+            }
+        }
+        // Code elsewhere that calls the name, followed to one of those files.
+        let mut files: Vec<&PathBuf> = self
+            .sources
+            .iter()
+            .filter(|(file, source)| !is_test_file(file) && source.contains(&dotted))
+            .map(|(file, _)| file)
+            .collect();
+        files.sort();
+        let mut callers = Vec::new();
+        for file in files {
+            let module = self.module(file).ok_or(())?;
+            for defined in &module.definitions {
+                if self.reads_member(&module, &defined.uses, member) {
+                    callers.push((file, defined.name.clone(), None));
+                }
+                for (key, uses) in &defined.members {
+                    // The method's own body is not a call from outside.
+                    let itself =
+                        file == &method.file && defined.name == class && key.as_str() == member;
+                    if !itself && self.reads_member(&module, uses, member) {
+                        callers.push((file, defined.name.clone(), Some(key.clone())));
+                    }
+                }
+            }
+            if callers.len() > MAX_METHOD_CALLERS {
+                return Ok(None);
+            }
+        }
+        for (file, name, key) in callers {
+            let called_in = match &key {
+                Some(key) => format!("{name}.{key}"),
+                None => name.clone(),
+            };
+            let start = Place {
+                file: file.clone(),
+                name,
+                member: key.filter(|key| !is_dunder(key)),
+                owner: false,
+            };
+            let tests = self
+                .tests_from(start, &|file| class_tests.contains_key(file))
+                .ok_or(())?;
+            if let Some(test_file) = tests.keys().find(|file| class_tests.contains_key(*file)) {
+                return Ok(found(test_file, called_in));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The test files whose code leads to something that names `class`, once
+    /// per class.
+    fn tests_of_class(&self, file: &Path, class: &str) -> ClassTests {
+        let key = (file.to_path_buf(), class.to_string());
+        if let Some(known) = self.class_tests.borrow().get(&key) {
+            return known.clone();
+        }
+        let start = Place {
+            file: file.to_path_buf(),
+            name: class.to_string(),
+            member: None,
+            owner: false,
+        };
+        let tests = self.tests_from(start, &|_| false).map(Rc::new);
+        self.class_tests.borrow_mut().insert(key, tests.clone());
+        tests
+    }
+
+    /// Every test file that uses something whose code leads to `start`, with
+    /// what it uses, until `enough` accepts one. `None` past a bound.
+    fn tests_from(
+        &self,
+        start: Place,
+        enough: &dyn Fn(&Path) -> bool,
+    ) -> Option<BTreeMap<PathBuf, String>> {
+        let mut tests = BTreeMap::new();
+        let mut seen: Seen = HashMap::from([(start.clone(), None)]);
+        let mut queue = VecDeque::from([start]);
+        while let Some(place) = queue.pop_front() {
+            if self.dead_ends.borrow().contains(&place) {
+                continue;
+            }
+            if self.followed_apart.get() >= MAX_APART_PLACES {
+                return None;
+            }
+            self.followed_apart.set(self.followed_apart.get() + 1);
+            let mut own: BTreeSet<String> = place.member.iter().cloned().collect();
+            let mut at = seen.get(&place).and_then(Option::as_ref);
+            while let Some((from, true)) = at {
+                own.extend(from.member.clone());
+                at = seen.get(from).and_then(Option::as_ref);
+            }
+            for next in self.users(&place, &own)? {
+                match next {
+                    User::Test(file, named) => {
+                        if self.replaces(&file, &place, &seen) {
+                            continue;
+                        }
+                        let stop = enough(&file);
+                        tests.entry(file).or_insert_with(|| {
+                            named.unwrap_or_else(|| match &place.member {
+                                Some(member) => format!("{}.{member}", written(&place.name)),
+                                None => written(&place.name).to_string(),
+                            })
+                        });
+                        if stop {
+                            return Some(tests);
+                        }
+                    }
+                    User::Place(next, same) => {
+                        if !seen.contains_key(&next) {
+                            if seen.len() > MAX_PLACES {
+                                return None;
+                            }
+                            seen.insert(next.clone(), Some((place.clone(), same)));
+                            queue.push_back(next);
+                        }
+                    }
+                }
+            }
+        }
+        Some(tests)
+    }
+
+    /// [`Self::reach`] where each step names what leads on together with its
+    /// class. `methods` gets the methods passed on the way when no test is
+    /// found and no bound was met.
+    fn reach_together(&self, owner: &PythonOwner, methods: &mut Vec<Place>) -> Option<CallerReach> {
         if self.asserting.is_empty() || owner.is_module_owner() {
             return None;
         }
@@ -310,9 +529,27 @@ impl<'a> CallerReachIndex<'a> {
                         None => written(&place.name).to_string(),
                     }),
                     test_file,
+                    apart: None,
                 });
             }
         }
+        // In the order of the walk, the owner's own first.
+        let mut passed: Vec<&Place> = seen.keys().filter(|place| place.member.is_some()).collect();
+        passed.sort_by_key(|place| {
+            let mut steps = 0;
+            let mut at = seen.get(*place).and_then(Option::as_ref);
+            while let Some((from, _)) = at {
+                steps += 1;
+                at = seen.get(from).and_then(Option::as_ref);
+            }
+            (
+                steps,
+                place.file.clone(),
+                place.name.clone(),
+                place.member.clone(),
+            )
+        });
+        methods.extend(passed.into_iter().cloned());
         if settled {
             let ends = seen.into_keys().filter(|place| !place.owner);
             self.dead_ends.borrow_mut().extend(ends);

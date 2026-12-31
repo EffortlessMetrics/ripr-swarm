@@ -772,3 +772,168 @@ fn a_test_passed_over_for_one_function_is_still_found_for_the_next() -> Result<(
     );
     Ok(())
 }
+
+/// `Result.search` leads to `dot` through a table; `parse` makes a `Result`.
+const LOOKUP: &str = "from reducers import dot\n\nTABLE = {\"dot\": dot}\n\n\nclass Result:\n    def search(self, name):\n        return TABLE[name](\"a\", \"b\")\n\n\ndef parse():\n    return Result()\n\n\ndef spare():\n    return Result()\n";
+
+const STEPS: &str = "class Step:\n    def process(self, text):\n        return text + \"NEW\"\n\n\ndef build():\n    return [Step()]\n";
+
+const PIPELINE: &str = "class Pipeline:\n    def __init__(self, steps):\n        self.steps = steps\n\n    def run(self, text):\n        for step in self.steps:\n            text = step.process(text)\n        return text\n\n\ndef idle(step):\n    return step.process(\"\")\n";
+
+/// A method of an object that one function makes and another uses (#21884):
+/// one piece of tested code names the class, another calls the method's name
+/// on some object. ripr cannot tell, and relates no test.
+#[test]
+fn given_a_class_named_in_one_place_and_its_method_called_in_another_then_cannot_tell()
+-> Result<(), String> {
+    // Name, files, the test file, what it uses, and where the name is called.
+    let cases: &[(&str, &[(&str, &str)], &str, &str, &str)] = &[
+        (
+            "the test calls a method that leads to the function, on what another function returns",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"aNEWb\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "parse",
+            "tests/test_core.py",
+        ),
+        (
+            "a loop in tested code calls the method on each step",
+            &[
+                ("steps.py", STEPS),
+                ("pipeline.py", PIPELINE),
+                (
+                    "tests/test_pipeline.py",
+                    "from pipeline import Pipeline\nfrom steps import build\n\n\ndef test_run():\n    assert Pipeline(build()).run(\"a\") == \"aNEW\"\n",
+                ),
+            ],
+            "tests/test_pipeline.py",
+            "build",
+            "Pipeline.run",
+        ),
+        (
+            "a helper of the test file calls the method",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef found(result):\n    return result.search(\"dot\")\n\n\ndef test_search():\n    assert found(core.parse()) == \"aNEWb\"\n",
+                ),
+            ],
+            "tests/test_core.py",
+            "parse",
+            "tests/test_core.py",
+        ),
+    ];
+    for (name, files, test, caller, called_in) in cases {
+        let (class, missing, related) = finding(files)?;
+        assert_eq!(class, ExposureClass::StaticUnknown, "{name}: {missing}");
+        assert!(
+            missing.contains(&format!(
+                "`{test}` uses `{caller}`, whose code leads to class"
+            )),
+            "{name}: {missing}"
+        );
+        assert!(
+            missing.contains(&format!("`{called_in}` calls a method named")),
+            "{name}: {missing}"
+        );
+        assert_eq!(related, 0, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_class_or_its_method_name_that_no_tested_code_uses_then_no_test_path()
+-> Result<(), String> {
+    let cases: &[(&str, &[(&str, &str)])] = &[
+        (
+            "the class is made, the method's name is called nowhere",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_parse():\n    assert core.parse() is not None\n",
+                ),
+            ],
+        ),
+        (
+            "only a function no test uses makes the class",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace(
+                        "def parse():\n    return Result()",
+                        "def parse():\n    return None",
+                    ),
+                ),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"aNEWb\"\n",
+                ),
+            ],
+        ),
+        (
+            "another test file calls the name",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_parse():\n    assert core.parse() is not None\n",
+                ),
+                (
+                    "tests/test_other.py",
+                    "import re\n\n\ndef test_search():\n    assert re.compile(\"a\").search(\"a\") is not None\n",
+                ),
+            ],
+        ),
+        (
+            "only a function no test uses calls the name",
+            &[
+                ("steps.py", STEPS),
+                ("pipeline.py", PIPELINE),
+                (
+                    "tests/test_pipeline.py",
+                    "from pipeline import Pipeline\nfrom steps import build\n\n\ndef test_build():\n    assert len(build()) == 1\n    assert Pipeline([]).steps == []\n",
+                ),
+            ],
+        ),
+        (
+            "the name is read off a module",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import re\n\nimport core\n\n\ndef test_parse():\n    assert core.parse() is not None\n    assert re.search(\"a\", \"a\") is not None\n",
+                ),
+            ],
+        ),
+        (
+            "a test that never runs calls the name",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import pytest\n\nimport core\n\n\ndef test_parse():\n    assert core.parse() is not None\n\n\n@pytest.mark.skip\ndef test_search():\n    assert core.parse().search(\"dot\") == \"aNEWb\"\n",
+                ),
+            ],
+        ),
+    ];
+    for (name, files) in cases {
+        let (class, missing, _) = finding(files)?;
+        assert_eq!(class, ExposureClass::NoStaticPath, "{name}: {missing}");
+        assert!(!missing.contains("leads to"), "{name}: {missing}");
+    }
+    Ok(())
+}

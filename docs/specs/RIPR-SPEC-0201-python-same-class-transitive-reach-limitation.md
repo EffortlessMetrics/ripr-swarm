@@ -265,12 +265,44 @@ this walk finds no test. The walk does not arrive
 - through a fixture that the test's file, its class or a nearer `conftest.py`
   replaces, or that `parametrize` supplies the parameter for;
 - to a method called on an object from a call, a fixture or a factory, where the
-  class is not named beside the call;
+  class is not named beside the call, unless the reading below finds both
+  apart;
 - for module-level code, which has no name to follow.
 
 It still arrives at a test file through a few uses that may not run: a helper
 with a decorator, a helper method of a test class, a fixture no test takes, and
 the `setUp` of a skipped class that has a base class of the project.
+
+### A class named in one place, its method called in another (#21884)
+
+`def parse(): return Result()` names the class and not the method;
+`parse().search("dot")` in the test, or `for step in self.steps:
+step.process(text)` in tested code, names the method and not the class. So the
+walk above stops at a method: at the owner when it is one, or at a method
+whose code leads to the owner (`Result.search` reads the table that holds
+`dot`). Where the walk finds no test, ripr reads up to 8 of the methods it
+passed, nearest first, in two parts: the test files that the walk reaches from
+the method's class alone, and the calls of the method's name on some object
+(`x.search(..)`, not `self.search(..)`, and not an attribute of an imported
+module). The finding is `static_unknown` with
+`python_transitive_reach_unresolved` when one of those test files has such a
+call in a test that may run or in its other code, or the walk reaches it from
+a definition outside the test files that has one:
+
+> No test calls `dot` directly, but the code of `Result.search` leads to it,
+> and `tests/test_core.py` uses `parse`, whose code leads to class `Result`,
+> and `tests/test_core.py` calls a method named `search` on some object. ripr
+> cannot tell whether that object is a `Result`, or whether that test would
+> notice this change.
+
+Nothing ties the object to the class, so this is weaker than the reading
+above: it relates no test, gives no credit and offers no repair. Code that
+tests never run reads the same way when the class is made by tested code and
+the method's name is called on anything there, which costs that code its
+`no_static_path`. It keeps `no_static_path` when no tested code names the
+class, when the name is called only in another test file, in a test that
+never runs or in code no test reaches, and when more than 24 definitions
+outside the tests call the name. A dunder method follows its class as before.
 
 ### When not found
 
