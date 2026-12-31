@@ -16375,7 +16375,11 @@ pub(in crate::analysis) fn declared_variants_compare_by_value(
 /// #7063: whether the owner's file names the one workspace declaration of
 /// `qualifier` (no import or alias rebinds it) and brings none of its
 /// variants in by `use`.
-pub(super) fn owner_file_names_enum(qualifier: &str, owner: &FunctionSummary, index: &RustIndex) -> bool {
+pub(super) fn owner_file_names_enum(
+    qualifier: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
     index.files().get(&owner.file).is_some_and(|facts| {
         !declaring_file_rebinds(&facts.source, qualifier, true, index)
             && !file_use_statements(&facts.source).iter().any(|statement| {
