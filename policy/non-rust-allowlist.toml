@@ -1200,7 +1200,7 @@ owner = "analysis/typescript"
 surface = "fixtures"
 classification = "fixture"
 reason = "RIPR-SPEC-0247 rule 7 source, test and expected-credit rows read by the integration test."
-covered_by = ["cargo test -p ripr --test typescript_new_default_mock", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p ripr --test suite_typescript typescript_new_default_mock::", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/data/uncertain-delivery/receipt.json"

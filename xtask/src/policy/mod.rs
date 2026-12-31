@@ -67,7 +67,7 @@ pub(crate) use executable_files::check_executable_files;
 #[cfg(all(test, windows))]
 pub(crate) use file_policy::FILE_POLICY_COVERED_BY_BUILD_BUDGET;
 pub(crate) use file_policy::{
-    CoverageEnumeration, check_file_policy, check_file_policy_with,
+    CoverageEnumeration, check_file_policy, check_file_policy_with, check_selectors_in_test_lists,
     is_covered_by_instrument_failure, native_compiler_probe, run_native_policy,
 };
 pub(crate) use fold_changelog::fold_changelog;
