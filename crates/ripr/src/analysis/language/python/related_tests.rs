@@ -2005,13 +2005,15 @@ pub(super) fn unread_test_may_reach_owner(
     // `from m import *` binds the owner and all else the module defines (#21863).
     if unread.iter().any(|test| {
         let modules = owner_import_modules_for(owner, &test.file);
+        let rebinding = &test.constant_rebinding;
         test.imports.iter().any(|import| {
             let source = &import.source_module;
             binds_module(import, &modules)
                 || (may_reach(&import.imported) && modules.contains(source))
                 || (import.imported == "*"
                     && (modules.contains(source) || owner.reexport_modules.contains(source)))
-                || star_import_binds_package_submodule(import, owner, workspace_sources)
+                || (star_import_binds_package_submodule(import, owner, workspace_sources)
+                    && !rebinding.assigns_attribute(&owner.name))
         })
     }) {
         return true;
@@ -5086,6 +5088,7 @@ fn submodule_receivers_scan(
         && let Some(sources) = scope.workspace_sources.as_ref()
         && let Some(receiver) = star_import_submodule_receiver(import, owner, sources)
         && !star_exported_submodule_shadowed(test, import, &receiver)
+        && !test.constant_rebinding.assigns_attribute(&owner.name)
     {
         return vec![receiver];
     }

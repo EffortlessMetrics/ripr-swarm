@@ -132,6 +132,34 @@ fn star_import_submodule_name_shadowed_stays_weak() -> Result<(), String> {
 }
 
 #[test]
+fn star_import_submodule_attribute_replaced_stays_weak() -> Result<(), String> {
+    let init = "__all__ = [\"core\"]\n";
+    let module = "def limit(a, b):\n    return bool(a or b == 2)\n";
+    let sources = HashMap::from([
+        (PathBuf::from("pkg/__init__.py"), init.to_string()),
+        (PathBuf::from("pkg/core.py"), module.to_string()),
+    ]);
+    let class = classify_edit(
+        "pkg/core.py",
+        module,
+        &[
+            (
+                "tests/test_core.py",
+                "from pkg.core import limit\n\n\ndef test_row():\n    assert limit(1, 0) is True\n",
+            ),
+            (
+                "tests/test_star.py",
+                "from pkg import *\nimport rv\ncore.limit = rv.V.limit\n\n\ndef test_star():\n    assert core.limit(0, 5) == 5\n",
+            ),
+        ],
+        &[("pkg/__init__.py", init)],
+        &sources,
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
 fn submodule_receivers_star_import_returns_receiver() -> Result<(), String> {
     let init = "__all__ = [\"m\"]\n";
     let sources = HashMap::from([
