@@ -496,14 +496,14 @@ impl SoleLets {
             let Some(name) = pattern.name() else {
                 continue;
             };
+            let named_at = usize::from(name.syntax().text_range().start());
             let name = name.text().to_string();
             if statement.let_else().is_some()
                 || statement.attrs().next().is_some()
                 || pattern.ref_token().is_some()
                 || pattern.pat().is_some()
                 || declared.get(&name) != Some(&1)
-                || first_mention.get(name.as_str())
-                    != Some(&usize::from(pattern.syntax().text_range().start()))
+                || first_mention.get(name.as_str()) != Some(&named_at)
             {
                 continue;
             }
