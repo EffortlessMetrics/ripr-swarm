@@ -2381,13 +2381,6 @@ impl PythonAdapter {
             inventory_complete.then_some(&project_names),
             &workspace_files,
         );
-        credit_extracted_oracles(
-            &options.root,
-            &mut all_tests,
-            &all_owners,
-            |file| workspace_read.sources.get(file).map(String::as_str),
-            |file| derived_bindings_by_file.get(file),
-        );
         bool_oracle::mark_replaced_method_owners(
             &mut all_owners,
             |file| changed_paths.contains(&normalized_path(file)),
@@ -2418,6 +2411,15 @@ impl PythonAdapter {
                 .iter(),
         );
         related_tests::apply_rival_definition_modules(&mut all_owners);
+        // An import is matched to its owner by the names set above, so the
+        // credit pass runs after them, as in repository mode.
+        credit_extracted_oracles(
+            &options.root,
+            &mut all_tests,
+            &all_owners,
+            |file| workspace_read.sources.get(file).map(String::as_str),
+            |file| derived_bindings_by_file.get(file),
+        );
         related_tests::apply_class_facts(&mut all_owners);
         bool_oracle::mark_repair_blocked_by_runtime_rewrite(
             &mut all_owners,

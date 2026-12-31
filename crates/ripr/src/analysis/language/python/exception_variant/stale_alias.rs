@@ -5,13 +5,13 @@
 use super::{
     Expr, Mod, ModuleBindingFacts, PythonOwner, PythonTest, builtin_chain,
     import_source_module_matches_owner, mentions_identifier, mentions_reflection, names_may_differ,
-    owner_module_paths, owner_scope_leaves_unbound, parse_module_result, plain_class_import,
-    stable_test_bindings,
+    owner_defining_modules_for, owner_scope_leaves_unbound, parse_module_result,
+    plain_class_import, stable_test_bindings,
 };
 
 fn owner_import<'a>(test: &'a PythonTest, owner: &PythonOwner) -> Option<&'a str> {
     let entry = plain_class_import(&test.imports, &owner.name)?;
-    (owner_module_paths(&owner.file).contains(&entry.source_module)
+    (owner_defining_modules_for(owner, &test.file).contains(&entry.source_module)
         && import_source_module_matches_owner(entry, owner, &test.file))
     .then_some(entry.source_module.as_str())
 }

@@ -7,7 +7,7 @@ use super::fixtures::fixture_injects_parameter;
 use super::module_constants::ModuleBindingFacts;
 use super::module_value::{ForeignWrites, keep_unshadowed};
 use super::related_tests::{
-    PythonRelatedCandidate, PythonRelationKind, owner_module_callees, owner_module_paths,
+    PythonRelatedCandidate, PythonRelationKind, owner_defining_modules_for, owner_module_callees,
 };
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, test_body};
@@ -315,7 +315,7 @@ fn row_distinguishes(
         return None;
     };
     let callee = name.id.to_string();
-    let modules = owner_module_paths(&owner.file);
+    let modules = owner_defining_modules_for(owner, &test.file);
     let direct_import = test.imports.iter().any(|import| {
         import.alias == callee
             && import.imported == owner.name
