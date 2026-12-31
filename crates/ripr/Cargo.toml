@@ -697,6 +697,8 @@ test = [
   { name = "typescript_inline_guard_throw", path = "tests/typescript_inline_guard_throw.rs", test = false },
   { name = "typescript_jest_script_config_verify", path = "tests/typescript_jest_script_config_verify.rs", test = false },
   { name = "typescript_jsx_owner_render", path = "tests/typescript_jsx_owner_render.rs", test = false },
+  { name = "typescript_jsx_render_credit", path = "tests/typescript_jsx_render_credit.rs", test = false },
+  { name = "typescript_jsx_unread_check", path = "tests/typescript_jsx_unread_check.rs", test = false },
   { name = "typescript_literal_inputs_agree", path = "tests/typescript_literal_inputs_agree.rs", test = false },
   { name = "typescript_loaded_module_prototype_write", path = "tests/typescript_loaded_module_prototype_write.rs", test = false },
   { name = "typescript_loaded_static_member_write", path = "tests/typescript_loaded_static_member_write.rs", test = false },

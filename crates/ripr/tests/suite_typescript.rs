@@ -114,6 +114,10 @@ mod typescript_inline_guard_throw;
 mod typescript_jest_script_config_verify;
 #[path = "typescript_jsx_owner_render.rs"]
 mod typescript_jsx_owner_render;
+#[path = "typescript_jsx_render_credit.rs"]
+mod typescript_jsx_render_credit;
+#[path = "typescript_jsx_unread_check.rs"]
+mod typescript_jsx_unread_check;
 #[path = "typescript_literal_inputs_agree.rs"]
 mod typescript_literal_inputs_agree;
 #[path = "typescript_loaded_module_prototype_write.rs"]
