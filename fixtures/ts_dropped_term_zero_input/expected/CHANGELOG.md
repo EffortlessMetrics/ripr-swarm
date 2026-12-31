@@ -333,3 +333,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_dropped_term_zero_input (29)
+
+Reason:
+RIPR-SPEC-0243: no repair packet from a call that cannot show the change (#20858)
+
+Command:
+`cargo xtask goldens bless ts_dropped_term_zero_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
