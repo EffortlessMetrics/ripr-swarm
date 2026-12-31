@@ -290,6 +290,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    This includes filters following an INI section comment or a Python
    line separator. Python whitespace, including U+001F, can indent a
    continuation or surround the option name or value.
+   If this INI reading also reveals a collection setting such as
+   `testpaths` or `python_functions` that excludes the test, withhold
+   shape credit. A nearer pytest config, even an empty `pytest.ini`,
+   prevents a parent path setting from excluding the test.
    A source package initializer must also have a known
    UTF-8 interpretation before its contents can count as inert.
    Possible setup effects also withhold this credit. The test directory

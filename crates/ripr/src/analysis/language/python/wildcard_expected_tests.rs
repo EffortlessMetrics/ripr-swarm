@@ -573,7 +573,7 @@ fn shape_from_source(
     source: &str,
     test: &str,
 ) -> Result<crate::domain::Finding, String> {
-    shape_in_run(old, line, source, test, None)
+    shape_in_run(old, line, source, test, &[])
 }
 
 fn shape_in_run(
@@ -581,7 +581,7 @@ fn shape_in_run(
     line: usize,
     source: &str,
     test: &str,
-    pytest_ini: Option<&str>,
+    configs: &[(&str, &str)],
 ) -> Result<crate::domain::Finding, String> {
     use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
     use super::owners_tests::extract_owners;
@@ -591,9 +591,12 @@ fn shape_in_run(
     let mut tests = extract_tests(Path::new("tests/test_lib.py"), test);
     assert!(owners.iter().any(|owner| owner.name == "f"));
     assert_eq!(tests.len(), 1);
-    if let Some(config) = pytest_ini {
+    if !configs.is_empty() {
         let root = tempfile::tempdir().map_err(|err| err.to_string())?;
-        std::fs::write(root.path().join("pytest.ini"), config).map_err(|err| err.to_string())?;
+        std::fs::create_dir(root.path().join("tests")).map_err(|err| err.to_string())?;
+        for (path, contents) in configs {
+            std::fs::write(root.path().join(path), contents).map_err(|err| err.to_string())?;
+        }
         super::collection_config::apply_collection_config(
             &mut tests,
             &std::collections::HashMap::new(),
@@ -695,7 +698,8 @@ fn a_warning_that_can_stop_collection_withholds_wildcard_shape_credit() -> Resul
     use crate::domain::ExposureClass::{Exposed, WeaklyExposed};
     let source = "def helper(x):\n    return x is 1\n\ndef f(n):\n    return [n, n]\n";
     let test = "from src.lib import f\nfrom unittest.mock import ANY\n\ndef test_f():\n    assert f(2) == [ANY]\n";
-    let classify = |config| shape_in_run("    return [n]", 5, source, test, Some(config));
+    let classify =
+        |config| shape_in_run("    return [n]", 5, source, test, &[("pytest.ini", config)]);
     for config in [
         "[pytest]\nfilterwarnings = ignore\n",
         "[pytest] # [unit tests]\nfilterwarnings = ignore\n",
@@ -728,6 +732,42 @@ fn a_warning_that_can_stop_collection_withholds_wildcard_shape_credit() -> Resul
         assert_eq!(strict.class, WeaklyExposed, "{config}");
         assert!(strict.observed_sink.is_none());
     }
+    Ok(())
+}
+
+#[test]
+fn wildcard_shape_needs_a_test_that_pytest_selects() -> Result<(), String> {
+    use crate::domain::ExposureClass::{Exposed, WeaklyExposed};
+    let classify = |configs: &[(&str, &str)]| {
+        shape_in_run(
+            "    return [n]",
+            2,
+            "def f(n):\n    return [n, n]\n",
+            "from src.lib import f\nfrom unittest.mock import ANY\n\ndef test_f():\n    assert f(2) == [ANY]\n",
+            configs,
+        )
+    };
+    let selected = "[pytest] # [selectors]\ntestpaths = tests\n";
+    let excluded = "[pytest] # [selectors]\ntestpaths = unit\n";
+    for config in [
+        ("pytest.ini", excluded),
+        ("tox.ini", excluded),
+        ("pytest.ini", "[pytest]\n# paths\rtestpaths = unit\n"),
+        (
+            "pytest.ini",
+            "[pytest] # [selectors]\npython_functions = check_*\n",
+        ),
+    ] {
+        let finding = classify(&[config])?;
+        assert_eq!(finding.class, WeaklyExposed, "{config:?}");
+        assert!(finding.observed_sink.is_none());
+    }
+    assert_eq!(classify(&[("pytest.ini", selected)])?.class, Exposed);
+    // The nearer empty file ends the search for path selectors (#21908).
+    assert_eq!(
+        classify(&[("pytest.ini", excluded), ("tests/pytest.ini", "")])?.class,
+        Exposed
+    );
     Ok(())
 }
 
