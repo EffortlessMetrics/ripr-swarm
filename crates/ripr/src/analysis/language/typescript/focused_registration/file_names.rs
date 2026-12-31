@@ -21,6 +21,8 @@ enum Kind {
     Param,
     /// An import from a module that is no runner.
     Imported,
+    /// What a call that takes no runner returned.
+    Made,
     /// Anything else, which may be a runner.
     Open,
 }
@@ -33,9 +35,6 @@ pub(super) struct FileNames {
     runners: HashSet<String>,
     /// Names written after they are declared.
     assigned: HashSet<String>,
-    /// `const` and function names that can hold no options object.
-    inert: HashSet<String>,
-    not_inert: HashSet<String>,
     passed_around: bool,
 }
 
@@ -78,7 +77,10 @@ impl FileNames {
     /// Whether `name` at `at` is a runner's test or suite function.
     pub(super) fn is_runner(&self, name: &str, at: u32) -> bool {
         // The name test first: most references are to neither.
-        if !(ROOTS.contains(&name) || self.runners.contains(name)) || self.reads_own(name, at) {
+        if !(ROOTS.contains(&name) || self.runners.contains(name))
+            || self.reads_own(name, at)
+            || self.kind(name, at) == Some(Kind::Made)
+        {
             return false;
         }
         // `context` and `suite` are common names for other things.
@@ -89,31 +91,11 @@ impl FileNames {
     }
 
     pub(super) fn is_imported(&self, name: &str, at: u32) -> bool {
-        self.kind(name, at) == Some(Kind::Imported)
+        matches!(self.kind(name, at), Some(Kind::Imported | Kind::Made))
     }
 
     pub(super) fn runner_is_passed_around(&self) -> bool {
         self.passed_around
-    }
-
-    /// Whether `value` can carry no option this reading misses: a literal, a
-    /// function, an object written here, or a name that is never an object.
-    pub(super) fn is_inert(&self, value: &Expression<'_>) -> bool {
-        match value.get_inner_expression() {
-            Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
-                matches!(
-                    property,
-                    oxc_ast::ast::ObjectPropertyKind::ObjectProperty(_)
-                )
-            }),
-            Expression::Identifier(id) => {
-                let name = id.name.as_str();
-                self.inert.contains(name)
-                    && !self.not_inert.contains(name)
-                    && !self.assigned.contains(name)
-            }
-            other => is_scalar(other),
-        }
     }
 }
 
@@ -128,6 +110,44 @@ fn is_scalar(value: &Expression<'_>) -> bool {
             | Expression::ArrowFunctionExpression(_)
             | Expression::FunctionExpression(_)
     )
+}
+
+/// `make()`, `new Make()`, `make().part`, awaited or not.
+fn is_call_result(value: &Expression<'_>) -> bool {
+    match value.get_inner_expression() {
+        Expression::CallExpression(_) | Expression::NewExpression(_) => true,
+        Expression::AwaitExpression(awaited) => is_call_result(&awaited.argument),
+        Expression::StaticMemberExpression(member) => is_call_result(&member.object),
+        _ => false,
+    }
+}
+
+/// The names the callback of `import("vitest").then(..)` binds.
+fn runner_module_parameters(call: &oxc_ast::ast::CallExpression<'_>) -> Vec<String> {
+    let Expression::StaticMemberExpression(then) = &call.callee else {
+        return Vec::new();
+    };
+    let Expression::ImportExpression(import) = then.object.get_inner_expression() else {
+        return Vec::new();
+    };
+    let runner_module = matches!(&import.source, Expression::StringLiteral(source)
+        if TEST_RUNNER_MODULES.contains(&source.value.as_str()));
+    let parameters = match call.arguments.first().and_then(|a| a.as_expression()) {
+        Some(Expression::ArrowFunctionExpression(arrow)) => &arrow.params,
+        Some(Expression::FunctionExpression(function)) => &function.params,
+        _ => return Vec::new(),
+    };
+    if then.property.name != "then" || !runner_module {
+        return Vec::new();
+    }
+    parameters.items.first().map_or_else(Vec::new, |first| {
+        first
+            .pattern
+            .get_binding_identifiers()
+            .into_iter()
+            .map(|id| id.name.to_string())
+            .collect()
+    })
 }
 
 /// The specifier of `require("..")` or `await import("..")`.
@@ -235,7 +255,7 @@ impl Scan {
 
     /// What a declarator binds, given how many runner or foreign references
     /// its value holds.
-    fn declared(&self, init: &Expression<'_>, outside: usize) -> Kind {
+    fn declared(&self, init: &Expression<'_>, outside: usize, runners: usize) -> Kind {
         if let Some(source) = loaded(init) {
             return if TEST_RUNNER_MODULES.contains(&source) {
                 Kind::Open
@@ -245,6 +265,8 @@ impl Scan {
         }
         if outside == 0 && self.built_here(init) {
             Kind::Own
+        } else if runners == 0 && is_call_result(init) {
+            Kind::Made
         } else {
             Kind::Open
         }
@@ -276,7 +298,6 @@ impl<'a> Visit<'a> for Scan {
                 Kind::Open
             };
             self.bind(id.name.as_str(), kind, false);
-            self.names.inert.insert(id.name.to_string());
         }
     }
 
@@ -352,21 +373,20 @@ impl<'a> Visit<'a> for Scan {
             let runner_module =
                 loaded(init).is_some_and(|source| TEST_RUNNER_MODULES.contains(&source));
             let before = self.outside_references();
+            let runners = self.runner_references;
             walk::walk_variable_declarator(self, declarator);
-            let kind = self.declared(init, self.outside_references() - before);
+            let kind = self.declared(
+                init,
+                self.outside_references() - before,
+                self.runner_references - runners,
+            );
             for id in declarator.id.get_binding_identifiers() {
                 self.bind(id.name.as_str(), kind, hoisted);
             }
-            let constant = declaration.kind == VariableDeclarationKind::Const;
             match &declarator.id {
                 BindingPattern::BindingIdentifier(id) => {
                     if from_runner {
                         self.names.runners.insert(id.name.to_string());
-                    }
-                    if constant && is_scalar(init.get_inner_expression()) {
-                        self.names.inert.insert(id.name.to_string());
-                    } else {
-                        self.names.not_inert.insert(id.name.to_string());
                     }
                 }
                 BindingPattern::ObjectPattern(pattern) => {
@@ -376,7 +396,6 @@ impl<'a> Visit<'a> for Scan {
                             .static_name()
                             .is_some_and(|key| ROOTS.contains(&key.as_ref()));
                         for id in property.value.get_binding_identifiers() {
-                            self.names.not_inert.insert(id.name.to_string());
                             if runner && (from_runner || runner_module) {
                                 self.names.runners.insert(id.name.to_string());
                             }
@@ -416,12 +435,11 @@ impl<'a> Visit<'a> for Scan {
         if let AssignmentTarget::AssignmentTargetIdentifier(target) = &assignment.left {
             self.head(&assignment.right);
             let name = target.name.to_string();
-            self.names.not_inert.insert(name.clone());
             if chain(&assignment.right).is_some_and(|(root, at, _)| self.names.is_runner(root, at))
             {
                 self.names.runners.insert(name.clone());
                 self.names.assigned.insert(name);
-            } else if !self.built_here(&assignment.right) {
+            } else if !self.built_here(&assignment.right) && !is_call_result(&assignment.right) {
                 // A value of unknown origin may be a runner.
                 self.names.assigned.insert(name);
             }
@@ -435,6 +453,11 @@ impl<'a> Visit<'a> for Scan {
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
         self.head(&call.callee);
+        // `import("vitest").then((m) => ..)` hands the runner to a parameter.
+        for id in runner_module_parameters(call) {
+            self.names.runners.insert(id.clone());
+            self.names.assigned.insert(id);
+        }
         walk::walk_call_expression(self, call);
     }
 
@@ -457,7 +480,7 @@ impl<'a> Visit<'a> for Scan {
         let name = identifier.name.as_str();
         self.foreign_references += usize::from(matches!(
             self.names.kind(name, at),
-            Some(Kind::Imported | Kind::Open)
+            Some(Kind::Imported | Kind::Made | Kind::Open)
         ));
         if self.names.is_runner(name, at) {
             self.runner_references += 1;

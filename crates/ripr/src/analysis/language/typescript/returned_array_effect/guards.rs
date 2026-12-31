@@ -4,14 +4,18 @@
 
 use super::*;
 use oxc_ast::ast::{
-    AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern, CallExpression,
-    Declaration, ExportDefaultDeclarationKind, FormalParameters, FunctionBody, IdentifierReference,
-    Program, SimpleAssignmentTarget, TSType, TSTypeAnnotation, VariableDeclaration,
+    ArrowFunctionExpression, AssignmentTargetPropertyIdentifier, BindingIdentifier, BindingPattern,
+    BlockStatement, CallExpression, CatchClause, Class, Declaration, ExportDefaultDeclarationKind,
+    ForInStatement, ForOfStatement, ForStatement, FormalParameter, FormalParameterRest,
+    FormalParameters, Function, FunctionBody, IdentifierReference, Program, SimpleAssignmentTarget,
+    StaticBlock, SwitchStatement, TSType, TSTypeAnnotation, VariableDeclaration,
     VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
-use oxc_span::GetSpan;
+use oxc_span::{GetSpan, Span};
+use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// Whether every declaration in the owner is one the evaluator scopes exactly
 /// as JavaScript does, in code it runs and in code it does not. Only `const`,
@@ -345,18 +349,69 @@ struct Reached {
     first: usize,
     last: usize,
     text: String,
+    /// The statement, and the declaration of each local its test body makes.
+    span: Span,
+    declared: Arc<HashMap<String, Span>>,
 }
 
 /// The assertion statements of a test file that run whenever their test does,
 /// keyed by the line the `test(..)` / `it(..)` call starts on.
 pub(super) struct TestFile {
     reached: HashMap<usize, Vec<Reached>>,
-    bindings: Bindings,
+    names: Names,
 }
 
-/// Where each name of a test file is bound from: the specifier of an import or
-/// `require`, or `None` for any other binding or write.
-type Bindings = HashMap<String, BTreeSet<Option<String>>>;
+/// Where the names of a test file are bound, read and written.
+#[derive(Default)]
+struct Names {
+    bound: HashMap<String, Vec<Binding>>,
+    read: HashMap<String, Vec<u32>>,
+    written: HashMap<String, Vec<u32>>,
+}
+
+/// One binding: the offsets it is visible at, and the specifier of the import
+/// or `require` that makes it (`None` for any other binding).
+struct Binding {
+    scope: Span,
+    from: Option<String>,
+}
+
+impl Binding {
+    fn covers(&self, at: u32) -> bool {
+        self.scope.start <= at && at < self.scope.end
+    }
+}
+
+impl Names {
+    /// Whether `name`, read at `at`, may be something else than its import.
+    fn rebound_at(&self, name: &str, at: u32) -> bool {
+        let Some(bound) = self.bound.get(name) else {
+            return false;
+        };
+        let mut specifiers = BTreeSet::new();
+        for binding in bound.iter().filter(|binding| binding.covers(at)) {
+            match &binding.from {
+                Some(from) => specifiers.insert(from),
+                None => return true,
+            };
+        }
+        specifiers.len() > 1
+    }
+
+    /// Whether some write to `name` reaches no local binding of its own, so
+    /// it replaces what the whole file sees.
+    fn rebound_for_the_file(&self, name: &str) -> bool {
+        self.written.get(name).is_some_and(|writes| {
+            writes.iter().any(|at| {
+                !self.bound.get(name).is_some_and(|bound| {
+                    bound
+                        .iter()
+                        .any(|binding| binding.from.is_none() && binding.covers(*at))
+                })
+            })
+        })
+    }
+}
 
 fn squeeze(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
@@ -381,13 +436,11 @@ impl TestFile {
             if !parsed.errors.is_empty() {
                 return None;
             }
-            let mut runner = Runner {
-                focus_may_hide: super::super::focused_registration::focus_may_be_hidden(
-                    &parsed.program,
-                ),
-                ..Runner::default()
-            };
+            let mut runner = Runner::default();
             runner.visit_program(&parsed.program);
+            for reads in runner.names.read.values_mut() {
+                reads.sort_unstable();
+            }
             if runner.refused {
                 return None;
             }
@@ -401,18 +454,56 @@ impl TestFile {
             tests.visit_program(&parsed.program);
             Some(TestFile {
                 reached: tests.reached,
-                bindings: runner.bindings,
+                names: runner.names,
             })
         })
         .ok()
         .flatten()
     }
 
-    /// Whether the file binds or writes `name` as anything but its one import.
-    pub(super) fn rebinds(&self, name: &str) -> bool {
-        self.bindings
-            .get(name)
-            .is_some_and(|from| from.len() > 1 || from.contains(&None))
+    /// Whether one of the owner's `names` may stand for something else than
+    /// the import where `assertion` of `test` makes its call: a binding of
+    /// that name visible there, or a write that reaches the module's. A
+    /// binding in another test or helper is not visible there.
+    pub(super) fn rebinds(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+        names: &[&str],
+    ) -> bool {
+        let observed = assertion
+            .observed_expression
+            .as_deref()
+            .unwrap_or_default()
+            .trim();
+        let Some(statement) = self.statement(test, assertion) else {
+            return true;
+        };
+        // The statement that asserts, and the one that declares the observed
+        // local. A local declared anywhere else hides where the call is made.
+        let mut sites = vec![statement.span];
+        sites.extend(statement.declared.get(observed).copied());
+        let identifier = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+        if sites.len() == 1 && !observed.is_empty() && observed.chars().all(identifier) {
+            return true;
+        }
+        names.iter().any(|name| {
+            let name = name.split('.').next().unwrap_or(name);
+            if self.names.rebound_for_the_file(name) {
+                return true;
+            }
+            // `read` is in source order.
+            self.names.read.get(name).is_some_and(|reads| {
+                sites.iter().any(|site| {
+                    let from = reads.partition_point(|at| *at < site.start);
+                    reads
+                        .iter()
+                        .skip(from)
+                        .take_while(|at| **at < site.end)
+                        .any(|at| self.names.rebound_at(name, *at))
+                })
+            })
+        })
     }
 
     /// Whether the assertion is a direct statement of its test callback with
@@ -423,6 +514,14 @@ impl TestFile {
         test: &TypeScriptTest,
         assertion: &TypeScriptAssertion,
     ) -> bool {
+        self.statement(test, assertion).is_some()
+    }
+
+    fn statement(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+    ) -> Option<&Reached> {
         let observed = squeeze(assertion.observed_expression.as_deref().unwrap_or_default());
         let expected = squeeze(
             assertion
@@ -430,14 +529,12 @@ impl TestFile {
                 .as_deref()
                 .unwrap_or_default(),
         );
-        self.reached.get(&test.line).is_some_and(|statements| {
-            statements.iter().any(|statement| {
-                statement.first <= assertion.line
-                    && assertion.line <= statement.last
-                    && statement.text.contains(&assertion.matcher)
-                    && statement.text.contains(&observed)
-                    && statement.text.contains(&expected)
-            })
+        self.reached.get(&test.line)?.iter().find(|statement| {
+            statement.first <= assertion.line
+                && assertion.line <= statement.last
+                && statement.text.contains(&assertion.matcher)
+                && statement.text.contains(&observed)
+                && statement.text.contains(&expected)
         })
     }
 }
@@ -481,9 +578,6 @@ const EXPECT_HELPERS: [&str; 11] = [
     "not",
 ];
 
-/// Names that focus a test, which skips the file's other tests.
-const FOCUS_NAMES: [&str; 3] = ["only", "fit", "fdescribe"];
-
 /// Whether anything in a test file may change what its assertions do or
 /// whether its tests run. Comments and string contents are not read, except as
 /// a computed key.
@@ -492,12 +586,9 @@ struct Runner {
     /// Offsets of the `expect`, `process` and hook references seen in a
     /// position that is allowed.
     allowed: Vec<u32>,
-    /// Offsets of the bindings an import or `require` makes.
-    loaded: Vec<u32>,
-    bindings: Bindings,
-    /// A focus may reach a registration in a form the test index does not
-    /// read, so a focus name anywhere refuses the file.
-    focus_may_hide: bool,
+    names: Names,
+    /// Enclosing scopes, innermost last, and which of them are functions.
+    scopes: Vec<(Span, bool)>,
     refused: bool,
 }
 
@@ -506,67 +597,36 @@ impl Runner {
         self.refused |= matches!(name, "skip" | "extend" | "arguments");
     }
 
-    /// A focus name anywhere but a plain registration, whose focus the test
-    /// index reads. It matters only where a focus may hide from that reading.
-    fn focus(&mut self, name: &str, at: u32) {
-        self.refused |=
-            self.focus_may_hide && FOCUS_NAMES.contains(&name) && !self.allowed.contains(&at);
-    }
-
-    fn bind(&mut self, name: &str, from: Option<&str>) {
-        self.bindings
+    /// Bind `name` in the innermost scope, or for `var` in the function's.
+    fn bind(&mut self, name: &str, from: Option<&str>, hoisted: bool) {
+        let scope = self
+            .scopes
+            .iter()
+            .rev()
+            .find(|(_, function)| !hoisted || *function)
+            .map_or(Span::new(0, u32::MAX), |(span, _)| *span);
+        self.names
+            .bound
             .entry(name.to_string())
             .or_default()
-            .insert(from.map(str::to_string));
+            .push(Binding {
+                scope,
+                from: from.map(str::to_string),
+            });
     }
 
-    /// Allow the focus names `call` spells as a plain registration:
-    /// `test.only(..)`, `it("..", { only: true }, fn)`, `fit(..)`.
-    fn allow_focus(&mut self, call: &CallExpression<'_>) {
-        let mut callee = &call.callee;
-        let root = loop {
-            match callee {
-                Expression::CallExpression(inner) => callee = &inner.callee,
-                Expression::StaticMemberExpression(member) => {
-                    callee = &member.object;
-                }
-                Expression::Identifier(id) => break id,
-                _ => return,
-            }
-        };
-        if matches!(root.name.as_str(), "fit" | "fdescribe") {
-            self.allowed.push(root.span.start);
-        }
-        if !matches!(
-            root.name.as_str(),
-            "test" | "it" | "specify" | "describe" | "context" | "suite"
-        ) {
-            return;
-        }
-        let mut callee = &call.callee;
-        loop {
-            match callee {
-                Expression::CallExpression(inner) => callee = &inner.callee,
-                Expression::StaticMemberExpression(member) => {
-                    if member.property.name == "only" {
-                        self.allowed.push(member.property.span.start);
-                    }
-                    callee = &member.object;
-                }
-                _ => break,
-            }
-        }
-        for argument in &call.arguments {
-            if let Some(Expression::ObjectExpression(options)) = argument.as_expression() {
-                for property in &options.properties {
-                    if let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property
-                        && !property.shorthand
-                    {
-                        self.allowed.push(property.key.span().start);
-                    }
-                }
-            }
-        }
+    fn write(&mut self, name: &str, at: u32) {
+        self.names
+            .written
+            .entry(name.to_string())
+            .or_default()
+            .push(at);
+    }
+
+    fn scoped(&mut self, span: Span, function: bool, walk: impl FnOnce(&mut Self)) {
+        self.scopes.push((span, function));
+        walk(self);
+        self.scopes.pop();
     }
 }
 
@@ -592,14 +652,17 @@ impl<'a> Visit<'a> for Runner {
     fn visit_identifier_name(&mut self, identifier: &oxc_ast::ast::IdentifierName<'a>) {
         let name = identifier.name.as_str();
         self.name(name);
-        self.focus(name, identifier.span.start);
         self.refused |= matches!(name, "expect" | "process");
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         let name = identifier.name.as_str();
         self.name(name);
-        self.focus(name, identifier.span.start);
+        self.names
+            .read
+            .entry(name.to_string())
+            .or_default()
+            .push(identifier.span.start);
         if (matches!(name, "expect" | "process") || HOOKS.contains(&name))
             && !self.allowed.contains(&identifier.span.start)
         {
@@ -610,10 +673,6 @@ impl<'a> Visit<'a> for Runner {
     fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
         let name = identifier.name.as_str();
         self.name(name);
-        self.focus(name, identifier.span.start);
-        if !self.loaded.contains(&identifier.span.start) {
-            self.bind(name, None);
-        }
         self.refused |=
             RUNNER_NAMES.contains(&name) && !self.allowed.contains(&identifier.span.start);
     }
@@ -631,7 +690,7 @@ impl<'a> Visit<'a> for Runner {
             && import.source.value.starts_with('.');
         for specifier in import.specifiers.iter().flatten() {
             let local = specifier.local().name.as_str();
-            self.bind(local, Some(import.source.value.as_str()));
+            self.bind(local, Some(import.source.value.as_str()), false);
             if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named) = specifier {
                 let imported = named.imported.name();
                 self.name(imported.as_str());
@@ -649,12 +708,18 @@ impl<'a> Visit<'a> for Runner {
                 self.allowed.push(identifier.span.start);
             }
         }
-        // `const x = require("..")` or `const { x } = require("..")` binds
-        // what an import of the same name would.
-        if let Some(specifier) = declarator.init.as_ref().and_then(loaded_specifier) {
-            let specifier = specifier.to_string();
-            let bound = match &declarator.id {
-                BindingPattern::BindingIdentifier(id) => vec![&**id],
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    // `const x = require("..")` or `const { x } = require("..")` binds what
+    // an import of the same name would.
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        let hoisted = declaration.kind == VariableDeclarationKind::Var;
+        for declarator in &declaration.declarations {
+            let specifier = declarator.init.as_ref().and_then(loaded_specifier);
+            // `const { a: b } = require(..)` renames: `b` is not the import
+            // of that name.
+            let renamed: Vec<u32> = match &declarator.id {
                 BindingPattern::ObjectPattern(pattern) => pattern
                     .properties
                     .iter()
@@ -662,25 +727,134 @@ impl<'a> Visit<'a> for Runner {
                         BindingPattern::BindingIdentifier(id)
                             if property.key.static_name().as_deref() == Some(id.name.as_str()) =>
                         {
-                            Some(&**id)
+                            None
                         }
-                        _ => None,
+                        other => Some(other.get_binding_identifiers()),
                     })
+                    .flatten()
+                    .map(|id| id.span.start)
+                    .collect(),
+                BindingPattern::ArrayPattern(pattern) => pattern
+                    .elements
+                    .iter()
+                    .flatten()
+                    .flat_map(|element| element.get_binding_identifiers())
+                    .map(|id| id.span.start)
                     .collect(),
                 _ => Vec::new(),
             };
-            for id in bound {
-                self.loaded.push(id.span.start);
-                self.bind(id.name.as_str(), Some(&specifier));
+            for id in declarator.id.get_binding_identifiers() {
+                let from = specifier.filter(|_| !renamed.contains(&id.span.start));
+                self.bind(id.name.as_str(), from, hoisted);
             }
         }
-        walk::walk_variable_declarator(self, declarator);
+        walk::walk_variable_declaration(self, declaration);
     }
 
-    // `[build] = ..` and `build = ..` replace what an earlier binding held.
+    fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
+        for id in parameter.pattern.get_binding_identifiers() {
+            self.bind(id.name.as_str(), None, true);
+        }
+        walk::walk_formal_parameter(self, parameter);
+    }
+
+    fn visit_formal_parameter_rest(&mut self, parameter: &FormalParameterRest<'a>) {
+        for id in parameter.rest.argument.get_binding_identifiers() {
+            self.bind(id.name.as_str(), None, true);
+        }
+        walk::walk_formal_parameter_rest(self, parameter);
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        // A declaration's name belongs to the scope around it.
+        if function.is_declaration()
+            && let Some(id) = &function.id
+        {
+            self.bind(id.name.as_str(), None, false);
+        }
+        self.scoped(function.span, true, |runner| {
+            if !function.is_declaration()
+                && let Some(id) = &function.id
+            {
+                runner.bind(id.name.as_str(), None, false);
+            }
+            walk::walk_function(runner, function, flags);
+        });
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.scoped(arrow.span, true, |runner| {
+            walk::walk_arrow_function_expression(runner, arrow);
+        });
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if class.is_declaration()
+            && let Some(id) = &class.id
+        {
+            self.bind(id.name.as_str(), None, false);
+        }
+        self.scoped(class.span, false, |runner| {
+            if !class.is_declaration()
+                && let Some(id) = &class.id
+            {
+                runner.bind(id.name.as_str(), None, false);
+            }
+            walk::walk_class(runner, class);
+        });
+    }
+
+    fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
+        self.scoped(block.span, false, |runner| {
+            walk::walk_block_statement(runner, block);
+        });
+    }
+
+    fn visit_static_block(&mut self, block: &StaticBlock<'a>) {
+        self.scoped(block.span, true, |runner| {
+            walk::walk_static_block(runner, block);
+        });
+    }
+
+    fn visit_switch_statement(&mut self, statement: &SwitchStatement<'a>) {
+        self.scoped(statement.span, false, |runner| {
+            walk::walk_switch_statement(runner, statement);
+        });
+    }
+
+    fn visit_for_statement(&mut self, statement: &ForStatement<'a>) {
+        self.scoped(statement.span, false, |runner| {
+            walk::walk_for_statement(runner, statement);
+        });
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        self.scoped(statement.span, false, |runner| {
+            walk::walk_for_in_statement(runner, statement);
+        });
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        self.scoped(statement.span, false, |runner| {
+            walk::walk_for_of_statement(runner, statement);
+        });
+    }
+
+    fn visit_catch_clause(&mut self, clause: &CatchClause<'a>) {
+        self.scoped(clause.span, false, |runner| {
+            if let Some(parameter) = &clause.param {
+                for id in parameter.pattern.get_binding_identifiers() {
+                    runner.bind(id.name.as_str(), None, false);
+                }
+            }
+            walk::walk_catch_clause(runner, clause);
+        });
+    }
+
+    // `[build] = ..` and `build = ..` replace what a binding held.
     fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) = target {
-            self.bind(identifier.name.as_str(), None);
+            self.write(identifier.name.as_str(), identifier.span.start);
         }
         walk::walk_simple_assignment_target(self, target);
     }
@@ -689,16 +863,8 @@ impl<'a> Visit<'a> for Runner {
         &mut self,
         property: &AssignmentTargetPropertyIdentifier<'a>,
     ) {
-        self.bind(property.binding.name.as_str(), None);
+        self.write(property.binding.name.as_str(), property.binding.span.start);
         walk::walk_assignment_target_property_identifier(self, property);
-    }
-
-    // A quoted `"only"` key.
-    fn visit_property_key(&mut self, key: &oxc_ast::ast::PropertyKey<'a>) {
-        if let oxc_ast::ast::PropertyKey::StringLiteral(literal) = key {
-            self.focus(literal.value.as_str(), literal.span.start);
-        }
-        walk::walk_property_key(self, key);
     }
 
     fn visit_static_member_expression(
@@ -724,25 +890,14 @@ impl<'a> Visit<'a> for Runner {
         &mut self,
         member: &oxc_ast::ast::ComputedMemberExpression<'a>,
     ) {
-        let key = match &member.expression {
-            Expression::StringLiteral(key) => Some(key.value.as_str()),
-            Expression::TemplateLiteral(key) if key.expressions.is_empty() => key
-                .quasis
-                .first()
-                .and_then(|quasi| quasi.value.cooked.as_ref())
-                .map(|cooked| cooked.as_str()),
-            _ => None,
-        };
-        if let Some(key) = key {
-            self.name(key);
-            self.refused |= self.focus_may_hide && FOCUS_NAMES.contains(&key);
+        if let Expression::StringLiteral(key) = &member.expression {
+            self.name(key.value.as_str());
         }
         self.refused |= matches!(member.object, Expression::ThisExpression(_));
         walk::walk_computed_member_expression(self, member);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        self.allow_focus(call);
         let callee = match &call.callee {
             Expression::Identifier(id) => {
                 if id.name == "expect" || HOOKS.contains(&id.name.as_str()) {
@@ -818,6 +973,24 @@ impl Tests<'_> {
     }
 
     fn body(&mut self, test_line: usize, body: &FunctionBody<'_>) {
+        let declared: HashMap<String, Span> = body
+            .statements
+            .iter()
+            .filter_map(|statement| match statement {
+                Statement::VariableDeclaration(declaration) => Some(declaration),
+                _ => None,
+            })
+            .flat_map(|declaration| {
+                declaration.declarations.iter().flat_map(|declarator| {
+                    declarator
+                        .id
+                        .get_binding_identifiers()
+                        .into_iter()
+                        .map(|id| (id.name.to_string(), declaration.span))
+                })
+            })
+            .collect();
+        let declared = Arc::new(declared);
         for statement in &body.statements {
             if let Statement::ExpressionStatement(expression) = statement {
                 let called = match &expression.expression {
@@ -835,6 +1008,8 @@ impl Tests<'_> {
                         first: self.line(span.start),
                         last: self.line(span.end),
                         text: squeeze(&self.source[span.start as usize..span.end as usize]),
+                        span,
+                        declared: Arc::clone(&declared),
                     };
                     self.reached.entry(test_line).or_default().push(reached);
                 }

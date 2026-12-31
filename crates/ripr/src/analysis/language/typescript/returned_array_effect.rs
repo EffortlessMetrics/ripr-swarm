@@ -238,12 +238,7 @@ fn assertion_cases<'a>(
         if bare_is_owner {
             names.push(owner.name.as_str());
         }
-        // #23031: a local of the same name may stand in for the import.
-        if names.is_empty()
-            || names
-                .iter()
-                .any(|name| file.rebinds(name.split('.').next().unwrap_or(name)))
-        {
+        if names.is_empty() {
             continue;
         }
         for assertion in &test.assertions {
@@ -276,6 +271,10 @@ fn assertion_cases<'a>(
             }
             if !observes_imported_owner_result(test, assertion, owner, &[], bare_is_owner, &aliases)
             {
+                continue;
+            }
+            // #23031: a local of the same name may stand in for the import.
+            if file.rebinds(test, assertion, &names) {
                 continue;
             }
             cases.push(Case {

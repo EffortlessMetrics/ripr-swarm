@@ -511,37 +511,45 @@ runners disagree. A file that imports `node:test` keeps its reading: that
 runner honours `only` just under `--test-only`. A member named `only` on
 any other object is not a focus, except as in the next paragraph.
 
-Amended 2026-12-31 (#23031, other spellings of a focus): a file also holds a
-focused registration when it (a) reads `.only`, `["only"]` or a literal
-template key off a test or suite root, a runner-module import or a local
-bound from one (`const o = test.only`, `test["only"](..)`,
-`(test.only)(..)`, `const t = test.extend({}); t.only(..)`,
-`globalThis.test.only(..)`), or destructures `only` from one; (b) calls
-`<name>.only("title", fn)`; (c) gives a registration an options object with an
-`only` key whose value is not written `false`, inline, spread, chosen by a
-condition or held in a local; or (d) refers to Jest's `fit` / `fdescribe`
-without declaring or importing that name itself (`@jest/globals` excepted).
-(c) applies in a file that imports `vitest`, or to an imported test: Jest and
-mocha read no options object. A call of `fit` / `fdescribe` with fewer than two
-arguments registers nothing. The limitation names the spelling: `.only`, `fit`
-or `fdescribe`, or `only: true` (#17986).
+Amended 2026-12-31 (#23031, other spellings of a focus): a runner name
+(`test`, `it`, `specify`, `describe`, `context`, `suite`, or a local bound
+from a runner-module import or from one of those) is a root however it is
+bound, including an import from a local module and a callback parameter,
+unless the file builds the value itself from expressions that hold no runner.
+On such a root a file holds a focused registration when it (a) calls `.only`
+with any arguments; (b) reads `.only`, `["only"]` or a literal template key
+off it (`const o = test.only`, `test["only"](..)`, `(test.only)(..)`,
+`const t = test.extend({}); t.only(..)`, `globalThis.test.only(..)`), or
+destructures `only` from it, except that a member read off a parameter, off an
+imported `context` / `suite` or off what a call that takes no runner returned
+is no focus; or (c) gives a registration an options object with an `only` key
+whose value is not written `false`, inline, spread, chosen by a condition or
+held in a local (on an imported, returned or parameter root, a member the
+runner does not register through, such as `suite.run(..)`, counts only a
+written `only: true`). (d) It also does when it refers to Jest's `fit` /
+`fdescribe` without declaring or importing that name itself (`@jest/globals`
+excepted). (c) applies in a file that imports `vitest`, or to an imported
+root: Jest and mocha read no options object. A call of `fit` / `fdescribe`
+with fewer than two arguments registers nothing. The callback of
+`import("vitest").then(..)` binds a runner. The limitation names the spelling:
+`.only`, `fit` or `fdescribe`, or `only: true` (#17986).
 
-Which names are runners is read from the file's bindings. A root name the file
-builds itself (from literals, objects, arrays, functions or classes holding no
-runner) is not a root, and neither is a parameter, catch binding or `let`
-without a value where only a member is read. (b) and (c) never apply to a
-value the file builds. On an imported or unknown name that is no runner, (c)
-also needs the title and callback of a registration and ignores an `only`
-value written as an array, object, string, number or `null`. A file that
-passes a runner around as a value (`[test]`, `{ t: test }`, `reg(test)`) has
-no such values: every name may then hold the runner.
+Any other name is never a focus when it is imported from a module that is no
+runner or holds what a call that takes no runner returned
+(`route.only("/x", fn)`, `app.get("/users", schema, fn)`). Otherwise it is one
+only in a file that passes a runner around as a value (`[test]`,
+`{ t: test }`, `reg(test)`), for `<name>.only("title", fn)` or for a titled
+call with a callback whose `only` value can be a flag (not written as an
+array, object, string, number or `null`, inline or through a local).
 
 A registration is itself focused by an `only` member, `fit` / `fdescribe` or a
 literal `{ only: true }`; one focused only through a local or a computed value
 is read as unfocused. Not read: options imported from another module, returned
-by a call, held in a member or written by assignment, a key built at run time,
-`.only` read off an imported test under another name without a call, and
-`.only` called with a title that is not written as a literal.
+by a call, held in a member or filled by `Object.assign`, a key built at run
+time, a runner handed out under another name by a local module (`t.only(..)`,
+`myTest.only(..)`, `get().only(..)`), a focus registered by a helper module,
+`.only` read off a parameter and called later, and a `globals: true` run's
+options in a file with no `vitest` import.
 
 Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
 the files its `test.include` patterns match (by default
@@ -6183,9 +6191,13 @@ Required, all together:
   no earlier statement there that can `return` or `throw`, and that callback
   takes no parameter (a test context can skip the test) and is not a generator
   (its body never runs);
-- the test file binds the owner's local name from one module only, by `import`,
-  `require` or `await import`: no other declaration, parameter, destructuring
-  or assignment of that name anywhere in the file (#23031);
+- where the asserting statement, or the declaration of the local it observes,
+  reads the owner's local name, the name is the `import`, `require` or
+  `await import` of one module: no declaration, parameter or destructuring of
+  that name is in scope there, and no assignment in the file replaces the
+  module-wide binding. A binding in another test or helper does not count. An
+  observed local declared anywhere but directly in the test body grants
+  nothing (#23031);
 - every argument and the expected value are literals (ASCII strings, numbers,
   booleans, `null`, arrays of these);
 - both bodies evaluate completely in the bounded evaluator, which reads
@@ -6201,16 +6213,6 @@ its code:
 
 - names `skip`, `extend` or `arguments` as an identifier, property or literal
   computed key, or indexes `this`;
-- names `only`, `fit` or `fdescribe` as an identifier, property, object key or
-  literal computed key, other than as a direct `test.only(..)` /
-  `describe.only(..)` chain, an `only` key written in a registration's own
-  options or a direct `fit(..)` / `fdescribe(..)` call, while a focus could
-  hide from the focused registration rule: the file passes a runner around,
-  gives a registration an argument other than a literal, function, inline
-  object without a spread or constant of those, reads `.only` / `.fit` off a
-  name that is neither a runner nor a value the file builds, or hands an
-  `only` options object to a call of such a name other than `expect` /
-  `assert` (#23031);
 - uses `expect` other than as a call or `expect.<helper>` (`any`, `anything`,
   `arrayContaining`, `objectContaining`, `stringContaining`, `stringMatching`,
   `closeTo`, `assertions`, `hasAssertions`, `soft`, `not`), or imports it under

@@ -232,3 +232,78 @@ fn a_generator_callback_or_a_rebound_owner_name_observes_no_push() -> Result<(),
     }
     Ok(())
 }
+
+fn assert_every_owner(tests: &str, exposed: bool) -> Result<(), String> {
+    let test = asserting();
+    for owner in [RETURNED, PUSHED] {
+        let read = classification(owner, &format!("{tests}\n{test}"))?;
+        assert_eq!(read == "exposed", exposed, "{read}: {tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_runner_name_that_is_imported_or_a_parameter_focuses_the_file() -> Result<(), String> {
+    for focus in [
+        "import { suite as context } from '../src/h';\nconst name = 'o';\ncontext.only(name, () => {});",
+        "import { suite as context } from '../src/h';\nconst cb = () => {};\ncontext.only('o', cb);",
+        "import { suite as context } from '../src/h';\ncontext.only('o');",
+        "import { withRunner } from '../src/h';\nconst name = 'o';\nwithRunner((it) => { it.only(name, () => {}); });",
+        "import { withRunner } from '../src/h';\nwithRunner((it) => { it.only(); });",
+        "import { withRunner } from '../src/h';\nconst name = 'o';\nwithRunner((it) => { it(name, { only: true }, () => {}); });",
+        "import { withRunner } from '../src/h';\nconst cb = () => {};\nwithRunner((it) => { it('o', { only: true }, cb); });",
+        "await import('vitest').then((m) => m.test.only('o', () => {}));",
+    ] {
+        assert_every_owner(focus, false)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn only_and_fit_on_other_things_focus_nothing() -> Result<(), String> {
+    for other in [
+        "import { route } from '../src/h';\nroute.only('/x', () => {});",
+        "import { app } from '../src/h';\nconst schema = { only: ['id'] };\napp.get('/users', schema, () => {});",
+        "import { express } from '../src/h';\nconst app = express();\nconst schema = { only: ['id'] };\napp.get('/users', schema, () => {});",
+        "import { scenario, parse } from '../src/h';\nscenario('s', { only: parse('x') }, () => {});",
+        "import { createContext } from '../src/h';\nconst context = createContext();\ntest('u', () => { expect(context.only).toBe(1); });",
+        "import { createContext } from '../src/h';\nlet context;\ntest('u', () => { context = createContext(); expect(context.only).toBe(1); });",
+        "import { parse } from '../src/h';\ntest('u', () => { expect(parse('a').only).toBe('a'); });",
+        "import { model } from '../src/h';\ntest('u', () => { expect(model.fit(1)).toBe(1); });",
+        "import { config, program } from '../src/h';\ntest('u', () => { expect(config.only).toBe(program.opts().only); });",
+        "test('u', () => { expect({ fit: 'cover' }.fit).toBe('cover'); });",
+    ] {
+        assert_every_owner(other, true)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_owner_name_bound_out_of_sight_of_the_call_keeps_credit() -> Result<(), String> {
+    for other in [
+        "test('u', () => { expect([1].map((build) => build)).toEqual([1]); });",
+        "test('u', () => { const build = 1; expect(build).toBe(1); });",
+        "const show = (build) => build;",
+        "test('u', () => { for (const build of [1]) { expect(build).toBe(1); } });",
+        "test('u', () => { const { build } = { build: 7 }; expect(build).toBe(7); });",
+        "test('u', () => { function build() {} expect(build()).toBe(undefined); });",
+        "test('u', () => { let build = 1; build = 2; expect(build).toBe(2); });",
+    ] {
+        assert_every_owner(other, true)?;
+    }
+    let shadow = "const [build] = [() => ['xx']];";
+    for tests in [
+        format!(
+            "test('t', () => {{ {shadow} const got = build('x'); expect(got).toStrictEqual(['xx']); }});"
+        ),
+        format!(
+            "test('t', () => {{ let got; {{ {shadow} got = build('x'); }} expect(got).toStrictEqual(['xx']); }});"
+        ),
+        format!(
+            "test('t', () => {{ if (1) {{ {shadow} var got = build('x'); }} expect(got).toStrictEqual(['xx']); }});"
+        ),
+    ] {
+        assert_ne!(classification(PUSHED, &tests)?, "exposed", "{tests}");
+    }
+    Ok(())
+}

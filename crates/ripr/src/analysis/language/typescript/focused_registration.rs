@@ -104,6 +104,46 @@ fn chain<'e>(mut current: &'e Expression<'_>) -> Option<(&'e str, u32, bool)> {
     }
 }
 
+/// The members a runner registers through: `describe.concurrent.each(..)`.
+const REGISTRATION_MEMBERS: [&str; 12] = [
+    "only",
+    "skip",
+    "todo",
+    "concurrent",
+    "sequential",
+    "shuffle",
+    "serial",
+    "parallel",
+    "each",
+    "for",
+    "fails",
+    "extend",
+];
+
+/// Whether every member of `callee` is one a runner registers through, so
+/// `suite.run(..)` is not read as a registration.
+fn registers_by_name(mut callee: &Expression<'_>) -> bool {
+    loop {
+        match callee.get_inner_expression() {
+            Expression::CallExpression(inner) => callee = &inner.callee,
+            Expression::TaggedTemplateExpression(tagged) => callee = &tagged.tag,
+            Expression::Identifier(_) => return true,
+            other => {
+                let Some((object, name)) = member(other) else {
+                    return false;
+                };
+                if !(REGISTRATION_MEMBERS.contains(&name)
+                    || ROOTS.contains(&name)
+                    || matches!(name, "skipIf" | "runIf"))
+                {
+                    return false;
+                }
+                callee = object;
+            }
+        }
+    }
+}
+
 /// How much an `only` value has to say before it counts.
 #[derive(Clone, Copy, PartialEq)]
 enum Reading {
@@ -175,8 +215,10 @@ pub(crate) fn call_is_focused(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
 /// file's unfocused tests.
 struct Focus<'f> {
     names: &'f FileNames,
-    /// Locals holding options with an `only` key.
+    /// Locals holding options with an `only` key, as a runner reads them.
     options: HashSet<String>,
+    /// Those whose `only` value can be a flag, as any other call reads them.
+    flag_options: HashSet<String>,
     /// `fit` / `fdescribe` the file declares or imports as something else.
     own: HashSet<String>,
     /// References to `fit` / `fdescribe`, other than a call too short to
@@ -192,9 +234,6 @@ struct Focus<'f> {
     global_fit: bool,
     /// A registration is given options that focus it.
     option: bool,
-    /// Something this reading does not follow may carry a focus to a
-    /// registration.
-    may_hide: bool,
 }
 
 impl<'f> Focus<'f> {
@@ -202,6 +241,7 @@ impl<'f> Focus<'f> {
         Self {
             names,
             options: HashSet::new(),
+            flag_options: HashSet::new(),
             own: HashSet::new(),
             globals: HashSet::new(),
             short_calls: HashSet::new(),
@@ -209,23 +249,13 @@ impl<'f> Focus<'f> {
             only: false,
             global_fit: false,
             option: false,
-            may_hide: names.runner_is_passed_around(),
         }
     }
 
     /// `object.only` or `object.fit`, read or called.
     fn member_read(&mut self, object: &Expression<'_>, name: &str) {
-        if let Some((root, at, _)) = chain(object) {
-            let runner = self.names.is_runner(root, at);
-            self.only |= runner && name == "only";
-            // Kept or called under a name this reading does not know.
-            self.may_hide |= !runner
-                && (name == "only" || FOCUS_GLOBALS.contains(&name))
-                && !self.names.is_own(root, at);
-        } else {
-            // `new Holder().get().only`: a receiver with no name to follow.
-            self.may_hide |= name == "only" || FOCUS_GLOBALS.contains(&name);
-        }
+        self.only |= name == "only"
+            && chain(object).is_some_and(|(root, at, _)| self.names.is_runner(root, at));
         self.global_fit |= FOCUS_GLOBALS.contains(&name)
             && matches!(object.get_inner_expression(), Expression::Identifier(id)
                 if GLOBAL_OBJECTS.contains(&id.name.as_str()));
@@ -240,6 +270,14 @@ impl<'f> Focus<'f> {
             return;
         }
         let runner = self.names.is_runner(root, at);
+        // A runner name counts however it is bound: imported from a local
+        // module, or a parameter.
+        let named = runner || ROOTS.contains(&root);
+        // Any other name may hold a runner only where the file passes one
+        // around, and never when it is imported: `route.only("/x", fn)`.
+        if !named && (!self.names.runner_is_passed_around() || self.names.is_imported(root, at)) {
+            return;
+        }
         // A test or suite registration: a title and a callback.
         let registers = matches!(
             call.arguments.first(),
@@ -250,43 +288,29 @@ impl<'f> Focus<'f> {
                 Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
             )
         });
-        // `myTest.only("..", fn)` on an imported or extended test.
-        self.only |= only && registers;
-        let reading = if runner {
-            Reading::Runner
+        // `suite.only(..)` with any arguments: a runner skips the other
+        // tests whatever the title and callback are, or with neither.
+        self.only |= only && (named || registers);
+        // Options need a title or a callback beside them. Jest and mocha
+        // read none; an imported test may be an extended Vitest one.
+        if call.arguments.len() < 2 || !(self.vitest || self.names.is_imported(root, at)) {
+            return;
+        }
+        let (reading, options) = if runner || (named && registers_by_name(&call.callee)) {
+            (Reading::Runner, &self.options)
+        } else if named {
+            // `suite.slow(..)`: only a written `only: true` says so.
+            (Reading::Surely, &self.options)
+        } else if registers {
+            (Reading::Flag, &self.flag_options)
         } else {
-            Reading::Flag
+            return;
         };
-        let calls_back = call.arguments.iter().any(|argument| {
-            matches!(
-                argument,
-                Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
-            )
-        });
-        // Jest and mocha read no options object; an imported test may be an
-        // extended Vitest one.
-        let reads_options = self.vitest || self.names.is_imported(root, at);
-        if reads_options && (registers || runner) && call.arguments.len() > 1 {
-            for argument in call.arguments.iter().filter_map(Argument::as_expression) {
-                self.option |= focusing_value(argument, reading, &self.options);
-            }
-        }
-        // A title is never an option; anything else unread may be one.
-        if (runner || calls_back) && call.arguments.len() > 1 {
-            self.may_hide |= call.arguments.iter().skip(1).any(|argument| {
-                argument
-                    .as_expression()
-                    .is_none_or(|argument| !self.names.is_inert(argument))
-            });
-        }
-        // Options handed to a helper another module may register through.
-        if !runner && !matches!(root, "expect" | "assert") {
-            self.may_hide |= call
-                .arguments
-                .iter()
-                .filter_map(Argument::as_expression)
-                .any(|argument| focusing_value(argument, Reading::Flag, &self.options));
-        }
+        self.option |= call
+            .arguments
+            .iter()
+            .filter_map(Argument::as_expression)
+            .any(|argument| focusing_value(argument, reading, options));
     }
 }
 
@@ -297,10 +321,13 @@ impl<'a> Visit<'a> for Focus<'_> {
                 chain(init).is_some_and(|(root, at, _)| self.names.is_runner(root, at));
             match &declarator.id {
                 BindingPattern::BindingIdentifier(local) => {
-                    if let Expression::ObjectExpression(object) = init.get_inner_expression()
-                        && focusing_options(object, Reading::Runner, &self.options)
-                    {
-                        self.options.insert(local.name.to_string());
+                    if let Expression::ObjectExpression(object) = init.get_inner_expression() {
+                        if focusing_options(object, Reading::Runner, &self.options) {
+                            self.options.insert(local.name.to_string());
+                        }
+                        if focusing_options(object, Reading::Flag, &self.flag_options) {
+                            self.flag_options.insert(local.name.to_string());
+                        }
                     }
                 }
                 BindingPattern::ObjectPattern(pattern) => {
@@ -352,6 +379,18 @@ impl<'a> Visit<'a> for Focus<'_> {
             && let Expression::Identifier(object) = &target.object
         {
             self.options.insert(object.name.to_string());
+            if !matches!(
+                assignment.right.get_inner_expression(),
+                Expression::ArrayExpression(_)
+                    | Expression::ObjectExpression(_)
+                    | Expression::StringLiteral(_)
+                    | Expression::NumericLiteral(_)
+                    | Expression::NullLiteral(_)
+                    | Expression::BooleanLiteral(_)
+            ) || matches!(&assignment.right, Expression::BooleanLiteral(value) if value.value)
+            {
+                self.flag_options.insert(object.name.to_string());
+            }
         }
         walk::walk_assignment_expression(self, assignment);
     }
@@ -384,16 +423,6 @@ impl<'a> Visit<'a> for Focus<'_> {
     fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
 
     fn visit_ts_type_annotation(&mut self, _: &oxc_ast::ast::TSTypeAnnotation<'a>) {}
-}
-
-/// Whether a focus may reach a registration of this file in a form
-/// [`file_focus`] does not read: a runner passed around as
-/// a value, or a registration or helper given options it cannot see into.
-pub(crate) fn focus_may_be_hidden(program: &oxc_ast::ast::Program<'_>) -> bool {
-    let names = FileNames::of_program(program);
-    let mut focus = Focus::of(&names);
-    focus.visit_program(program);
-    focus.may_hide
 }
 
 /// The condition text for the file's unfocused tests, when it holds a
