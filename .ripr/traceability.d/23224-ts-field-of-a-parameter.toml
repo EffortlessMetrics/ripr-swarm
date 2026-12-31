@@ -7,4 +7,5 @@ code = [
 tests = [
   "crates/ripr/src/analysis/language/typescript/parameter_field/tests.rs::a_field_set_on_a_returned_parameter_is_the_only_change",
   "crates/ripr/src/analysis/language/typescript/parameter_field/tests.rs::a_field_that_something_else_can_read_is_not",
+  "crates/ripr/src/analysis/language/typescript/parameter_field/tests.rs::a_check_of_the_field_on_the_argument_is_told_from_one_on_the_result",
 ]

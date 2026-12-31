@@ -65,3 +65,27 @@ fn a_test_object_with_accessors_is_seen() {
     assert!(may_hold_accessors("f(new Item())"));
     assert!(!may_hold_accessors("expect(f({ a: 'new' }).a).toBe(1)"));
 }
+
+#[test]
+fn a_check_of_the_field_on_the_argument_is_told_from_one_on_the_result() {
+    let fields = [TypeScriptChangedField {
+        key: "limit".to_string(),
+        value: "3".to_string(),
+        old_value: "2".to_string(),
+    }];
+    let reads = |observed: &str, body: &str| {
+        reads_field_of_argument(observed, body, &fields, &["f".to_string()])
+    };
+    let argument =
+        "const o: any = { name: 'n' };\nexpect(f(o).name).toBe('n');\nexpect(o.limit).toBe(3);";
+    assert!(reads("o.limit", argument));
+    assert!(!reads("o.name", argument));
+    assert!(!reads("f(o).limit", argument));
+    for result in [
+        "const r = f({});",
+        "const r: any = f({});",
+        "let r;\nr = f({});",
+    ] {
+        assert!(!reads("r.limit", result), "{result}");
+    }
+}

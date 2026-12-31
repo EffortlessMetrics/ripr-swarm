@@ -137,5 +137,40 @@ pub(crate) fn may_hold_accessors(body: &str) -> bool {
     .any(|word| !words(&body, word).is_empty())
 }
 
+/// Whether an assertion on `observed` reads the edited field on the object the
+/// test handed over (`f(o); expect(o.limit)`). It notices the edit without
+/// reading the result, so the test keeps the reading it had. `names` call the
+/// function: a local that holds such a call is the result.
+pub(crate) fn reads_field_of_argument(
+    observed: &str,
+    body: &str,
+    fields: &[TypeScriptChangedField],
+    names: &[impl AsRef<str>],
+) -> bool {
+    let Some((object, key)) = observed.trim().split_once('.') else {
+        return false;
+    };
+    let plain = !object.is_empty()
+        && object
+            .chars()
+            .all(|ch| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch));
+    if !plain || !fields.iter().any(|field| field.key == key) {
+        return false;
+    }
+    let body = ts_mask_literals_and_comments(body);
+    let holds_result = words(&body, object).into_iter().any(|at| {
+        // `const r = f(o)`, `const r: Result = f(o)`, `r = f(o)`.
+        let rest = body[at + object.len()..].trim_start();
+        let line = rest.lines().next().unwrap_or("");
+        rest.starts_with([':', '='])
+            && line.split_once('=').is_some_and(|(_, value)| {
+                names
+                    .iter()
+                    .any(|name| !words(value, name.as_ref()).is_empty())
+            })
+    });
+    !holds_result
+}
+
 #[cfg(test)]
 mod tests;

@@ -15,6 +15,8 @@ The rule applies when
   take its value;
 - neither the old nor the new value can write to anything (no call, no `=`);
 - no related test spells `get`, `set`, `new`, `Proxy` or `defineProperty`,
-  which could make setting one field move another.
+  which could make setting one field move another;
+- no value assertion of a related test reads the edited field on the object it
+  handed over (`f(o); expect(o.limit).toBe(3)`): that notices the edit too.
 
 In every other case the finding keeps the reading it had.
