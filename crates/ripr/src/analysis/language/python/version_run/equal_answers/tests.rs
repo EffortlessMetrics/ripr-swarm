@@ -245,6 +245,94 @@ fn one_call_with_two_answers_keeps_the_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// `f(5)` is 10 and 15, and each body passes with both (#23542).
+#[test]
+fn two_answers_that_no_check_tells_apart_earn_no_credit() -> Result<(), String> {
+    let changed = ("n * 2", "n * 3");
+    let arm = "def f(n):\n    if n > 3:\n        return EDIT\n    return 0\n";
+    let blind = [
+        "assert f(5) > 3",
+        "f(5)",
+        "got = f(5)",
+        "assert isinstance(f(5), int)",
+        "assert f(5)",
+        "assert f(5) != 3",
+        "for n in (4, 5):\n    assert f(n) > n",
+        "assert f(4) == f(4)",
+        "assert f(5) > f(4)",
+        "assert len([f(5)]) == 1",
+        "assert f(5) == 10 or f(5) == 15",
+        "assert f(5) > 3, f(4)",
+        "print(f(5))",
+    ];
+    let telling = [
+        "assert f(5) > 12",
+        "assert f(5) < 12",
+        "assert f(5) == 15",
+        "got = f(5)\nassert got > 12",
+        // No reading follows the name, so the credit stays.
+        "got = f(5)\nassert got > 3",
+    ];
+    for (checks, wanted) in [
+        (blind.as_slice(), ExposureClass::WeaklyExposed),
+        (telling.as_slice(), ExposureClass::Exposed),
+    ] {
+        let bodies: Vec<String> = checks
+            .iter()
+            .flat_map(|check| {
+                [
+                    format!("{check}\nassert f(0) == 0"),
+                    format!("assert f(0) == 0\n{check}"),
+                ]
+            })
+            .collect();
+        let rows: Vec<_> = bodies
+            .iter()
+            .flat_map(|body| {
+                [RETURN, arm].map(|source| (source, changed.0, changed.1, body.as_str()))
+            })
+            .collect();
+        assert_eq!(other_than(wanted, &rows)?, Vec::<String>::new());
+    }
+    let finding = finding(
+        RETURN,
+        changed.0,
+        changed.1,
+        &test_of("assert f(5) > 3\nassert f(0) == 0"),
+    )?;
+    let missing = finding.missing.join(" ");
+    assert!(
+        missing.contains("`f(5)` returns `10` with the old line and `15` with the new one")
+            && missing.contains("Assert that `f(5) == 15`."),
+        "{missing}"
+    );
+    Ok(())
+}
+
+/// The `unittest` checks are run the same way.
+#[test]
+fn a_unittest_check_that_holds_with_both_answers_earns_no_credit() -> Result<(), String> {
+    for (check, wanted) in [
+        ("self.assertGreater(f(5), 3)", ExposureClass::WeaklyExposed),
+        ("self.assertTrue(f(5))", ExposureClass::WeaklyExposed),
+        ("self.assertIsNotNone(f(5))", ExposureClass::WeaklyExposed),
+        (
+            "self.assertIsInstance(f(5), int)",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("self.assertGreater(f(5), 12)", ExposureClass::Exposed),
+        ("self.assertEqual(f(5), 15)", ExposureClass::Exposed),
+        ("self.assertAlmostEqual(f(5), 15)", ExposureClass::Exposed),
+    ] {
+        let tests = format!(
+            "import unittest\nfrom src.m import f\n\n\nclass TestF(unittest.TestCase):\n    def test_f(self):\n        {check}\n        self.assertEqual(f(0), 0)\n"
+        );
+        let class = finding(RETURN, "n * 2", "n * 3", &tests)?.class;
+        assert_eq!(class, wanted, "{check}");
+    }
+    Ok(())
+}
+
 /// Every call has one value on both lines as far as the reading goes, but
 /// something it does not read may tell them apart.
 #[test]
