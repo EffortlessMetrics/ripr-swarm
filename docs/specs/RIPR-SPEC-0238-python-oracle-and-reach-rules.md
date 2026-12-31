@@ -1690,7 +1690,11 @@ the module's name, and a `from app.status import code` copy do not observe
 it, and `nonlocal` state, which no test can name, is not credited. The fallback also leaves out the
 owner's parameter names: a test local or a pass-through field such as `e.doc`
 for `self.doc = doc` matches a parameter name without observing which branch
-ran (#17434). An exact error-variant assertion still reads the parameter
+ran (#17434). It leaves out every other name the owner's body binds in its own
+scope too, such as a loop index: with `if idx == 0:` changed, `{"idx": 0}` in
+the data of a test reads nothing of the owner (#22963). A body with a nested
+function or class, or with bindings ripr cannot list, keeps those names. An
+exact error-variant assertion still reads the parameter and local
 names, because it observes whether the guarded raise fired; the argument-raise
 gate (#18850) then checks the message it expects. For a changed method the fallback also needs a tie to its class: the
 test calls the method on an object bound to the class, names the class, or
