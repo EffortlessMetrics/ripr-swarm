@@ -137,8 +137,8 @@ fn module_file(
     let flat = source_dir.join(format!("{module}.rs"));
     let nested = source_dir.join(module).join("mod.rs");
     match (
-        index.files().contains_key(&flat),
-        index.files().contains_key(&nested),
+        index.files().get(&flat).is_some(),
+        index.files().get(&nested).is_some(),
     ) {
         (true, false) => Some(flat),
         (false, true) => Some(nested),
