@@ -992,9 +992,19 @@ fn extract_source_facts_with(
         &imports,
         &mut snapshot.owners,
     );
-    snapshot
-        .owners
-        .push(module_owner(file, source, module_range, &file_imports));
+    let mut whole_module = module_owner(file, source, module_range, &file_imports);
+    whole_module.class_facts.held_values = super::module_callees::module_held_values(&module.body);
+    let rebound = |name: &String| {
+        module_rebound_names.contains(name) || opaque_module_rebound_names.contains(name)
+    };
+    whole_module
+        .class_facts
+        .held_values
+        .retain_mut(|(holder, names)| {
+            names.retain(|name| !rebound(name));
+            !rebound(holder) && !names.is_empty()
+        });
+    snapshot.owners.push(whole_module);
     super::shared_list::reshare_owner_imports(&mut snapshot.owners);
     let module_values = super::module_constants::module_stable_names(source, &module.body);
     let admission = PythonAdmissionContext::of_module(&module.body, &imports, &dotted_dir(file))

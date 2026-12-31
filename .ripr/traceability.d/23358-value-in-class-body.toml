@@ -1,0 +1,10 @@
+# A Python function held in a class body, decorator or table names the limit (#23358), RIPR-SPEC-0201.
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/tests/python_held_outside_functions.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/transitive_reach/held_outside_functions.rs",
+  "crates/ripr/src/analysis/language/python/module_callees.rs",
+]

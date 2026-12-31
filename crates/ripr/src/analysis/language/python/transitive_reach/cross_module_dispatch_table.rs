@@ -18,7 +18,7 @@ fn top_level_function(candidate: &PythonOwner) -> bool {
         && candidate.qualified_name == candidate.name
 }
 
-fn imported_owner_local_names(
+pub(super) fn imported_owner_local_names(
     caller: &PythonOwner,
     owner: &PythonOwner,
     owners: &[PythonOwner],

@@ -205,6 +205,25 @@ reach a function that holds the owner as a value. Classification stays
 callable that runs the owner is not traced, and nothing shows the test's
 assertion observes the owner's result.
 
+A value held outside every function body gets the same disclosure (#23358):
+
+- a class whose body, keyword or decorator holds the owner
+  (`on: object = rate`, `ons = {"r": rate}`, `rate = staticmethod(rate)`,
+  `Annotated[int, AfterValidator(rate)]`, a method default or decorator
+  argument), including through a module value bound once
+  (`Int = Annotated[int, AfterValidator(rate)]`);
+- a function decorated with it as an argument (`@wraps_with(rate)`);
+- a module table or alias bound once that holds it.
+
+The test must name that holder, imported from its module, or reach a function
+of that module that calls the holder or passes it on. The holder's module is
+the owner's file, or a file whose import names it. A name the module binds
+again, a name the class itself defines and an attribute read
+(`rate.__name__`) hold nothing. The missing line then says a test may reach a
+class, decorated function or table that holds the owner. An import-time
+registration (`register("r", rate)`) has no name a test could spell and is not
+read.
+
 ### When not found
 
 Leave the finding exactly as the direct-call classifier produced it.
