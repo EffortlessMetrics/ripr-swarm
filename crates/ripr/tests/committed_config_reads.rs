@@ -362,7 +362,7 @@ fn uncommitted_doctest_settings_stay_out_of_a_committed_check() -> Done {
     // A committed hook still decides once the disk has lost its directory.
     let hook = "def pytest_collection_modifyitems(items):\n    items.clear()\n";
     let hooked = hooked(RUN, hook)?;
-    let clean = hooked.clean("no_static_path")?;
+    let clean = hooked.clean("static_unknown")?;
     std::fs::remove_dir_all(hooked.root.join("hooks")).map_err(|error| error.to_string())?;
     hooked.assert_reads(&clean, "a lost directory")
 }

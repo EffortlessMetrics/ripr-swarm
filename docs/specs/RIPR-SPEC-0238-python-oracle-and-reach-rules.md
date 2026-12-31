@@ -3415,6 +3415,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     for the generated assertion. Every doctest pointer names its real file and
     the 1-based line of the prompt (`py-idioms-doctest-separator` credited,
     `py-idioms-doctest-short-input` stays a gap, #9619).
+    Doctests may also start in a way this rule does not read: a
+    `--doctest-modules` line of a root command file (`tox.ini`,
+    `noxfile.py`, `Makefile` and the like) or of a `.github/workflows` file,
+    or `doctest.testmod(..)` / `DocTestSuite(..)` with an argument in a test
+    file. A changed function with a `>>>` example that calls it and no
+    related test then abstains (`static_unknown`,
+    `opaque_custom_assertion_helper`) and names that file; no test relates
+    and nothing is credited (#23468).
     Text files are collected the same way through `--doctest-glob` (#17649).
     When `addopts` holds one or more `--doctest-glob` patterns (`=value` or
     the next token) and nothing else the refusals above name, the walk
