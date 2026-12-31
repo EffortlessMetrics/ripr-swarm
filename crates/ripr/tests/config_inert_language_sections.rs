@@ -49,7 +49,7 @@ fn warning(section: &str, language: &str) -> String {
     };
     if let Some(feature) = missing {
         return format!(
-            "warning: {section} has no effect because languages.enabled does not list `{language}`, and this ripr binary was built without Cargo feature `{feature}`, so adding `{language}` there would be refused; keep the section for a ripr build with that feature, or remove it"
+            "warning: {section} has no effect because languages.enabled does not list `{language}`, and this ripr binary was built without Cargo feature `{feature}`, so this build cannot analyze `{language}` even when it is listed; remove the section, or use a ripr build with that feature and list `{language}` there"
         );
     }
     format!(

@@ -332,39 +332,55 @@ fn doctor_without_a_config_skips_rust_checks_without_blaming_a_file() -> Result<
 }
 
 /// A Rust-only list beside preview-language sections: the warning must not tell
-/// the user to list a language this binary would then refuse (#20845).
+/// the user to list a language this binary cannot analyze (#20845). It holds
+/// for the root's own file, where listing it is refused, and for an inherited
+/// file, where the listed language is left out.
 #[cfg(not(any(feature = "lang-python", feature = "lang-typescript")))]
 #[test]
 fn check_inert_preview_sections_do_not_advise_an_uncompiled_language() -> Result<(), String> {
-    let repo = Repo::new()?;
-    let member = repo.0.join("member");
-    std::fs::write(
-        member.join("ripr.toml"),
-        "[languages]\nenabled = [\"rust\"]\n\n[languages.python]\n\n[typescript]\n",
-    )
-    .map_err(|error| error.to_string())?;
-    let output = ripr()
-        .arg("check")
-        .arg("--root")
-        .arg(&member)
-        .arg("--diff")
-        .arg(member.join("diff.patch"))
-        .output()
-        .map_err(|error| format!("run ripr check: {error}"))?;
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{stderr}");
-    for (section, language, feature) in [
-        ("[languages.python]", "python", "lang-python"),
-        ("[typescript]", "typescript", "lang-typescript"),
-    ] {
-        let expected = format!(
-            "{section} has no effect because languages.enabled does not list `{language}`, and this ripr binary was built without Cargo feature `{feature}`"
-        );
-        assert!(stderr.contains(&expected), "{stderr}");
-        assert!(
-            !stderr.contains(&format!("add `{language}` to languages.enabled")),
-            "{stderr}"
-        );
+    for inherited in [false, true] {
+        let repo = Repo::new()?;
+        let member = repo.0.join("member");
+        let config = if inherited {
+            repo.0.join("ripr.toml")
+        } else {
+            member.join("ripr.toml")
+        };
+        std::fs::write(
+            &config,
+            "[languages]\nenabled = [\"rust\"]\n\n[languages.python]\n\n[typescript]\n",
+        )
+        .map_err(|error| error.to_string())?;
+        let output = ripr()
+            .arg("check")
+            .arg("--root")
+            .arg(&member)
+            .arg("--diff")
+            .arg(member.join("diff.patch"))
+            .output()
+            .map_err(|error| format!("run ripr check: {error}"))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "inherited={inherited}: {stderr}");
+        for (section, language, feature) in [
+            ("[languages.python]", "python", "lang-python"),
+            ("[typescript]", "typescript", "lang-typescript"),
+        ] {
+            let expected = format!(
+                "{section} has no effect because languages.enabled does not list `{language}`, and this ripr binary was built without Cargo feature `{feature}`, so this build cannot analyze `{language}` even when it is listed"
+            );
+            assert!(
+                stderr.contains(&expected),
+                "inherited={inherited}: {stderr}"
+            );
+            assert!(
+                !stderr.contains(&format!("add `{language}` to languages.enabled")),
+                "inherited={inherited}: {stderr}"
+            );
+            assert!(
+                !stderr.contains("would be refused"),
+                "inherited={inherited}: {stderr}"
+            );
+        }
     }
     Ok(())
 }
