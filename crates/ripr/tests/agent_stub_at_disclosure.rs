@@ -1082,7 +1082,7 @@ fn a_bare_location_keeps_the_refusal_of_its_own_condition() -> Result<(), String
 /// Cut down from fd `cli.rs`, whose long help got a new sentence (#22540).
 #[test]
 fn a_line_of_help_text_gets_a_reason_and_no_stub() -> Result<(), String> {
-    let source = "pub struct Arg(pub String);\nimpl Arg {\n    pub fn long_help(self, text: &str) -> Self {\n        Arg(self.0 + text)\n    }\n    pub fn named(self, text: &str) -> Self {\n        Arg(self.0 + text)\n    }\n}\npub fn exec(arg: Arg) -> Arg {\n    arg.long_help(\n        \"Execute a command.\\n\\\n         '{}': path\",\n    )\n}\npub fn exec_name(arg: Arg) -> Arg {\n    arg.named(\n        \"exec\",\n    )\n}\n#[cfg(test)]\nmod tests {\n}\n";
+    let source = "pub struct Arg(pub String);\nimpl Arg {\n    pub fn long_help(self, text: &str) -> Self {\n        Arg(self.0 + text)\n    }\n    pub fn named(self, text: &str) -> Self {\n        Arg(self.0 + text)\n    }\n}\npub fn exec(arg: Arg) -> Arg {\n    arg.long_help(\n        \"Execute a command.\\n\\\n         '{}': path\",\n    )\n}\npub fn exec_name(arg: Arg) -> Arg {\n    arg.named(\n        \"exec\",\n    )\n}\npub mod clap {}\n#[cfg(test)]\nmod tests {\n}\n";
     let scratch = Scratch::create("help_text", source)?;
     let help = stub(&scratch.0, "src/lib.rs:13", Some("return_value"), false)?;
     let said = String::from_utf8_lossy(&help.stderr).to_string();
@@ -1093,5 +1093,18 @@ fn a_line_of_help_text_gets_a_reason_and_no_stub() -> Result<(), String> {
     let said = String::from_utf8_lossy(&name.stdout).to_string();
     assert!(name.status.success(), "{said}");
     assert!(said.contains("exec_name("), "{said}");
+    Ok(())
+}
+
+/// A builder that is not clap's has a `help` too: its text is part of the
+/// value the function returns, so the stub stays (#22540).
+#[test]
+fn a_help_text_outside_a_command_line_keeps_its_stub() -> Result<(), String> {
+    let source = "#[derive(Debug, PartialEq)]\npub struct Metric(pub String);\nimpl Metric {\n    pub fn help(self, text: &str) -> Self {\n        Metric(self.0 + text)\n    }\n}\npub fn requests() -> Metric {\n    Metric(String::new())\n        .help(\"Requests served\")\n}\n#[cfg(test)]\nmod tests {\n}\n";
+    let scratch = Scratch::create("metric_help", source)?;
+    let output = stub(&scratch.0, "src/lib.rs:10", Some("return_value"), false)?;
+    let said = String::from_utf8_lossy(&output.stdout).to_string();
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("requests()"), "{said}");
     Ok(())
 }
