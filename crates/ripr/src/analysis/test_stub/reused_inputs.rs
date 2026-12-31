@@ -55,7 +55,8 @@ use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxKind, SyntaxNode, TextSi
 const ASSERTIONS: [&str; 3] = ["assert", "assert_eq", "assert_ne"];
 
 /// Attributes a copied-from test may carry: none rewrites or skips its body.
-pub(super) const PLAIN_TEST_ATTRIBUTES: [&str; 6] = ["test", "allow", "expect", "warn", "deny", "doc"];
+pub(super) const PLAIN_TEST_ATTRIBUTES: [&str; 6] =
+    ["test", "allow", "expect", "warn", "deny", "doc"];
 
 /// Attributes any item in the test module may carry without blocking the
 /// copy: the plain test attributes, `cfg`, `should_panic`, `ignore`, and
@@ -666,11 +667,16 @@ fn standard_macros_only(
         });
     // An import or rename may also replace a standard derive or attribute
     // such as `#[test]`.
-    let replaced = standard_names_replaced(file, &|name| {
-        STANDARD_DERIVES.contains(&name)
-            || PLAIN_TEST_ATTRIBUTES.contains(&name)
-            || MODULE_ATTRIBUTES.contains(&name)
-    });
+    let replaced = standard_names_replaced(
+        file,
+        &|name| STANDARD_MACROS.contains(&name),
+        &|name| {
+            STANDARD_DERIVES.contains(&name)
+                || PLAIN_TEST_ATTRIBUTES.contains(&name)
+                || MODULE_ATTRIBUTES.contains(&name)
+        },
+        true,
+    );
     // The test module's own outer attributes sit outside its body, so read
     // them from the innermost module whose body holds the whole scope.
     let module_attributes = file
@@ -730,13 +736,18 @@ pub(super) fn leaves_before(function: &ast::Fn, node: &SyntaxNode) -> bool {
     })
 }
 
-/// Whether the file may replace a standard macro or one of the `also`
-/// names: a `macro_rules!` or `macro` of a standard macro's name, a `use`
-/// or rename that binds a standard macro's or an `also` name, or any
-/// `#[macro_use]`.
-pub(super) fn standard_names_replaced(file: &SourceFile, also: &dyn Fn(&str) -> bool) -> bool {
-    let standard = |name: &str| STANDARD_MACROS.contains(&unraw(name));
-    let replaceable = |name: &str| standard(name) || also(unraw(name));
+/// Whether the file may replace one of the `macros` or `also` names: a
+/// `macro_rules!` or `macro` named like one of `macros`, a `use` or rename
+/// that binds a `macros` or `also` name, or, when `macro_use` counts, any
+/// `#[macro_use]`. Names are compared without `r#`.
+pub(super) fn standard_names_replaced(
+    file: &SourceFile,
+    macros: &dyn Fn(&str) -> bool,
+    also: &dyn Fn(&str) -> bool,
+    macro_use: bool,
+) -> bool {
+    let standard = |name: &str| macros(unraw(name));
+    let replaceable = |name: &str| macros(unraw(name)) || also(unraw(name));
     file.syntax().descendants().any(|node| {
         if matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
             return node
@@ -756,11 +767,12 @@ pub(super) fn standard_names_replaced(file: &SourceFile, also: &dyn Fn(&str) -> 
                 .and_then(|segment| segment.name_ref())
                 .is_some_and(|imported| replaceable(imported.text()));
         }
-        ast::Attr::cast(node).is_some_and(|attr| {
-            attr.meta()
-                .and_then(|meta| meta.simple_name())
-                .is_some_and(|attr_name| attr_name == "macro_use")
-        })
+        macro_use
+            && ast::Attr::cast(node).is_some_and(|attr| {
+                attr.meta()
+                    .and_then(|meta| meta.simple_name())
+                    .is_some_and(|attr_name| attr_name == "macro_use")
+            })
     })
 }
 

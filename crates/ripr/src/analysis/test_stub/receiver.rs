@@ -17,8 +17,9 @@
 //!    runs the call on every pass: it carries only plain attributes (not
 //!    `ignore`), and the call sits under no branch, loop, `let .. else`
 //!    block or short-circuit operator, in no labeled block with an earlier
-//!    `break`, and after no `return`, `?` or macro that may hide one
-//!    (#21745, `donor_runs_call`);
+//!    `break`, and after no `return`, `?` or macro that may hide one: a
+//!    macro that is not a standard one, or one whose name the file
+//!    replaces (#21745, #23318, `donor_runs_call`);
 //! 2. a no-argument constructor named `new`, `empty` or `default`, in that
 //!    order;
 //! 3. `<T as ::core::default::Default>::default()` when `T`, spelled without
@@ -313,9 +314,12 @@ fn reused_call(
 ///   it (a `break` elsewhere cannot skip the call);
 /// - no `return` or `?` comes before it, one inside a macro's tokens
 ///   included (`leaves_before`, shared with the input copy);
-/// - every macro before it is a standard one with no other macro call in
-///   its tokens, and the file does not replace a standard macro or a plain
-///   attribute; any other macro may expand to an early `return`.
+/// - every macro before it, and every macro called in its tokens, is an
+///   unqualified standard one, since any other may expand to an early
+///   `return`;
+/// - the file leaves those macros and the test's attributes as the standard
+///   ones: it defines, imports or renames nothing to one of their names,
+///   and has no `#[macro_use]` when a macro comes before the call.
 fn donor_runs_call(call: &ra_ap_syntax::SyntaxNode) -> bool {
     use super::reused_inputs::{
         PLAIN_TEST_ATTRIBUTES, STANDARD_MACROS, leaves_before, standard_names_replaced,
@@ -330,8 +334,7 @@ fn donor_runs_call(call: &ra_ap_syntax::SyntaxNode) -> bool {
     {
         return false;
     }
-    let before_call =
-        |range: ra_ap_syntax::TextRange| range.end() <= call.text_range().start();
+    let before_call = |range: ra_ap_syntax::TextRange| range.end() <= call.text_range().start();
     let conditional = call
         .ancestors()
         .take_while(|ancestor| !ast::Fn::can_cast(ancestor.kind()))
@@ -360,46 +363,101 @@ fn donor_runs_call(call: &ra_ap_syntax::SyntaxNode) -> bool {
     if conditional || leaves_before(&function, call) {
         return false;
     }
-    let opaque_macro_first = function
+    // Every macro before the call is a standard one, and so is every macro
+    // called in its tokens; `relied` collects their names.
+    let mut relied: Vec<String> = Vec::new();
+    let earlier_macros = function
         .syntax()
         .descendants()
         .filter_map(ast::MacroCall::cast)
-        .filter(|earlier| before_call(earlier.syntax().text_range()))
-        .any(|earlier| {
-            let standard = earlier.path().is_some_and(|path| {
-                path.qualifier().is_none()
-                    && path
-                        .segment()
-                        .and_then(|segment| segment.name_ref())
-                        .is_some_and(|name| STANDARD_MACROS.contains(&unraw(name.text())))
-            });
-            !standard || earlier.token_tree().is_some_and(|tree| calls_macro(&tree))
-        });
-    if opaque_macro_first {
-        return false;
+        .filter(|earlier| before_call(earlier.syntax().text_range()));
+    for earlier in earlier_macros {
+        let Some(name) = earlier
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .map(|name| unraw(name.text()).to_string())
+            .filter(|name| STANDARD_MACROS.contains(&name.as_str()))
+        else {
+            return false;
+        };
+        relied.push(name);
+        if !earlier
+            .token_tree()
+            .is_none_or(|tree| standard_macros_in_tokens(&tree, &mut relied))
+        {
+            return false;
+        }
     }
+    // The file must leave those macros and the test's own attributes as the
+    // standard ones: a `use tokio::test;` turns a bare `#[test]` into a
+    // harness attribute, and a local `println!` may return.
+    let attributes: Vec<String> = function
+        .attrs()
+        .filter_map(|attr| attr.meta().and_then(|meta| meta.simple_name()))
+        .map(|name| name.to_string())
+        .collect();
     call.ancestors()
         .last()
         .and_then(ast::SourceFile::cast)
         .is_some_and(|file| {
-            !standard_names_replaced(&file, &|name| PLAIN_TEST_ATTRIBUTES.contains(&name))
+            !standard_names_replaced(
+                &file,
+                &|name| relied.iter().any(|used| used == name),
+                &|name| attributes.iter().any(|carried| carried == name),
+                !relied.is_empty(),
+            )
         })
 }
 
-/// Whether a macro's tokens spell another macro call: a name directly
-/// followed by `!` (`assert!(!ready)` and `a != b` do not).
-fn calls_macro(tree: &ast::TokenTree) -> bool {
+/// Reads the macro calls spelled in a macro's tokens (a name, `!`, then an
+/// opening delimiter, so `a != b` and `!ready` are none) into `names`.
+/// `false` when one is not an unqualified standard macro, or the tokens
+/// define a macro.
+fn standard_macros_in_tokens(tree: &ast::TokenTree, names: &mut Vec<String>) -> bool {
+    use super::reused_inputs::STANDARD_MACROS;
     use ra_ap_syntax::SyntaxKind;
-    let tokens: Vec<SyntaxKind> = tree
+    let tokens: Vec<ra_ap_syntax::SyntaxToken> = tree
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .map(|token| token.kind())
-        .filter(|kind| !kind.is_trivia())
+        .filter(|token| !token.kind().is_trivia())
         .collect();
-    tokens
-        .windows(2)
-        .any(|pair| matches!(pair, [SyntaxKind::IDENT, SyntaxKind::BANG]))
+    let mut qualified = false;
+    for window in tokens.windows(3) {
+        let [name, bang, open] = window else {
+            continue;
+        };
+        let after_path = qualified;
+        qualified = matches!(name.kind(), SyntaxKind::COLON | SyntaxKind::COLON2);
+        if bang.kind() != SyntaxKind::BANG {
+            continue;
+        }
+        // `macro_rules! name { .. }` has a name where a call has a delimiter.
+        if name.kind() == SyntaxKind::IDENT && name.text() == "macro_rules" {
+            return false;
+        }
+        if !matches!(
+            open.kind(),
+            SyntaxKind::L_PAREN | SyntaxKind::L_BRACK | SyntaxKind::L_CURLY
+        ) {
+            continue;
+        }
+        match name.kind() {
+            SyntaxKind::IDENT => {
+                let called = unraw(name.text());
+                if after_path || !STANDARD_MACROS.contains(&called) {
+                    return false;
+                }
+                names.push(called.to_string());
+            }
+            // `try!(..)` of the 2015 edition returns early.
+            SyntaxKind::TRY_KW => return false,
+            _ => {}
+        }
+    }
+    true
 }
 
 /// The name of the `#[test]` function whose own body runs `node` to

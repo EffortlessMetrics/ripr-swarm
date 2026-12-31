@@ -976,12 +976,14 @@ In order:
    `match`, loop, `let .. else` block or `&&`/`||` and in no labeled block
    with a `break` before it, and before it in the test comes no `return`
    or `?` (an earlier macro's tokens included) and no macro that may
-   expand to one: a macro outside the input copy's standard list (so
-   `include_str!` and a qualified `std::println!` refuse too), a macro
-   call inside a standard macro's tokens, or any macro when the file
-   redefines or imports a standard macro's or plain attribute's name or
-   uses `#[macro_use]`. A diverging call before it (`panic!()`, `todo!()`,
-   `process::exit`) is not read; the
+   expand to one (#23318): every macro before the call, and every macro
+   called in its tokens, is an unqualified one from the input copy's
+   standard list (so `include_str!`, a qualified `std::println!` and
+   `assert!(skip_if_offline!(..))` refuse, while `assert_eq!(v, vec![1])`
+   does not), and the file defines, imports or renames nothing to the name
+   of one of those macros or of an attribute the test carries, and has no
+   `#[macro_use]` when a macro comes before the call. A diverging call
+   before it (`panic!()`, `todo!()`, `process::exit`) is not read; the
    test function is an item of the test
    module itself (not of a module nested in it, and not declared inside
    another function, a `const` block or an impl), and

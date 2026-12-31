@@ -6504,7 +6504,62 @@ impl Bucket {
         ),
         (
             "",
-            "        assert!(!false);\n        assert!(1 != 2);\n        let _b = Bucket::new(777);\n",
+            "        let a = 1;\n        assert!(!false);\n        assert!(a != 2);\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // A standard macro inside a standard one is fine; a qualified one,
+        // a 2015 `try!` or a macro defined in the tokens is not.
+        (
+            "",
+            "        assert_eq!(vec![1], vec![1]);\n        assert!(matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        (
+            "",
+            "        assert!(std::matches!(1, 1));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(try!(Some(true)));\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!({ macro_rules! skip { () => { true }; } true });\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        // The file replaces a name the test relies on: a macro called
+        // before the call, or an attribute the test carries. The same
+        // items copy when the test relies on neither.
+        (
+            "    use other::println;\n",
+            "        println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use crate::guard as dbg;\n",
+            "        dbg!(1);\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    #[macro_use]\n    mod helpers {}\n",
+            "        println!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use tokio::test;\n",
+            "        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    use other::println;\n    use log::warn;\n    #[macro_use]\n    mod helpers {}\n",
+            "        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        (
+            "    use log::warn;\n    macro_rules! println { () => { return; }; }\n",
+            "        assert!(true);\n        let _b = Bucket::new(777);\n",
             true,
         ),
         // After a macro defined elsewhere that may return; a standard
