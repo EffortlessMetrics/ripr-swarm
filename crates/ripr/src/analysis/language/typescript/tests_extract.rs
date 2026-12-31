@@ -9246,6 +9246,11 @@ fn find_conditional_assertion_credit_in_expression(
 /// definitions the scan cannot attribute to a name, so every name is replaced.
 pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 
+/// Prefix in [`member_replacement_names`] of a name that the file assigns
+/// (`cart.total = 3`) and replaces in no other way (#23432). An assignment
+/// replaces a method, and leaves a getter in place.
+pub(crate) const MEMBER_ONLY_ASSIGNED: &str = "=";
+
 /// Names a test file may replace, for the factory-built getter relation
 /// (#10402). A closed, fail-closed rule over the raw text (whitespace before
 /// `(` is tolerated; comments, strings and templates are not skipped, which
@@ -9266,7 +9271,8 @@ pub(crate) const MEMBER_REPLACEMENT_ANY: &str = "*";
 ///   (`target[key] = ...`) replaces every name;
 /// - an argument list longer than the scan bound replaces every name.
 pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
-    let mut names = member_replacement_names_scan(source);
+    let scanned = member_replacement_names_scan(source);
+    let mut names = Vec::new();
     let prototype = super::prototype_write_guard::prototype_writes(source);
     // A literal key names the one member replaced (#18840 review).
     names.extend(prototype.named);
@@ -9286,6 +9292,14 @@ pub(crate) fn member_replacement_names(source: &str) -> Vec<String> {
         names.push(MEMBER_REPLACEMENT_PROTOTYPE.to_string());
         names.push(MEMBER_REPLACEMENT_ANY.to_string());
     }
+    // A name another reader found is more than assigned.
+    let assigned_only = |entry: &String| {
+        entry
+            .strip_prefix(MEMBER_ONLY_ASSIGNED)
+            .is_none_or(|name| !names.iter().any(|other| other == name))
+    };
+    let scanned: Vec<String> = scanned.into_iter().filter(assigned_only).collect();
+    names.extend(scanned);
     names.sort();
     names.dedup();
     names
@@ -9320,6 +9334,7 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
     const CALL_ONLY: [&str; 4] = ["stub", "replace", "mockImplementation", "mockReturnValue"];
     const MAX_ARGUMENT_BYTES: usize = 8192;
     let mut names = std::collections::BTreeSet::new();
+    let mut assigned = std::collections::BTreeSet::new();
     if ANY_MENTION
         .iter()
         .chain(TOOL_MENTION.iter())
@@ -9415,7 +9430,12 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
             continue;
         }
         if assignment_follows(&rest[len..]) {
-            add_tokens(&rest[..len]);
+            // A write to a prototype is a replacement for every reader.
+            if source[..idx].ends_with("prototype") {
+                add_tokens(&rest[..len]);
+            } else {
+                assigned.insert(&rest[..len]);
+            }
         }
     }
     for (idx, _) in source.match_indices(']') {
@@ -9448,6 +9468,11 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
             .is_none_or(|ch| is_javascript_identifier_char(ch) || ch == ')' || ch == ']');
         if indexes_a_value {
             return refuse_all();
+        }
+    }
+    for name in assigned {
+        if names.insert(name.to_string()) {
+            names.insert(format!("{MEMBER_ONLY_ASSIGNED}{name}"));
         }
     }
     names.into_iter().collect()

@@ -4041,6 +4041,16 @@ fn owner_call_relation_with_imports(
             .then_some(TypeScriptRelationKind::ModuleValueReference);
     }
     if owner.owner_kind == OwnerKind::Method {
+        // A setter that defines the property on its instance leaves no getter
+        // to read after `cart.total = 3` (#23432).
+        if owner.method_kind == TypeScriptMethodKind::Getter
+            && only_assigned_in_file(test, &owner.name)
+            && reexport_index
+                .prototype_writing_modules
+                .contains(&normalized_module_path(&owner.file))
+        {
+            return None;
+        }
         return receiver_owner_call_relation(test, owner, alias_map, workspace_root).then(|| {
             // A class reached through a barrel (#13592 B3) discloses the hop.
             if reexport_index.class_import_followed_barrel(test, owner, alias_map, workspace_root) {
@@ -5862,16 +5872,25 @@ fn receiver_written_after_declaration(body: &str, name: &str) -> bool {
     }
 }
 
-/// `true` when anything in the test file may replace the owner's accessor:
-/// a file-wide member replacement naming it (or any member), a fabricating
-/// spy, a member assignment, or a `spyOn` naming it.
-fn getter_replaced_in_test(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
-    let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+/// Whether the test file replaces no member called `name`, but assigns one
+/// (`cart.total = 3`).
+fn only_assigned_in_file(test: &TypeScriptTest, name: &str) -> bool {
     test.member_replacements_in_file
         .iter()
-        .any(|n| n == super::tests_extract::MEMBER_REPLACEMENT_ANY || n == &owner.name)
-        || test_spies_owner_with_fabrication_for_owner(test, &owner.name, false)
-        || class_entries::assigns_member_named(&masked, &owner.name)
+        .any(|entry| entry.strip_prefix(super::tests_extract::MEMBER_ONLY_ASSIGNED) == Some(name))
+}
+
+/// `true` when anything in the test file may replace the owner's accessor:
+/// a file-wide member replacement naming it (or any member), a fabricating
+/// spy, a redefinition, or a `spyOn` naming it. An assignment does not: it
+/// runs the setter, and throws where the class has none (#23432).
+fn getter_replaced_in_test(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
+    let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+    let only_assigned = only_assigned_in_file(test, &owner.name);
+    test.member_replacements_in_file.iter().any(|n| {
+        n == super::tests_extract::MEMBER_REPLACEMENT_ANY || (n == &owner.name && !only_assigned)
+    }) || test_spies_owner_with_fabrication_for_owner(test, &owner.name, false)
+        || class_entries::redefines_member_named(&masked, &owner.name)
         || deletes_member_named(&masked, &owner.name)
         || spies_on_member_named(&test.body_text, &owner.name)
 }
