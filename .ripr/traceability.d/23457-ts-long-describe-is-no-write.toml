@@ -1,0 +1,11 @@
+# Registers the #23457 proofs under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard/tests.rs::a_long_call_writes_only_through_a_first_argument_that_may_be_a_prototype",
+  "crates/ripr/tests/typescript_replaced_methods.rs::a_test_file_that_only_reads_a_prototype_replaces_no_method",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard.rs",
+  "crates/ripr/src/analysis/language/typescript/tests_extract.rs",
+]

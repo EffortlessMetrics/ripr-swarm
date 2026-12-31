@@ -34,6 +34,52 @@ fn prototype_shaped_writes_are_recognised() {
     }
 }
 
+/// #23457: a test block longer than the scan bound, or one with an apostrophe
+/// the scan reads as an open string, is a write only when its first argument
+/// may hold a prototype.
+#[test]
+fn a_long_call_writes_only_through_a_first_argument_that_may_be_a_prototype() {
+    let body = "  run();\n".repeat(MAX_ARGUMENT_BYTES / 8);
+    let of = |call: &str| {
+        format!("typeof Map.prototype.get;\nconst p = N.prototype;\n{call}{body}}});\n")
+    };
+    for call in [
+        "describe('the store', () => {\n",
+        "describe(\"it's\", function () {\n",
+        "describe(Store, () => {\n",
+        "describe(Store.name, () => {\n",
+        "beforeEach(async () => {\n",
+        "beforeEach(() => {\n",
+        "beforeEach(async function () {\n",
+        "test.each(async ({ page }, done) => {\n",
+        "it.only(done => {\n",
+    ] {
+        assert!(!written(&of(call)), "{call}");
+    }
+    for call in [
+        "patch(N.prototype, {\n",
+        "patch(p, {\n",
+        "patch((N.prototype), {\n",
+        "patch(N['prototype'], {\n",
+        "patch(N?.prototype, {\n",
+        "patch('N'.x ?? p, {\n",
+        "patch(find('N'), {\n",
+        "patch((() => p)(), {\n",
+        "patch({\n",
+    ] {
+        assert!(written(&of(call)), "{call}");
+    }
+    // A real write inside a long block is still read.
+    let inside =
+        format!("describe('a', () => {{\n{body}Object.assign(N.prototype, {{ first }});\n}});\n");
+    assert!(written(&inside));
+    let named = prototype_writes(&format!(
+        "describe('a', () => {{\n{body}vi.spyOn(N.prototype, 'first');\n}});\n"
+    ));
+    assert!(!named.dynamic);
+    assert_eq!(named.named, vec!["first".to_string()]);
+}
+
 /// #18840 review: a string-literal key names the one member written, so it
 /// is recorded by name instead of withholding every method.
 #[test]
@@ -383,8 +429,9 @@ fn nested_wrapping_calls_are_not_each_read_to_their_close() {
     assert!(body_bytes > 10 * MAX_ARGUMENT_BYTES);
 
     let (read, writes) = close_search_bytes(|| prototype_writes(&source));
-    // A wrapping call closes past the limit: dynamic, as before.
-    assert!(writes.dynamic);
+    // A wrapping call closes past the limit, but it takes a function: no
+    // write (#23457).
+    assert!(!writes.dynamic);
     // Each `wrap(` reads at most the limit; `function (` and the body's
     // calls close within their own few bytes, less than the source in all.
     // Unbounded, the `wrap(` calls alone read `depth` times the body.

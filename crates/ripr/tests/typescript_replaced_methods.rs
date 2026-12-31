@@ -250,6 +250,51 @@ fn an_unreplaced_method_on_a_constructed_receiver_relates() -> Result<(), String
 }
 
 #[test]
+fn a_test_file_that_only_reads_a_prototype_replaces_no_method() -> Result<(), String> {
+    // quick-lru (#23457): the word `prototype` plus a long block or an
+    // apostrophe in a comment hid every tested method.
+    let body = format!("    const c = new Cart();\n{CALL}");
+    let long = "  Number('1');\n".repeat(700);
+    let read = "const read = typeof Map.prototype.get;\n";
+    for (label, preamble, expected) in [
+        (
+            "long-block",
+            format!("{read}describe('other', () => {{\n{long}}});\n"),
+            true,
+        ),
+        (
+            "apostrophe",
+            format!("{read}test('other', () => {{\n  // the caller's object\n}});\n"),
+            true,
+        ),
+        (
+            "prose-call",
+            format!("{read}// the cache (it's full)\n"),
+            true,
+        ),
+        (
+            "write-in-long-block",
+            format!(
+                "describe('other', () => {{\n{long}  Object.assign(Cart.prototype, fakes);\n}});\n"
+            ),
+            false,
+        ),
+        (
+            "write-beside-apostrophe",
+            "// the caller's object\nObject.assign(Cart.prototype, fakes);\n".to_string(),
+            false,
+        ),
+    ] {
+        assert_all(
+            Owner::Apply,
+            &[(label, preamble.as_str(), body.as_str())],
+            expected,
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
 fn a_method_replaced_in_the_test_body_withholds() -> Result<(), String> {
     assert_all(
         Owner::Apply,

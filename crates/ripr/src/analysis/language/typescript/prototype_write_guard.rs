@@ -648,7 +648,7 @@ fn prototype_passed_to_call(
         }
         let args = &source[idx + 1..];
         let Some(end) = call_close_offset(args) else {
-            dynamic = true;
+            dynamic |= !first_argument_holds_no_prototype(args, aliases);
             continue;
         };
         let args = &args[..end];
@@ -683,6 +683,50 @@ fn call_close_offset(args: &str) -> Option<usize> {
         .find(|end| args.is_char_boundary(*end))
         .unwrap_or(args.len());
     super::classifier::balanced_close_offset(&args[..window_end])
+}
+
+/// Whether the first argument at the start of `args` is, without a look at
+/// the rest of the call, no prototype: a whole string literal (`describe('the
+/// store', () => {...})`), a function (`beforeEach(async () => {...})`) or a
+/// dotted name that is no prototype and no alias of one (`describe(Store,
+/// () => {...})`). A test block is often longer than [`MAX_ARGUMENT_BYTES`],
+/// and it is no write for that (#23457).
+fn first_argument_holds_no_prototype(args: &str, aliases: &[String]) -> bool {
+    let args = args.trim_start();
+    if let Some(quote) = args.chars().next().filter(|ch| matches!(ch, '\'' | '"')) {
+        let literal = &args[1..];
+        let Some(end) = literal.find(quote) else {
+            return false;
+        };
+        return !literal[..end].contains(['\\', '\n']) && argument_ends(&literal[end + 1..]);
+    }
+    let function = args
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with([' ', '(']))
+        .map_or(args, str::trim_start);
+    if function.starts_with("function") && !function[8..].starts_with(is_javascript_identifier_char)
+    {
+        return true;
+    }
+    if let Some(parameters) = function.strip_prefix('(') {
+        // `(done) => {`, `({ page }) => {`: no quote, call or nested group.
+        return parameters.split_once(')').is_some_and(|(names, rest)| {
+            !names.contains(['(', '\'', '"', '`', '/']) && rest.trim_start().starts_with("=>")
+        });
+    }
+    let name_len = function
+        .find(|ch: char| !is_javascript_identifier_char(ch) && ch != '.')
+        .unwrap_or(function.len());
+    let (name, rest) = function.split_at(name_len);
+    if name.is_empty() {
+        return false;
+    }
+    rest.trim_start().starts_with("=>") || (argument_ends(rest) && !prototype_shaped(name, aliases))
+}
+
+/// Whether `rest`, the text after an argument's last token, ends it.
+fn argument_ends(rest: &str) -> bool {
+    rest.trim_start().starts_with(',')
 }
 
 /// Read-only `Object.prototype` methods a test borrows through `.call` or

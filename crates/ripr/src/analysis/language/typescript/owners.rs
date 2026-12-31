@@ -1989,12 +1989,7 @@ fn source_prototype_member_writes(
     if !source.contains("rototype") && !source.contains("__proto__") {
         return super::prototype_write_guard::PrototypeWrites::default();
     }
-    let comments: Vec<std::ops::Range<usize>> = program
-        .comments
-        .iter()
-        .map(|comment| comment.span.start as usize..comment.span.end as usize)
-        .collect();
-    let visible = super::tests_extract::blank_ranges(source, &comments);
+    let visible = super::tests_extract::without_comments(program);
     super::prototype_write_guard::source_prototype_member_writes(&visible)
 }
 
