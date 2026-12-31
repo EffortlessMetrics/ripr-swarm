@@ -41,6 +41,8 @@ use std::path::PathBuf;
 #[path = "transitive_reach/cross_module_dispatch_table.rs"]
 mod cross_module_dispatch_table;
 
+mod base_class_hook;
+
 const MAX_TRANSITIVE_DEPTH: usize = 5;
 const ANALYZER_ROUTE: &str = "analysis/python-same-class-transitive-reach";
 const ENCLOSING_FACTORY_ROUTE: &str = "analysis/python-enclosing-factory-reach";
@@ -85,10 +87,13 @@ pub(super) fn apply_python_no_static_path_limit(
         Some(witness) => (witness, WitnessRoute::SameClass),
         None => match find_enclosing_factory_witness(owner, owners, tests) {
             Some(witness) => (witness, WitnessRoute::EnclosingFactory),
-            None => {
-                apply_value_reference_limit(finding, owner, owners, tests);
-                return;
-            }
+            None => match base_class_hook::find_base_class_hook_witness(owner, owners, tests) {
+                Some((base, witness)) => (witness, WitnessRoute::BaseClassHook(base)),
+                None => {
+                    apply_value_reference_limit(finding, owner, owners, tests);
+                    return;
+                }
+            },
         },
     };
     finding.static_limit_kind = Some(StaticLimitKind::PythonTransitiveReachUnresolved);
@@ -103,6 +108,9 @@ pub(super) fn apply_python_no_static_path_limit(
                     let (cause, next) = crate::domain::PYTHON_ENCLOSING_FACTORY_LIMIT;
                     format!("{cause} {next}")
                 }
+                WitnessRoute::BaseClassHook(base) => {
+                    base_class_hook::missing_line(base, owner, &witness)
+                }
             };
         }
     }
@@ -110,6 +118,7 @@ pub(super) fn apply_python_no_static_path_limit(
         match route {
             WitnessRoute::SameClass => PYTHON_TRANSITIVE_REACH_MESSAGE,
             WitnessRoute::EnclosingFactory => PYTHON_ENCLOSING_FACTORY_MESSAGE,
+            WitnessRoute::BaseClassHook(_) => base_class_hook::PYTHON_BASE_CLASS_HOOK_MESSAGE,
         }
         .to_string(),
     );
@@ -133,11 +142,13 @@ pub(super) fn has_named_reach_witness(
 
 /// How a witness test may lead to the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WitnessRoute {
+enum WitnessRoute<'a> {
     /// Through a bounded same-class method path.
     SameClass,
     /// Through the enclosing function that defines the nested owner (#17437).
     EnclosingFactory,
+    /// Through this base class, which calls the owner itself (#23553).
+    BaseClassHook(&'a str),
 }
 
 /// How many enclosing functions the enclosing-factory route climbs: a
@@ -698,7 +709,7 @@ fn witness_pointer(witness: &PythonTransitiveWitness) -> String {
 fn limitation_detail_lines(
     witness: &PythonTransitiveWitness,
     owner_name: &str,
-    route: WitnessRoute,
+    route: WitnessRoute<'_>,
 ) -> [String; 4] {
     let location = format!(
         "{}:{}",
@@ -722,6 +733,7 @@ fn limitation_detail_lines(
                 WitnessRoute::SameClass => "a bounded same-class Python method path",
                 WitnessRoute::EnclosingFactory =>
                     "a function value the enclosing function may return or pass on",
+                WitnessRoute::BaseClassHook(_) => "a base class that calls the method itself",
             }
         ),
         format!(
@@ -730,6 +742,7 @@ fn limitation_detail_lines(
             match route {
                 WitnessRoute::SameClass => ANALYZER_ROUTE,
                 WitnessRoute::EnclosingFactory => ENCLOSING_FACTORY_ROUTE,
+                WitnessRoute::BaseClassHook(_) => base_class_hook::ANALYZER_ROUTE,
             }
         ),
         format!(

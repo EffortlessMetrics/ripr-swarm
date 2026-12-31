@@ -147,6 +147,18 @@ callback, assert on the enclosing function's result. The rule does not check
 that the nested function escapes: one that is never used gets the same line,
 which withdraws the "add a test" advice and grants nothing.
 
+A method its standard-library base class calls (#23553) gets the same limitation:
+`default` of a `json.JSONEncoder`, `visit_*` of an `ast.NodeVisitor`, `run` of a
+`threading.Thread` and the other hooks listed in `base_class_hook.rs`. The file
+must import the base, or its module, from the standard library, and a test must
+use the method's class or reach a function of the module that does. A base class
+of the project in another file counts too when one of its own methods calls the
+method through `self`, or when a further base does; for a mixin, the test must
+use a class that joins it with such a base. Names are matched through the
+imports of the file that writes the class. The missing line names the base class, and the analyzer route is
+`analysis/python-base-class-hook-reach`. A method the base does not call, a base
+of the same name from another module, and a class no test uses keep their line.
+
 Since slice 2, a test that calls a class method reaching the owner is usually
 related through `helper_owner_call` first, so that entry call names the
 limitation only when that relation is withheld (see "Same-class caller
