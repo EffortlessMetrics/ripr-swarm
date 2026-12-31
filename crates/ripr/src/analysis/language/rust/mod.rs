@@ -3910,7 +3910,10 @@ impl RustAdapter {
     ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         let _shared_parses = crate::analysis::syntax::share_parses();
-        let analyze = |package: Option<&str>| {
+        let analyze = |package: Option<&str>,
+                       on_workspace_index_ready: Option<
+            &mut dyn crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook,
+        >| {
             self.analyze_diff_in_package(
                 options,
                 oracle_policy,
@@ -3918,16 +3921,18 @@ impl RustAdapter {
                 single_file_patch,
                 diff_coverage,
                 every_changed_file,
+                deleted_paths,
                 enabled_languages,
                 rust_config,
                 language_config,
                 package,
+                on_workspace_index_ready,
             )
         };
-        let (mut result, shadowed_packages) = analyze(None)?;
+        let (mut result, shadowed_packages) = analyze(None, on_workspace_index_ready)?;
         for package in shadowed_packages {
             // The main pass stands when this one cannot be made.
-            match analyze(Some(&package)) {
+            match analyze(Some(&package), None) {
                 Ok((alone, _)) => own_package::adopt_exposed(&mut result, alone),
                 Err(_) => cancellation::checkpoint()?,
             }
@@ -3953,10 +3958,14 @@ impl RustAdapter {
         // Every file of the diff, those the run sets aside included, or `None`
         // when some Rust code in it is unread. Read for a changed constant only.
         every_changed_file: &dyn Fn() -> Option<Vec<ChangedFile>>,
+        deleted_paths: &[PathBuf],
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
         package: Option<&str>,
+        on_workspace_index_ready: Option<
+            &mut dyn crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook,
+        >,
     ) -> Result<(LanguageDiffResult, BTreeSet<String>), CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         let _shared_parses = crate::analysis::syntax::share_parses();
