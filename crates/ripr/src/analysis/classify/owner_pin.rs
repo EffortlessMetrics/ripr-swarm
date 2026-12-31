@@ -44,7 +44,6 @@
 mod aliased_exit;
 mod beside_owner_type;
 mod block_tail;
-mod built_text;
 mod call_term_fold;
 mod display_field;
 pub(in crate::analysis::classify) mod error_payload;
@@ -52,6 +51,7 @@ mod loop_range_bound;
 mod named_use;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
+mod built_text;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
 mod converting_exit;
