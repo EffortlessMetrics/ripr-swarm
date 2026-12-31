@@ -135,6 +135,9 @@ fn the_window_scales_with_workers_and_never_reaches_zero() {
 /// two-worker window (32), so the run crosses a window boundary.
 const EXTRA_MODULES: usize = 20;
 const WORKSPACE_FILES: usize = 4 + 2 * EXTRA_MODULES;
+/// Files that hold no test. The search for any other replaced built-in reads
+/// each of them, whatever it holds.
+const FILES_WITHOUT_TESTS: usize = 3 + EXTRA_MODULES;
 
 /// Build one fixture workspace; every extra module is a candidate of the
 /// prototype-write pass and of the search for a replaced `Math`. It holds several owners, their tests, and one file
@@ -175,8 +178,8 @@ struct Lookahead {
     derived: usize,
     /// Files whose persisted envelope a worker read for the loop.
     loaded: usize,
-    /// Modules the prototype-write pass and the search for a replaced `Math`
-    /// read on the workers.
+    /// Modules the prototype-write pass and the searches for a replaced
+    /// built-in read on the workers.
     modules: usize,
 }
 
@@ -264,7 +267,7 @@ fn compare_cold_then_warm(serial_root: &Path, parallel_root: &Path) -> Result<()
         Lookahead {
             derived: WORKSPACE_FILES,
             loaded: 0,
-            modules: 2 * EXTRA_MODULES,
+            modules: 2 * EXTRA_MODULES + FILES_WITHOUT_TESTS,
         }
     );
 
@@ -288,7 +291,7 @@ fn compare_cold_then_warm(serial_root: &Path, parallel_root: &Path) -> Result<()
         Lookahead {
             derived: 2,
             loaded: WORKSPACE_FILES - 2,
-            modules: 2 * (EXTRA_MODULES - 2),
+            modules: 2 * (EXTRA_MODULES - 2) + FILES_WITHOUT_TESTS,
         }
     );
 
