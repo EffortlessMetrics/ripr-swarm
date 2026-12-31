@@ -334,6 +334,8 @@ struct ImportReads<'a> {
     words: HashMap<&'a Path, Rc<HashSet<&'a str>>>,
     captures: HashMap<&'a Path, bool>,
     quiet: HashMap<&'a Path, bool>,
+    /// The names a file defines at its top level.
+    defined: HashMap<&'a Path, HashSet<&'a str>>,
 }
 
 impl<'a> ImportReads<'a> {
@@ -343,7 +345,31 @@ impl<'a> ImportReads<'a> {
             words: HashMap::new(),
             captures: HashMap::new(),
             quiet: HashMap::new(),
+            defined: HashMap::new(),
         }
+    }
+
+    /// Whether a top-level `def`, `async def` or `class` of `file` is called
+    /// `name`. A module word such as `utils` names many files, and every
+    /// import of every test file asks, so the lines are read once per file.
+    fn defines(&mut self, file: &'a Path, name: &str) -> bool {
+        let sources = self.sources;
+        self.defined
+            .entry(file)
+            .or_insert_with(|| {
+                #[cfg(test)]
+                DEFINITION_READS.with(|count| count.set(count.get() + 1));
+                let lines = sources.get(file).into_iter().flat_map(|text| text.lines());
+                lines
+                    .filter_map(|line| {
+                        ["def ", "async def ", "class "]
+                            .iter()
+                            .find_map(|keyword| line.strip_prefix(keyword))
+                            .and_then(|rest| words(rest).next())
+                    })
+                    .collect()
+            })
+            .contains(name)
     }
 
     /// [`imported_words`] of `file`, whose text is `source`.
@@ -407,21 +433,10 @@ fn quiet_imports<'a>(
     reads: &mut ImportReads<'a>,
     by_word: &HashMap<&str, Vec<&'a Path>>,
 ) -> Vec<String> {
-    let sources = reads.sources;
     let named = |module: &str| {
         by_word
             .get(module.rsplit('.').next().unwrap_or_default())
             .map_or(&[][..], Vec::as_slice)
-    };
-    let defines = |file: &Path, name: &str| {
-        sources.get(file).is_some_and(|source| {
-            source.lines().any(|line| {
-                ["def ", "async def ", "class "].iter().any(|keyword| {
-                    line.strip_prefix(keyword)
-                        .is_some_and(|rest| words(rest).next() == Some(name))
-                })
-            })
-        })
     };
     test.imports
         .iter()
@@ -429,7 +444,7 @@ fn quiet_imports<'a>(
             let mut files: Vec<&'a Path> = named(&import.source_module)
                 .iter()
                 .copied()
-                .filter(|file| defines(file, &import.imported))
+                .filter(|file| reads.defines(file, &import.imported))
                 .collect();
             if files.is_empty() {
                 // `import tests.helpers` or `from tests import helpers`.
@@ -467,6 +482,8 @@ fn program_words(source: &str) -> HashSet<String> {
 thread_local! {
     /// How often this thread read the imports of a file.
     static IMPORT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often this thread read the lines of a file for the names it defines.
+    static DEFINITION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The words of a file's import statements, and of its `import_module` and
