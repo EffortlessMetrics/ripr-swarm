@@ -231,7 +231,7 @@ fn collect_pins(
                 ))
     });
     let receivers = unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
-    let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
+    let aliases = imported_owner_locals(test, owner, alias_map, workspace_root);
     let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
     for assertion in &test.assertions {
         let strict = matches!(
