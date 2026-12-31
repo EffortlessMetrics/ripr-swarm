@@ -200,9 +200,9 @@ fn an_inline_export_keeps_its_tests_beside_other_declarations() -> Result<(), St
         ),
         (
             "cjs-slot-module-taken",
-            "const { exports: e } = module;\nObject.assign(e, { wide: () => 2 });\n",
+            "const other = 1;\nconst { exports: e } = module;\nObject.assign(e, { wide: () => 2 });\n",
         ),
-        ("cjs-slot-this", "this.wide = () => 2;\n"),
+        ("cjs-slot-this", "const other = 1;\nthis.wide = () => 2;\n"),
         (
             "cjs-slot-array",
             "const other = 1;\n[exports.wide] = [() => 2];\n",
