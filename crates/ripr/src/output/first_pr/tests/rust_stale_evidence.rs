@@ -202,3 +202,37 @@ fn a_ledger_is_stale_when_a_file_it_read_is_gone() -> Result<(), String> {
     }
     cleanup(&repo)
 }
+
+/// #22826: a Rust pull request usually takes its repair from the review
+/// cards. They record no files, so the gap ledger beside them decides.
+#[test]
+fn review_cards_are_stale_when_a_file_the_ledger_read_is_gone() -> Result<(), String> {
+    let repo = repo_with_sources("first-pr-rust-removed-card-source")?;
+    write_no_top_gap_ledger(&repo)?;
+    let ledger = repo.join(DEFAULT_GAP_LEDGER);
+    let mut contents = read_packet(&ledger)?;
+    write_json(
+        &repo.join(DEFAULT_REVIEW_COMMENTS),
+        review_comments_report(vec![review_card("seam-b", Some(CARD_REPAIR_COMMAND))]),
+    )?;
+    let options = FirstPrOptions::default();
+    let test = repo.join(TEST_FILE);
+    fs::remove_file(&test).map_err(|err| format!("remove test: {err}"))?;
+    assert_eq!(selected(&repo, &options)?["state"], "top_gap");
+
+    contents["source_subject"] = json!({"digest_algorithm": "sha256", "files": [
+        {"path": TEST_FILE, "digest": "sha256:00"},
+    ]});
+    write_json(&ledger, contents)?;
+    let stale = selected(&repo, &options)?;
+    assert_eq!(stale["state"], "stale_artifact", "{stale}");
+    let message = stale["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("predate the removal of `tests/pricing.rs`"),
+        "{stale}"
+    );
+    let next = stale["next_command"].as_str().unwrap_or_default();
+    assert!(next.starts_with("ripr review-comments --root "), "{stale}");
+    assert!(stale.get("repair_command").is_none(), "{stale}");
+    cleanup(&repo)
+}

@@ -211,7 +211,7 @@ pub(super) fn select_from_gap_ledger(
         }
         return Selection::TopGap(Box::new(top_gap));
     }
-    match review_card_repair_start(root, options) {
+    match review_card_repair_start(gap_ledger, root, options) {
         Ok(top_gap) => Selection::TopGap(Box::new(top_gap)),
         Err(CardFallback::Recover(selection)) => selection,
         Err(CardFallback::NoCard(note)) => {

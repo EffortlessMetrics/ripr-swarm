@@ -3,4 +3,5 @@
 id = "RIPR-SPEC-0051"
 tests = [
   "crates/ripr/src/output/first_pr/tests/rust_stale_evidence.rs::a_ledger_is_stale_when_a_file_it_read_is_gone",
+  "crates/ripr/src/output/first_pr/tests/rust_stale_evidence.rs::review_cards_are_stale_when_a_file_the_ledger_read_is_gone",
 ]

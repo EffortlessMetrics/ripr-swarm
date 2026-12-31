@@ -3,7 +3,7 @@
 use super::artifacts::{
     ArtifactReadError, read_json, string_from_sources, string_path, u64_from_sources,
 };
-use super::freshness::edited_after_evidence;
+use super::freshness::{edited_after_evidence, removed_since_evidence};
 use super::options::FirstPrOptions;
 use super::selection::{Selection, TopGapSelection};
 use super::{
@@ -42,6 +42,7 @@ pub(super) enum CardFallback {
 }
 
 pub(super) fn review_card_repair_start(
+    gap_ledger: &Value,
     root: &Path,
     options: &FirstPrOptions,
 ) -> Result<TopGapSelection, CardFallback> {
@@ -116,14 +117,26 @@ pub(super) fn review_card_repair_start(
             // #21572: the cards record the revision range, not the files, so
             // after the named test is edited they would offer the finished
             // repair again. Cards for another revision are not made stale by
-            // a worktree edit.
-            if let Some(edited) = edited_after_evidence(root, &[path.as_str()], &top_gap)
+            // a worktree edit. #22826: the gap ledger beside them does record
+            // the files, so it tells that a named one is gone.
+            let change = removed_since_evidence(gap_ledger, root, &top_gap)
+                .map(|removed| {
+                    format!("the removal of `{removed}`, so the repair they name may no longer apply")
+                })
+                .or_else(|| {
+                    edited_after_evidence(root, &[path.as_str()], &top_gap).map(|edited| {
+                        format!(
+                            "the last edit to `{edited}`, so the repair they name may already be done"
+                        )
+                    })
+                });
+            if let Some(change) = change
                 && selected_head_is_live(root, options)
             {
                 return Err(CardFallback::Recover(Selection::blocked(
                     "stale_artifact",
                     format!(
-                        "The review cards at `{path}` predate the last edit to `{edited}`, so the repair they name may already be done; refresh them, then rerun first-pr to see whether the gap is still open."
+                        "The review cards at `{path}` predate {change}; refresh them, then rerun first-pr to see whether the gap is still open."
                     ),
                     Some(seam_route),
                 )));
