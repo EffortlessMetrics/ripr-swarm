@@ -77,6 +77,19 @@ fn a_call_that_hands_no_suite_the_function_keeps_the_gap() -> Result<(), String>
             format!("import bench from \"bench\";\n{IMPORT}bench(width);\n"),
             "",
         ),
+        // tape under the name of a suite is the runner, and this test is skipped.
+        (
+            "runner",
+            format!(
+                "import suite from \"tape\";\n{IMPORT}suite.skip(\"adds\", (t) => {{\n  t.equal(width(1), 2);\n}});\n"
+            ),
+            "",
+        ),
+        (
+            "skipped",
+            format!("import adds from \"./suites/adds\";\n{IMPORT}adds.skip(width);\n"),
+            SUITE,
+        ),
         (
             "not imported",
             "import adds from \"./suites/adds\";\nconst width = (n) => n + 1;\nadds(width);\n"

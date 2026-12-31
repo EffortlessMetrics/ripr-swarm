@@ -11,7 +11,8 @@
 //! What an imported one checks is not, so this says "cannot tell", with the
 //! names of the file and the call. It relates no test and credits none.
 
-use super::{CallerReach, CallerReachIndex, Edge, Imported, Link, ModuleNames, RUNNERS, Uses};
+use super::{CallerReach, CallerReachIndex, Edge, Imported, Link, ModuleNames, Uses};
+use crate::analysis::language::typescript::admission::models_runner_source;
 use crate::analysis::language::typescript::discovery::is_test_file;
 use crate::analysis::language::typescript::parse::parse_on_worker;
 use crate::analysis::language::typescript::paths::normalized_path;
@@ -124,7 +125,7 @@ impl CallerReachIndex<'_> {
     /// package or a name called a suite.
     fn imported_suites(&self, file: &Path, names: &ModuleNames) -> Vec<String> {
         let is_suite = |import: &&Imported| {
-            if RUNNERS.contains(&import.source.as_str()) {
+            if models_runner_source(&import.source) {
                 return false;
             }
             match self.graph.resolve(file, &import.source) {
@@ -264,6 +265,8 @@ impl<'a> Visit<'a> for Handed {
             _ => None,
         }
         .filter(|(name, _)| self.suites.iter().any(|suite| suite == name.name.as_str()))
+        // `arrays.skip(dset)` runs nothing.
+        .filter(|(_, member)| !member.is_some_and(|it| matches!(it.as_str(), "skip" | "todo")))
         .map(|(name, member)| match member {
             Some(member) => format!("{}.{member}", name.name),
             None => name.name.to_string(),
