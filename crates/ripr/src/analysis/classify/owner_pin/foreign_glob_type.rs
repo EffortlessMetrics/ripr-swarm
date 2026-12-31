@@ -169,7 +169,7 @@ fn names_indexed_library(krate: &str, file: &Path, index: &RustIndex) -> bool {
     };
     roots
         .iter()
-        .filter(|root| index.files().get(*root).is_some())
+        .filter(|root| index.files().get(root).is_some())
         .any(|root| {
             index
                 .member_crates
