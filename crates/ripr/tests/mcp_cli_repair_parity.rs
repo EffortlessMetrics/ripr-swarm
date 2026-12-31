@@ -2376,7 +2376,14 @@ fn six_step_agent_contract(reported: ReportedRun) -> Result<(), String> {
             .is_some_and(|paths| !paths.iter().any(|path| path == SCAN_BUNDLE)),
         "{bound}"
     );
-    let bundle_before_recheck = read(SCAN_BUNDLE)?;
+    // The finish asks `ripr check` itself (#23045), so the bundle is already
+    // current. Replace it, so the receipt is read over another bundle than the
+    // one at the finish and the next check has something to rewrite.
+    let bundle_before_recheck = b"{}".to_vec();
+    std::fs::write(fixture.0.join(SCAN_BUNDLE), &bundle_before_recheck)
+        .map_err(|error| format!("replace {SCAN_BUNDLE}: {error}"))?;
+    let receipt = mcp.tool("ripr_get_receipt_status", json!({ "receipt_id": id }))?;
+    assert_eq!(receipt["status"], "improved", "{receipt}");
     let verify = agent_check_verify_line(&fixture, true)?;
     assert!(
         verify.starts_with("verify=complete|") && verify.ends_with("findings=1|exposed=1"),
