@@ -203,6 +203,14 @@ struct Spies {
     /// The strings a variable takes: `for (const name of ['load', 'save'])`,
     /// `const name = 'load'`.
     texts: BTreeMap<String, BTreeSet<String>>,
+    /// The lists of strings that constants hold: `const LEVELS = ['info']`.
+    lists: BTreeMap<String, BTreeSet<String>>,
+    /// Which list a loop or `forEach` gives a variable its strings from.
+    from_list: BTreeMap<String, String>,
+    /// How often a name is used as a value, and how often that only reads it
+    /// as a list.
+    references: BTreeMap<String, usize>,
+    list_reads: BTreeMap<String, usize>,
     /// Names the file imports Vitest's `vi` or Jest's `jest` as.
     runners: BTreeSet<String>,
     /// Objects read by a key that is not written out: `cart[name]`.
@@ -265,21 +273,52 @@ impl Spies {
 
     /// The strings `name` may hold, when its one declaration shows them all.
     fn texts_of(&self, name: &str) -> Option<BTreeSet<String>> {
-        (self.bindings.get(name) == Some(&1))
-            .then(|| self.texts.get(name).cloned())
-            .flatten()
+        if self.bindings.get(name) != Some(&1) {
+            return None;
+        }
+        if let Some(texts) = self.texts.get(name) {
+            return Some(texts.clone());
+        }
+        // Any other use of the list may change it: `LEVELS.push('save')`.
+        let list = self.from_list.get(name)?;
+        (self.bindings.get(list) == Some(&1)
+            && self.references.get(list) == self.list_reads.get(list))
+        .then(|| self.lists.get(list).cloned())
+        .flatten()
+    }
+
+    /// Notes that the variable takes each string of `list`.
+    fn note_texts_from(&mut self, variable: &BindingPattern<'_>, list: &Expression<'_>) {
+        let BindingPattern::BindingIdentifier(variable) = variable else {
+            return;
+        };
+        if let Some(texts) = texts_in(list) {
+            self.texts.insert(variable.name.to_string(), texts);
+        } else if let Expression::Identifier(list) = list.get_inner_expression() {
+            self.from_list
+                .insert(variable.name.to_string(), list.name.to_string());
+        }
+    }
+
+    fn note_list_read(&mut self, list: &Expression<'_>) {
+        if let Expression::Identifier(list) = list.get_inner_expression() {
+            *self.list_reads.entry(list.name.to_string()).or_default() += 1;
+        }
     }
 
     /// `['load', 'save'].forEach((name) => ..)`
     fn note_texts_of_callback(&mut self, call: &CallExpression<'_>) {
         if let Expression::StaticMemberExpression(callee) = &call.callee
-            && callee.property.name == "forEach"
-            && let Some(texts) = texts_in(&callee.object)
-            && let Some(Argument::ArrowFunctionExpression(callback)) = call.arguments.first()
-            && let Some(parameter) = callback.params.items.first()
-            && let BindingPattern::BindingIdentifier(name) = &parameter.pattern
+            && matches!(callee.property.name.as_str(), "forEach" | "map")
+            && let [Argument::ArrowFunctionExpression(callback)] = call.arguments.as_slice()
         {
-            self.texts.insert(name.name.to_string(), texts);
+            // A third parameter is the list itself.
+            if callback.params.items.len() < 3 && callback.params.rest.is_none() {
+                self.note_list_read(&callee.object);
+            }
+            if let Some(parameter) = callback.params.items.first() {
+                self.note_texts_from(&parameter.pattern, &callee.object);
+            }
         }
     }
 
@@ -659,6 +698,11 @@ impl<'a> Visit<'a> for Spies {
                     BTreeSet::from([text.value.to_string()]),
                 );
             }
+            if declarator.kind.is_const()
+                && let Some(texts) = texts_in(value)
+            {
+                self.lists.insert(name.name.to_string(), texts);
+            }
             if is_container(value) {
                 *self.containers.entry(name.name.to_string()).or_default() += 1;
             }
@@ -796,11 +840,10 @@ impl<'a> Visit<'a> for Spies {
     fn visit_for_of_statement(&mut self, of: &ForOfStatement<'a>) {
         if let ForStatementLeft::VariableDeclaration(declaration) = &of.left
             && let [declarator] = declaration.declarations.as_slice()
-            && let BindingPattern::BindingIdentifier(name) = &declarator.id
-            && let Some(texts) = texts_in(&of.right)
         {
-            self.texts.insert(name.name.to_string(), texts);
+            self.note_texts_from(&declarator.id, &of.right);
         }
+        self.note_list_read(&of.right);
         walk::walk_for_of_statement(self, of);
     }
 
@@ -817,6 +860,7 @@ impl<'a> Visit<'a> for Spies {
 
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         self.holders.use_value(&name.name);
+        *self.references.entry(name.name.to_string()).or_default() += 1;
         if !self.record_reads.contains(&name.span) {
             self.used.insert(name.name.to_string());
         }

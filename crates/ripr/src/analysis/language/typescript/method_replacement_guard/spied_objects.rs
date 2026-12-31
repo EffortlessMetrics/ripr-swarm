@@ -95,6 +95,7 @@ impl Holders {
 
     pub(super) fn declare(&mut self, declarator: &VariableDeclarator<'_>) {
         let BindingPattern::BindingIdentifier(name) = &declarator.id else {
+            self.require(declarator);
             return;
         };
         let held = self.held.entry(name.name.to_string()).or_default();
@@ -112,6 +113,30 @@ impl Holders {
         }
         if let Some(value) = &declarator.init {
             held.give(value);
+        }
+    }
+
+    /// `const { Repo, log } = require('./repo')` gives what an import does.
+    fn require(&mut self, declarator: &VariableDeclarator<'_>) {
+        let BindingPattern::ObjectPattern(pattern) = &declarator.id else {
+            return;
+        };
+        let loads = declarator.init.as_ref().is_some_and(|value| {
+            matches!(value, Expression::CallExpression(call)
+                if matches!(&call.callee, Expression::Identifier(name) if name.name == "require")
+                    && matches!(call.arguments.as_slice(), [Argument::StringLiteral(_)]))
+        });
+        if !loads || !declarator.kind.is_const() {
+            return;
+        }
+        for property in &pattern.properties {
+            if let BindingPattern::BindingIdentifier(local) = &property.value {
+                self.declare_class(&local.name);
+                let held = self.held.entry(local.name.to_string()).or_default();
+                held.placed += 1;
+                held.unknown = true;
+                held.untyped = true;
+            }
         }
     }
 

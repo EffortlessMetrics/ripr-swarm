@@ -40,6 +40,36 @@ fn a_variable_member_names_the_class_and_the_members_the_file_shows() {
             "vi.spyOn(c, 'apply' as any).mockReturnValue(1);",
             vec!["apply@Cart"],
         ),
+        // A constant of the file holds the list.
+        (
+            "const LEVELS = ['load', 'save'];\nfor (const name of LEVELS) vi.spyOn(repo, name).mockReturnValue(1);",
+            vec!["load@Repo", "save@Repo"],
+        ),
+        (
+            "const LEVELS = ['load'] as const;\nLEVELS.forEach((name) => { vi.spyOn(make(), name).mockReturnValue(1); });",
+            vec!["load@*"],
+        ),
+        (
+            "['load'].map((name) => vi.spyOn(repo, name).mockReturnValue(1));",
+            vec!["load@Repo"],
+        ),
+        // Something else may add to it, or it holds more than text.
+        (
+            "const LEVELS = ['load'];\nLEVELS.push(other);\nfor (const name of LEVELS) vi.spyOn(repo, name).mockReturnValue(1);",
+            vec!["*@Repo"],
+        ),
+        (
+            "const LEVELS = ['load'];\nfill(LEVELS);\nfor (const name of LEVELS) vi.spyOn(repo, name).mockReturnValue(1);",
+            vec!["*@Repo"],
+        ),
+        (
+            "const LEVELS = ['load', other];\nfor (const name of LEVELS) vi.spyOn(repo, name).mockReturnValue(1);",
+            vec!["*@Repo"],
+        ),
+        (
+            "let LEVELS = ['load'];\nLEVELS = names;\nfor (const name of LEVELS) vi.spyOn(repo, name).mockReturnValue(1);",
+            vec!["*@Repo"],
+        ),
         // The list is not all text, or the name has a second declaration.
         (
             "for (const name of ['load', other]) vi.spyOn(repo, name).mockReturnValue(1);",
@@ -96,5 +126,23 @@ fn a_runner_under_another_name_is_the_same_runner() {
         }
         let kept = format!("{import}\n{tail}\n{runner}.spyOn(c, name);\n");
         assert_eq!(replaced(&kept), Vec::<String>::new(), "{kept}");
+    }
+}
+
+#[test]
+fn a_class_that_require_gives_is_that_class() {
+    let head = "const { it, mock } = require('node:test');\nconst { Cart, Log, log } = require('./cart');\n";
+    let spy = "for (const name of names) mock.method(g, name, fake);\n";
+    for (object, wanted) in [
+        ("const g = new Log();\n", "*@Log"),
+        ("const g = new Cart();\n", "*@Cart"),
+        // What `log` is stands in the other file.
+        ("const g = log;\n", "*@*"),
+    ] {
+        assert_eq!(
+            replaced(&format!("{head}{object}{spy}")),
+            [wanted],
+            "{object}"
+        );
     }
 }

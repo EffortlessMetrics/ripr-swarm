@@ -799,6 +799,9 @@ fn a_spy_whose_member_is_a_variable_withholds_what_it_may_replace() -> Result<()
         // Another member, another class, no value.
         (format!("for (const name of ['total', 'rows'] as const) {spy}"), true),
         (format!("const name = 'total'; {spy}"), true),
+        (format!("const NAMES = ['total', 'rows']; for (const name of NAMES) {spy}"), true),
+        (format!("const NAMES = ['total']; NAMES.push('apply'); for (const name of NAMES) {spy}"), false),
+        (format!("const NAMES = ['apply']; NAMES.forEach((name) => {{ {spy} }});"), false),
         (format!("for (const name of ['apply'] as const) {{ {other} }}"), true),
         ("for (const name of ['apply'] as const) vi.spyOn(c, name);".to_string(), true),
         ("for (const name of ['log', 'warn'] as const) vi.spyOn(console, name).mockImplementation(() => {});".to_string(), true),
@@ -815,6 +818,42 @@ fn a_spy_whose_member_is_a_variable_withholds_what_it_may_replace() -> Result<()
             )],
             *related,
         )?;
+    }
+    Ok(())
+}
+
+/// #22418: a spy on an instance of a class that stands beside the changed one
+/// in its file replaces nothing of it. One of a subclass may.
+#[test]
+fn a_spy_on_a_class_of_the_same_file_keeps_the_tests() -> Result<(), String> {
+    for (label, log, expected) in [
+        ("beside", "class Log", true),
+        ("subclass", "class Log extends Cart", false),
+    ] {
+        let source = format!("{CART}export {log} {{\n  info() {{}}\n}}\n");
+        for (form, head) in [
+            (
+                "import",
+                "import { it, expect, vi } from 'vitest';\nimport { Cart, Log } from '../src/cart';\n",
+            ),
+            (
+                "require",
+                "const { it, expect, vi } = require('vitest');\nconst { Cart, Log } = require('../src/cart');\n",
+            ),
+        ] {
+            let test = format!(
+                "{head}it('keeps amount at threshold', () => {{\n    const c = new Cart();\n    const g = new Log();\n    for (const name of names) vi.spyOn(g, name).mockReturnValue(1);\n{CALL}\n}});\n"
+            );
+            let label = format!("m-beside-{label}-{form}");
+            let finding = owner_finding(
+                &label,
+                &[("src/cart.ts", &source), ("tests/cart.test.ts", &test)],
+                "src/cart.ts",
+                (4, "    if (amount > threshold) {"),
+                "apply",
+            )?;
+            assert_eq!(finding.related > 0, expected, "{label}");
+        }
     }
     Ok(())
 }
