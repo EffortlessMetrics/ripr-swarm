@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0028"
 tests = [
-  "crates/ripr/tests/python_dunder_names_class.rs",
+  "crates/ripr/tests/python_every_dunder_names_class.rs",
 ]
 code = [
   "crates/ripr/src/analysis/language/python.rs",

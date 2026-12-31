@@ -42,12 +42,12 @@ mod python_diff_parse_failure;
 mod python_django_manage_test_route;
 #[path = "python_django_unittest.rs"]
 mod python_django_unittest;
-#[path = "python_dunder_names_class.rs"]
-mod python_dunder_names_class;
 #[path = "python_effect_only_edit_result_credit.rs"]
 mod python_effect_only_edit_result_credit;
 #[path = "python_environment_default_cli.rs"]
 mod python_environment_default_cli;
+#[path = "python_every_dunder_names_class.rs"]
+mod python_every_dunder_names_class;
 #[path = "python_example_files.rs"]
 mod python_example_files;
 #[path = "python_export_list.rs"]
