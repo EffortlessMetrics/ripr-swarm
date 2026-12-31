@@ -137,7 +137,12 @@ fn may_hold_a_test(text: &str) -> bool {
             let line = text[..at].rsplit('\n').next().unwrap_or_default();
             let before = line.trim_end_matches(is_word);
             let after = text[at..].trim_start_matches(is_word);
-            before.contains("#[")
+            // `test` alone on a line or between brackets may be an operand of
+            // a `cfg` that spans lines.
+            let operand = matches!(before.trim_end().chars().last(), None | Some('(' | ','))
+                && after.trim_start().starts_with([')', ',']);
+            operand
+                || before.contains("#[")
                 || before.contains("cfg")
                 || before.trim_end().ends_with("mod")
                 || after
