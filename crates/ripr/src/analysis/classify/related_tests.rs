@@ -2204,16 +2204,17 @@ fn collect_related_tests<'a>(
         // `config` can occur in unrelated test paths (for example
         // `reconfigure.rs`).
         let file_path_token_matches = test_path_names_probe_stem(&test.file, &file_name);
-        // Multi-segment owner tokens use whole-word matching so `upscaled` does
-        // not name `scale` (#21526). Single-character owners keep the broader
-        // `contains` rule so a nested `#[path]` helper chain is not dropped when
-        // the only test spelling shares the letter (`strong` / `g`, #20044).
+        // The owner's name must start a word of the test name, so `upscaled` does
+        // not name `scale` (#21526) while `reminds_after_grace` still names
+        // `remind`. Single-character owners keep the broader `contains` rule so a
+        // nested `#[path]` helper chain is not dropped when the only test spelling
+        // shares the letter (`strong` / `g`, #20044).
         let owner_name_in_test = !owner_name_lc.is_empty()
             && !owner_is_out_of_reach
             && if owner_name_lc.len() < 2 {
                 test_name.contains(&owner_name_lc)
             } else {
-                test_name_has_word(&test_name, &owner_name_lc)
+                test_name_starts_word(&test_name, &owner_name_lc)
             };
         let token_in_test_name = test_name_words
             .iter()
@@ -5506,6 +5507,16 @@ fn test_name_has_word(test_name: &str, word: &str) -> bool {
         from = start + test_name[start..].chars().next().map_or(1, char::len_utf8);
     }
     false
+}
+
+/// Whether some word of `test_name` starts with `word`: `snap_rounds_up` names
+/// `round` by an ordinary word ending, `upscaled` does not name `scale`.
+fn test_name_starts_word(test_name: &str, word: &str) -> bool {
+    test_name
+        .match_indices('_')
+        .map(|(at, _)| at + 1)
+        .chain([0])
+        .any(|start| test_name[start..].starts_with(word))
 }
 
 /// Tokens so widespread across a package's tests that sharing one ties no
