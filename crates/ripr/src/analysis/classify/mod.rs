@@ -153,6 +153,7 @@ pub(in crate::analysis) use untouched_comparison::ChangedWrite;
 mod early_exit_format_literal_brace_tests;
 mod value_transfer;
 mod variant_field_pattern;
+mod wrapped_tail;
 mod written_field_read;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
@@ -427,6 +428,7 @@ pub(in crate::analysis) use reveal::HELPER_VALUE_REACH_ONLY_NEXT_STEP;
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
 pub(in crate::analysis) use uncalled_chain::UncalledChain;
+pub(in crate::analysis) use wrapped_tail::one_line_tail;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
