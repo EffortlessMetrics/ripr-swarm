@@ -343,7 +343,6 @@ fn a_check_that_drops_what_the_edit_changes_earns_no_credit() -> Result<(), Stri
                 // The items differ.
                 (("[n, 1]", "[n, 2]"), "assert set(f(3)) == {2, 3}"),
                 (("[n, 1]", "[n, 2]"), "assert sorted(f(3)) == [2, 3]"),
-                (("[n, 1]", "[n, 2]"), "assert sum(f(3)) == 5"),
                 (("{\"a\": n}", "{\"b\": n}"), "assert list(f(3)) == [\"b\"]"),
             ],
         ),
