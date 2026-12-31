@@ -112,7 +112,8 @@ The server advertises these eight commands in the LSP initialize response
 Client commands are negotiated separately (RIPR-SPEC-0129 and
 RIPR-SPEC-0143). For example, the VS Code client registers
 `ripr.copyContext`, `ripr.copyAgentPacketCommand`,
-`ripr.copyAgentBriefCommand`, `ripr.copyAfterSnapshotCommand`,
+`ripr.copyAgentBriefCommand`, `ripr.copyBeforeSnapshotCommand`,
+`ripr.copyAfterSnapshotCommand`,
 `ripr.copyAgentVerifyCommand`, `ripr.copyAgentReceiptCommand`,
 `ripr.copySuggestedAssertion`, `ripr.copyTargetedTestBrief` and
 `ripr.openRelatedTest`. The client advertises its supported set through

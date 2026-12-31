@@ -425,3 +425,60 @@ fn deadline_expiry_drops_refresh_with_named_outcome_and_one_progress_end() -> Re
         Ok(())
     })
 }
+
+/// A client can cancel `ripr.refresh` while its first status is still being
+/// sent. The scheduler must be free afterwards, or every later refresh waits
+/// behind an attempt that never runs.
+#[test]
+fn a_refresh_dropped_before_its_first_status_is_sent_frees_the_scheduler() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        let request = |revision| {
+            backend.refresh.scheduler.request(
+                PathBuf::from("/workspace"),
+                LspAnalysisConfig::default(),
+                revision,
+                0,
+                RefreshScope::Interactive,
+                RefreshReason::DidSave,
+            )
+        };
+        let decision = request(1);
+        if !matches!(decision, RefreshDecision::Start(_)) {
+            return Err(format!("expected Start decision, got {decision:?}"));
+        }
+
+        // Fill the client channel without draining it, so the status send
+        // stays pending.
+        let pending = Duration::from_millis(50);
+        let mut saturated = false;
+        for _ in 0..64 {
+            let send = backend
+                .client
+                .log_message(tower_lsp_server::ls_types::MessageType::INFO, "fill");
+            if tokio::time::timeout(pending, send).await.is_err() {
+                saturated = true;
+                break;
+            }
+        }
+        if !saturated {
+            return Err("precondition: client channel never backed up".to_string());
+        }
+        // The timeout drops the refresh, as `$/cancelRequest` does.
+        let drive = backend.refresh.drive(backend, decision);
+        if tokio::time::timeout(pending, drive).await.is_ok() {
+            return Err("precondition: the refresh must still be waiting".to_string());
+        }
+
+        let next = request(2);
+        if !matches!(next, RefreshDecision::Start(_)) {
+            return Err(format!("the next refresh must start, got {next:?}"));
+        }
+        Ok(())
+    })
+}

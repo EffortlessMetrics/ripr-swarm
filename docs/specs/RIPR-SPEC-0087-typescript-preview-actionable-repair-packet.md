@@ -239,6 +239,16 @@ that ineligibility and remains the sole packet-readiness authority.
   an exported wrapper gets no packet. Such a packet also carries a stop condition
   for a test that reaches a different `throw`.
 
+  A bare check cannot pin a class the old error already matched (#22005).
+  For example, when `Q extends P`, changing `new Q('bad')` to `new P('bad')`
+  leaves `toThrow(P)` green. For the same class or a named base in the same
+  file, prefer the new literal message only if it distinguishes the two
+  throws. This requires one replaced line, a direct call, a single throw
+  site, and a built-in error or empty local subclasses that inherit its
+  constructor. The old literal must exclude the new text as a substring.
+  The message limits above still apply. Otherwise no packet is offered.
+  The rule applies to synchronous throws and awaited rejections.
+
   A third exception adds a class to a test that already checks the message
   (#22006). `toThrow('<text>')` passes whatever class is thrown, so a change
   from `new RangeError(m)` to `new TypeError(m)` leaves it green. The target is
@@ -267,13 +277,6 @@ that ineligibility and remains the sole packet-readiness authority.
   - a second assertion fits after the check in each of those tests: its file
     does not count assertions (`expect.assertions`), the test holds no
     `return`, and a rejection check is awaited where it stands.
-
-  Two common edits do not start. A guard on the same line as its `throw`
-  (`if (w < 0) throw new TypeError(m)`) earns credit by stricter rules than
-  the braced form (RIPR-SPEC-0027), so a repaired check could fail or never
-  close; `typescript_one_line_guard: no_guided_repair` refuses the packet. A
-  comment changed in the same file, such as `@throws`, stops ripr from
-  pairing the old lines with the new ones.
 
   Whether a call runs the `throw` is worked out, not guessed from the text,
   because a helper, a wrapper or a stub can fail with the same message. The

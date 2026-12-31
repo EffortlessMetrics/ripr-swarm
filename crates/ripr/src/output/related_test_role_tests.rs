@@ -89,6 +89,7 @@ fn finding(related: Vec<RelatedTest>) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -339,6 +340,12 @@ const MISS_CLOSURE_ALLOWLIST: &[(&str, &str)] = &[
     (
         "lsp/resolved_findings.rs",
         "&& is_new(test) && new_test_row_alone_would_read_exposed(test)",
+    ),
+    // #20437: decides which words a disclosure line uses for an untracked
+    // test file. It selects no row for reach or oracle credit.
+    (
+        "output/analyzed_revisions.rs",
+        ".filter(|test| test.miss != Some(crate::domain::RelatedTestMiss::NoCallPath))",
     ),
     // Tracked RIPR-SPEC-0224 gap: the exact-oracle next step still excludes
     // `missing_exact_assertion` rows after the role check; eligibility itself

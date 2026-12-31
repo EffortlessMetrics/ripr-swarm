@@ -456,9 +456,12 @@ pub(crate) fn test_body_let_shadow_line(body: &str, callee: &str) -> Option<usiz
             continue;
         };
         let pattern = region[..pattern_end].trim();
-        if !crate::analysis::syntax::ra::let_pattern_binding_names(pattern)
-            .iter()
-            .any(|name| name == callee)
+        // A bound name is spelled in its pattern, so a pattern without it is
+        // not parsed: this is asked for every call in a body.
+        if !pattern.contains(callee)
+            || !crate::analysis::syntax::ra::let_pattern_binding_names(pattern)
+                .iter()
+                .any(|name| name == callee)
         {
             continue;
         }

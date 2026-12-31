@@ -265,6 +265,10 @@ A policy-eligible candidate must satisfy all of these conditions:
    module proximity, name similarity, a test edit whose function could not be
    attributed, and the PR-wide `summary.unchanged_tests` flag never keep a
    candidate advisory, and a card without the field gets no waiver (#13893).
+   Nor does an edit that adds no code to the test: a comment, a blank line, or
+   a deleted line (#21177). Code added to the test does keep the candidate
+   advisory, whether or not static evidence credits it, because a right test
+   that `ripr` does not recognise must not block.
 
 Unknown-stage and opaque classes may remain visible as advisory decisions, but
 they must not block in the initial policy.
@@ -399,7 +403,8 @@ Top-level decision values are:
 - `blocked` - at least one policy-eligible candidate blocks under the explicit
   mode, a blocking exception-policy violation is present, or `calibrated-gate` finds in
   `analysis_scope` a changed file that was not read or parsed, or a malformed
-  `parser_declined_files` or `absent_changed_files` list.
+  `parser_declined_files` or `absent_changed_files` list, or finds that the
+  guidance was not shown to be read from the head commit (#21184).
 - `config_error` - required input or policy configuration is invalid.
 
 Per-candidate decision values are:

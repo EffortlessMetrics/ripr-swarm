@@ -97,7 +97,7 @@ pub(super) fn prototype_method_owners(
     program: &oxc_ast::ast::Program<'_>,
     file: &Path,
     source: &SourceText<'_>,
-    imports: &[TypeScriptImport],
+    imports: &super::Shared<TypeScriptImport>,
 ) -> Vec<TypeScriptOwner> {
     prototype_methods(program)
         .into_iter()
