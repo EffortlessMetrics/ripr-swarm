@@ -23021,6 +23021,7 @@ mod class_entry_tests;
 mod class_helper_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
+mod closest_import_tests;
 mod closure_entry_tests;
 mod collapsed_ternary_tests;
 mod collection_member_hint_tests;
