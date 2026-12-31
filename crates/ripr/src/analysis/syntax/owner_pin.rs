@@ -677,10 +677,13 @@ pub(crate) enum MacroBindingKind {
     /// A macro definition's body defines or imports the name, so each
     /// expansion may bind it; the text is the macro defined (#5991).
     MacroBody(String),
-    /// A macro definition's body carries `macro_use`, `no_implicit_prelude`
-    /// or a glob import from outside this crate, which each expansion may
-    /// apply (#5991).
+    /// A macro definition's body carries `macro_use` or `no_implicit_prelude`,
+    /// which each expansion may apply (#5991).
     BodyBindsAny { macro_name: String, binding: String },
+    /// A macro definition's body holds a glob import from outside this crate.
+    /// It binds what [`Self::ForeignGlob`] binds, wherever it expands: rustc
+    /// refuses a bare core prelude macro beside such a glob too (E0659, #23179).
+    BodyGlob { macro_name: String, binding: String },
 }
 
 impl MacroBindingKind {
@@ -698,6 +701,7 @@ impl MacroBindingKind {
                 | Self::ForeignGlob(_)
                 | Self::ArgumentAttribute { .. }
                 | Self::BodyBindsAny { .. }
+                | Self::BodyGlob { .. }
                 | Self::WrapperRedefinition(_)
         )
     }
@@ -706,7 +710,7 @@ impl MacroBindingKind {
     /// any name but the core prelude macros, which a glob cannot rebind at a
     /// bare call (#16060), so it is the one may-shadow-any site that does not.
     pub(crate) fn binds_every_trusted_name(&self) -> bool {
-        self.binds_any_name() && !matches!(self, Self::ForeignGlob(_))
+        self.binds_any_name() && !matches!(self, Self::ForeignGlob(_) | Self::BodyGlob { .. })
     }
 }
 
@@ -994,7 +998,10 @@ pub(crate) fn macro_binding_candidates(source: &ast::SourceFile) -> MacroBinding
                 .and_then(|item| item.name())
                 .or_else(|| ast::MacroDef::cast(node.clone()).and_then(|item| item.name()))
                 .is_some_and(|name| trusted(name.text()).is_some());
-            if body.any.is_some() || body.binds_fragment.is_some() && trusted_name {
+            if body.any.is_some()
+                || body.glob.is_some()
+                || body.binds_fragment.is_some() && trusted_name
+            {
                 return MacroBindingCandidates::Any;
             }
             names.extend(body.names);
@@ -2045,7 +2052,20 @@ fn macro_binding_sites_in_tree(
             // textual scope bounds it, and an exported macro or a
             // `#[macro_export]` in the body reaches other crates.
             let crate_local = !body.exports && !is_exported_macro(node);
-            for name in body.names {
+            let mut names_in_body = body.names;
+            if let Some(binding) = body.glob {
+                let kind = MacroBindingKind::BodyGlob {
+                    macro_name: macro_name.clone(),
+                    binding,
+                };
+                ambiguous.extend(
+                    all(line_of(node), kind, crate_local)
+                        .into_iter()
+                        .filter(|(name, _)| !is_core_prelude_macro(name)),
+                );
+                names_in_body.retain(|name| is_core_prelude_macro(name));
+            }
+            for name in names_in_body {
                 ambiguous.push((
                     name,
                     MacroBindingSite {
@@ -2193,10 +2213,7 @@ fn macro_binding_sites_in_tree(
             // An attribute in the arguments is only tokens to the parser,
             // but the expansion may apply it to an item (`wrap! {
             // #[no_implicit_prelude] mod tests; }`).
-            if let Some(attribute) = tokens.iter().find_map(|token| {
-                let word = token.text().trim_start_matches("r#");
-                matches!(word, "macro_use" | "no_implicit_prelude").then_some(word)
-            }) {
+            if let Some(attribute) = binding_attribute(&tokens) {
                 // The one exception (#5993): a verified registry
                 // `cfg_if::cfg_if!` emits its branch items as written, so a
                 // `#[macro_use] mod NAME;` there is that item written
@@ -2305,7 +2322,7 @@ fn macro_binding_sites_in_tree(
                         true,
                     ));
                 } else if !cfg_if_admitted {
-                    return all(
+                    ambiguous.extend(all(
                         line_of(node),
                         MacroBindingKind::ArgumentAttribute {
                             wrapper: path.syntax().text().to_string(),
@@ -2313,7 +2330,7 @@ fn macro_binding_sites_in_tree(
                         },
                         // The expansion may export what it defines.
                         false,
-                    );
+                    ));
                 }
             }
             // Every mention counts, a plain `assert_eq!(..)` included: to the
@@ -2756,19 +2773,16 @@ fn macro_binding_sites_in_tree(
             let tokens = tokens();
             // As for an untrusted wrapper: an attribute in the arguments may
             // be applied by the expansion to an item.
-            if let Some(attribute) = tokens.iter().filter(|_| !body_bound).find_map(|token| {
-                let word = token.text().trim_start_matches("r#");
-                matches!(word, "macro_use" | "no_implicit_prelude").then_some(word)
-            }) {
+            if !body_bound && let Some(attribute) = binding_attribute(&tokens) {
                 names.names_interact.set(true);
-                return all(
+                ambiguous.extend(all(
                     line_of(node),
                     MacroBindingKind::ArgumentAttribute {
                         wrapper: path.clone(),
                         attribute: attribute.to_string(),
                     },
                     false,
-                );
+                ));
             }
             // As for an untrusted wrapper: a macro whose only definition
             // shows an expansion that cannot bind a name stays transparent.
@@ -2820,6 +2834,19 @@ fn macro_binding_sites_in_tree(
     }
     ambiguous.extend(confined_sites);
     ambiguous
+}
+
+/// The attribute in a macro's arguments that may bring in another trusted
+/// macro. `no_implicit_prelude` goes first: it reaches every test, while
+/// `macro_use` in an expansion cannot shadow a standard macro (#23181).
+fn binding_attribute(tokens: &[SyntaxToken]) -> Option<&'static str> {
+    ["no_implicit_prelude", "macro_use"]
+        .into_iter()
+        .find(|attribute| {
+            tokens
+                .iter()
+                .any(|token| token.text().trim_start_matches("r#") == *attribute)
+        })
 }
 
 /// Whether every `macro_use` in a macro call's arguments is the whole of a
@@ -3104,7 +3131,7 @@ struct PassThroughNested {
 fn audited_pass_through_call(
     call: &ast::MacroCall,
     tree: &ast::TokenTree,
-    tokens: &[ra_ap_syntax::SyntaxToken],
+    tokens: &[SyntaxToken],
     known: &[&str],
 ) -> Option<(PassThroughCall, PassThroughNested)> {
     let path: String = call
@@ -3302,10 +3329,7 @@ fn pass_through_call_qualifier(before: impl Iterator<Item = ra_ap_syntax::Syntax
 /// std::os::unix::ffi::OsStrExt;`) and cannot redirect a nested call or
 /// attribute the confinement trusts by name. A rename (`use helper as
 /// prop_assert;`) or a glob can, so either keeps the call opaque.
-fn argument_uses_bind_no_trusted_name(
-    tokens: &[ra_ap_syntax::SyntaxToken],
-    known: &[&str],
-) -> bool {
+fn argument_uses_bind_no_trusted_name(tokens: &[SyntaxToken], known: &[&str]) -> bool {
     use ra_ap_syntax::SyntaxKind;
     tokens
         .iter()
@@ -3334,7 +3358,7 @@ fn argument_uses_bind_no_trusted_name(
 
 /// Whether every attribute among `tokens` (`#[..]` or `#![..]`) is a
 /// single-segment [`INERT_PASS_THROUGH_ATTRIBUTES`] name.
-fn arguments_carry_only_inert_attributes(tokens: &[ra_ap_syntax::SyntaxToken]) -> bool {
+fn arguments_carry_only_inert_attributes(tokens: &[SyntaxToken]) -> bool {
     use ra_ap_syntax::SyntaxKind;
     tokens
         .iter()
@@ -4318,7 +4342,7 @@ impl BindingFreeFileIndex {
 fn binding_free_local_wrapper(
     facts: &BindingFreeFileIndex,
     call: &ast::MacroCall,
-    argument_tokens: &[ra_ap_syntax::SyntaxToken],
+    argument_tokens: &[SyntaxToken],
     trusted: &[&str],
 ) -> bool {
     let Some(name) = bare_macro_name(call) else {
@@ -4515,7 +4539,7 @@ fn non_trivia_tokens(node: &SyntaxNode) -> Vec<ra_ap_syntax::SyntaxToken> {
 /// attribute outside [`INERT_ATTRIBUTES`], and no `!` other than a bare
 /// trusted `name!`. A unary `!` fails closed too: a `$b:tt` or a
 /// repetition can splice it after a name.
-fn inert_tokens(tokens: &[ra_ap_syntax::SyntaxToken], trusted: &[&str]) -> bool {
+fn inert_tokens(tokens: &[SyntaxToken], trusted: &[&str]) -> bool {
     use ra_ap_syntax::SyntaxKind::{BANG, COLON, COLON2, IDENT, L_BRACK, POUND};
     let word =
         |token: &ra_ap_syntax::SyntaxToken| token.text().trim_start_matches("r#").to_string();
@@ -4765,9 +4789,11 @@ pub(crate) fn literal_root_macro_exports(source: &str) -> BTreeMap<String, usize
 /// What a macro definition's body may bind wherever it expands (#5991).
 #[derive(Default)]
 struct MacroBodyBindings {
-    /// A word the expansion may apply to any name: `macro_use`,
-    /// `no_implicit_prelude`, or a glob `use` whose root is not this crate.
+    /// A word the expansion may apply to any name: `macro_use` or
+    /// `no_implicit_prelude`.
     any: Option<String>,
+    /// The first glob `use` whose root is not this crate.
+    glob: Option<String>,
     /// Trusted names the body defines (`macro_rules! assert_eq`, `macro
     /// assert_eq`) or imports (`use x::assert_eq;`, `use x::y as assert_eq;`).
     names: Vec<String>,
@@ -4792,7 +4818,7 @@ struct MacroBodyBindings {
 /// following `=>` or group is kept, so an unrecognized shape cannot hide a
 /// binding. A nested definition's own rules sit inside a transcriber and
 /// are read in full, which can only over-approximate.
-fn transcriber_tokens(tokens: &[ra_ap_syntax::SyntaxToken]) -> Vec<&ra_ap_syntax::SyntaxToken> {
+fn transcriber_tokens(tokens: &[SyntaxToken]) -> Vec<&ra_ap_syntax::SyntaxToken> {
     use ra_ap_syntax::SyntaxKind::{
         EQ, L_BRACK, L_CURLY, L_PAREN, R_ANGLE, R_BRACK, R_CURLY, R_PAREN,
     };
@@ -4890,6 +4916,7 @@ fn macro_body_bindings(
     let mut names: Vec<String> = Vec::new();
     let mut exports = false;
     let mut binds_fragment = None;
+    let mut glob = None;
     let mut add = |name: &str| {
         if trusted(name) && !names.iter().any(|known| known == name) {
             names.push(name.to_string());
@@ -4953,17 +4980,14 @@ fn macro_body_bindings(
                     word(start).filter(|word| matches!(*word, "crate" | "self" | "super"))
                 };
                 for at in start..end {
-                    if kind(at) == Some(STAR) && root.is_none() {
+                    if kind(at) == Some(STAR) && root.is_none() && glob.is_none() {
                         let path: String = tokens
                             .get(index + 1..end)
                             .unwrap_or_default()
                             .iter()
                             .map(|token| token.text())
                             .collect();
-                        return Some(MacroBodyBindings {
-                            any: Some(format!("use {path}")),
-                            ..MacroBodyBindings::default()
-                        });
+                        glob = Some(format!("use {path}"));
                     }
                     // A fragment that is the effective imported leaf names
                     // what the expansion imports: past the root
@@ -4992,6 +5016,7 @@ fn macro_body_bindings(
     }
     Some(MacroBodyBindings {
         any: None,
+        glob,
         names,
         exports,
         binds_fragment,
@@ -7851,7 +7876,7 @@ fn imported_exiting_helpers(
 /// Whether `tokens` hold a call of one of the `exiting` helpers: its name in
 /// call position (`name(`, `name::<T>(`, `(name)(`), not a method or a
 /// declaration of that name, and not a value or variable spelled the same.
-fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet<String>) -> bool {
+fn calls_exiting_helper(tokens: &[SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     calls_qualified_exiting_helper(tokens, exiting)
         || calls_exiting_unit_method(tokens, exiting)
         || tokens.iter().enumerate().any(|(at, token)| {
@@ -7890,7 +7915,7 @@ fn calls_exiting_helper(tokens: &[ra_ap_syntax::SyntaxToken], exiting: &BTreeSet
 /// Whether the identifier at `at` continues a path: a `::` before it (or
 /// the split `:` `:` of a macro token tree) follows another segment. A
 /// leading `::` at the start of a path does not continue one.
-fn path_continues_at(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> bool {
+fn path_continues_at(tokens: &[SyntaxToken], at: usize) -> bool {
     let text_at = |index: usize| tokens.get(index).map(|token| token.text());
     let is_segment = |index: usize| {
         tokens
@@ -7912,10 +7937,7 @@ fn path_continues_at(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> bool {
 /// helper's module or type is declared (`m::f(..)`, `H::f::<T>(..)`), one of
 /// the path names in `exiting`. The path starts at the first segment: a
 /// longer path (`x::m::f`) or a method names another item.
-fn calls_qualified_exiting_helper(
-    tokens: &[ra_ap_syntax::SyntaxToken],
-    exiting: &BTreeSet<String>,
-) -> bool {
+fn calls_qualified_exiting_helper(tokens: &[SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     if !exiting.iter().any(|name| name.contains("::")) {
         return false;
     }
@@ -7961,10 +7983,7 @@ fn calls_qualified_exiting_helper(
 /// of an inherent `impl S`. The receiver must be a bare capitalized name, so
 /// a variable or module (`s.finish()`, `m.f()`) and a longer receiver
 /// (`x.S.finish()`, `m::S.finish()`) are not read.
-fn calls_exiting_unit_method(
-    tokens: &[ra_ap_syntax::SyntaxToken],
-    exiting: &BTreeSet<String>,
-) -> bool {
+fn calls_exiting_unit_method(tokens: &[SyntaxToken], exiting: &BTreeSet<String>) -> bool {
     let text_at = |index: usize| tokens.get(index).map(|token| token.text());
     let ident_at = |index: usize| {
         tokens
@@ -11044,14 +11063,12 @@ fn operand_tokens(tree: &ast::TokenTree) -> Vec<ra_ap_syntax::SyntaxToken> {
 
 /// Each `name!(`, `name![` or `name!{` inside an operand, with whether the
 /// name is unqualified (no `::` before it).
-fn nested_invocations(
-    tokens: &[ra_ap_syntax::SyntaxToken],
-) -> impl Iterator<Item = (&str, bool)> + '_ {
+fn nested_invocations(tokens: &[SyntaxToken]) -> impl Iterator<Item = (&str, bool)> + '_ {
     nested_invocation_sites(tokens).map(|(_, name, plain)| (name, plain))
 }
 
 fn nested_invocation_sites(
-    tokens: &[ra_ap_syntax::SyntaxToken],
+    tokens: &[SyntaxToken],
 ) -> impl Iterator<Item = (usize, &str, bool)> + '_ {
     tokens
         .windows(3)
@@ -11079,7 +11096,7 @@ fn nested_invocation_sites(
         })
 }
 
-fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Option<String> {
+fn qualified_matches_path(tokens: &[SyntaxToken], at: usize) -> Option<String> {
     let path = nested_path(tokens, at);
     matches!(
         path.as_str(),
@@ -11089,7 +11106,7 @@ fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Op
 }
 
 /// The path of the nested macro whose name is the token at `at`.
-fn nested_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> String {
+fn nested_path(tokens: &[SyntaxToken], at: usize) -> String {
     let prefix: Vec<_> = tokens[..at]
         .iter()
         .rev()

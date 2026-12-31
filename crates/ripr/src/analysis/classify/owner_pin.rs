@@ -5646,6 +5646,10 @@ impl AssertionRefusal {
                         MacroBindingKind::BodyBindsAny {
                             macro_name,
                             binding,
+                        }
+                        | MacroBindingKind::BodyGlob {
+                            macro_name,
+                            binding,
                         } => format!(
                             "the body of `{macro_name}!` at {place} carries `{binding}`, which its expansion may apply, bringing in a different `{name}!`"
                         ),
@@ -5797,6 +5801,7 @@ fn field_site_blocks(site: &MacroBindingSite) -> bool {
                 | MacroBindingKind::MacroArgument(_)
                 | MacroBindingKind::MacroBody(_)
                 | MacroBindingKind::BodyBindsAny { .. }
+                | MacroBindingKind::BodyGlob { .. }
                 | MacroBindingKind::WrapperRedefinition(_)
                 | MacroBindingKind::ArgumentAttribute { .. }
         )
@@ -6353,7 +6358,8 @@ fn package_src_dirs(index: &RustIndex) -> BTreeSet<PathBuf> {
 /// #16197: whether `site` binds the core-prelude macro `name` only through
 /// a macro expansion ripr does not read: an unread item-position `include!`
 /// (the spliced text is an expansion of `include!`) or a macro whose
-/// arguments mention the name. Such a site is routed by
+/// arguments mention the name or carry an attribute that may bring it in. Such
+/// a site is routed by
 /// [`OwnerPinSyntax::expansion_reaches`] instead of reaching every test.
 fn expansion_prelude_site(name: &str, site: &MacroBindingSite) -> bool {
     binds_through_expansion(site)
@@ -6480,10 +6486,14 @@ fn confined_to_call(name: &str, site: &MacroBindingSite) -> Option<MacroBindingS
 /// Whether `site` binds its name only through a macro expansion ripr does
 /// not read ([`expansion_prelude_site`]).
 pub(super) fn binds_through_expansion(site: &MacroBindingSite) -> bool {
-    matches!(
-        site.kind,
-        MacroBindingKind::Included | MacroBindingKind::MacroArgument(_)
-    )
+    match &site.kind {
+        MacroBindingKind::Included | MacroBindingKind::MacroArgument(_) => true,
+        // `cfg_trace! { #[macro_use] mod trace; }`: rustc gives E0659 for what
+        // such a module or crate brings too (#23181). `no_implicit_prelude`
+        // lifts that rule, so it keeps reaching every test.
+        MacroBindingKind::ArgumentAttribute { attribute, .. } => attribute == "macro_use",
+        _ => false,
+    }
 }
 
 /// Whether a macro call on `lines` may hold `test` in its arguments. A call
