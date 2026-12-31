@@ -108,7 +108,7 @@ fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
             && bare_occurrences(line, "function").is_empty()
             && bare_occurrences(line, "delete").is_empty()
             && (plain_assertion_line(line)
-                || line.starts_with('.') && no_top_level_comma(line)
+                || line.starts_with('.') && no_top_level_comma(line) && no_nested_call(line)
                 || line
                     .chars()
                     .all(|c| matches!(c, ')' | '}' | ']' | ';' | ',')))
@@ -116,8 +116,9 @@ fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
 }
 
 /// `true` when `line` is `expect(<argument>)` followed by nothing or by a
-/// matcher chain, the argument makes no call (a call there, `act(flush)`,
-/// can drive the hook), and no comma joins a second expression to it.
+/// matcher chain, neither the argument nor a matcher's argument makes a call
+/// (a call there, `act(flush)`, can drive the hook), and no comma joins a
+/// second expression to it.
 fn plain_assertion_line(line: &str) -> bool {
     let Some(argument) = line.strip_prefix("expect(") else {
         return false;
@@ -144,7 +145,25 @@ fn plain_assertion_line(line: &str) -> bool {
         return false;
     };
     let chain = &argument[close + 1..];
-    (chain.is_empty() || chain.starts_with('.') || chain == ";") && no_top_level_comma(chain)
+    (chain.is_empty() || chain.starts_with('.') || chain == ";")
+        && no_top_level_comma(chain)
+        && no_nested_call(chain)
+}
+
+/// `true` when no call of `text` sits inside another call's parentheses: a
+/// matcher chain calls its matchers, and a call in a matcher's argument
+/// (`.toBe((act(flush), 1))`) can drive the hook before the next read.
+fn no_nested_call(text: &str) -> bool {
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '(' if depth > 0 => return false,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    true
 }
 
 /// `true` when no comma of `text` sits outside every bracket.
@@ -159,6 +178,14 @@ fn no_top_level_comma(text: &str) -> bool {
         }
     }
     true
+}
+
+/// The masked form of `text` with every byte in its place, so an offset
+/// found in the result is the same offset in `text`. `None` when the mask
+/// could not keep the bytes in place.
+fn aligned_mask(text: &str) -> Option<String> {
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(text);
+    (masked.len() == text.len()).then_some(masked)
 }
 
 /// The length of a pure read path at the start of `rest`, the text after an
@@ -309,8 +336,10 @@ struct Reading<'a> {
 ///   `current`, a returned function called or a handed-off result keeps the
 ///   assertions' own spelling.
 fn reading(body: &str) -> Option<Reading<'_>> {
-    let masked = ts_mask_literals_and_comments(body);
-    let &[call_at] = bare_occurrences(&masked, "renderHook").as_slice() else {
+    // Every offset below is read from the masked text and used in the body.
+    let masked = aligned_mask(body)?;
+    let masked = masked.as_str();
+    let &[call_at] = bare_occurrences(masked, "renderHook").as_slice() else {
         return None;
     };
     if !masked[call_at + "renderHook".len()..]
@@ -319,29 +348,12 @@ fn reading(body: &str) -> Option<Reading<'_>> {
     {
         return None;
     }
-    let (binding, pattern_at) = binding_before(&masked, call_at)?;
+    let (binding, pattern_at) = binding_before(masked, call_at)?;
     // A matcher that runs the test's own function on the value can write it.
     if masked.contains(".toSatisfy(") {
         return None;
     }
-    // The callback and the bound name are read from the test's own text.
-    // The masked text can differ from it in length, so the call is located
-    // again there, and only when the name occurs once in both.
-    let raw_at = if masked.len() == body.len()
-        && body
-            .get(call_at..)
-            .is_some_and(|rest| rest.starts_with("renderHook"))
-    {
-        // The mask kept every byte in place (a title or a comment may name
-        // `renderHook` too).
-        call_at
-    } else {
-        let mut raw_calls = body.match_indices("renderHook");
-        let (Some((raw_at, _)), None) = (raw_calls.next(), raw_calls.next()) else {
-            return None;
-        };
-        raw_at
-    };
+    let raw_at = call_at;
     let raw_arguments = body[raw_at + "renderHook".len()..]
         .trim_start()
         .strip_prefix('(')?;
@@ -356,7 +368,7 @@ fn reading(body: &str) -> Option<Reading<'_>> {
     };
     // The declaration binds the result alone: a destructured `rerender` or
     // `unmount` would be a way to change it inside an assertion line.
-    if masked[pattern_at..call_at].contains(',') || !only_assertions_follow(&masked, call_at) {
+    if masked[pattern_at..call_at].contains(',') || !only_assertions_follow(masked, call_at) {
         return None;
     }
     // The hook is called by the callback alone. A second call (a value to
@@ -366,11 +378,11 @@ fn reading(body: &str) -> Option<Reading<'_>> {
         .split(|c: char| !is_ident_char(c))
         .next()
         .filter(|name| !name.is_empty())?;
-    if bare_occurrences(&masked, callee).len() != 1 {
+    if bare_occurrences(masked, callee).len() != 1 {
         return None;
     }
     let mut asserted_reads = 0;
-    for at in bare_occurrences(&masked, masked_local) {
+    for at in bare_occurrences(masked, masked_local) {
         if (pattern_at..call_at).contains(&at) {
             continue;
         }
@@ -407,15 +419,13 @@ fn top_level_argument_end(inner: &str) -> Option<usize> {
 /// `text` with every asserted `<local>.current` read replaced by the hook
 /// call, and the callback's own copy of the call dropped.
 fn rewrite(text: &str, reading: &Reading<'_>) -> String {
-    // Offsets are read from the masked text when it keeps every byte in
-    // place, so a comment, a string or a title that repeats the test's own
-    // words is left alone.
-    let masked = ts_mask_literals_and_comments(text);
-    let code: &str = if masked.len() == text.len() {
-        &masked
-    } else {
-        text
+    // Offsets are read from the masked text, so a comment, a string or a
+    // title that repeats the test's own words is left alone, and the reads
+    // found here are the ones the reading accepted.
+    let Some(masked) = aligned_mask(text) else {
+        return text.to_string();
     };
+    let code: &str = &masked;
     // Each edit is a byte range of `text` and what replaces it.
     let mut edits: Vec<(usize, usize, &str)> = Vec::new();
     for at in bare_occurrences(code, reading.local) {
@@ -432,8 +442,7 @@ fn rewrite(text: &str, reading: &Reading<'_>) -> String {
         };
         edits.push((at, code.len() - after_read.len(), reading.hook_call));
     }
-    // With no read rewritten (a fallback scan that disagrees with the
-    // reading), the test stays as written.
+    // With no read rewritten, the test stays as written.
     if edits.is_empty() {
         return text.to_string();
     }
@@ -512,6 +521,11 @@ pub(super) fn apply(root: &Path, sources: &HashMap<PathBuf, String>, tests: &mut
             continue;
         };
         let body = rewrite(&test.body_text, &reading);
+        // All the accepted reads are rewritten, or the test stays as
+        // written, its assertions included.
+        if body == test.body_text {
+            continue;
+        }
         // The reach view must prove the same reading, or the two would
         // disagree about what the test calls.
         let reach = match test.reach_body_text.as_deref() {
@@ -678,13 +692,13 @@ fn mapping_names_library(text: &str) -> bool {
                 return false;
             }
             // A value that is not a literal object or array here (a
-            // variable, a call) cannot be read: any mention of the library
-            // in the file then counts.
+            // variable, a call, a value imported from another file) cannot
+            // be read, so it may name the library.
             let value = rest.trim_start_matches(|c: char| {
                 c.is_whitespace() || matches!(c, '"' | '\'' | ':' | '=')
             });
             if !value.starts_with(['{', '[']) {
-                return text.contains("testing-library");
+                return true;
             }
             let Some(open) = rest.find(['{', '[']) else {
                 return false;
@@ -704,7 +718,8 @@ fn mapping_names_library(text: &str) -> bool {
                     _ => {}
                 }
             }
-            rest[open..end].contains("testing-library")
+            // A spread brings in entries this text does not hold.
+            rest[open..end].contains("testing-library") || rest[open..end].contains("...")
         })
     })
 }
