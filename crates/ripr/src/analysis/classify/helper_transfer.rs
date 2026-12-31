@@ -6762,29 +6762,5 @@ pub(in crate::analysis) fn namesake_delegation_chain(
     })
 }
 
-/// `chain` with the delegation above its top function: the one inherent
-/// method of that function's own name, which the name-keyed walk cannot
-/// climb (`qualified_hop::namesake_method_delegation`, #5330). `None` when
-/// there is no such edge. The classifier reads this only when `chain` relates
-/// no test that reaches `owner`.
-pub(in crate::analysis) fn namesake_delegation_chain(
-    chain: &HelperChain,
-    owner: &FunctionSummary,
-    index: &RustIndex,
-    workspace_complete: bool,
-) -> Option<HelperChain> {
-    if !workspace_complete || chain.hops.len() >= MAX_HELPER_HOPS {
-        return None;
-    }
-    let top = chain.hops.last().map_or(owner, |hop| &hop.caller);
-    let delegation = qualified_hop::namesake_method_delegation(top, index)?;
-    let mut hops = chain.hops.clone();
-    hops.push(delegation);
-    Some(HelperChain {
-        hops,
-        stop_above: None,
-    })
-}
-
 #[cfg(test)]
 mod tests;
