@@ -10,8 +10,6 @@
 
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;
-#[path = "named_scope_test_crate.rs"]
-mod named_scope_test_crate;
 #[path = "native_host_compiled_out_items.rs"]
 mod native_host_compiled_out_items;
 #[path = "native_host_test_gate.rs"]
@@ -162,3 +160,7 @@ mod provider_contract_git_tree_identity;
 mod proximity_oracle_credit;
 #[path = "pub_api_method_entry_reach.rs"]
 mod pub_api_method_entry_reach;
+
+// Apart from the list, away from a queued entry beside its place.
+#[path = "named_scope_test_crate.rs"]
+mod named_scope_test_crate;
