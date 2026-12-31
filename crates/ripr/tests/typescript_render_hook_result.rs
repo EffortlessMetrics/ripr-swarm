@@ -796,6 +796,15 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             )],
             true,
         ),
+        // A mock function's record and a mocked package.
+        (
+            star,
+            &[(
+                "test/other.test.ts",
+                "jest.mock('axios');\ntest('other', () => {\n  const send = jest.fn();\n  expect(send.mock.calls.length).toBe(0);\n});\n",
+            )],
+            true,
+        ),
         // Another test file that mocks an unrelated module.
         (
             star,
@@ -901,6 +910,49 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             false,
         ),
         (star, &[("src/testing/helpers.native.ts", stub)], false),
+        // Mock calls the line rules do not see: an alias of the runner's
+        // function, a destructured one, a call opened on the next line, and
+        // a path that spells the module without its name.
+        (
+            star,
+            &[(
+                "test/mocks.ts",
+                "const m = jest.mock;\nconst fake = () => ({});\nm('../src/testing/helpers', fake);\n",
+            )],
+            false,
+        ),
+        (
+            star,
+            &[(
+                "test/mocks.ts",
+                "const { doMock } = jest;\nconst p = '../src/testing/' + 'help' + 'ers';\ndoMock(p, () => ({}));\n",
+            )],
+            false,
+        ),
+        (
+            star,
+            &[(
+                "test/mocks.ts",
+                "jest.mock\n(\n  '../src/testing/' + 'help' + 'ers', () => ({}));\n",
+            )],
+            false,
+        ),
+        (
+            star,
+            &[(
+                "src/testing/mocks.ts",
+                "jest.mock('./help' + 'ers.ts', () => ({}));\n",
+            )],
+            false,
+        ),
+        (
+            star,
+            &[(
+                "src/testing/mocks.ts",
+                "jest.mock('./missing', () => ({}));\n",
+            )],
+            false,
+        ),
         // Two files answer to the specifier.
         (star, &[("src/testing/helpers/index.ts", stub)], false),
     ];

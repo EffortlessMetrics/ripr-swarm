@@ -3427,8 +3427,13 @@ read the call's arguments see them. The test must establish the reading:
   spy, `require` or write `exports`, no `__mocks__` file may carry its
   name, and no analyzed source may name it (by its file name or by the
   imported specifier) on a line that says `mock`, `actual` or `stub`, or on
-  the line after one that leaves a call open, pass a mock call a module that is not a string, or name it in
-  a file or config that sets `moduleNameMapper` or `alias`. Any other project module that exports a
+  the line after one that leaves a call open, or in a file or config that
+  sets `moduleNameMapper` or `alias`. Every `mock`, `doMock`, `unmock`,
+  `setMock` or `unstable_mockModule` member in an analyzed source (and a
+  bare call of one of the last four) must be called with a string that
+  closes on its line and that names a package or one workspace file other
+  than the module; a relative or `paths` specifier that names no one file
+  refuses. Any other project module that exports a
   `renderHook`, a renamed or namespace import, and a declaration in the
   test file or in an enclosing `describe` promise no such contract and keep
   the assertion's own spelling.
