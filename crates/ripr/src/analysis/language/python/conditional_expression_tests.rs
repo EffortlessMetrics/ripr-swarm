@@ -113,9 +113,9 @@ fn unreadable_shapes_fail_open() -> Result<(), String> {
     // The owner rebinds the condition parameter before the expression.
     let rebound = "def greet(name, loud=False):\n    loud = name == \"a\"\n    msg = \"hi \" + name\n    return msg.lower() if loud else msg";
     assert!(!rule_fired(rebound, TRUE_ARM_OLD, omitted)?);
-    // A comment on the line is not read.
+    // A comment on the line is left out, so the arm is read without it (#23555).
     let commented = "def greet(name, loud=False):\n    msg = \"hi \" + name\n    return msg.lower() if loud else msg  # quiet";
-    assert!(!rule_fired(commented, TRUE_ARM_OLD, omitted)?);
+    assert!(rule_fired(commented, TRUE_ARM_OLD, omitted)?);
     // A nested conditional expression is not read.
     let nested = "def greet(name, loud=False):\n    msg = \"hi \" + name\n    return msg.lower() if loud else msg if name else \"\"";
     assert!(!rule_fired(nested, TRUE_ARM_OLD, omitted)?);
