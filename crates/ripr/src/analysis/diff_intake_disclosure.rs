@@ -135,7 +135,10 @@ pub(crate) const DELETED_SOURCE_RECOVERY: &str =
 pub(crate) fn deleted_source_detail(paths: &[PathBuf]) -> String {
     let escaped = paths
         .iter()
-        .map(|path| terminal_safe(deleted_path_text(path)))
+        .map(|path| {
+            let name = crate::terminal_text::prose_path_text(&deleted_path_text(path));
+            terminal_safe(name)
+        })
         .collect::<Vec<_>>();
     format!(
         "deleted source not analyzed ({} file{}): {}",
