@@ -795,7 +795,7 @@ struct PackageCallIdentityShape {
     remaps_test_modules: bool,
     /// The module segments of every file a `#[path]` of the package moves,
     /// when all of them settle ([`moved_modules`], #21838).
-    moved: Option<BTreeMap<String, Vec<String>>>,
+    moved: Option<moved_modules::MovedFiles>,
     /// A file of the package invokes `include!`, which can compile another
     /// file's items (a `tests/` file into the library, a `src/` file into an
     /// integration test) into a crate its location does not show.
@@ -2163,13 +2163,19 @@ fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary)
 /// [`package_remaps_owner_module_paths`] for a reader that takes module paths
 /// from [`definition_module_path_in`] and [`file_module_segments_in`], which
 /// give a moved file its real path once every move of the package settles
-/// (#21838).
+/// (#21838). An owner in one of several files at the same path stays unsettled
+/// (#23238).
 fn package_moves_are_unsettled(index: &RustIndex, owner: &FunctionSummary) -> bool {
     package_remaps_owner_module_paths(index, owner)
         && (under_tests_dir(&owner.file)
             || call_identity_shape(index, package_key_in(index, &owner.file).as_deref())
                 .moved
-                .is_none())
+                .as_ref()
+                .is_none_or(|moved| {
+                    moved
+                        .alternatives
+                        .contains(&super::related_tests::normalize_path(&owner.file))
+                }))
 }
 
 /// The module segments a settled `#[path]` gives `file` (#21838).
@@ -2177,6 +2183,7 @@ fn moved_module_segments_of(index: &RustIndex, file: &Path) -> Option<Vec<String
     call_identity_shape(index, package_key_in(index, file).as_deref())
         .moved
         .as_ref()?
+        .segments
         .get(&super::related_tests::normalize_path(file))
         .cloned()
 }

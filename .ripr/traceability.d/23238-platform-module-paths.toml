@@ -1,0 +1,11 @@
+# One module name with one `#[path]` file a platform (#23238), RIPR-SPEC-0172.
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/rust_moved_module.rs::a_module_with_one_file_a_platform_leaves_the_rest_credited",
+  "crates/ripr/src/analysis/classify/call_identity/moved_modules/tests.rs::a_name_declared_once_a_platform_names_every_file",
+]
+code = [
+  "crates/ripr/src/analysis/classify/call_identity.rs",
+  "crates/ripr/src/analysis/classify/call_identity/moved_modules.rs",
+]

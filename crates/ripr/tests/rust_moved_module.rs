@@ -223,6 +223,48 @@ fn a_moved_file_that_owns_no_folder_keeps_the_doubt() -> Result<(), String> {
     Ok(())
 }
 
+/// Platform code sits in one file a system, all at one module path (#23238).
+#[test]
+fn a_module_with_one_file_a_platform_leaves_the_rest_credited() -> Result<(), String> {
+    let platform = "#[cfg(target_os = \"linux\")]\n#[path = \"os/linux.rs\"]\nmod os;\n#[cfg(target_os = \"macos\")]\n#[path = \"os/macos.rs\"]\nmod os;\n#[cfg(windows)]\n#[path = \"os/windows.rs\"]\nmod os;\n";
+    let helper = "pub fn h() {}\n".to_string();
+    let files = |library: String, linux: String, macos: String| {
+        [
+            ("src/lib.rs", library),
+            ("src/os/linux.rs", linux),
+            ("src/os/macos.rs", macos),
+            ("src/os/windows.rs", helper.clone()),
+        ]
+    };
+    let library = format!("{platform}{OWNER}{TESTS}");
+    let found = class(
+        "src/lib.rs",
+        &files(library, helper.clone(), helper.clone()),
+    )?;
+    assert_eq!(found, "exposed");
+    // `os::value` is a function of three files, so no call settles on one.
+    let tests = TESTS.replace("super::*", "crate::os::*");
+    let found = class(
+        "src/os/macos.rs",
+        &files(
+            format!("{platform}{tests}"),
+            OWNER.to_string(),
+            OWNER.to_string(),
+        ),
+    )?;
+    assert_ne!(found, "exposed");
+    // Only one of the files leads the test to the owner.
+    let calls = "pub fn through(n: u32) -> u32 {\n    crate::value(n)\n}\n";
+    let fixed = "pub fn through(n: u32) -> u32 {\n    if n == 5 { 1 } else { 0 }\n}\n";
+    let tests = TESTS.replace("value(", "crate::os::through(");
+    for (linux, macos) in [(calls, fixed), (fixed, calls)] {
+        let library = format!("{platform}{OWNER}{tests}");
+        let files = files(library, linux.to_string(), macos.to_string());
+        assert_ne!(class("src/lib.rs", &files)?, "exposed", "{linux}");
+    }
+    Ok(())
+}
+
 /// Integration tests in directories share a helper of `tests/` (#23178).
 #[test]
 fn a_test_file_that_loads_a_shared_helper_takes_no_credit() -> Result<(), String> {

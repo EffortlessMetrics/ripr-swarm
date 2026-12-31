@@ -15,7 +15,7 @@ use super::{
     path_attribute_literal, path_attributes_climb_at_most, src_body,
 };
 use crate::analysis::extract::mask_comments_and_strings;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// One `#[path = "target"] mod name;` of a file.
@@ -26,7 +26,8 @@ pub(super) struct ModuleMove {
 
 /// Every move `source` declares, or `None` when one of its `#[path]`s is not
 /// a plain literal below the file's directory on a top-level `mod name;`
-/// whose name the file spells in no other `mod`.
+/// whose name the file spells in no other `mod`. Several such declarations of
+/// one name choose a file by platform (#23238).
 pub(super) fn module_moves(file: &Path, source: &str) -> Option<Vec<ModuleMove>> {
     use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
     // Every `#[path]` is then a bare literal attribute of some module.
@@ -48,16 +49,19 @@ pub(super) fn module_moves(file: &Path, source: &str) -> Option<Vec<ModuleMove>>
             continue;
         };
         let name = module.name()?.text().trim_start_matches("r#").to_string();
-        if literals.next().is_some()
-            || module.item_list().is_some()
-            || module_spellings(&masked, &name) != 1
-        {
+        if literals.next().is_some() || module.item_list().is_some() {
             return None;
         }
         moves.push(ModuleMove {
             name,
             target: directory.join(literal),
         });
+    }
+    if moves.iter().any(|one| {
+        let declared = moves.iter().filter(|other| other.name == one.name).count();
+        module_spellings(&masked, &one.name) != declared
+    }) {
+        return None;
     }
     // A `#[path]` on a nested module is not among the top-level ones.
     let compact: String = masked.split_whitespace().collect();
@@ -109,13 +113,22 @@ fn block_length(masked: &str) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
-/// The module segments of every file the moves of `package` place, keyed by
-/// normalized path, or `None` when one of them does not settle.
+/// The files the moves of a package place, by normalized path.
+pub(super) struct MovedFiles {
+    /// The module segments each one takes.
+    pub(super) segments: BTreeMap<String, Vec<String>>,
+    /// Those that share their module path with another one (#23238). A call
+    /// names a function of each the same way.
+    pub(super) alternatives: BTreeSet<String>,
+}
+
+/// Where the moves of `package` place its files, or `None` when one of them
+/// does not settle.
 pub(super) fn moved_module_segments(
     index: &RustIndex,
     package: Option<&str>,
     declared: &[(PathBuf, Option<Vec<ModuleMove>>)],
-) -> Option<BTreeMap<String, Vec<String>>> {
+) -> Option<MovedFiles> {
     // The package's `src/` files, by path and by the module their place names.
     let mut sources: BTreeMap<String, &str> = BTreeMap::new();
     let mut by_place: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
@@ -130,9 +143,12 @@ pub(super) fn moved_module_segments(
         sources.insert(normalized, facts.data().source.as_ref());
     }
     let mut placed = BTreeMap::new();
+    let mut alternatives = BTreeSet::new();
     for (file, moves) in declared {
         let parent = plain_source_segments(index, file, package)?;
-        for ModuleMove { name, target } in moves.as_ref()? {
+        let moves = moves.as_ref()?;
+        for ModuleMove { name, target } in moves {
+            let shares_path = moves.iter().filter(|other| other.name == *name).count() > 1;
             let layout = plain_source_segments(index, target, package)?;
             let key = normalize_path(target);
             let source = sources.get(&key)?;
@@ -178,6 +194,9 @@ pub(super) fn moved_module_segments(
                 return None;
             }
             for (path, segments) in moved {
+                if shares_path {
+                    alternatives.insert(path.clone());
+                }
                 if placed.insert(path, segments).is_some() {
                     return None;
                 }
@@ -188,7 +207,10 @@ pub(super) fn moved_module_segments(
     declared
         .iter()
         .all(|(file, _)| !placed.contains_key(&normalize_path(file)))
-        .then_some(placed)
+        .then_some(MovedFiles {
+            segments: placed,
+            alternatives,
+        })
 }
 
 /// The layout segments of a `src/` file of `package` that is no binary

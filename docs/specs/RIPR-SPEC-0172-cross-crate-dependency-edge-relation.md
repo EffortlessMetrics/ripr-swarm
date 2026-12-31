@@ -275,7 +275,10 @@ from the module path its place spells to the declaring file's path plus
 its own, no other declaration loads it, by `#[path]` or by its place, and no
 other file sits at the default place of `name`. A named file called `mod.rs`
 may declare out-of-line modules: every `src/` file below its directory then
-moves with it, `objects/tree.rs` to `moved::tree` (#23212). The owner's identity is then
+moves with it, `objects/tree.rs` to `moved::tree` (#23212). A file may
+declare one name several times when each declaration has such a `#[path]`,
+as platform code does under `#[cfg(windows)]` and `#[cfg(unix)]`: all the
+files take that path, and an owner in one of them stays unsettled (#23238). The owner's identity is then
 read with the moved files at their declared paths, so `super::limit(10)` in
 `#[path = "x_tests.rs"] mod tests;` names the module that declares it. A bare
 `limit(10)` behind `use super::*` in such a file does so only while no other

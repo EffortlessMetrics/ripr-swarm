@@ -22,6 +22,22 @@ fn a_plain_literal_names_the_file_beside_its_declaration() {
     );
 }
 
+/// One `mod` a platform, each with its own file.
+#[test]
+fn a_name_declared_once_a_platform_names_every_file() {
+    let platform = |system: &str| {
+        format!("#[cfg(target_os = \"{system}\")]\n#[path = \"os/{system}.rs\"]\nmod os;\n")
+    };
+    let named = |system: &str| {
+        let target = Path::new("src/os").join(system).with_extension("rs");
+        ("os".to_string(), target)
+    };
+    let both = [platform("linux"), platform("macos")].concat();
+    assert_eq!(moves(&both), Some(vec![named("linux"), named("macos")]));
+    // One of them at the default place is no choice between named files.
+    assert_eq!(moves(&format!("{both}#[cfg(windows)]\nmod os;\n")), None);
+}
+
 #[test]
 fn a_file_name_keeps_its_spaces_and_escapes() {
     for (literal, name) in [("a b.rs", "a b.rs"), (r"a\nb.rs", "a\nb.rs")] {
