@@ -441,22 +441,48 @@ pub(crate) fn test_binds_every_call(test: &TestFact, name: &str) -> bool {
 }
 
 /// [`test_binds_every_call`] for a reader of the test's assertions: a scope
-/// that holds an assertion calling the name also hides it, so the local's
-/// assertion is never read as one of the outer function. Judged by line.
+/// that holds an assertion also hides the name when the assertion, or the
+/// scope itself, calls it bare. The assertion may then read the local's
+/// result, directly or through a `let`, so it is never taken as one of the
+/// outer function. Assertions are placed by line.
 pub(crate) fn test_binds_an_asserted_or_every_call(test: &TestFact, name: &str) -> bool {
-    test_binds_every_call(test, name)
-        || test.assertions.iter().any(|assertion| {
-            let Some(first) = assertion.line.checked_sub(test.start_line) else {
+    if test_binds_every_call(test, name) {
+        return true;
+    }
+    let mut masked = None;
+    test.let_bindings
+        .iter()
+        .filter(|binding| binding.name == name)
+        .any(|binding| {
+            let Some(end) = binding.scope_end else {
                 return false;
             };
-            let last = first + assertion.text.trim_end().matches('\n').count();
-            test.let_bindings.iter().any(|binding| {
-                binding.name == name
-                    && binding
-                        .scope_end
-                        .is_some_and(|end| binding.line <= last && first <= end.line)
-            }) && call_spellings(&super::mask_comments_and_strings(&assertion.text), name)
-                .any(|(_, spelling)| spelling == CallSpelling::Bare)
+            let mut held = test
+                .assertions
+                .iter()
+                .filter(|assertion| {
+                    assertion
+                        .line
+                        .checked_sub(test.start_line)
+                        .is_some_and(|first| {
+                            let last = first + assertion.text.trim_end().matches('\n').count();
+                            binding.line <= last && first <= end.line
+                        })
+                })
+                .peekable();
+            if held.peek().is_none() {
+                return false;
+            }
+            let scope = binding.shadow_after_offset as usize..end.offset as usize;
+            call_spellings(
+                masked.get_or_insert_with(|| super::mask_comments_and_strings(&test.body)),
+                name,
+            )
+            .any(|(at, spelling)| spelling == CallSpelling::Bare && scope.contains(&at))
+                || held.any(|assertion| {
+                    call_spellings(&super::mask_comments_and_strings(&assertion.text), name)
+                        .any(|(_, spelling)| spelling == CallSpelling::Bare)
+                })
         })
 }
 

@@ -1239,7 +1239,10 @@ fn change_is_invisible_given(
     };
     for test in naming_tests {
         if case_row_bindings(test).is_some()
-            || crate::analysis::extract::test_binds_an_asserted_or_every_call(test, &owner.name)
+            || test
+                .let_bindings
+                .iter()
+                .any(|binding| binding.name == owner.name)
             || body_declares_same_name_fn(test, &owner.name)
             || test.assertions.is_empty()
         {

@@ -599,6 +599,16 @@ fn a_scoped_binding_hides_a_name_only_while_no_call_leaves_its_scope() -> Result
             true,
         ),
         (
+            "for helper in v {\n let got = helper();\n assert!(got);\n }\n let _ = helper();",
+            false,
+            true,
+        ),
+        (
+            "let got = v.map(|helper| helper(1)).count() > 0; assert!(got);\n let _ = helper();",
+            false,
+            true,
+        ),
+        (
             "for helper in v {\n assert_eq!(helper(), 1);\n }",
             true,
             true,

@@ -55,7 +55,10 @@ pub(in crate::analysis) fn every_call_zeroes_a_factor_of_the_product(
             continue;
         }
         named = true;
-        if crate::analysis::extract::test_binds_an_asserted_or_every_call(test, &owner.name)
+        if test
+            .let_bindings
+            .iter()
+            .any(|binding| binding.name == owner.name)
             || body_declares_same_name_fn(test, &owner.name)
         {
             return false;
