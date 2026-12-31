@@ -3938,8 +3938,9 @@ fn chain_entry_call_runs_line(
     if gate == super::LineGate::Attributed || owner_macro_may_be_rebound(owner, index) {
         return false;
     }
-    // `line_reach` does not read a labeled `break` as an exit, so the readings
-    // that rest on it stand aside past one.
+    // `line_reach` reads braces as text, so a brace in a condition head can
+    // hide the branch from it. The syntax tree decides whether the line sits
+    // in code a call may skip.
     let reach = match gate {
         super::LineGate::Clear => {
             super::line_reach(&owner.body, line.saturating_sub(owner.start_line))
@@ -3983,27 +3984,49 @@ fn chain_entry_call_runs_line(
     super::owner_call_surely_reaches_line(owner, line, test, &arguments, index)
 }
 
-/// Whether the owner invokes, by a bare name, a macro this reading takes to
-/// fall through but the workspace may define itself (`macro_rules! debug`) or
-/// the owner's file imports from elsewhere. Such a macro may leave the owner.
+/// Whether the owner invokes a macro this reading takes to fall through but
+/// that may be another one: a bare name the workspace defines itself
+/// (`macro_rules! debug`) or the owner's file imports from elsewhere, or a
+/// path whose first segment the workspace binds to something of its own.
+/// Also a name written apart from its `!`, which [`super::line_reach`] does
+/// not see. Such a macro may leave the owner.
 fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> bool {
-    let masked = crate::analysis::extract::mask_comments_and_strings(&owner.body);
-    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
-    let invoked: BTreeSet<&str> = masked
-        .match_indices('!')
-        .filter(|(at, _)| !masked[at + 1..].starts_with('='))
-        .filter_map(|(at, _)| {
-            let head = &masked[..at];
-            let from = head.rfind(|ch: char| !is_word(ch)).map_or(0, |end| {
-                end + head[end..].chars().next().map_or(1, char::len_utf8)
-            });
-            let name = &head[from..];
-            let trusted =
-                super::PLAIN_MACROS.contains(&name) || super::is_falls_through_macro_name(name);
-            (trusted && !head[..from].ends_with("::")).then_some(name)
-        })
-        .collect();
-    if invoked.is_empty() {
+    let Some(invoked) = super::owner_invoked_macros(&owner.body) else {
+        return true;
+    };
+    let is_trusted = |name: &str| {
+        super::PLAIN_MACROS.contains(&name) || super::is_falls_through_macro_name(name)
+    };
+    if invoked
+        .iter()
+        .any(|call| call.spaced && !super::PLAIN_MACROS.contains(&call.name.as_str()))
+    {
+        return true;
+    }
+    let mut bare = BTreeSet::new();
+    let mut roots = BTreeSet::new();
+    for call in invoked.iter().filter(|call| is_trusted(&call.name)) {
+        match call.qualifier.as_str() {
+            "" => {
+                bare.insert(call.name.as_str());
+            }
+            "std::" | "core::" | "alloc::" | "log::" | "tracing::" => {
+                roots.insert(call.qualifier.trim_end_matches(':'));
+            }
+            _ => return true,
+        }
+    }
+    if roots.iter().any(|root| {
+        let dependencies = index.member_crates.foreign_dependency_names(&owner.file);
+        index.workspace_member_crates().contains(*root)
+            || (dependencies.declared.contains(*root) && !dependencies.foreign.contains(*root))
+            || index.files().values().any(|file| {
+                file.source.contains(*root) && super::file_rebinds_crate_name(&file.source, root)
+            })
+    }) {
+        return true;
+    }
+    if bare.is_empty() {
         return false;
     }
     let defines_a_macro = index
@@ -4020,7 +4043,7 @@ fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> boo
         .get(&owner.file)
         .map(|file| super::reveal::flattened_use_paths(&file.source))
         .unwrap_or_default();
-    invoked.into_iter().any(|name| {
+    bare.into_iter().any(|name| {
         defined.contains(name)
             || imports.iter().any(|import| {
                 let path = import.path.strip_prefix("::").unwrap_or(&import.path);

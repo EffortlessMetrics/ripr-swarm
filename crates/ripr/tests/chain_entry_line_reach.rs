@@ -54,6 +54,7 @@ fn class_after(lib: &str, (was, now): (&str, &str), body: &str) -> Result<String
     );
     for (path, text) in [
         ("Cargo.toml", MANIFEST),
+        ("src/big.rs", BIG_FILE),
         ("src/lib.rs", after.as_str()),
         ("tests/api.rs", tests.as_str()),
         ("change.diff", diff.as_str()),
@@ -530,7 +531,7 @@ fn a_guard_against_a_literal_name_is_read() -> Result<(), String> {
     }
     // A computed, mutable or shadowed name is no literal.
     for body in [
-        "    let limit = x * 1000;\n    if x > limit {\n        return 0;\n    }\n    x * 2\n",
+        "    let limit = x / 2;\n    if x > limit {\n        return 0;\n    }\n    x * 2\n",
         "    let mut limit = 100;\n    limit = 0;\n    if x > limit {\n        return 0;\n    }\n    x * 2\n",
         "    let limit = 100;\n    let limit = limit - 100;\n    if x > limit {\n        return 0;\n    }\n    x * 2\n",
     ] {
@@ -541,15 +542,177 @@ fn a_guard_against_a_literal_name_is_read() -> Result<(), String> {
             "weakly_exposed",
         )?;
     }
+    // An inner `const` of the name is the one the guard reads.
     let shadowed = typed(
         "u64",
         "const MAX: u64 = 100;\n\n",
-        "    let MAX = 0;\n    if x > MAX {\n        return 0;\n    }\n    x * 2\n",
+        "    const MAX: u64 = 1;\n    if x > MAX {\n        return 4;\n    }\n    x * 2\n",
     );
     assert_class(
         &shadowed,
         TAIL_EDIT,
-        "assert_eq!(double(4), 0);",
+        "assert_eq!(double(4), 4);",
         "weakly_exposed",
     )
+}
+
+/// A guard on `LIMIT`, which the module declares as 1, ahead of the changed
+/// line.
+const LIMIT_GUARD: &str = "    if x > LIMIT {\n        return x * 2;\n    }\n    x\n";
+const LIMIT_EDIT: (&str, &str) = ("        return x * 2;", "        return x * 3;");
+/// `src/big.rs` beside every written `src/lib.rs`; only a `mod big;` reads it.
+const BIG_FILE: &str = "pub const LIMIT: u64 = 100;\n";
+const BIG: &str = "const LIMIT: u64 = 1;\n\nmod big;\n\n";
+
+#[test]
+fn a_constant_another_scope_may_redeclare_is_not_read() -> Result<(), String> {
+    let pin = "assert_eq!(double(4), 4);";
+    let glob = format!("    use big::*;\n{LIMIT_GUARD}");
+    let glob_after = LIMIT_GUARD.replace("    x\n", "    use big::*;\n    x\n");
+    for body in [glob, glob_after] {
+        assert_class(&typed("u64", BIG, &body), LIMIT_EDIT, pin, "weakly_exposed")?;
+    }
+    // The macro call after the guard declares a `LIMIT` for the whole body.
+    let declaring = "const LIMIT: u64 = 1;\n\nmacro_rules! def {\n    ($n:ident) => {\n        const $n: u64 = 100;\n    };\n}\n\n";
+    let body = LIMIT_GUARD.replace("    x\n", "    def!(LIMIT);\n    x\n");
+    assert_class(
+        &typed("u64", declaring, &body),
+        LIMIT_EDIT,
+        pin,
+        "weakly_exposed",
+    )?;
+    // The owner is an item of `inner`, not of the module that holds `LIMIT`.
+    let inner = format!(
+        "{BIG}pub use inner::double;\n\nmod inner {{\nuse crate::big::*;\n\n{}}}\n",
+        typed("u64", "", LIMIT_GUARD)
+    );
+    assert_class(&inner, LIMIT_EDIT, pin, "weakly_exposed")
+}
+
+#[test]
+fn a_brace_in_a_condition_head_does_not_hide_the_branch() -> Result<(), String> {
+    let shape = "enum Shape {\n    Circle { radius: u64 },\n    Other,\n}\n\nfn shape(x: u64) -> Shape {\n    if x > 100 {\n        return Shape::Circle { radius: x };\n    }\n    Shape::Other\n}\n\nstruct Cfg {\n    limit: u64,\n}\n\nfn over(c: Cfg) -> bool {\n    c.limit > 100\n}\n\n";
+    for head in [
+        "if let Shape::Circle { radius: _ } = shape(x)",
+        "if let Shape::Circle { .. } = shape(x)",
+        "if (0..x).any(|i| { i > 100 })",
+        "if x > { 100 }",
+        "if match x { 4 => false, _ => true }",
+        "if over(Cfg { limit: x })",
+    ] {
+        let body = format!("    {head} {{\n        return x * 2;\n    }}\n    x\n");
+        assert_class(
+            &typed("u64", shape, &body),
+            LIMIT_EDIT,
+            "assert_eq!(double(4), 4);",
+            "weakly_exposed",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_exit_inside_macro_arguments_is_an_exit() -> Result<(), String> {
+    let early = "macro_rules! early {\n    ($x:ident) => {\n        if $x < 10 {\n            return None;\n        } else {\n            0\n        }\n    };\n}\n\n";
+    for (items, first) in [
+        ("", "let v = vec![x.checked_sub(10)?];\n    let _ = v;"),
+        ("", "println!(\"{}\", x.checked_sub(10)?);"),
+        (early, "let v = vec![early!(x)];\n    let _ = v;"),
+    ] {
+        let body = format!("    {first}\n    Some(x * 2)\n");
+        assert_class(
+            &typed("Option<u64>", items, &body),
+            ("    Some(x * 2)", "    Some(x * 3)"),
+            "assert_eq!(double(4), None);",
+            "weakly_exposed",
+        )?;
+    }
+    for first in [
+        "let v = vec![match x.checked_sub(10) { None => return 4, Some(v) => v }];\n    let _ = v;",
+        "assert_eq!(if x < 10 { return x } else { x }, x);",
+        "let _ = matches!(if x < 10 { return x } else { x }, 0);",
+        "dbg!(if x < 10 { return x } else { x });",
+        "let _ = format!(\"{}\", if x < 10 { return x } else { x });",
+        "eprint!(\"{}\", if x < 10 { return x } else { x });",
+    ] {
+        let body = format!("    {first}\n    x * 2\n");
+        assert_class(
+            &typed("u64", "", &body),
+            TAIL_EDIT,
+            "assert_eq!(double(4), 4);",
+            "weakly_exposed",
+        )?;
+    }
+    // The pinned 0 is returned from inside `vec!`, not by another exit read.
+    let hidden =
+        "    let v = vec![if x < 10 { return 0 } else { x }];\n    let _ = v;\n    x * 2\n";
+    assert_class(
+        &typed("u64", "", hidden),
+        TAIL_EDIT,
+        "assert_eq!(double(4), 0);",
+        "weakly_exposed",
+    )?;
+    let labeled = "    'a: {\n        let v = vec![if x < 10 { break 'a x } else { x }];\n        let _ = v;\n        x * 2\n    }\n";
+    assert_class(
+        &typed("u64", "", labeled),
+        ("        x * 2", "        x * 3"),
+        "assert_eq!(double(4), 4);",
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_qualified_macro_the_workspace_rebinds_may_leave() -> Result<(), String> {
+    let early = "macro_rules! early {\n    ($x:ident) => {\n        if $x < 10 {\n            return $x;\n        }\n    };\n}\n";
+    let module = format!("mod log {{\n{early}pub(crate) use early as debug;\n}}\n\n");
+    let alias =
+        format!("mod mine {{\n{early}pub(crate) use early as debug;\n}}\nuse mine as log;\n\n");
+    let spaced = format!("{}\n", early.replace("early", "debug"));
+    for (items, call) in [
+        (module, "log::debug!(x);"),
+        (alias, "log::debug!(x);"),
+        (spaced, "debug ! (x);"),
+    ] {
+        let body = format!("    {call}\n    x * 2\n");
+        assert_class(
+            &typed("u64", &items, &body),
+            TAIL_EDIT,
+            "assert_eq!(double(4), 4);",
+            "weakly_exposed",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_guard_past_more_shapes_is_read() -> Result<(), String> {
+    let literal_guard = "    if x > 100 {\n        return 100;\n    }\n";
+    let named_guard = "    if x > MAX {\n        return 100;\n    }\n";
+    let tests_mod = "const MAX: u64 = 100;\n\n#[cfg(test)]\nmod tests {\n    use super::MAX;\n\n    #[test]\n    fn t() {\n        assert_eq!(MAX, 100);\n    }\n}\n\n";
+    for (items, first, guard) in [
+        ("", "    eprint!(\"{x}\");\n", literal_guard),
+        ("", "    print!(\"{x}\");\n", literal_guard),
+        (
+            "",
+            "    let mut s = String::new();\n    {\n        use std::fmt::Write;\n        let _ = writeln!(s, \"{x}\");\n    }\n",
+            literal_guard,
+        ),
+        (
+            "#[allow(dead_code)]\nconst MAX: u64 = 100;\n\n",
+            "",
+            named_guard,
+        ),
+        ("", "    const MAX: u64 = 100;\n", named_guard),
+        (tests_mod, "", named_guard),
+    ] {
+        let lib = typed("u64", items, &format!("{first}{guard}    x * 2\n"));
+        assert_class(&lib, TAIL_EDIT, "assert_eq!(double(4), 8);", "exposed")?;
+        assert_class(
+            &lib,
+            TAIL_EDIT,
+            "assert_eq!(double(200), 100);",
+            "weakly_exposed",
+        )?;
+    }
+    Ok(())
 }

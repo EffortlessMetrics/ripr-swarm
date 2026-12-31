@@ -182,26 +182,45 @@ can only hint that a caller "may lead here" without changing anything.
   bare name is only trusted where one scope declares it. Only the test's call
   of the entry may be crate-qualified.
 - Line reach at the entry pin (#23587): the method and free-call entry pins
-  also have to show that the pinned call ran the owner's changed line, as a
-  direct call whose arguments leave early withholds its own pin. Shown means
-  one of: every call of the owner that returns runs the line; every other
-  exit is empty and the assertion holds only for a filled result; the chain
-  hands the owner's result back unchanged and the pinned integer or `bool`
-  literal is a value no other exit returns; or the literal arguments the
-  chain hands on unchanged decide every enclosing `if`, `match`, `&&` or `||` towards the
-  line, and neither an earlier statement nor anything evaluated earlier in the
-  same expression can leave the owner; an immutable `let` or a module-level
-  `const` of the owner's file bound to an integer literal reads as that
-  literal. None of these holds, whatever the pin, where an attribute other
-  than a lint level sits on or around the line, or the owner invokes a
-  trusted macro name that the workspace defines or the file imports from
-  elsewhere; past a labeled `break` only the last reading applies. The line
-  running is not the line's value mattering: a changed argument or element
-  that the result discards is still credited, as a direct call is. Otherwise the pin is not
-  credited. An argument a hop transforms is not read, so such a pin past a
-  guard reads `weakly_exposed` even when it runs the line. A changed line
-  inside a closure the owner may not call, in an otherwise unconditional
-  owner, is still credited, as a direct call is.
+  also have to show that the pinned call ran the owner's changed line. Shown
+  means one of: (1) every call of the owner that returns runs the line; (2)
+  every other exit is empty and the assertion holds only for a filled result;
+  (3) the chain hands the owner's result back unchanged and the pinned integer
+  or `bool` literal is a value no other exit returns; (4) the literal
+  arguments the chain hands on unchanged decide every enclosing `if`,
+  `match`, `&&` or `||` towards the line, and neither an earlier statement nor
+  anything evaluated earlier in the same expression can leave the owner.
+- Readings (1) and (2) do not apply where the syntax tree puts the line in an
+  `if` or `else` branch, a `match` arm, a `while`, `for` or `loop`, a closure,
+  a labeled or `async` block, a nested `fn`, a `let ... else` block, or the
+  right side of `&&` or `||`. Reading (3) refuses an owner with a `?`, a
+  closure, a nested `fn`, a labeled `break` or a macro not known to fall
+  through.
+- A macro is known to fall through only when its name is on the fixed list
+  (`log::` and `tracing::` paths included) and its arguments hold no `return`,
+  `break`, `continue`, `yield`, `.await`, `?` after a value, or invocation of
+  another macro off the list. No reading applies where an attribute other than
+  a lint level sits on or around the line; where the owner invokes a listed
+  bare name that the workspace defines with `macro_rules!` or the owner's file
+  imports from outside `std`, `core`, `log` and `tracing`; where a listed
+  name is written with any other path, or with `std::`, `core::`, `alloc::`,
+  `log::` or `tracing::` while an indexed file binds that first segment with
+  `mod`, `extern crate .. as` or `use`, or it names a workspace member or a
+  dependency that is not from a registry or git; or where a macro outside the
+  standard list has space before its `!`. Not read: a macro brought in by a
+  glob import or `#[macro_use]`, or defined outside the indexed files.
+- In reading (4) a condition may name an immutable `let NAME = <integer>;` of
+  the body whose name no other pattern of the owner binds; a `const` statement
+  of the body, the only `const` or `static` of that name there; or a `const`
+  that is an item of the same module node as the owner `fn` and the only item
+  of that module with the name, where the module has no glob import, no import
+  of the name and no item macro call. A `const` may carry lint levels only.
+  No name is read when the body holds a `use` item or a statement macro call
+  off the list.
+- The line running is not the line's value mattering: a changed argument or
+  element that the result discards is still credited. A pin that none of the
+  readings shows is not credited, including a real catch whose argument a hop
+  transforms or whose line sits in a shape not read.
 - Computed chain-edge argument (#9638): a hop argument that is a closed integer
   expression over the hop caller's own parameters (`add_fee(items * 10)`)
   binds the owner's parameter when the test calls the entry with an exact

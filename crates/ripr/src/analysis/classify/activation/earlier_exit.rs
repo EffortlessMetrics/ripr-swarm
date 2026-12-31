@@ -77,7 +77,7 @@ use crate::analysis::classify::PLAIN_MACROS;
 use crate::analysis::facts::{FunctionSummary, member_crates::MemberCrates};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasAttrs, HasGenericArgs, HasLoopBody, HasModuleItem, HasName};
-use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
+use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, TextSize};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -1725,10 +1725,19 @@ pub(super) fn call_surely_reaches_line(
 }
 
 /// #23587: `(name, type, literal)` for each name an owner condition may read
-/// as that literal: an immutable `let NAME = <integer>;` statement of the
-/// body, or a module-level `const NAME: <integer type> = <integer>;` of the
-/// owner's file beside a module-level owner. A name bound, declared or
-/// imported anywhere else is not read.
+/// as that literal:
+///
+/// - an immutable `let NAME = <integer>;` statement of the body, the only
+///   pattern in the owner that binds the name;
+/// - a `const NAME: T = <integer>;` statement of the body, the only `const`
+///   or `static` of that name in it;
+/// - a `const NAME: T = <integer>;` that is an item of the same module node as
+///   the owner `fn`, the only item of that module with that name, where the
+///   module has no glob import, no import of the name and no item macro call.
+///
+/// A `const` may carry lint-level attributes only. Nothing is read when the
+/// body holds a `use` item or a statement macro call that is not known to
+/// fall through, either of which may bring another `NAME` into scope.
 fn literal_names(
     read: &EarlierExit<'_>,
     owner: &FunctionSummary,
@@ -1752,6 +1761,40 @@ fn literal_names(
             .filter(|ident| ident.name().is_some_and(|it| it.text() == name))
             .count()
     };
+    let inside = read.body.syntax();
+    let brings_names = inside.descendants().any(|node| match node.kind() {
+        SyntaxKind::USE => true,
+        SyntaxKind::MACRO_CALL => {
+            let statement = node.parent().is_some_and(|parent| match parent.kind() {
+                SyntaxKind::MACRO_EXPR => parent.parent().is_some_and(|outer| {
+                    matches!(outer.kind(), SyntaxKind::EXPR_STMT | SyntaxKind::STMT_LIST)
+                }),
+                SyntaxKind::STMT_LIST | SyntaxKind::MACRO_STMTS => true,
+                _ => false,
+            });
+            statement && !falls_through(&node)
+        }
+        _ => false,
+    });
+    if brings_names {
+        return Vec::new();
+    }
+    let declared_inside = |name: &str| {
+        inside
+            .descendants()
+            .filter(|node| matches!(node.kind(), SyntaxKind::CONST | SyntaxKind::STATIC))
+            .filter_map(|node| node.children().find_map(ast::Name::cast))
+            .filter(|it| it.text() == name)
+            .count()
+    };
+    // The name, type and value of a `const` that only lint levels annotate.
+    let plain_const = |constant: &ast::Const| {
+        let inert = constant.attrs().all(|attr| is_inert(&attr));
+        let value = literal(constant.body())?;
+        let name = constant.name()?.text().to_string();
+        let ty = constant.ty()?.syntax().text().to_string();
+        inert.then_some((name, ty, value))
+    };
     let mut found = Vec::new();
     for statement in read
         .body
@@ -1759,68 +1802,129 @@ fn literal_names(
         .into_iter()
         .flat_map(|it| it.statements())
     {
-        let ast::Stmt::LetStmt(binding) = statement else {
-            continue;
-        };
-        if binding.attrs().next().is_some() || binding.let_else().is_some() {
-            continue;
-        }
-        let (Some(name), Some(value)) = (plain_name(binding.pat()), literal(binding.initializer()))
-        else {
-            continue;
-        };
-        let name = name.text().to_string();
-        let ty = binding
-            .ty()
-            .map_or_else(|| "i32".to_string(), |ty| ty.syntax().text().to_string());
-        if bound(&name) == 1 {
-            found.push((name, ty, value));
+        match statement {
+            ast::Stmt::LetStmt(binding) => {
+                if binding.attrs().next().is_some() || binding.let_else().is_some() {
+                    continue;
+                }
+                let (Some(name), Some(value)) =
+                    (plain_name(binding.pat()), literal(binding.initializer()))
+                else {
+                    continue;
+                };
+                let name = name.text().to_string();
+                let ty = binding
+                    .ty()
+                    .map_or_else(|| "i32".to_string(), |ty| ty.syntax().text().to_string());
+                if bound(&name) == 1 && declared_inside(&name) == 0 {
+                    found.push((name, ty, value));
+                }
+            }
+            ast::Stmt::Item(ast::Item::Const(constant)) => {
+                if let Some((name, ty, value)) = plain_const(&constant)
+                    && bound(&name) == 0
+                    && declared_inside(&name) == 1
+                {
+                    found.push((name, ty, value));
+                }
+            }
+            _ => {}
         }
     }
-    let Some(file) = file_source.and_then(parse_clean_source_file_memoized) else {
+    let Some(items) = file_source.and_then(|source| module_items_beside(source, owner)) else {
         return found;
     };
-    let file = file.tree();
-    let module_level_owner = file_source
-        .zip(owner.start_line.checked_sub(1))
-        .and_then(|(source, at)| source.lines().nth(at))
-        .is_some_and(|first| !first.starts_with(char::is_whitespace));
-    if !module_level_owner {
+    let uses: Vec<ast::UseTree> = items
+        .iter()
+        .filter(|item| matches!(item, ast::Item::Use(_)))
+        .flat_map(|item| item.syntax().descendants().filter_map(ast::UseTree::cast))
+        .collect();
+    if uses.iter().any(|tree| tree.star_token().is_some())
+        || items
+            .iter()
+            .any(|item| matches!(item, ast::Item::MacroCall(_)))
+    {
         return found;
     }
-    for item in file.items() {
+    for item in &items {
         let ast::Item::Const(constant) = item else {
             continue;
         };
-        let (Some(name), Some(ty), Some(value)) =
-            (constant.name(), constant.ty(), literal(constant.body()))
-        else {
+        let Some((name, ty, value)) = plain_const(constant) else {
             continue;
         };
-        let name = name.text().to_string();
-        // Any other declaration, pattern or import of the name may be the one
-        // the condition reads.
-        let declared = file
-            .syntax()
-            .descendants()
-            .filter_map(ast::Name::cast)
+        let declared = items
+            .iter()
+            .filter_map(|item| item.syntax().children().find_map(ast::Name::cast))
             .filter(|it| it.text() == name)
             .count();
-        let imported = file
-            .syntax()
-            .descendants()
-            .filter_map(ast::UseTree::cast)
-            .any(|tree| {
-                tree.syntax()
-                    .descendants()
-                    .filter_map(ast::NameRef::cast)
-                    .any(|it| it.text() == name)
-            });
-        if constant.attrs().next().is_none() && declared == 1 && !imported && bound(&name) == 0 {
-            found.push((name, ty.syntax().text().to_string(), value));
+        let imported = uses
+            .iter()
+            .any(|tree| use_binds(tree).is_some_and(|it| it == name));
+        if declared == 1 && !imported && bound(&name) == 0 && declared_inside(&name) == 0 {
+            found.push((name, ty, value));
         }
     }
     found
+}
+
+/// The items of the module node that holds the `fn` of `owner` as one of its
+/// items: the file's, or an inline `mod`'s. `None` for a method, a nested
+/// `fn` or a file not read.
+fn module_items_beside(source: &str, owner: &FunctionSummary) -> Option<Vec<ast::Item>> {
+    let file = parse_clean_source_file_memoized(source)?.tree();
+    let line_of = |at: TextSize| {
+        source
+            .get(..usize::from(at))
+            .map(|head| head.matches('\n').count() + 1)
+    };
+    let mut functions = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function.name().is_some_and(|name| {
+                name.text() == owner.name.as_str()
+                    && line_of(name.syntax().text_range().start())
+                        .is_some_and(|line| (owner.start_line..=owner.end_line).contains(&line))
+            })
+        });
+    let function = functions.next()?;
+    if functions.next().is_some() {
+        return None;
+    }
+    let parent = function.syntax().parent()?;
+    if parent.kind() == SyntaxKind::SOURCE_FILE {
+        return Some(file.items().collect());
+    }
+    ast::ItemList::cast(parent)
+        .filter(|list| {
+            list.syntax()
+                .parent()
+                .is_some_and(|outer| outer.kind() == SyntaxKind::MODULE)
+        })
+        .map(|list| list.items().collect())
+}
+
+/// The name a leaf of a `use` tree binds.
+fn use_binds(tree: &ast::UseTree) -> Option<String> {
+    if tree.use_tree_list().is_some() || tree.star_token().is_some() {
+        return None;
+    }
+    if let Some(rename) = tree.rename() {
+        return rename.name().map(|name| name.text().to_string());
+    }
+    let last = tree.path()?.segment()?.syntax().text().to_string();
+    if last != "self" {
+        return Some(last);
+    }
+    // `a::b::{self}` binds `b`.
+    let outer = tree
+        .syntax()
+        .parent()?
+        .parent()
+        .and_then(ast::UseTree::cast)?;
+    Some(outer.path()?.segment()?.syntax().text().to_string())
 }
 
 /// Whether `node` holds anything that can hand control out of the code
@@ -1854,13 +1958,14 @@ fn may_leave(node: &SyntaxNode) -> bool {
 
 /// Macros beyond [`PLAIN_MACROS`] that hand control back: the standard
 /// library's expression macros, and the `log` and `tracing` levels.
-pub(super) const FALLS_THROUGH_MACROS: [&str; 19] = [
+pub(super) const FALLS_THROUGH_MACROS: [&str; 21] = [
     "cfg",
     "column",
     "concat",
     "dbg",
     "debug",
     "env",
+    "eprint",
     "error",
     "file",
     "format_args",
@@ -1874,20 +1979,149 @@ pub(super) const FALLS_THROUGH_MACROS: [&str; 19] = [
     "stringify",
     "trace",
     "warn",
+    "writeln",
 ];
 
-/// Whether the macro call `node` is one known not to leave the code around it.
+fn is_plain_macro(name: &str) -> bool {
+    PLAIN_MACROS.contains(&name) || FALLS_THROUGH_MACROS.contains(&name)
+}
+
+/// Whether the macro call `node` is one known not to leave the code around it:
+/// a known macro whose arguments hold nothing that can.
 fn falls_through(node: &SyntaxNode) -> bool {
-    ast::MacroCall::cast(node.clone())
-        .and_then(|call| call.path())
-        .is_some_and(|path| {
-            let path = path.syntax().text().to_string();
-            let name = path
-                .strip_prefix("log::")
-                .or_else(|| path.strip_prefix("tracing::"))
-                .unwrap_or(&path);
-            PLAIN_MACROS.contains(&name) || FALLS_THROUGH_MACROS.contains(&name)
+    let Some(call) = ast::MacroCall::cast(node.clone()) else {
+        return false;
+    };
+    let Some(path) = call.path() else {
+        return false;
+    };
+    let path = path.syntax().text().to_string();
+    let name = path
+        .strip_prefix("log::")
+        .or_else(|| path.strip_prefix("tracing::"))
+        .unwrap_or(&path);
+    is_plain_macro(name)
+        && !call
+            .token_tree()
+            .is_some_and(|tree| arguments_may_leave(tree.syntax()))
+}
+
+/// The tokens of `node` that are not whitespace or comments.
+fn code_tokens(node: &SyntaxNode) -> Vec<SyntaxToken> {
+    node.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !matches!(token.kind(), SyntaxKind::WHITESPACE | SyntaxKind::COMMENT))
+        .collect()
+}
+
+/// Whether `tokens[at]` is the `!` of a macro invocation named just before it.
+fn invokes_macro(tokens: &[SyntaxToken], at: usize) -> bool {
+    tokens[at].kind() == SyntaxKind::BANG
+        && at
+            .checked_sub(1)
+            .is_some_and(|name| tokens[name].kind() == SyntaxKind::IDENT)
+        && tokens
+            .get(at + 1)
+            .is_some_and(|next| matches!(next.text(), "(" | "[" | "{"))
+}
+
+/// Whether macro arguments, which are only tokens, hold anything that can
+/// hand control out: `return`, `break`, `continue`, `yield`, `.await`, a `?`
+/// after a value, or another macro not known to fall through.
+fn arguments_may_leave(tree: &SyntaxNode) -> bool {
+    let tokens = code_tokens(tree);
+    tokens
+        .iter()
+        .enumerate()
+        .any(|(at, token)| match token.kind() {
+            SyntaxKind::RETURN_KW
+            | SyntaxKind::BREAK_KW
+            | SyntaxKind::CONTINUE_KW
+            | SyntaxKind::YIELD_KW
+            | SyntaxKind::AWAIT_KW => true,
+            // `?value` in a `tracing` field follows a separator; the operator
+            // follows a value.
+            SyntaxKind::QUESTION => at.checked_sub(1).is_some_and(|before| {
+                !matches!(tokens[before].text(), "(" | "[" | "{" | "," | "=" | ";")
+            }),
+            SyntaxKind::BANG => {
+                invokes_macro(&tokens, at) && !is_plain_macro(tokens[at - 1].text())
+            }
+            _ => false,
         })
+}
+
+/// A macro invoked in a body: the path written before its name, the name, and
+/// whether space separates the name from `!`.
+pub(in crate::analysis) struct InvokedMacro {
+    pub(in crate::analysis) qualifier: String,
+    pub(in crate::analysis) name: String,
+    pub(in crate::analysis) spaced: bool,
+}
+
+/// Every macro invocation in the function `text`, also inside macro
+/// arguments. `None` when the text is not read.
+pub(super) fn invoked_macros(text: &str) -> Option<Vec<InvokedMacro>> {
+    let file = parse_clean_source_file_memoized(text)?.tree();
+    let tokens = code_tokens(file.syntax());
+    let found = (0..tokens.len())
+        .filter(|at| invokes_macro(&tokens, *at))
+        .map(|at| {
+            let name = &tokens[at - 1];
+            let mut from = at - 1;
+            while from > 0 && matches!(tokens[from - 1].text(), ":" | "::") {
+                while from > 0 && matches!(tokens[from - 1].text(), ":" | "::") {
+                    from -= 1;
+                }
+                if from > 0
+                    && matches!(
+                        tokens[from - 1].kind(),
+                        SyntaxKind::IDENT
+                            | SyntaxKind::CRATE_KW
+                            | SyntaxKind::SELF_KW
+                            | SyntaxKind::SUPER_KW
+                    )
+                {
+                    from -= 1;
+                }
+            }
+            InvokedMacro {
+                qualifier: tokens[from..at - 1].iter().map(SyntaxToken::text).collect(),
+                name: name.text().to_string(),
+                spaced: name.text_range().end() != tokens[at].text_range().start(),
+            }
+        })
+        .collect();
+    Some(found)
+}
+
+/// Whether the file `source` binds `name` to something of its own: a `mod`,
+/// an `extern crate .. as`, or a `use` that binds it to another path.
+pub(super) fn rebinds_crate_name(source: &str, name: &str) -> bool {
+    let Some(parsed) = parse_clean_source_file_memoized(source) else {
+        return true;
+    };
+    parsed.tree().syntax().descendants().any(|node| {
+        if let Some(module) = ast::Module::cast(node.clone()) {
+            module.name().is_some_and(|it| it.text() == name)
+        } else if let Some(external) = ast::ExternCrate::cast(node.clone()) {
+            external
+                .rename()
+                .and_then(|rename| rename.name())
+                .is_some_and(|it| it.text() == name)
+        } else if let Some(tree) = ast::UseTree::cast(node) {
+            let whole = tree.path().is_some_and(|path| {
+                path.syntax().text() == name
+                    && tree
+                        .syntax()
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == SyntaxKind::USE)
+            });
+            (tree.rename().is_some() || !whole) && use_binds(&tree).is_some_and(|it| it == name)
+        } else {
+            false
+        }
+    })
 }
 
 /// #23587: what about the code on `line` no reading of values settles.
@@ -1895,8 +2129,10 @@ fn falls_through(node: &SyntaxNode) -> bool {
 pub(in crate::analysis) enum LineGate {
     /// Nothing of the kinds below.
     Clear,
-    /// The line sits in a labeled block that a `break` above it may leave.
-    PastLabeledBreak,
+    /// The line sits in code that a call may skip: a branch, an arm, a loop,
+    /// a closure, a labeled or `async` block, a nested `fn`, or the right
+    /// side of `&&` or `||`.
+    Conditional,
     /// An attribute on the line or around it may drop or rewrite it, or the
     /// line is not read.
     Attributed,
@@ -1905,7 +2141,43 @@ pub(in crate::analysis) enum LineGate {
 /// Attributes that change no code.
 const INERT_ATTRIBUTES: [&str; 5] = ["allow", "deny", "expect", "forbid", "warn"];
 
-/// Reads [`LineGate`] for the code that starts on `line` of `owner`.
+fn is_inert(attr: &ast::Attr) -> bool {
+    attr.path()
+        .is_some_and(|path| INERT_ATTRIBUTES.contains(&path.syntax().text().to_string().as_str()))
+}
+
+/// Whether a call that runs `node` may skip the code at `range` inside it.
+fn may_skip(node: &SyntaxNode, range: TextRange) -> bool {
+    let within = |it: &SyntaxNode| it.text_range().contains_range(range);
+    match node.kind() {
+        SyntaxKind::WHILE_EXPR
+        | SyntaxKind::FOR_EXPR
+        | SyntaxKind::LOOP_EXPR
+        | SyntaxKind::CLOSURE_EXPR
+        | SyntaxKind::FN
+        | SyntaxKind::LET_ELSE => true,
+        SyntaxKind::IF_EXPR => !ast::IfExpr::cast(node.clone())
+            .and_then(|branch| branch.condition())
+            .is_some_and(|it| within(it.syntax())),
+        SyntaxKind::MATCH_EXPR => !ast::MatchExpr::cast(node.clone())
+            .and_then(|matched| matched.expr())
+            .is_some_and(|it| within(it.syntax())),
+        SyntaxKind::BLOCK_EXPR => ast::BlockExpr::cast(node.clone()).is_some_and(|block| {
+            matches!(
+                block.modifier(),
+                Some(ast::BlockModifier::Label(_) | ast::BlockModifier::Async(_))
+            )
+        }),
+        SyntaxKind::BIN_EXPR => ast::BinExpr::cast(node.clone()).is_some_and(|bin| {
+            matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_)))
+                && bin.rhs().is_some_and(|it| within(it.syntax()))
+        }),
+        _ => false,
+    }
+}
+
+/// Reads [`LineGate`] for the code that starts on `line` of `owner`, from the
+/// syntax tree.
 pub(super) fn line_gate(owner: &FunctionSummary, line: usize) -> LineGate {
     let read = || -> Option<LineGate> {
         let offset = line.checked_sub(owner.start_line)?;
@@ -1932,31 +2204,20 @@ pub(super) fn line_gate(owner: &FunctionSummary, line: usize) -> LineGate {
         }
         let mut gate = LineGate::Clear;
         for target in targets {
+            let range = target.text_range();
             for node in target.ancestors() {
-                let attributed = node.children().filter_map(ast::Attr::cast).any(|attr| {
-                    attr.path().is_none_or(|path| {
-                        !INERT_ATTRIBUTES.contains(&path.syntax().text().to_string().as_str())
-                    })
-                });
-                if attributed {
-                    return Some(LineGate::Attributed);
-                }
-                let labeled = ast::BlockExpr::cast(node.clone()).is_some_and(|block| {
-                    matches!(block.modifier(), Some(ast::BlockModifier::Label(_)))
-                });
-                if labeled
-                    && node
-                        .descendants()
-                        .filter_map(ast::BreakExpr::cast)
-                        .any(|exit| {
-                            exit.lifetime().is_some()
-                                && exit.syntax().text_range().end() <= target.text_range().start()
-                        })
+                if node
+                    .children()
+                    .filter_map(ast::Attr::cast)
+                    .any(|attr| !is_inert(&attr))
                 {
-                    gate = LineGate::PastLabeledBreak;
+                    return Some(LineGate::Attributed);
                 }
                 if node == *body.syntax() {
                     break;
+                }
+                if node != target && may_skip(&node, range) {
+                    gate = LineGate::Conditional;
                 }
             }
         }

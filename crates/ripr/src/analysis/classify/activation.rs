@@ -329,6 +329,18 @@ pub(in crate::analysis) fn is_falls_through_macro_name(name: &str) -> bool {
     earlier_exit::FALLS_THROUGH_MACROS.contains(&name)
 }
 
+/// #23587: the macros a function body invokes.
+pub(in crate::analysis) fn owner_invoked_macros(
+    text: &str,
+) -> Option<Vec<earlier_exit::InvokedMacro>> {
+    earlier_exit::invoked_macros(text)
+}
+
+/// #23587: whether `source` binds `name` to something of its own.
+pub(in crate::analysis) fn file_rebinds_crate_name(source: &str, name: &str) -> bool {
+    earlier_exit::rebinds_crate_name(source, name)
+}
+
 pub(in crate::analysis) use earlier_exit::LineGate;
 
 /// `test` as [`reached_test_views`] read it: its view when it has one.
