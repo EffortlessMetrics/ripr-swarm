@@ -76,10 +76,14 @@ mod early_return_int_guard;
 mod early_return_len_guard;
 #[path = "early_return_literal_guard.rs"]
 mod early_return_literal_guard;
+#[path = "early_return_outer_block_22696.rs"]
+mod early_return_outer_block_22696;
 #[path = "early_return_param_eq_guard.rs"]
 mod early_return_param_eq_guard;
 #[path = "early_return_scalar_literal_credit.rs"]
 mod early_return_scalar_literal_credit;
+#[path = "early_return_tail_crate_qualified_22622.rs"]
+mod early_return_tail_crate_qualified_22622;
 #[path = "early_return_tolerance_macro.rs"]
 mod early_return_tolerance_macro;
 #[path = "effect_carrier_std_name_shadowing.rs"]
