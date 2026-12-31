@@ -385,6 +385,9 @@ mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
 mod handler_entry;
+
+mod handed_object;
+
 mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
@@ -2819,6 +2822,14 @@ impl PythonAdapter {
                 .iter()
                 .map(|changed| changed.path.clone())
                 .collect(),
+        );
+        handed_object::mark_calls_on_values(
+            &mut all_owners,
+            &workspace_read.sources,
+            &python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path())
+                .collect::<Vec<_>>(),
         );
         for test in &mut all_tests {
             // A doctest example's file is where its prompt is written (a

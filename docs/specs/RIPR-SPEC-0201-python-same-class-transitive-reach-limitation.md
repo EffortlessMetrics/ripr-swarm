@@ -503,3 +503,11 @@ Slice 2 (#18332) relates method-to-method tests as `helper_owner_call`.
 A `getattr` whose name has no literal part, a name built in a local before the
 lookup, a base-class visitor whose handlers live in a subclass, and functions
 passed as values (#18171) remain unrelated.
+
+A method that production code calls on a value of unknown class
+(`spec.agg(value)`, `getattr(spec, "agg")`, #23478) relates no test either.
+When a test hands an object of the class, or the class, to a call
+(`run(First(), 1)`), the finding reads `static_unknown` with a
+`dynamic_dispatch` limit that names the production line, instead of
+`no_static_path`. For an everyday name (`get`, `add`, `close`) that line must
+stand in the file of the class.
