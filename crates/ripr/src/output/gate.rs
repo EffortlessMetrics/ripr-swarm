@@ -1,3 +1,4 @@
+mod baseline_change;
 mod baseline_match;
 mod causal;
 mod exception_policy;
@@ -15,6 +16,7 @@ use baseline_match::{BaselineIndex, BaselineMatch, BaselineRelocationContext, ma
 use causal::CausalDeltaAuthority;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
+pub(crate) use presentation::gate_decision_baseline_change;
 pub(crate) use presentation::{
     gate_decision_inline_detail, gate_decision_other_commit_warning, gate_decision_should_fail,
     gate_decision_status, gate_decision_unavailable_inputs, markdown_path_for,
@@ -220,7 +222,13 @@ pub(crate) fn build_gate_decision_report_for(
     let recommendation_calibration =
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
     let mutation_calibration = read_mutation_calibration(input, &mut warnings, &mut consumed);
-    let baseline = read_baseline(input, &mut warnings, &mut config_errors, &mut consumed);
+    let mut baseline = read_baseline(input, &mut warnings, &mut config_errors, &mut consumed);
+    let baseline_comparison = baseline_change::honor_base_identities(
+        &input.root,
+        input.baseline.as_deref(),
+        producer_subject_from_pr_guidance(&pr_guidance).as_ref(),
+        &mut baseline,
+    );
     if *guidance_origin == GuidanceOrigin::EarlierCommand {
         warnings.extend(other_commit_guidance_warning(input, &pr_guidance));
     }
@@ -579,6 +587,17 @@ pub(crate) fn build_gate_decision_report_for(
         })
         .collect::<Vec<_>>();
     decisions.sort_by(|left, right| left.id.cmp(&right.id));
+    // #21193: say which baseline entries this change could not use to waive
+    // its own gaps, or that the comparison was not possible.
+    let baseline_change = input.baseline.as_ref().and_then(|path| {
+        baseline_change::disclose(
+            baseline_comparison,
+            &display_path(path),
+            policy.acknowledgement_labels.first().map(String::as_str),
+            &mut decisions,
+            &mut warnings,
+        )
+    });
     // DISCLOSE-FIRST (issue #1934, RIPR-SPEC-0014 § Baseline Comparison):
     // every fallback-only baseline match is a reviewable compatibility event.
     // Blocking stays suppressed during the compatibility window, but the
@@ -675,6 +694,7 @@ pub(crate) fn build_gate_decision_report_for(
         causal_projection,
         exception_policy,
         analysis_scope,
+        baseline_change,
     })
 }
 
