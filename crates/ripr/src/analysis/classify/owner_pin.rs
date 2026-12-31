@@ -72,6 +72,8 @@ mod followed_diff;
 pub(in crate::analysis) use followed_diff::EditedFiles;
 mod free_module_path;
 mod helper_arguments;
+mod member_type_import;
+pub(super) use member_type_import::library_names as member_library_names;
 mod parent_declared_type;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -25567,12 +25569,7 @@ pub(in crate::analysis) fn test_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         test_source.is_none_or(|source| {
-            super::reveal::indexed_file_imports_foreign_callee_name(
-                &test.file,
-                source,
-                name,
-                &index.package_names,
-            )
+            member_type_import::is_foreign(&test.file, source, name, owner, index)
         })
     };
     let syntax = OwnerPinSyntax::default();
@@ -25653,12 +25650,7 @@ pub(in crate::analysis) fn helper_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         source.is_none_or(|source| {
-            super::reveal::indexed_file_imports_foreign_callee_name(
-                &helper.file,
-                source,
-                name,
-                &index.package_names,
-            )
+            member_type_import::is_foreign(&helper.file, source, name, owner, index)
         })
     };
     match named_or_slice(bare, helper, source, index, &imports_foreign, owner)? {
