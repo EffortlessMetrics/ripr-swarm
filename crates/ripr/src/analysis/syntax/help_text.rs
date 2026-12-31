@@ -18,7 +18,9 @@ const HELP_METHODS: [&str; 10] = [
 ];
 
 /// Whether `line` (1-based) holds nothing but text handed to one of
-/// [`HELP_METHODS`], as `.help("..")` or a line inside its string.
+/// [`HELP_METHODS`], as `.help("..")` or a line inside its string, in a file
+/// whose code names `clap`. Other builders have a `help` or an `about` too, and
+/// their text is a value a test can compare.
 pub(crate) fn line_is_help_text(source: &str, line: usize) -> bool {
     let Some(range) = line_range(source, line) else {
         return false;
@@ -27,8 +29,10 @@ pub(crate) fn line_is_help_text(source: &str, line: usize) -> bool {
         return false;
     };
     let mut texts = 0;
+    let mut names_clap = false;
     let tokens = parse.tree().syntax().descendants_with_tokens();
     for token in tokens.filter_map(|element| element.into_token()) {
+        names_clap |= token.kind() == SyntaxKind::IDENT && token.text() == "clap";
         let overlap = token.text_range().intersect(range);
         if overlap.is_none_or(TextRange::is_empty) || token.kind().is_trivia() {
             continue;
@@ -40,7 +44,7 @@ pub(crate) fn line_is_help_text(source: &str, line: usize) -> bool {
             _ => return false,
         }
     }
-    texts > 0
+    texts > 0 && names_clap
 }
 
 fn line_range(source: &str, line: usize) -> Option<TextRange> {

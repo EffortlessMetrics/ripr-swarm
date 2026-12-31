@@ -17,7 +17,8 @@
 //! whose literal fallback alone changes, where `<param>` is an owner parameter the body
 //! never rebinds. Each strong related call (`boundary.rs`) must bind that
 //! parameter to a literal the rule can evaluate both ways; any other call, or
-//! no call at all, leaves the verdict to the other rules.
+//! no call at all, leaves the verdict to the other rules. An edit to the
+//! lookup key itself is read by `changed_key.rs`.
 
 use super::PythonOwner;
 use super::arm_activation::builtin_names_intact;
@@ -31,6 +32,10 @@ use super::term_activation::code_mention_count;
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Expr, Mod, Ranged};
 use rustpython_parser::{Mode, Tok, lexer::lex, parse};
+
+mod changed_key;
+#[cfg(test)]
+mod changed_key_tests;
 
 /// The changed call, and the input that would tell its versions apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -390,6 +395,15 @@ pub(super) fn python_call_variant_evidence(
         // A recursive call can pass the changed call a value no test call
         // spells.
         return None;
+    }
+    if let Some(changed) = changed_key::ChangedKey::of(old_line, new_line) {
+        return changed.evidence(
+            (line, new_line),
+            owner,
+            owner_source,
+            related_candidates,
+            focus,
+        );
     }
     let variant = call_variant(old_line, new_line)?;
     if let CallVariant::NextDefault {

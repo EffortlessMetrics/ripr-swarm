@@ -66,6 +66,7 @@ mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
 mod argument_boundary;
+mod arrow_fields;
 mod assert_strict_equality;
 #[cfg(test)]
 mod assert_strict_equality_tests;
@@ -84,6 +85,8 @@ mod boundary_input_tests;
 #[cfg(test)]
 mod boundary_label_tests;
 mod boundary_selection;
+#[cfg(test)]
+mod boundary_wrapped_parameter_write_tests;
 mod bounded_read;
 mod build_output;
 mod bun_bridge;
@@ -100,6 +103,7 @@ mod catch_arm_guard;
 mod changed_return;
 mod class_entries;
 mod class_field_values;
+mod class_helpers;
 mod class_heritage;
 mod classifier;
 mod clause_witness;
@@ -108,6 +112,8 @@ mod clause_witness_tests;
 mod collapsed_observation_guard;
 mod collapsed_ternary_guard;
 mod committed_snapshot;
+#[cfg(test)]
+mod wide_space_tests;
 pub(crate) use committed_snapshot::is_repository_boundary as snapshot_repository_boundary;
 /// Test seam for the committed-source tests: the strength of each assertion
 /// in `source` after committed-snapshot promotion under the current overlay.
@@ -130,6 +136,7 @@ mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
 mod computed_module_loads;
+mod constant_key_guard;
 mod constructor_message;
 mod custom_matcher_guard;
 mod declaration_bindings;
@@ -159,6 +166,7 @@ mod fact_store;
 mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
+mod handed_object_writes;
 mod named_object_calls;
 mod one_value_check;
 mod parameter_stored_field_witness;
@@ -183,6 +191,7 @@ mod comment_whitespace_only;
 mod throw_reach;
 mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+mod asserted_binding_guard;
 mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
@@ -272,6 +281,8 @@ mod omitted_default_flow;
 mod omitted_default_flow_tests;
 mod one_line_guard_throw;
 #[cfg(test)]
+mod one_line_method_shape_tests;
+#[cfg(test)]
 mod owners_import_sharing_tests;
 mod prototype_write_guard;
 mod rtl_screen_query;
@@ -315,6 +326,7 @@ mod loop_count_guard;
 mod loop_rows;
 mod loop_scale_guard;
 mod module_siblings;
+mod nested_callback;
 mod parse;
 mod paths;
 mod plain_blanks;
@@ -330,6 +342,7 @@ mod render_hook_result;
 mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
+mod replacement_flow;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
@@ -406,6 +419,7 @@ mod issue7813_alias_member_tests;
 #[cfg(test)]
 #[path = "tests/issue7815_typeof_mixed_tests.rs"]
 mod issue7815_typeof_mixed_tests;
+mod jest_config_selection;
 mod private_rename;
 mod registration_tables;
 mod result_reach;
@@ -431,6 +445,7 @@ mod typed_loose_equality_guard;
 mod types;
 mod vitest_context;
 mod workspace_packages;
+mod wrapped_identifier_write;
 mod zone_callbacks;
 
 mod vitest_reexport;
@@ -445,6 +460,7 @@ pub(crate) use admission::{
 };
 pub(crate) use annotation_only::*;
 pub(crate) use assert_strict_equality::strict_equality_truthiness_assertion;
+pub(crate) use asserted_binding_guard::asserted_binding_demotions;
 pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
@@ -513,6 +529,12 @@ pub(crate) use spread_override_guard::*;
 pub(crate) use static_limit::*;
 use suite_factory::SuiteFactoryExpansion;
 pub(crate) use symbol_key_clone_guard::*;
+
+/// Whether byte `at` belongs to a letter of a JavaScript name, `_` or `$`.
+/// A blank outside ASCII, such as a non-breaking space, does not.
+pub(crate) fn is_js_name_byte_at(bytes: &[u8], at: usize) -> bool {
+    crate::analysis::is_name_byte_at(bytes, at) || bytes.get(at) == Some(&b'$')
+}
 
 /// One file's facts waiting for the end-of-phase-1 flush to the fact store.
 struct PendingFactStore {
@@ -1071,6 +1093,7 @@ impl TypeScriptAdapter {
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
         let mut node_test_selection = node_test_selection::NodeTestSelection::default();
         let mut vitest_config_selection = vitest_config_selection::VitestConfigSelection::default();
+        let mut jest_config_selection = jest_config_selection::JestConfigSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -1523,17 +1546,30 @@ impl TypeScriptAdapter {
                         .iter()
                         .any(|import| import.source == "node:test")
                 });
-                // #17986: the same for a Vitest file the project's Vitest
+                // #17986: the same for a Vitest or Jest file the project's
                 // config leaves out.
                 let loads_vitest = tests.iter().any(|test| {
                     test.imports_in_file
                         .iter()
                         .any(|import| import.source == "vitest")
                 });
+                let loads_jest = tests.iter().any(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "@jest/globals")
+                });
                 let unselected = if loads_node_test {
                     node_test_selection.unselected(&options.root, relative, &workspace_test_loads)
                 } else if loads_vitest {
                     vitest_config_selection.unselected(
+                        &options.root,
+                        relative,
+                        &source_cache,
+                        true,
+                        &workspace_test_loads,
+                    )
+                } else if loads_jest {
+                    jest_config_selection.unselected(
                         &options.root,
                         relative,
                         &source_cache,
@@ -1548,14 +1584,24 @@ impl TypeScriptAdapter {
                     })
                 {
                     // A file that loads no runner module is weighed as a
-                    // Vitest globals file.
-                    vitest_config_selection.unselected(
-                        &options.root,
-                        relative,
-                        &source_cache,
-                        false,
-                        &workspace_test_loads,
-                    )
+                    // Vitest globals file, then as a Jest one.
+                    vitest_config_selection
+                        .unselected(
+                            &options.root,
+                            relative,
+                            &source_cache,
+                            false,
+                            &workspace_test_loads,
+                        )
+                        .or_else(|| {
+                            jest_config_selection.unselected(
+                                &options.root,
+                                relative,
+                                &source_cache,
+                                false,
+                                &workspace_test_loads,
+                            )
+                        })
                 } else {
                     None
                 };
@@ -1696,6 +1742,20 @@ impl TypeScriptAdapter {
             &options.root,
             &workspace_files,
             &source_cache,
+            &all_owners,
+            &changed_paths,
+            &mut all_tests,
+        );
+        // The same for one that an imported helper replaces on the object it
+        // is handed (#23001). Only its import resolution is read.
+        handed_object_writes::apply_handed_object_writes(
+            &offpath_mocks::ModuleGraphInputs {
+                workspace_files: &workspace_files,
+                sources: &source_cache,
+                alias_map: alias_map_ref,
+                workspace_root: Some(&options.root),
+                aliases_modeled: false,
+            },
             &all_owners,
             &changed_paths,
             &mut all_tests,
@@ -2015,8 +2075,18 @@ impl TypeScriptAdapter {
             if let Some(source) = source_by_normalized.get(&normalized_path(&changed.path)) {
                 // An edited trailing comment runs identically (#10706), so it
                 // is no unread behavior either (#20705).
-                let comment_only =
+                let mut comment_only =
                     comment_whitespace_only::trailing_comment_only_lines(changed, source);
+                comment_only.extend(comment_whitespace_only::comment_only_lines(
+                    changed,
+                    source,
+                    comment_whitespace_only::reconstruct_old_source(
+                        source,
+                        &changed.added_lines,
+                        &changed.removed_lines,
+                    )
+                    .as_deref(),
+                ));
                 let changed_lines: Vec<usize> = changed
                     .added_lines
                     .iter()
@@ -2130,6 +2200,15 @@ impl TypeScriptAdapter {
                     &changed.removed_lines,
                 )
             });
+            let comment_only = new_source
+                .map(|source| {
+                    comment_whitespace_only::comment_only_lines(
+                        changed,
+                        source,
+                        old_source.as_deref(),
+                    )
+                })
+                .unwrap_or_default();
             let added_without_code = deleted_lines::added_lines_without_code(changed, new_source);
             let removed_without_code =
                 deleted_lines::removed_lines_without_code(changed, old_source.as_deref());
@@ -2463,6 +2542,10 @@ impl TypeScriptAdapter {
                         .as_ref()
                         .is_some_and(|lines| lines.only_a_type_changed(removed.line, added.line))
                 }) {
+                    continue;
+                }
+                // An edited note inside the line runs identically (#22971).
+                if comment_only.contains(&added.line) {
                     continue;
                 }
                 let old_line_text = counterparts

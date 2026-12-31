@@ -1518,6 +1518,20 @@
       ]
     },
     {
+      "id": "typescript_commonjs_factory_block_rebinding",
+      "language": "javascript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_commonjs_factory_block_rebinding",
+      "vector": "block_function_rebinds_the_exported_factory_name",
+      "probe_family": "return_value",
+      "assertions": [
+        {"type": "must_not_report_clean"},
+        {"type": "expected_finding_count", "count": 1},
+        {"type": "must_not_promote"},
+        {"type": "expected_class", "class": "no_static_path"}
+      ]
+    },
+    {
       "id": "typescript_vitest_unused_default_parameter",
       "language": "typescript",
       "tier": "pure",
@@ -21915,6 +21929,34 @@
       ]
     },
     {
+      "id": "rust_owner_pin_absolute_import_equal_return_value",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/owner_pin_absolute_import_equal",
+      "vector": "an_absolute_import_and_a_discarded_path_do_not_add_a_second_input",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "maximum_class",
+          "class": "weakly_exposed"
+        }
+      ]
+    },
+    {
       "id": "rust_glob_beside_included_twin_return_value",
       "language": "rust",
       "tier": "pure",
@@ -30041,6 +30083,30 @@
         {"type": "expected_finding_count", "count": 1},
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "no_static_path"}
+      ]
+    },
+    {
+      "id": "typescript_unrun_callback_return",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_unrun_callback_return",
+      "vector": "a_return_inside_a_callback_that_filters_leave_unrun_is_not_observed_by_an_empty_result",
+      "probe_family": "return_value",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        }
       ]
     },
     {

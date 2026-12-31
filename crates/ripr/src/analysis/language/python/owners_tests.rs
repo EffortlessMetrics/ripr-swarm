@@ -899,7 +899,13 @@ fn owner_from_function(
         } else {
             (Vec::new(), Vec::new())
         };
-    let value_refs = super::module_callees::own_scope_value_refs(body, args);
+    let value_refs = super::module_callees::own_scope_value_refs(
+        body,
+        args,
+        context.class_context.and_then(|_| {
+            super::same_class_callees::method_receiver_name(&parameters, &decorators)
+        }),
+    );
     let alias_callees = if transparent_decorators || click_command || routed_handler {
         super::module_callees::own_scope_alias_calls(body, &parameters)
     } else {
@@ -946,6 +952,7 @@ fn owner_from_function(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
         module_constants: constants_visible_in_function(
             context.module_constants,
@@ -1127,6 +1134,7 @@ fn owner_from_class(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
@@ -1191,6 +1199,7 @@ pub(super) fn module_owner(
         test_local_shadows: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
+        method_named_elsewhere: None,
         used_beyond_raises: false,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
@@ -1305,6 +1314,8 @@ pub(super) struct TestImportContext<'a> {
     /// The module's never-rebound `NAME = <value>` bindings a parametrize
     /// decorator may name (#10685).
     pub(super) module_values: &'a PythonModuleNames<'a>,
+    /// Top-level module statements for module `CASES` parametrize reads (#21909).
+    pub(super) module_statements: &'a [Stmt],
     pub(super) admission: &'a PythonAdmissionContext,
     pub(super) standard_unittest_root: Option<&'static str>,
     /// The stock TestCase root when no class statement can replace the bound
@@ -1477,6 +1488,8 @@ pub(super) fn collect_tests_from_statements(
         module_values: import_context.module_values,
         class_names: class_names.as_deref().unwrap_or_default(),
         class_opaque: class_names.is_none(),
+        module_source: Some(source),
+        module_statements: Some(import_context.module_statements),
     };
     let local_classes = LocalTestClasses::of(
         file,
@@ -1709,6 +1722,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     may_be_skipped: false,
                     assertions,
@@ -1723,7 +1737,7 @@ pub(super) fn collect_tests_from_statements(
                     ),
                     taken_exit,
                     warning_may_fail: false,
-                    django_views: Vec::new(),
+                    django_requests: Default::default(),
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1918,6 +1932,7 @@ pub(super) fn collect_tests_from_statements(
                     parametrize,
                     generated_inputs,
                     framework,
+                    file_watches_messages: false,
                     doctest_example: false,
                     may_be_skipped: false,
                     assertions,
@@ -1932,7 +1947,7 @@ pub(super) fn collect_tests_from_statements(
                     ),
                     taken_exit,
                     warning_may_fail: false,
-                    django_views: Vec::new(),
+                    django_requests: Default::default(),
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {
@@ -1954,6 +1969,7 @@ pub(super) fn collect_tests_from_statements(
                             body: imports,
                             definition: &definition_imports,
                             module_values: import_context.module_values,
+                            module_statements: import_context.module_statements,
                             admission,
                             standard_unittest_root: if class_context.is_none() {
                                 super::oracles::unittest_list::eligible_class_root(
@@ -2006,6 +2022,7 @@ pub(super) fn collect_tests_from_statements(
                                     .map(Vec::as_slice)
                                     .unwrap_or(&definition_imports),
                                 module_values: import_context.module_values,
+                                module_statements: import_context.module_statements,
                                 admission,
                                 standard_unittest_root: None,
                                 almost_unittest_root: None,
@@ -2899,6 +2916,8 @@ pub(super) fn collect_exported_mixin_tests(
         module_values: import_context.module_values,
         class_names: &[],
         class_opaque: false,
+        module_source: Some(source),
+        module_statements: Some(statements),
     };
     let local_classes = LocalTestClasses::of(file, source, statements, &[], scope, None);
     let classes = ScopeClasses::of(statements);
@@ -2931,6 +2950,7 @@ pub(super) fn collect_exported_mixin_tests(
                     .map(Vec::as_slice)
                     .unwrap_or_default(),
                 module_values: import_context.module_values,
+                module_statements: import_context.module_statements,
                 admission: import_context.admission,
                 standard_unittest_root: None,
                 almost_unittest_root: None,
@@ -3016,6 +3036,8 @@ pub(super) fn imported_mixin_uses(
         module_values,
         class_names: &[],
         class_opaque: false,
+        module_source: Some(source),
+        module_statements: Some(statements),
     };
     let local_classes =
         LocalTestClasses::of(file, source, statements, &[], parametrize_scope, None);

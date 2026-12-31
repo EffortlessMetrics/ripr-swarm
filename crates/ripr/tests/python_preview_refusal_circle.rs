@@ -189,7 +189,7 @@ fn python_static_limit_check_and_agent_repair_agree() -> Result<(), String> {
         &repo,
         "src/models.py:2",
         "probe:src_models.py:python_preview:",
-        "an analysis limit (code generated at run time) keeps this Python preview finding from a repair card",
+        "No repair is started for this finding, because of an analysis limit (code generated at run time)",
     )
 }
 
@@ -261,8 +261,6 @@ fn python_no_card_finding_check_and_agent_repair_agree() -> Result<(), String> {
         &repo,
         "src/lib.py:8",
         "probe:src_lib.py:python_preview:",
-        &format!(
-            "this Python preview finding has no repair card ({PYTHON_NO_CARD_GENERIC_REASON})"
-        ),
+        &format!("No repair is started for this finding ({PYTHON_NO_CARD_GENERIC_REASON})"),
     )
 }

@@ -1,0 +1,7 @@
+# A package's declared targets and edition are read once per package, not per file (#8629).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/workspace/cargo_targets/context_tests.rs::context_for_files_lists_each_package_once",
+  "crates/ripr/src/analysis/language/rust/tests.rs::the_unreached_test_file_pass_reads_an_inherited_edition_once",
+]

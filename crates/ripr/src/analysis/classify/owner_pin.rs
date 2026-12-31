@@ -125,8 +125,8 @@ use crate::analysis::syntax::fn_signature::{LocalTypeEquality, local_type_equali
 use crate::analysis::syntax::ra::LineIndex;
 use crate::analysis::syntax::{
     AssertionContextRefusal, ClaimsMacroKind, GeneratedTestPins, HelperLoan, ItemNesting,
-    MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PatternPins,
-    RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_ignores_test,
+    MacroBindingCandidates, MacroBindingKind, MacroBindingSite, OwnerPinAssertions, PanicGuard,
+    PatternPins, RootShadow, TRUSTED_MACRO_NAMES, ToleranceCall, attribute_ignores_test,
     attribute_settles_test_outcome, cfg_if_module_name, claims_macro_names, claims_payload_variant,
     drop_in_assertion_leaf, eager_doctest_let_macros, empty_macro_binding_ambiguities,
     err_return_guard_key, generated_test_pins, is_test_scoped_trusted_macro,
@@ -2328,6 +2328,43 @@ impl OwnerPinSyntax {
             test.start_line,
         );
         candidates
+    }
+
+    /// #20216: the `if <call> { panic!(..) }` guards of `test` that run
+    /// whenever the test does and whose `panic!` is the standard macro, under
+    /// the same admission as an assertion in the guard's place. A doc example
+    /// or a property test holds none.
+    pub(in crate::analysis) fn panic_guards(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> Vec<PanicGuard> {
+        if index.doctest_source(test).is_some() || index.proptest_source(test).is_some() {
+            return Vec::new();
+        }
+        let Some(facts) = index
+            .files()
+            .get(&test.file)
+            .filter(|facts| !facts.used_lexical_fallback)
+        else {
+            return Vec::new();
+        };
+        self.file_admissions(test, &facts, index, false)
+            .panic_guards((test.start_line, test.end_line, &test.name), &test.body)
+            .iter()
+            .filter(|guard| {
+                let fact = OracleFact {
+                    line: guard.line,
+                    text: guard.key.clone(),
+                    kind: crate::domain::OracleKind::Unknown,
+                    strength: crate::domain::OracleStrength::None,
+                    observed_tokens: Vec::new(),
+                    ok_value_observed: None,
+                };
+                self.admits(test, &fact, index)
+            })
+            .cloned()
+            .collect()
     }
 
     /// The test-local check helper an `assertion` this admission admits is
@@ -6611,8 +6648,8 @@ enum PinCall {
 }
 
 /// Which call syntax [`other_definition_competes`] judges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CallKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CallKind {
     /// `name(..)` or a module path `a::b::name(..)`.
     Bare,
     /// `recv.name(..)`.
@@ -11290,7 +11327,11 @@ impl OwnerReturnPin {
                     })
                     && test_source.is_some_and(|source| {
                         !file_renames_to(source, &self.name)
-                            && self.bare_call_reaches_owner(test, source, index, syntax)
+                            && (self.bare_call_reaches_owner(test, source, index, syntax)
+                                || (helper.is_none()
+                                    && substituted.is_none()
+                                    && doctest.is_none()
+                                    && self.absolute_library_comparison(test, assertion, index, syntax)))
                     })
             }
             // As for the clone receiver: a helper's parameters are not the
@@ -19911,12 +19952,6 @@ fn other_definition_competes(
     let associated = kind == CallKind::Associated;
     let name = owner.name.as_str();
     let is_owner = |file: &PathBuf, line: usize| *file == owner.file && line == owner.start_line;
-    let owner_template = (owner.start_line == owner.end_line)
-        .then_some(owner.start_line)
-        .and_then(|line| index.files().get(&owner.file).map(|facts| (facts, line)))
-        .and_then(|(facts, line)| {
-            crate::analysis::syntax::generated_owner_macro_template_span(&facts.source, line, name)
-        });
     // #15276: a method call whose receiver is typed as the owner's own named
     // `impl` type never dispatches to a method of another named type, so a
     // trait or inherent method of that name on a different declared type
@@ -19930,35 +19965,72 @@ fn other_definition_competes(
             impl_receiver_type(function, index).is_some_and(|other| other != own)
         })
     };
-    let indexed_competes = index.functions().iter().any(|function| {
-        if function.name != name || is_owner(&function.file, function.start_line) {
-            return false;
-        }
-        match function.item.container {
-            FunctionContainer::Unknown => true,
-            FunctionContainer::Local => false,
-            FunctionContainer::Free => {
-                !method
-                    && !associated
-                    && !settled_per_test.is_some_and(|identity| identity.settles(index, function))
-                    && !compiled_out_by_features(index, function)
-                    && !index
-                        .member_crates
-                        .of_two_packages(&owner.file, &function.file)
+    let functions = index.functions();
+    let indexed_competes = index
+        .call_identity_memos
+        .function_positions_named(index, name.strip_prefix("r#").unwrap_or(name))
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .any(|function| {
+            if function.name != name || is_owner(&function.file, function.start_line) {
+                return false;
             }
-            _ if associated => true,
-            _ => {
-                method
-                    && function.item.has_self_param
-                    && function.item.has_body
-                    && !is_self_forward(&function.body, name)
-                    && !on_another_named_type(function)
+            match function.item.container {
+                FunctionContainer::Unknown => true,
+                FunctionContainer::Local => false,
+                FunctionContainer::Free => {
+                    !method
+                        && !associated
+                        && !settled_per_test
+                            .is_some_and(|identity| identity.settles(index, function))
+                        && !compiled_out_by_features(index, function)
+                        && !index
+                            .member_crates
+                            .of_two_packages(&owner.file, &function.file)
+                }
+                _ if associated => true,
+                _ => {
+                    method
+                        && function.item.has_self_param
+                        && function.item.has_body
+                        && !is_self_forward(&function.body, name)
+                        && !on_another_named_type(function)
+                }
             }
-        }
-    });
+        });
     if indexed_competes {
         return true;
     }
+    index.call_identity_memos.unindexed_rival(
+        (
+            owner.file.clone(),
+            owner.start_line,
+            owner.end_line,
+            owner.name.clone(),
+            kind,
+        ),
+        || unindexed_definition_competes(owner, index, kind),
+    )
+}
+
+/// The part of [`other_definition_competes`] that reads every source: whether
+/// some file holds a competing `fn name` the parser never indexed. It depends
+/// on the owner's place and name, the call kind and the index alone.
+fn unindexed_definition_competes(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    kind: CallKind,
+) -> bool {
+    let method = kind == CallKind::Method;
+    let associated = kind == CallKind::Associated;
+    let name = owner.name.as_str();
+    let is_owner = |file: &PathBuf, line: usize| *file == owner.file && line == owner.start_line;
+    let owner_template = (owner.start_line == owner.end_line)
+        .then_some(owner.start_line)
+        .and_then(|line| index.files().get(&owner.file).map(|facts| (facts, line)))
+        .and_then(|(facts, line)| {
+            crate::analysis::syntax::generated_owner_macro_template_span(&facts.source, line, name)
+        });
     index.files().iter().any(|(path, facts)| {
         // Masking only erases text, so a file whose raw source has no
         // `fn <name>` has none after masking either; skip the mask.

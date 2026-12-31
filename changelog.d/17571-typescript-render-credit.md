@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- TypeScript: a React Testing Library test that notices a change is now credited. For a small function component, RIPR works out what it renders for the props the test passes, before and after the change, and reads `getByText`, `getByTestId`, `toBeInTheDocument`, `toHaveTextContent`, `toHaveAttribute` and the common equality matchers on both pages. A test whose assertion holds on one of the two versions only makes the finding `exposed`; anything RIPR cannot work out keeps its verdict (#17571).

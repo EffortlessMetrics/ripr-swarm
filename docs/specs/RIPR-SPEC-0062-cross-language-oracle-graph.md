@@ -177,6 +177,14 @@ must remain `rust_ungripped_ts_missing_external_oracle` with
 suppresses wrong Rust-test remediation; it does not infer a safe TypeScript edit
 target.
 
+A changed Rust function carrying an FFI or binding attribute, on itself or on
+its `impl` block, has `cross_language_oracle_visibility_unresolved` attached to
+a gap finding. So has every other function of a library that only another
+language can call (#23068): its manifest builds nothing but a `cdylib` or
+`staticlib`, it exports at least one function, and its package holds no Rust
+test and no binary. An `rlib` beside the `cdylib`, a moved library root or a
+manifest RIPR cannot read keeps the ordinary advice. The class does not change.
+
 ### Public Projection
 
 Badge, LSP, PR, CI, readiness, scorecard, and swarm consumers must treat this
