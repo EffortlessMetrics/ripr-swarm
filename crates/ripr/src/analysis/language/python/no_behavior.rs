@@ -1637,7 +1637,7 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
 /// anything beyond the annotation differs (a value change, a target rename, an
 /// added/removed value, or an attribute target), when the line holds a second
 /// statement after a `;`, or when either annotation is more than names,
-/// constants, subscripts and `|`.
+/// dotted names, constants, subscripts, tuples, lists and `|`.
 pub(super) fn is_annotation_only_var_change(old_line: &str, new_line: &str) -> bool {
     if old_line.trim() == new_line.trim() {
         return false;

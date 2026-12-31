@@ -860,9 +860,9 @@ fn classify_change_for_owner_inner<'a>(
         return None;
     }
     // The same edit on a local of a function (#23256): Python never evaluates
-    // or stores the annotation of a name in a function body. The parsed file must show the line as an annotated plain name
-    // directly in a `def`, not in a class written inside one, and outside any
-    // bracket or string.
+    // or stores the annotation of a name in a function body. The parsed file
+    // must show the line as an annotated plain name directly in a `def`, not
+    // in a class written inside one, and outside any bracket or string.
     if !owner.is_module_owner()
         && !no_behavior.new_data_comma
         && !no_behavior.old_data_comma

@@ -3906,8 +3906,9 @@ store that annotation. A class body keeps its finding, also inside a
 function, and so do an attribute target (`self.x: int = n`), a line inside a
 bracket or string, a line continued with a backslash, a local under a
 `match` arm or `try`/`except*`, a line with a second statement after a `;`,
-and (at module scope too) an annotation that is more than names, constants,
-subscripts and `|`, such as one with a walrus, a `yield` or a call. A tool
+and (at module scope too) an annotation that is more than names, dotted
+names, constants, subscripts, tuples, lists and `|`, such as one with a
+walrus, a `yield` or a call. A tool
 that checks local annotations while the tests run (typeguard, beartype's
 import hook) is not read. The tests are
 `local_annotation_only_change_in_a_function_emits_no_probe` in
