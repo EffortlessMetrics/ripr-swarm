@@ -5059,7 +5059,8 @@ file has the same limit. This is a recorded limit. The rows are in
   explanation, and so does a glob whose ambiguity does not depend on
   placement: a public glob is unconfined by construction, a scoped import is
   confined lexically, a glob whose own module composition did not resolve has
-  a separate cause, another disabling input (a lexical fallback, an unknown
+  a separate cause, another disabling input (a file that does not parse
+  and may mount another one, an unknown
   `#[path]` target or an unseen unindexed member) keeps placement off without
   the include, a glob in a file an unindexed member mounts stays unplaced
   without it, and a glob that reaches the assertion from an ancestor module
@@ -5185,7 +5186,9 @@ file has the same limit. This is a recorded limit. The rows are in
   crate takes a macro from it only through an import or a
   `#[macro_use] extern crate` of its own, which reports its own site
   (`a_file_that_does_not_parse_keeps_the_doubt_in_its_crate`,
-  `an_unread_module_and_an_own_pin_macro_stay_in_their_crate`). Workspace-wide
+  `an_unread_module_and_an_own_pin_macro_stay_in_their_crate`). Such a file
+  leaves the placement of every other file alone unless it spells a `mod name;`,
+  an `include!` or a `#[path]`, whose target ripr then cannot place. Workspace-wide
   too is any file another crate can also compile: an `include!` fragment or a module below one (a
   recorded include target, include edge, or include target as a module
   parent), a non-root file under a flat `tests/*.rs` root (a shared
@@ -5227,8 +5230,8 @@ file has the same limit. This is a recorded limit. The rows are in
   `src/main.rs`, `src/bin/*.rs`, or `src/bin/NAME/main.rs` root, so named
   mode matches the full closure; every other withheld site stays workspace-wide.
   Named dependent-scope admission must recover the same disable signals from
-  withheld bytes: a withheld sibling that would use lexical fallback in the full
-  index, and composition spelled through attribute-head comments or non-ASCII
+  withheld bytes: a withheld sibling that does not parse and may mount another
+  file, and composition spelled through attribute-head comments or non-ASCII
   gap whitespace after `[`, so crate-root macro routing does not stay path-local
   when the full index refuses it (#6919). When a literal out-of-line module
   mount names a withheld root with crate-confined macro bindings, named scope

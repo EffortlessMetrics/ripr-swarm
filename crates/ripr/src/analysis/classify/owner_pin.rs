@@ -1037,8 +1037,8 @@ impl WithheldMacroBindings {
         self.by_root.keys()
     }
 
-    /// A withheld unparsable file disables crate-root routing the way
-    /// `used_lexical_fallback` does in the full index (#6919).
+    /// A withheld unparsable file that may mount another one disables
+    /// crate-root routing the way it does in the full index (#6919).
     pub(in crate::analysis) fn disable_crate_root_routing(&mut self) {
         if self.any_name {
             self.by_root.clear();
@@ -4524,7 +4524,8 @@ fn lexical_file_module_count(source: &str) -> usize {
 impl TargetRoots {
     fn new(index: &RustIndex) -> Self {
         // A lexical-fallback file records no module declarations, so its
-        // children get no edge either.
+        // children get no edge either. One that can have none leaves placement
+        // on (#23182).
         let src_dirs = package_src_dirs(index);
         let mut tainted = BTreeSet::new();
         let mut include_reaches_workspace = false;
@@ -4543,7 +4544,8 @@ impl TargetRoots {
         let mounted = unseen_member::unseen_member_mounts(index);
         let non_include_disabled = mounted.is_none()
             || index.files().iter().any(|(_, facts)| {
-                facts.used_lexical_fallback
+                (facts.used_lexical_fallback
+                    && crate::analysis::workspace::unparsed_file_may_mount(&facts.source))
                     || facts
                         .module_declarations
                         .iter()

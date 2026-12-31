@@ -90,6 +90,14 @@ const SSR: &str = "bench/src/ssr.rs";
 #[test]
 fn a_file_that_does_not_parse_keeps_the_doubt_in_its_crate() -> Result<(), String> {
     assert_eq!(class("", SSR, BROKEN)?, "exposed");
+    // One that may mount a file ripr then cannot place reaches every crate.
+    for mount in ["mod other;\n", "include!(\"other.rs\");\n"] {
+        assert_ne!(
+            class("", SSR, &format!("{BROKEN}{mount}"))?,
+            "exposed",
+            "{mount}"
+        );
+    }
     // The same file in the crate of the test may bind the assertion.
     assert_ne!(class("mod ssr;\n", "app/src/ssr.rs", BROKEN)?, "exposed");
     // So may what the test's own crate takes from the other one.

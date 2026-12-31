@@ -6372,15 +6372,22 @@ fn an_unresolvable_path_attribute_or_lexical_fallback_disables_root_routing() {
         TargetRoots::new(&unknown).root(Path::new(TESTS), &unknown),
         None
     );
-    let mut fallback = index(&[(LIB, WEIGHT_LIB), (TESTS, tests)]);
-    let mut facts = summarize_file(PathBuf::from("src/other.rs"), String::new());
-    facts.used_lexical_fallback = true;
-    fallback.insert_file_only(PathBuf::from("src/other.rs"), facts);
-    fixture_execution_contexts(&mut fallback);
-    assert_eq!(
-        TargetRoots::new(&fallback).root(Path::new(TESTS), &fallback),
-        None
-    );
+    // #23182: only one that may mount another file leaves a file unplaced.
+    for (source, root) in [
+        ("fn broken( {\nmod child;", None),
+        ("fn broken( {\nmod inner {}", Some(PathBuf::from(TESTS))),
+    ] {
+        let mut fallback = index(&[(LIB, WEIGHT_LIB), (TESTS, tests)]);
+        let mut facts = summarize_file(PathBuf::from("src/other.rs"), source.to_string());
+        facts.used_lexical_fallback = true;
+        fallback.insert_file_only(PathBuf::from("src/other.rs"), facts);
+        fixture_execution_contexts(&mut fallback);
+        assert_eq!(
+            TargetRoots::new(&fallback).root(Path::new(TESTS), &fallback),
+            root,
+            "{source}"
+        );
+    }
 }
 
 #[test]
