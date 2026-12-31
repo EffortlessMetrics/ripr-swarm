@@ -318,7 +318,7 @@ fn mentions_other_than_safe_attribute(text: &str, identifier: &str) -> bool {
         let rest = &text[idx + identifier.len()..];
         !SAFE.iter().any(|attribute| {
             rest.strip_prefix(attribute).is_some_and(|after| {
-                !after.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                !after.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
                     && !matches!(after.trim_start().chars().next(), Some('(' | '.'))
             })
         })

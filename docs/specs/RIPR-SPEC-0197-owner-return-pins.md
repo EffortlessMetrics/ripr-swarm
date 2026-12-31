@@ -1246,8 +1246,8 @@ wrong credits.
      import of the name (`use util::version;`) binds, with no binding of the
      name in the test's body. The function is free, has a body, is not
      `async`, and carries only attributes the compiler resolves to nothing
-     (`track_caller`, `inline`, `allow`, ..), and the test is no documentation
-     test. Its declared return type is one
+     (`track_caller`, `inline`, `allow`, ..) or a `cfg` that its tests always
+     satisfy, as below; the test is no documentation test. Its declared return type is one
      plain name, not one of its type parameters, that leads from the
      function's own module to the workspace's one declaration of a type of
      that name, which no `cfg` may drop. A module reaches the declaration by
@@ -1266,9 +1266,24 @@ wrong credits.
      2015 a bare path outside the crate root are not followed. The called
      name is followed to its function in the same way, from the test's module
      or its own top-level import; in the test's own crate `#[cfg(test)]` drops
-     nothing. An attribute that may be a macro on an import or a module, and
-     an inner attribute in the function's body, refuse. A name no declaration or import is seen to bind types
-     nothing: `String` of the prelude and `Duration` of `use std::time::*`
+     nothing. So a helper in a file that only tests compile
+     (`#[cfg(test)] mod test_util;`) types its receiver in the tests of
+     another file of that crate that import it by name at a module's top
+     level, or by a glob that is that module's only one. Each `cfg` on the function, its file, the files
+     above it and the `mod` items that mount them must hold in a test build
+     whatever the features and the target are (Miri aside): `cfg(test)` and
+     `cfg(any(test, feature = "x"))` do, `cfg(all(test, feature = "x"))`
+     does not. An integration test, a binary or another package links the
+     library without those files, so there they stay refused. For such a
+     helper, and for any in a test module that imports the name or holds a
+     glob, a macro ripr cannot read may write a second item of the name: a
+     derive other than the standard ones or an attribute that may be a macro
+     in the test's body refuses, and beside a glob so do those two on an item
+     other than a function and a macro call that no indexed `macro_rules!`
+     defines. An attribute
+     that may be a macro on an import or a module, and an inner attribute in
+     the function's body, refuse. A name no declaration or import is seen to
+     bind types nothing: `String` of the prelude and `Duration` of `use std::time::*`
      are not a workspace `String` or `Duration`. A `Result` or
      `Option` return, a reference, a qualified or generic return type, and a
      helper called by path (`util::version(..)`) keep the earlier reading.
@@ -1731,7 +1746,11 @@ general combinator, callback or mutation adequacy.
    library file that names the callee or globs, unless its path is rooted
    at `crate`, `self` or `super` and passes only through modules the
    library declares that no `use` or `extern crate` in it also binds,
-   checked for every path inside a brace group
+   checked for every path inside a brace group. A path that starts at a
+   module its own scope declares without a `cfg` (`mod file; pub use
+   file::free;`) reads as `self::file::free`, since that module comes
+   before an outside crate of the name; in edition 2015 only at the top
+   level of the crate root (#22613). Alias paths
    (`use fastscore as fs; pub use self::fs::score;` and
    `pub use self::{fs::score};` are refused, even beside an unrelated
    `mod fs`); a library `const` or `static` of that name; an `include!` in
@@ -1743,6 +1762,13 @@ general combinator, callback or mutation adequacy.
    `use pricing::score;` in a sibling member that depends on `pricing` by
    path pins `score`, and the same line under a `pricing` key that names
    another package does not.
+   A type that a second workspace library hands on (#22730) is not foreign
+   either: with one plain `pub use base::Plan;` (or `base::plans::Plan`) in
+   the root of `facade`, `use facade::Plan;` in a test names the type of
+   `base`, and its methods pin. The manifest of `facade` must give the name
+   `base` to that crate, the import may carry no alias and no `cfg`, the root may
+   hold no glob import, `facade` may hand on no other outside item of the
+   name, and the workspace may declare one type named `Plan` only.
 6. Clone field pins (#6692). A `field_construction` probe on field `f` of
    a hand-written `impl Clone for T` is confirmed by
    `assert_eq!(recv.clone(), recv)` (either operand order). The owner is
@@ -4816,6 +4842,32 @@ single-assertion fallback to a weak observer of the owner's result (#20176): a
 assertion. An observer of anything else, a stronger assertion and a test that
 drops the owner's result gain nothing from it.
 
+### Another type's same-named call lends no boundary input (#21039)
+
+An assertion that the two readings above refuse as an observer (another
+workspace type's own method, #17875, or a number receiver's, #20159) is also
+refused by the same-test boundary pairing of a predicate change. Its call's
+argument never reaches the owner, so it is not a boundary input the test's
+exact owner assertions could pair with. In
+
+```rust
+assert_eq!(real.wrapping_add(9), 10); // the owner, far from the boundary
+assert_eq!(5u32.wrapping_add(5), 10); // u32's method, at the boundary value
+```
+
+the change `x > 5` to `x >= 5` reads `weakly_exposed`, as without the second
+assertion, where it read `exposed`. Both tests pass on both versions. An
+owner call at the boundary (`real.wrapping_add(5)`) still pairs, whatever
+other assertions stand beside it.
+
+The refusal does not apply when a value the owner returned may reach the
+assertion through the test's locals: `let got = m.discount(100);
+assert_eq!(got, f.discount(100));` compares the changed owner with a second
+implementation, so its input pairs. A closure or collection that holds the
+owner's call counts, and so does the owner's result passed to the other type's
+method. `let got = 100;` in its place reads nothing of the owner and stays
+refused.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
@@ -5254,6 +5306,18 @@ file has the same limit. This is a recorded limit. The rows are in
   arguments are judged as before
   (`a_wrapped_macro_use_extern_crate_stays_in_its_crate`,
   `a_wrapped_extern_crate_leaves_other_members_credited`).
+- An opaque macro argument that spells a core-prelude assertion, or an unread
+  `include!`, refuses only a test that may be compiled inside that expansion
+  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659). A
+  test in another file is outside it when ordinary module declarations compile
+  the file from a library root whose unit tests `cargo test` runs, or from a
+  `tests/<name>.rs` or `tests/<name>/main.rs` root Cargo discovers and runs
+  (#22563). A target the manifest switches off or does not discover, and a test
+  in the macro call's own file, stay refused, and so does a test crate with
+  `#[macro_use] extern crate` of the exporting crate, where rustc reports no
+  ambiguity
+  (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
+  `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

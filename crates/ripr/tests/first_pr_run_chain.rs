@@ -160,6 +160,69 @@ fn run_chain_takes_a_fresh_repo_to_a_non_missing_state_in_one_invocation() -> Re
     Ok(())
 }
 
+/// A second name for `target`: a junction on Windows, a symlink elsewhere.
+fn alias_of(target: &Path) -> Result<PathBuf, String> {
+    let mut name = target
+        .file_name()
+        .ok_or("fixture root has no name")?
+        .to_os_string();
+    name.push("-alias");
+    let alias = target.with_file_name(name);
+    #[cfg(windows)]
+    {
+        let (link, to) = (alias.display().to_string(), target.display().to_string());
+        let made = run(
+            &std::env::temp_dir(),
+            "cmd",
+            &["/C", "mklink", "/J", &link, &to],
+        )?;
+        if !made.status.success() {
+            return Err(format!("junction {link}: {}", stdout_of(&made)));
+        }
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, &alias).map_err(|err| err.to_string())?;
+    Ok(alias)
+}
+
+/// #19665: the ledger records the canonical directory, so a root reached by
+/// another name was refused as `wrong_root`. On Windows that included every
+/// short name such as `RUNNER~1`.
+#[test]
+fn run_chain_accepts_the_same_root_under_another_name() -> Result<(), String> {
+    let root = fresh_repo("alias")?;
+    let alias = alias_of(&root)?;
+    let alias_text = alias.display().to_string();
+    let args = [
+        "first-pr",
+        "--root",
+        &alias_text,
+        "--base",
+        "main",
+        "--run-chain",
+    ];
+    let output = ripr(&std::env::temp_dir(), &args)?;
+    let stdout = stdout_of(&output);
+    assert!(
+        output.status.success(),
+        "stdout: {stdout}\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(stdout.contains("State: top gap"), "{stdout}");
+    let selected = packet(&root)?["selected"].clone();
+    assert_eq!(selected["state"], "top_gap", "{selected}");
+
+    // Another checkout that merely holds a copy of the ledger is still refused.
+    let other = fresh_repo("alias-other")?;
+    let ledger = "target/ripr/reports/gap-decision-ledger.json";
+    fs::create_dir_all(other.join("target/ripr/reports")).map_err(|err| err.to_string())?;
+    fs::copy(root.join(ledger), other.join(ledger)).map_err(|err| err.to_string())?;
+    ripr(&other, &["first-pr", "--base", "main"])?;
+    let refused = packet(&other)?["selected"].clone();
+    assert_eq!(refused["state"], "wrong_root", "{refused}");
+    Ok(())
+}
+
 #[test]
 fn run_chain_steps_are_exactly_the_commands_the_default_prints() -> Result<(), String> {
     let root = fresh_repo("same-commands")?;

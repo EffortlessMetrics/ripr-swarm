@@ -162,6 +162,8 @@ mod typescript_related_test_discovery;
 mod typescript_related_test_one_selection;
 #[path = "typescript_related_test_reports.rs"]
 mod typescript_related_test_reports;
+#[path = "typescript_render_hook_result.rs"]
+mod typescript_render_hook_result;
 #[path = "typescript_replaced_methods.rs"]
 mod typescript_replaced_methods;
 #[path = "typescript_replaced_owner_function.rs"]
@@ -196,7 +198,11 @@ mod typescript_uninvoked_expect;
 mod typescript_unrecognized_runner;
 #[path = "typescript_vitest_match_object.rs"]
 mod typescript_vitest_match_object;
+#[path = "typescript_wait_for.rs"]
+mod typescript_wait_for;
 #[path = "typescript_wrapped_callee.rs"]
 mod typescript_wrapped_callee;
 #[path = "typescript_wrapped_constructor_receiver.rs"]
 mod typescript_wrapped_constructor_receiver;
+#[path = "typescript_zone_callbacks.rs"]
+mod typescript_zone_callbacks;
