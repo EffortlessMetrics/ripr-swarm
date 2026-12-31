@@ -12,7 +12,9 @@ use super::*;
 use crate::analysis::diff::ChangedFile;
 use crate::analysis::language::python::test_activation::never_runs;
 use rustpython_parser::ast::{ExprContext, Keyword};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
 
 /// The test file that may run a changed function, and the name in it that
 /// leads there.
@@ -73,11 +75,12 @@ pub(in crate::analysis::language::python) fn mark_test_file_reach(
         }
     }
     let modules = Modules::of(sources);
+    let read = Files::default();
     for owner in owners.iter_mut().filter(|owner| asked(owner)) {
         let Some(files) = mentions.get(owner.name.as_str()) else {
             continue;
         };
-        owner.test_file_reach = test_file_reach(owner, files, sources, tests, &modules);
+        owner.test_file_reach = test_file_reach(owner, files, sources, tests, &modules, &read);
     }
 }
 
@@ -88,6 +91,7 @@ fn test_file_reach(
     sources: &HashMap<PathBuf, String>,
     tests: &[PythonTest],
     modules: &Modules<'_>,
+    read: &Files,
 ) -> Option<TestFileReach> {
     for file in files.iter().copied().filter(|file| *file != owner.file) {
         let Some(source) = sources.get(file) else {
@@ -109,7 +113,8 @@ fn test_file_reach(
             .into_iter()
             .chain(std::iter::once(owner.name.clone()))
             .collect();
-        let names = FileNames::of(&module.body, &locals);
+        let names = read.definitions_of(file, &module.body);
+        let names = Leading::to(&names, locals, &BTreeSet::new());
         if let Some(through) = names.used_by_a_test(file, tests) {
             return Some(TestFileReach {
                 file: file.to_path_buf(),
@@ -121,27 +126,29 @@ fn test_file_reach(
         }
         // `tests/helpers.py` holds no test: read the files that import it.
         let helpers = names.leading_top_level();
-        if let Some(found) = imported_reach(file, &helpers, sources, tests, modules) {
+        if let Some(found) = imported_reach(file, &helpers, sources, tests, modules, read) {
             return Some(found);
         }
     }
     None
 }
 
-/// A test file that uses one of `helpers`, functions of the module `from`.
+/// A test file that uses one of `helpers`, functions of the module `from`, each
+/// with whether it asserts something.
 fn imported_reach(
     from: &Path,
-    helpers: &BTreeSet<String>,
+    helpers: &BTreeMap<String, bool>,
     sources: &HashMap<PathBuf, String>,
     tests: &[PythonTest],
     modules: &Modules<'_>,
+    read: &Files,
 ) -> Option<TestFileReach> {
     let mut using: Vec<(&PathBuf, &String)> = sources
         .iter()
         .filter(|(file, source)| {
             file.as_path() != from
                 && is_test_file(file)
-                && helpers.iter().any(|name| mentions_word(source, name))
+                && helpers.keys().any(|name| mentions_word(source, name))
         })
         .collect();
     using.sort();
@@ -156,33 +163,36 @@ fn imported_reach(
         let Mod::Module(module) = parsed.as_ref() else {
             continue;
         };
-        let mut locals = BTreeSet::new();
+        let mut locals: BTreeMap<String, bool> = BTreeMap::new();
         visit_statements(&module.body, &mut |stmt| match stmt {
             Stmt::Import(import) if import.names.iter().any(|alias| is_it(&alias.name)) => {
-                locals.extend(helpers.iter().cloned());
+                locals.extend(helpers.clone());
             }
             Stmt::ImportFrom(import) => {
                 let source_module = import_source_module(file, import);
                 let whole = is_it(&source_module);
                 for alias in &import.names {
                     let imported = alias.name.as_str();
-                    if whole && helpers.contains(imported) {
+                    if whole && let Some(asserts) = helpers.get(imported) {
                         let given = alias.asname.as_ref().unwrap_or(&alias.name);
-                        locals.insert(given.to_string());
+                        locals.insert(given.to_string(), *asserts);
                     } else if whole && imported == "*"
                         || is_it(&format!("{source_module}.{imported}"))
                     {
-                        locals.extend(helpers.iter().cloned());
+                        locals.extend(helpers.clone());
                     }
                 }
             }
             _ => {}
         });
-        if locals.is_empty() || locals.iter().any(|name| replaces(source, name)) {
+        if locals.is_empty() || locals.keys().any(|name| replaces(source, name)) {
             continue;
         }
-        let names = FileNames::of(&module.body, &locals);
-        let direct = names.used_directly(file, tests, &locals);
+        let asserting = locals.iter().filter(|(_, asserts)| **asserts);
+        let asserting = asserting.map(|(name, _)| name.clone()).collect();
+        let names = read.definitions_of(file, &module.body);
+        let names = Leading::to(&names, locals.into_keys().collect(), &asserting);
+        let direct = names.used_directly(file, tests);
         if let Some(through) = direct.or_else(|| names.used_by_a_test(file, tests)) {
             return Some(TestFileReach {
                 file: file.clone(),
@@ -224,12 +234,27 @@ struct Definition {
     /// A pytest fixture that runs for every test of the file.
     automatic: bool,
     fixture: bool,
-    /// Whether it reads the changed function or leads to code that does.
-    leads: bool,
 }
 
 /// `None` for the class of a top-level definition.
 type Key = (Option<String>, String);
+
+/// The definitions of the test files read so far: a large change asks about the
+/// same file once for each of its functions.
+#[derive(Default)]
+struct Files(RefCell<HashMap<PathBuf, Rc<FileNames>>>);
+
+impl Files {
+    fn definitions_of(&self, file: &Path, body: &[Stmt]) -> Rc<FileNames> {
+        let mut files = self.0.borrow_mut();
+        if let Some(names) = files.get(file) {
+            return Rc::clone(names);
+        }
+        let names = Rc::new(FileNames::of(body));
+        files.insert(file.to_path_buf(), Rc::clone(&names));
+        names
+    }
+}
 
 struct FileNames {
     definitions: BTreeMap<Key, Definition>,
@@ -237,14 +262,13 @@ struct FileNames {
 }
 
 impl FileNames {
-    /// The definitions of the file, those marked that lead to one of `locals`.
-    fn of(body: &[Stmt], locals: &BTreeSet<String>) -> Self {
+    fn of(body: &[Stmt]) -> Self {
         let mut names = Self {
             definitions: BTreeMap::new(),
             bases: BTreeMap::new(),
         };
         for stmt in body {
-            names.define(None, stmt);
+            names.define(None, &[], stmt);
             if let Stmt::ClassDef(class) = stmt {
                 let bases = class.bases.iter().filter_map(|base| match base {
                     Expr::Name(base) => Some(base.id.to_string()),
@@ -252,34 +276,14 @@ impl FileNames {
                 });
                 names.bases.insert(class.name.to_string(), bases.collect());
                 for stmt in &class.body {
-                    names.define(Some(class.name.as_str()), stmt);
+                    names.define(Some(class.name.as_str()), &class.decorator_list, stmt);
                 }
             }
         }
-        for definition in names.definitions.values_mut() {
-            definition.leads = !definition.reads.is_disjoint(locals);
-        }
-        loop {
-            let leading: Vec<Key> = names
-                .definitions
-                .iter()
-                .filter(|((class, _), definition)| {
-                    !definition.leads && names.next(class.as_deref(), definition).is_some()
-                })
-                .map(|(key, _)| key.clone())
-                .collect();
-            if leading.is_empty() {
-                return names;
-            }
-            for key in leading {
-                if let Some(definition) = names.definitions.get_mut(&key) {
-                    definition.leads = true;
-                }
-            }
-        }
+        names
     }
 
-    fn define(&mut self, class: Option<&str>, stmt: &Stmt) {
+    fn define(&mut self, class: Option<&str>, class_decorators: &[Expr], stmt: &Stmt) {
         let (names, decorators): (Vec<String>, &[Expr]) = match stmt {
             Stmt::FunctionDef(def) => (vec![def.name.to_string()], &def.decorator_list),
             Stmt::AsyncFunctionDef(def) => (vec![def.name.to_string()], &def.decorator_list),
@@ -312,9 +316,19 @@ impl FileNames {
                 };
                 definition.fixture |= fixture;
                 definition.automatic |= fixture
-                    && keywords
-                        .iter()
-                        .any(|keyword| keyword.arg.as_deref() == Some("autouse"));
+                    && keywords.iter().any(|keyword| {
+                        keyword.arg.as_deref() == Some("autouse") && !is_false(&keyword.value)
+                    });
+            }
+            // A value the test's own table gives hides the definition of that
+            // name.
+            for decorator in decorators.iter().chain(class_decorators) {
+                for given in parametrized(decorator) {
+                    definition.reads.remove(&given);
+                    definition
+                        .parameters
+                        .retain(|parameter| *parameter != given);
+                }
             }
             // pytest fills the parameter of a test or fixture from the fixture
             // of that name; elsewhere the caller does.
@@ -330,25 +344,6 @@ impl FileNames {
             self.definitions
                 .insert((class.map(str::to_string), name), definition);
         }
-    }
-
-    /// The definition that `reader`, of `class`, uses and that leads to the
-    /// changed function.
-    fn next(&self, class: Option<&str>, reader: &Definition) -> Option<&Key> {
-        self.definitions
-            .iter()
-            .filter(|(_, definition)| definition.leads)
-            .map(|(key, _)| key)
-            .find(|(of, name)| match of {
-                None => reader.reads.contains(name),
-                Some(of) => {
-                    // `Client().run(1)`, or a class made only to be entered.
-                    let made = reader.reads.contains(of)
-                        && (reader.reads.contains(name) || name.starts_with("__"));
-                    let own = reader.own.contains(name);
-                    made || own && class.is_some_and(|class| self.related(class, of))
-                }
-            })
     }
 
     /// Whether one class is the other or inherits from it.
@@ -375,12 +370,71 @@ impl FileNames {
         }
         false
     }
+}
 
-    fn leading_top_level(&self) -> BTreeSet<String> {
-        self.definitions
+/// The definitions of a file that lead to one of `locals`.
+struct Leading<'n> {
+    names: &'n FileNames,
+    locals: BTreeSet<String>,
+    /// Those of `locals` that assert something.
+    asserting: &'n BTreeSet<String>,
+    leads: BTreeSet<&'n Key>,
+}
+
+impl<'n> Leading<'n> {
+    fn to(names: &'n FileNames, locals: BTreeSet<String>, asserting: &'n BTreeSet<String>) -> Self {
+        let reads =
+            |definition: &Definition| locals.iter().any(|name| definition.reads.contains(name));
+        let leads = names
+            .definitions
             .iter()
-            .filter(|((class, _), definition)| class.is_none() && definition.leads)
-            .map(|((_, name), _)| name.clone())
+            .filter(|(_, definition)| reads(definition))
+            .map(|(key, _)| key)
+            .collect();
+        let mut found = Self {
+            names,
+            locals,
+            asserting,
+            leads,
+        };
+        while !found.leads.is_empty() {
+            let more: Vec<&Key> = names
+                .definitions
+                .iter()
+                .filter(|(key, definition)| {
+                    !found.leads.contains(key) && found.next(key.0.as_deref(), definition).is_some()
+                })
+                .map(|(key, _)| key)
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            found.leads.extend(more);
+        }
+        found
+    }
+
+    /// The definition that `reader`, of `class`, uses and that leads to the
+    /// changed function.
+    fn next(&self, class: Option<&str>, reader: &Definition) -> Option<&'n Key> {
+        self.leads.iter().copied().find(|(of, name)| match of {
+            None => reader.reads.contains(name),
+            Some(of) => {
+                // `Client().run(1)`, or a class made only to be entered.
+                let made = reader.reads.contains(of)
+                    && (reader.reads.contains(name) || name.starts_with("__"));
+                let own = reader.own.contains(name);
+                made || own && class.is_some_and(|class| self.names.related(class, of))
+            }
+        })
+    }
+
+    /// The functions that lead there, each with whether it asserts something.
+    fn leading_top_level(&self) -> BTreeMap<String, bool> {
+        self.leads
+            .iter()
+            .filter(|(class, _)| class.is_none())
+            .map(|key| (key.1.clone(), self.asserting(key)))
             .collect()
     }
 
@@ -389,48 +443,49 @@ impl FileNames {
     fn used_by_a_test(&self, file: &Path, tests: &[PythonTest]) -> Option<String> {
         self.running(file, tests).find_map(|(test, class, reader)| {
             let key = self.next(class, reader).or_else(|| self.hook(class))?;
-            (!test.assertions.is_empty() || reader.asserts || self.asserting(key))
+            (!test.assertions.is_empty() || self.asserts(reader) || self.asserting(key))
                 .then(|| key.1.clone())
         })
     }
 
-    /// The one of `locals` that a test of the file reads itself.
-    fn used_directly(
-        &self,
-        file: &Path,
-        tests: &[PythonTest],
-        locals: &BTreeSet<String>,
-    ) -> Option<String> {
+    /// The one of `locals` that a test of the file reads itself. As above, the
+    /// test or what it reads must assert something.
+    fn used_directly(&self, file: &Path, tests: &[PythonTest]) -> Option<String> {
         self.running(file, tests)
-            .find_map(|(_, _, reader)| reader.reads.intersection(locals).next().cloned())
+            .filter(|(test, _, reader)| !test.assertions.is_empty() || self.asserts(reader))
+            .find_map(|(_, _, reader)| reader.reads.intersection(&self.locals).next().cloned())
+    }
+
+    fn asserts(&self, definition: &Definition) -> bool {
+        definition.asserts || !definition.reads.is_disjoint(self.asserting)
     }
 
     /// The tests of the file that run, each with its class and definition.
-    fn running<'n>(
-        &'n self,
-        file: &'n Path,
-        tests: &'n [PythonTest],
-    ) -> impl Iterator<Item = (&'n PythonTest, Option<&'n str>, &'n Definition)> {
+    fn running<'t>(
+        &'t self,
+        file: &'t Path,
+        tests: &'t [PythonTest],
+    ) -> impl Iterator<Item = (&'t PythonTest, Option<&'t str>, &'n Definition)> {
         tests
             .iter()
             .filter(move |test| test.file == file && never_runs(test).is_none())
             .filter_map(|test| {
                 let class = test.qualified_name.rsplit_once('.').map(|(class, _)| class);
                 let key = (class.map(str::to_string), test.name.clone());
-                Some((test, class, self.definitions.get(&key)?))
+                Some((test, class, self.names.definitions.get(&key)?))
             })
     }
 
     /// Code the framework runs around a test of `class` that leads there.
-    fn hook(&self, class: Option<&str>) -> Option<&Key> {
-        self.definitions
+    fn hook(&self, class: Option<&str>) -> Option<&'n Key> {
+        self.leads
             .iter()
-            .filter(|(_, definition)| definition.leads)
+            .filter_map(|key| Some((*key, self.names.definitions.get(*key)?)))
             .find(|((of, name), definition)| match of {
                 None => definition.automatic || FILE_HOOKS.contains(&name.as_str()),
                 Some(of) => {
                     (definition.automatic || CLASS_HOOKS.contains(&name.as_str()))
-                        && class.is_some_and(|class| self.inherits(class, of))
+                        && class.is_some_and(|class| self.names.inherits(class, of))
                 }
             })
             .map(|(key, _)| key)
@@ -441,10 +496,10 @@ impl FileNames {
         let mut at = Some(key);
         let mut seen = BTreeSet::new();
         while let Some(key) = at {
-            let Some(definition) = self.definitions.get(key) else {
+            let Some(definition) = self.names.definitions.get(key) else {
                 return false;
             };
-            if definition.asserts {
+            if self.asserts(definition) {
                 return true;
             }
             if !seen.insert(key) {
@@ -454,6 +509,45 @@ impl FileNames {
         }
         false
     }
+}
+
+fn is_false(value: &Expr) -> bool {
+    matches!(value, Expr::Constant(constant)
+        if matches!(constant.value, ast::Constant::Bool(false)))
+}
+
+/// The argument names a `pytest.mark.parametrize` fills from its own table. With
+/// `indirect` the fixture of that name still runs.
+fn parametrized(decorator: &Expr) -> Vec<String> {
+    let Expr::Call(call) = decorator else {
+        return Vec::new();
+    };
+    let named = |wanted: &str| {
+        call.keywords
+            .iter()
+            .find(|keyword| keyword.arg.as_deref() == Some(wanted))
+            .map(|keyword| &keyword.value)
+    };
+    let marks = matches!(call.func.as_ref(), Expr::Attribute(mark)
+        if mark.attr.as_str() == "parametrize");
+    if !marks || named("indirect").is_some_and(|value| !is_false(value)) {
+        return Vec::new();
+    }
+    let texts = match call.args.first().or_else(|| named("argnames")) {
+        Some(Expr::List(names)) => names.elts.iter().collect(),
+        Some(Expr::Tuple(names)) => names.elts.iter().collect(),
+        Some(names) => vec![names],
+        None => Vec::new(),
+    };
+    texts
+        .into_iter()
+        .filter_map(|name| match name {
+            Expr::Constant(constant) => constant.value.as_str(),
+            _ => None,
+        })
+        .flat_map(|names| names.split(','))
+        .map(|name| name.trim().to_string())
+        .collect()
 }
 
 fn assigned_name(target: &Expr) -> Option<String> {

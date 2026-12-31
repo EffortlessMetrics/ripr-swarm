@@ -105,6 +105,11 @@ fn a_test_that_runs_the_function_through_its_file_is_found() -> Result<(), Strin
             "fill",
         ),
         (
+            "indirect argument",
+            "import pytest\n\n\n@pytest.fixture\ndef got(request):\n    return price(request.param)\n\n\n@pytest.mark.parametrize(\"got\", [1], indirect=True)\ndef test_a(got):\n    assert got == 2\n".to_string(),
+            "got",
+        ),
+        (
             "helper object",
             "class Shop:\n    def run(self, n):\n        return price(n)\n\n\ndef test_a():\n    assert Shop().run(1) == 2\n".to_string(),
             "run",
@@ -141,6 +146,15 @@ fn a_helper_of_another_test_module_is_followed() -> Result<(), String> {
         reach(&[("tests/helpers.py", &helpers), (TEST, unused)])?,
         None
     );
+    // The helper runs the function, but nothing on the way asserts.
+    let quiet = "from p.m import price\n\n\ndef run(n):\n    return price(n)\n";
+    let test = "from tests.helpers import run\n\n\ndef test_a():\n    run(1)\n";
+    assert_eq!(reach(&[("tests/helpers.py", quiet), (TEST, test)])?, None);
+    let test = "from tests.helpers import run\n\n\ndef test_a():\n    assert run(1) == 2\n";
+    assert_eq!(
+        reach(&[("tests/helpers.py", quiet), (TEST, test)])?.map(|(_, through)| through),
+        Some("run".to_string())
+    );
     let elsewhere = "from vendor.helpers import check\n\n\ndef test_a():\n    check(1, 2)\n";
     assert_eq!(
         reach(&[("tests/helpers.py", &helpers), (TEST, elsewhere)])?,
@@ -175,6 +189,21 @@ fn a_test_that_cannot_run_the_function_this_way_is_not_named() -> Result<(), Str
         (
             "parameter of the same name",
             "def check(price, want):\n    assert price(1) == want\n\n\ndef test_a():\n    check(other, 1)\n"
+                .to_string(),
+        ),
+        (
+            "fixture that is not automatic",
+            "import pytest\n\n\n@pytest.fixture(autouse=False)\ndef got():\n    return price(1)\n\n\ndef test_a():\n    assert other(1) == 1\n"
+                .to_string(),
+        ),
+        (
+            "argument of the test's own table",
+            "import pytest\n\n\n@pytest.fixture\ndef got():\n    return price(1)\n\n\n@pytest.mark.parametrize(\"got, want\", [(1, 1)])\ndef test_a(got, want):\n    assert got == want\n"
+                .to_string(),
+        ),
+        (
+            "argument of the class's table",
+            "import pytest\n\n\ndef got():\n    return price(1)\n\n\n@pytest.mark.parametrize([\"got\"], [(1,)])\nclass TestA:\n    def test_a(self, got):\n        assert got == 1\n"
                 .to_string(),
         ),
         (
