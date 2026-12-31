@@ -13558,7 +13558,9 @@ Field contract:
   `config_changed_files` (the `ripr.toml` files that apply to the root and that
   the range itself changes, relative to the root). Each non-empty or malformed
   list adds one warning, so the status is never `pass`, and neither blocks in
-  any mode. The same warning-only rule holds
+  any mode. `ripr gate check` adds one more such warning when the range changes
+  a policy file it was given (`--baseline`, `--suppression-policy`,
+  `--exception-policy` or `--acknowledgements`). The same warning-only rule holds
   for the optional `static_limited_omitted_seams` (an integer, present only
   when nonzero): the part of `omitted_by_policy` that was withheld because
   static evidence is opaque or unknown at a stage. Those changed seams are not

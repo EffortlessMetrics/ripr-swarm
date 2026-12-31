@@ -96,6 +96,25 @@ fn judge(
     after: Option<&str>,
     mode: &str,
 ) -> Result<Decision, String> {
+    judge_with_policy(member, before, after, mode, None)
+}
+
+/// A policy file handed to the gate: its flag, path and text, and whether the
+/// base already has it.
+struct Policy<'a> {
+    flag: &'a str,
+    path: &'a str,
+    text: &'a str,
+    on_base: bool,
+}
+
+fn judge_with_policy(
+    member: &str,
+    before: Option<&str>,
+    after: Option<&str>,
+    mode: &str,
+    policy: Option<&Policy<'_>>,
+) -> Result<Decision, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let fixture = Fixture(std::env::temp_dir().join(format!(
         "ripr-gate-config-withheld-{}-{}",
@@ -114,6 +133,9 @@ fn judge(
     if let Some(before) = before {
         write(top, "ripr.toml", before)?;
     }
+    if let Some(policy) = policy.filter(|policy| policy.on_base) {
+        write(&root, policy.path, policy.text)?;
+    }
     fixture_git_ok(top, &["init"])?;
     fixture_git_ok(top, &["config", "core.autocrlf", "false"])?;
     commit(top, "base")?;
@@ -123,6 +145,9 @@ fn judge(
         None if before.is_some() => std::fs::remove_file(top.join("ripr.toml"))
             .map_err(|error| format!("remove ripr.toml: {error}"))?,
         None => {}
+    }
+    if let Some(policy) = policy {
+        write(&root, policy.path, policy.text)?;
     }
     commit(top, "move the boundary")?;
 
@@ -135,6 +160,9 @@ fn judge(
             "{\"schema_version\":\"0.1\",\"tool\":\"ripr\",\"kind\":\"gate_baseline\",\"entries\":[]}",
         )?;
         args.extend(["--baseline", "target/baseline.json"]);
+    }
+    if let Some(policy) = policy {
+        args.extend([policy.flag, policy.path]);
     }
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(&root)
@@ -228,5 +256,47 @@ fn a_changed_ripr_toml_above_the_analyzed_root_is_named() -> Result<(), String> 
         "{:#}",
         removed.document
     );
+    Ok(())
+}
+
+/// A policy file that comes with the change is named; the same file on the
+/// base is not (#17514).
+#[test]
+fn a_policy_file_the_change_brings_is_named() -> Result<(), String> {
+    const WARNING: &str = "the evaluated range changes a policy file this gate reads";
+    let baseline =
+        "{\"schema_version\":\"0.1\",\"tool\":\"ripr\",\"kind\":\"gate_baseline\",\"entries\":[]}";
+    for (mode, flag, path, text) in [
+        (
+            "baseline-check",
+            "--baseline",
+            ".ripr/gate-baseline.json",
+            baseline,
+        ),
+        (
+            "acknowledgeable",
+            "--suppression-policy",
+            ".ripr/suppressions.toml",
+            "schema_version = 1\n",
+        ),
+    ] {
+        for (member, on_base) in [("", false), ("demo", false), ("", true)] {
+            let policy = Policy {
+                flag,
+                path,
+                text,
+                on_base,
+            };
+            let decision = judge_with_policy(member, None, None, mode, Some(&policy))?;
+            assert_ne!(decision.status(), "config_error", "{:#}", decision.document);
+            assert_eq!(
+                decision.warns(&format!("{WARNING}: `{flag} {path}`")),
+                !on_base,
+                "{member:?} {flag}: {:#}",
+                decision.document
+            );
+            assert_eq!(decision.warns(WARNING), !on_base, "{member:?} {flag}");
+        }
+    }
     Ok(())
 }
