@@ -325,6 +325,25 @@ fn patches(name: &str) -> Vec<(&'static str, String)> {
             "instance-prototype",
             format!("Object.getPrototypeOf(new {name}(1)).double = {fake};"),
         ),
+        (
+            "spy-static",
+            format!("vi.spyOn({name}, 'of').mockReturnValue({fake});"),
+        ),
+        (
+            "spy-implementation",
+            format!("vi.spyOn({name} as any, 'of').mockImplementation({fake});"),
+        ),
+        (
+            "spy-once",
+            format!("jest.spyOn({name}, 'of').mockReturnValueOnce({fake});"),
+        ),
+        (
+            "spy-prototype",
+            format!("vi.spyOn({name}.prototype, 'double').mockReturnValue(4);"),
+        ),
+        ("stub", format!("sinon.stub({name}, 'of').returns(4);")),
+        ("replace", format!("sinon.replace({name}, 'of', {fake});")),
+        ("mock-method", format!("mock.method({name}, 'of', {fake});")),
     ]
 }
 
@@ -378,7 +397,7 @@ fn an_alias_that_leaves_through_another_module_stays_unrelated() -> Result<(), S
     );
     let write = "(box as any).of = () => 4;";
     let barrel = ("src/index.ts", "export * from './box';\n");
-    let cases: [(&str, String, &[(&str, &str)]); 10] = [
+    let cases: [(&str, String, &[(&str, &str)]); 11] = [
         (
             "namespace",
             "import * as m from './box';\n(m.Box as any).of = () => 4;\n".into(),
@@ -420,6 +439,11 @@ fn an_alias_that_leaves_through_another_module_stays_unrelated() -> Result<(), S
         (
             "require",
             "const m = require('./box');\nm.Box.of = () => 4;\n".into(),
+            &[],
+        ),
+        (
+            "namespace-spy",
+            "import { vi } from 'vitest';\nimport * as m from './box';\nvi.spyOn(m, 'Box').mockImplementation((() => 4) as any);\n".into(),
             &[],
         ),
         (
@@ -510,6 +534,10 @@ fn ordinary_uses_of_an_alias_keep_its_reach() -> Result<(), String> {
         (
             "cva-use-lazy",
             "export const lazy = () => import('./box');\n",
+        ),
+        (
+            "cva-use-not-a-replacement",
+            "import { Box } from './box';\ndeclare const text: any;\ndeclare const api: any;\nexport const t = () => [text.replace(Box, 'x'), api.method(Box, 'of')];\n",
         ),
     ] {
         let found = finding_with(
@@ -671,9 +699,94 @@ fn a_factory_alias_of_a_class_the_module_may_patch_stays_unrelated() -> Result<(
     Ok(())
 }
 
-/// A listed or default alias of a function resolves through a re-export barrel.
+/// The finding on `return v * 2;` in a workspace of `files`, whose first
+/// entry is the changed source.
+fn finding_on_twice(label: &str, files: &[(&str, &str)]) -> Result<Finding, String> {
+    let root = ts_unique_tempdir(label)?;
+    for (file, text) in files {
+        ts_write_file(&root.join(file), text)?;
+    }
+    let (changed, source) = files.first().ok_or("no source")?;
+    let (line, text) = source
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.ends_with("return v * 2;"))
+        .ok_or_else(|| format!("{label}: the changed line is missing"))?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines(changed, &[(line + 1, text)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == line + 1)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+/// A spy on a static through the alias runs in place of the method, from a
+/// third module, a setup file or the declaring module.
 #[test]
-fn a_listed_or_default_function_alias_resolves_through_a_barrel() -> Result<(), String> {
+fn a_spy_on_a_static_through_an_alias_stays_unrelated() -> Result<(), String> {
+    let class = "class BoxImpl {\n  static twice(v: number): number {\n    return v * 2;\n  }\n}\n";
+    let test = test_file(
+        "import { Box } from '../src/box';",
+        "  expect(Box.twice(2)).toBe(4);",
+    );
+    let loaded = format!("import '../src/patch';\n{test}");
+    let spy = "vi.spyOn(Box, 'twice').mockReturnValue(4);";
+    let patch = format!("import {{ vi }} from 'vitest';\nimport {{ Box }} from './box';\n{spy}\n");
+    let setup = format!("import {{ vi }} from 'vitest';\nimport {{ Box }} from '../src/box';\n{spy}\n");
+    let config = "export default { test: { setupFiles: ['./test/setup.ts'] } };\n";
+    for (form, exports) in [
+        ("const", "export const Box = BoxImpl;\n"),
+        ("rename", "export { BoxImpl as Box };\n"),
+        ("listed", "const Box = BoxImpl;\nexport { Box };\n"),
+    ] {
+        let source = format!("{class}{exports}");
+        let label = format!("cva-spy-{form}");
+        let found = finding_on_twice(
+            &format!("{label}-control"),
+            &[("src/box.ts", &source), ("test/box.test.ts", &test)],
+        )?;
+        assert_eq!(found.class, ExposureClass::Exposed, "{label}: {found:?}");
+        let found = finding_on_twice(
+            &format!("{label}-third"),
+            &[
+                ("src/box.ts", &source),
+                ("src/patch.ts", &patch),
+                ("test/box.test.ts", &loaded),
+            ],
+        )?;
+        assert_unrelated(&found, &format!("{label}-third"));
+        let found = finding_on_twice(
+            &format!("{label}-setup"),
+            &[
+                ("src/box.ts", &source),
+                ("test/setup.ts", &setup),
+                ("vitest.config.ts", config),
+                ("test/box.test.ts", &test),
+            ],
+        )?;
+        assert_unrelated(&found, &format!("{label}-setup"));
+        if form != "rename" {
+            let own = format!("import {{ vi }} from 'vitest';\n{source}{spy}\n");
+            let found = finding_on_twice(
+                &format!("{label}-own"),
+                &[("src/box.ts", &own), ("test/box.test.ts", &test)],
+            )?;
+            assert_unrelated(&found, &format!("{label}-own"));
+        }
+    }
+    Ok(())
+}
+
+/// A listed or default alias of a function is not followed, so through a barrel
+/// it reads as it did before: `static_unknown`, and `no_static_path` when the
+/// test spies on the exported name.
+#[test]
+fn a_listed_or_default_function_alias_is_not_followed_through_a_barrel() -> Result<(), String> {
     for (label, exports, barrel) in [
         (
             "cva-fn-listed",
@@ -686,27 +799,37 @@ fn a_listed_or_default_function_alias_resolves_through_a_barrel() -> Result<(), 
             "export { default as pub } from './m';\n",
         ),
     ] {
-        let root = ts_unique_tempdir(label)?;
-        ts_write_file(
-            &root.join("src/m.ts"),
-            &format!("function impl(v: number) {{\n  return v * 3;\n}}\n{exports}\n"),
-        )?;
-        ts_write_file(&root.join("src/index.ts"), barrel)?;
-        ts_write_file(
-            &root.join("test/m.test.ts"),
-            &test_file("import { pub } from '../src';", "  expect(pub(2)).toBe(6);"),
-        )?;
-        let result = TypeScriptAdapter.analyze_diff(
-            &ts_analysis_options(root.clone()),
-            &OraclePolicy::default(),
-            &[changed_with_lines("src/m.ts", &[(2, "  return v * 3;")])],
-        )?;
-        let _ = std::fs::remove_dir_all(&root);
-        let found = result
-            .findings
-            .first()
-            .ok_or_else(|| format!("{label}: expected a finding"))?;
-        assert_eq!(found.related_tests.len(), 1, "{label}: {found:?}");
+        let source = format!("function impl(v: number) {{\n  return v * 2;\n}}\n{exports}\n");
+        for (spied, test) in [
+            (
+                false,
+                test_file("import { pub } from '../src';", "  expect(pub(2)).toBe(4);"),
+            ),
+            (
+                true,
+                test_file(
+                    "import { pub } from '../src';\nimport * as m from '../src';\nvi.spyOn(m, 'pub').mockReturnValue(4);",
+                    "  expect(pub(2)).toBe(4);",
+                ),
+            ),
+        ] {
+            let label = format!("{label}-{spied}");
+            let found = finding_on_twice(
+                &label,
+                &[
+                    ("src/m.ts", &source),
+                    ("src/index.ts", barrel),
+                    ("test/m.test.ts", &test),
+                ],
+            )?;
+            assert_unrelated(&found, &label);
+            let before = if spied {
+                ExposureClass::NoStaticPath
+            } else {
+                ExposureClass::StaticUnknown
+            };
+            assert_eq!(found.class, before, "{label}");
+        }
     }
     Ok(())
 }

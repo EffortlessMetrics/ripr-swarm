@@ -64,18 +64,21 @@ pub(crate) fn exported_const_value_alias<'a>(
     (local != exported && stable.contains(body, local)).then_some((exported, local))
 }
 
-/// The module binding the top-level `name` is a value alias of, for a module
+/// The module class the top-level `name` is a value alias of, for a module
 /// that exports `name` apart from its declaration: `const Box = BoxImpl;
 /// export default Box;` or `export { Box };`. A class or other declaration
-/// named `name` is no alias. The module's aliases are read once, so a long
-/// export list does not rescan the body per name.
-pub(crate) fn top_level_value_alias<'a>(
+/// named `name` is no alias, and an alias of a function is not followed. The
+/// module's aliases are read once, so a long export list does not rescan the
+/// body per name.
+pub(crate) fn top_level_class_alias<'a>(
     body: &[Statement<'_>],
     stable: &'a mut StableBindings,
     name: &str,
 ) -> Option<&'a str> {
     if stable.aliases.is_none() {
         let mut aliases = std::collections::HashMap::new();
+        let classes: std::collections::HashSet<&str> =
+            body.iter().filter_map(declared_class_name).collect();
         for statement in body {
             let variables = match statement {
                 Statement::VariableDeclaration(variables) => variables,
@@ -88,6 +91,7 @@ pub(crate) fn top_level_value_alias<'a>(
             for declarator in &variables.declarations {
                 if let Some((alias, local)) =
                     exported_const_value_alias(body, stable, variables.kind, declarator)
+                    && classes.contains(local)
                 {
                     aliases
                         .entry(alias.to_string())
@@ -98,6 +102,23 @@ pub(crate) fn top_level_value_alias<'a>(
         stable.aliases = Some(aliases);
     }
     stable.aliases.as_ref()?.get(name).map(String::as_str)
+}
+
+/// The name of the class a top-level statement declares.
+fn declared_class_name<'a>(statement: &'a Statement<'_>) -> Option<&'a str> {
+    let class = match statement {
+        Statement::ClassDeclaration(class) => class,
+        Statement::ExportNamedDeclaration(export) => match &export.declaration {
+            Some(Declaration::ClassDeclaration(class)) => class,
+            _ => return None,
+        },
+        Statement::ExportDefaultDeclaration(export) => match &export.declaration {
+            ExportDefaultDeclarationKind::ClassDeclaration(class) => class,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    class.id.as_ref().map(|id| id.name.as_str())
 }
 
 /// Names declared exactly once at the top of the module, by a function or

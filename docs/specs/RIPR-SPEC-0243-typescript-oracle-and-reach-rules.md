@@ -6405,7 +6405,7 @@ default export. A test's direct import of that name reads as the import of
 `BoxImpl`, so it relates to `BoxImpl`'s members exactly as a test of a plain
 class export does. `export const of = BoxImpl.of`, listed or default included,
 is read as the static factory itself. A listed or default alias of a function
-resolves the same way through a re-export barrel.
+is not followed.
 
 This lends reach only: assertion strength is read as for the plain export.
 Only a single stable `const` hop counts. A `let` alias, an alias of an alias, a
@@ -6427,6 +6427,10 @@ aliases (casts, `!`, parentheses and `satisfies` aside):
   `prototype`, an instance's prototype or a namespace holding it (`const P =
   Box.prototype`, `const { prototype } = Box`, `const m = await
   import('./box')`), an unresolved path alias that spells the file included;
+- a spy or stub call (`spyOn`, `stub`, `replaceGetter`, `replaceSetter`,
+  `replaceProperty`, `mock.method`, `replace` with a third argument) whose first
+  argument is the alias or its `prototype`, or a namespace and whose second
+  names the alias;
 - `eval`, in the declaring module or in a module that imports the alias.
 
 Runner setup files and test helpers count. Test files that register tests are
@@ -6440,17 +6444,31 @@ re-export barrel over `export const Box = BoxImpl` or `export { BoxImpl as Box
 }` resolved to the class before it, and still does whatever another module does
 with the alias.
 
-Known limits, each of which can read `exposed` although the test cannot notice
-the edit:
+Only the writes listed above are seen. Each of the following can read `exposed`
+although the test cannot notice the edit, and reads the same for a plain class
+export:
 
-- the alias passed as an argument to a function that replaces a member
-  (`patch(Box)`);
-- a replacement through an object or array that holds the alias
-  (`all.Box.of = fake`);
+- the alias handed to a function that replaces a member (`patch(Box)`, a
+  decorator-style `d(Box)`, an IIFE argument, a parameter default), or taken out
+  of a holder (`all.Box.of = fake`, `const [C] = [Box]`, `for (const C of
+  [Box])`, `[Box].forEach(..)`, a class field `this.t`, `globalThis.Box`);
+- a replacement through `__defineGetter__`, a destructured `defineProperty`, a
+  second name of `Reflect` or `spyOn`, `Object.assign.call`,
+  `Object['assign']` or `vi['spyOn']`;
 - a prototype reached through `vi.importActual`, `jest.requireActual`,
   `super.prototype`, or `Object.getPrototypeOf` of an instance another module or
-  a static factory built (also true of a plain class export);
+  a static factory built;
+- a spy that replaces a factory, so that what it returns never runs the changed
+  method;
+- a spy in the declaring module on the class's own name
+  (`vi.spyOn(BoxImpl, 'twice')`), which no alias rule reads;
 - a computed `require()` or `import()` specifier.
+
+Two pre-existing readings are unchanged and differ from a plain class export: a
+re-export barrel over `export const Box = BoxImpl` or `export { BoxImpl as Box
+}` with a spy or stub on a static (the loaded-module scan compares the spied
+holder's name with the class's own), and the same barrel over `export const f =
+impl` with a spy in the test file.
 
 `export const of = BoxImpl.of` holds whatever `of` is when the module runs, so
 it is a factory only while the declaring module makes no such write through

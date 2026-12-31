@@ -3252,7 +3252,7 @@ pub(crate) fn module_export_facts(
         if let Statement::ExportDefaultDeclaration(export) = statement
             && let oxc_ast::ast::ExportDefaultDeclarationKind::Identifier(name) =
                 &export.declaration
-            && let Some(local) = export_value_alias::top_level_value_alias(
+            && let Some(local) = export_value_alias::top_level_class_alias(
                 body,
                 &mut stable_bindings,
                 name.name.as_str(),
@@ -3377,7 +3377,7 @@ pub(crate) fn module_export_facts(
                     for specifier in &export.specifiers {
                         if specifier.export_kind != ImportOrExportKind::Type
                             && let Some(listed) = module_export_name_text(&specifier.local)
-                            && let Some(local) = export_value_alias::top_level_value_alias(
+                            && let Some(local) = export_value_alias::top_level_class_alias(
                                 body,
                                 &mut stable_bindings,
                                 &listed,

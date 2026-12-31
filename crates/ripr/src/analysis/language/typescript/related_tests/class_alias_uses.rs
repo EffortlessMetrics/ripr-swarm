@@ -16,6 +16,9 @@
 //! - the same writes through a second name the module gives the alias, its
 //!   `prototype` or a namespace holding it (`const P = Box.prototype`,
 //!   `const { prototype } = Box`, `const m = await import('./box')`);
+//! - a spy or stub call ([`REPLACEMENT_CALLS`]) whose first argument is the
+//!   alias or its `prototype`, or a namespace and whose second names the
+//!   alias (`vi.spyOn(m, 'Box')`);
 //! - `eval` in the declaring module or in a module that imports the alias.
 //!
 //! Reading a member, constructing, holding the class in an object or array,
@@ -30,6 +33,7 @@
 //! the plain class export.
 
 use super::super::fact_prefetch::{map_in_parallel, workers};
+use super::super::method_replacement_guard::REPLACEMENT_CALLS;
 use super::super::module_entries::unwrap_type_wrappers;
 use super::super::parse::parse_on_worker;
 use super::super::paths::{is_relative_specifier, normalized_path};
@@ -433,6 +437,32 @@ impl Reader {
         }
     }
 
+    /// `vi.spyOn(Box, 'twice')` replaces a member of `Box`; `vi.spyOn(m,
+    /// 'Box')` replaces the export itself.
+    fn replace_by_call(&mut self, call: &CallExpression<'_>) {
+        let Some(first) = call.arguments.first().and_then(Argument::as_expression) else {
+            return;
+        };
+        if !is_replacement_call(call) {
+            return;
+        }
+        let key = match call.arguments.get(1).and_then(Argument::as_expression) {
+            Some(Expression::StringLiteral(key)) => Some(key.value.to_string()),
+            _ => None,
+        };
+        for held in self.held(first) {
+            if !held.aliased {
+                continue;
+            }
+            if let Some(key) = &key {
+                let mut export = held.chain.clone();
+                export.push(key.clone());
+                self.facts.replaced.insert(export);
+            }
+            self.facts.replaced.insert(held.chain);
+        }
+    }
+
     /// `import('./box').then(({ Box }) => ..)` names the namespace's values.
     fn name_loaded(&mut self, call: &CallExpression<'_>) {
         let Expression::StaticMemberExpression(member) = &call.callee else {
@@ -479,6 +509,30 @@ fn global_method<'a>(callee: &Expression<'a>) -> Option<&'a str> {
         return None;
     };
     matches!(object.name.as_str(), "Object" | "Reflect").then(|| member.property.name.as_str())
+}
+
+/// Whether `call` spies on or stubs a member of its first argument. The
+/// receiver and argument-count filters are the loaded-module scan's: `method`
+/// only on a `mock`, and `replace` only with a third argument.
+fn is_replacement_call(call: &CallExpression<'_>) -> bool {
+    let (callee, receiver) = match unwrap_type_wrappers(&call.callee) {
+        Expression::Identifier(callee) => (callee.name.as_str(), None),
+        Expression::StaticMemberExpression(member) => (
+            member.property.name.as_str(),
+            match unwrap_type_wrappers(&member.object) {
+                Expression::Identifier(object) => Some(object.name.as_str()),
+                // `t.mock.method(..)`
+                Expression::StaticMemberExpression(object) => Some(object.property.name.as_str()),
+                _ => None,
+            },
+        ),
+        _ => return false,
+    };
+    match callee {
+        "method" => receiver == Some("mock"),
+        "replace" => call.arguments.len() >= 3,
+        _ => REPLACEMENT_CALLS.contains(&callee),
+    }
 }
 
 /// The object whose member `target` writes.
@@ -550,6 +604,7 @@ impl<'a> Visit<'a> for Reader {
         {
             self.replace(first);
         }
+        self.replace_by_call(call);
         self.name_loaded(call);
         walk::walk_call_expression(self, call);
     }
