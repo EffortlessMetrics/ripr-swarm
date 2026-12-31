@@ -104,9 +104,22 @@ pub(super) fn uncached_module_parses() -> usize {
     UNCACHED_PARSES.with(std::cell::Cell::get)
 }
 
+/// Records one owned copy of the tree of `source`.
+#[cfg(test)]
+pub(super) fn record_tree_copy(source: &str) {
+    COPIED_TREE_BYTES.with(|bytes| bytes.set(bytes.get() + source.len()));
+}
+
+/// The text bytes behind every tree this thread has copied.
+#[cfg(test)]
+pub(super) fn copied_tree_bytes() -> usize {
+    COPIED_TREE_BYTES.with(std::cell::Cell::get)
+}
+
 #[cfg(test)]
 thread_local! {
     static UNCACHED_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COPIED_TREE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

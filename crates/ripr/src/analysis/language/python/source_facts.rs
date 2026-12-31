@@ -626,7 +626,10 @@ fn ini_section_present(path: &Path, section: &str) -> bool {
 /// Returns an owned copy of the shared tree; callers that only read the tree
 /// can borrow it through [`super::module_parse::parse_module_shared`] instead.
 pub(super) fn parse_module_result(path: &Path, source: &str) -> Result<Mod, String> {
-    super::module_parse::parse_module_shared(path, source).map(|module| (*module).clone())
+    let module = super::module_parse::parse_module_shared(path, source)?;
+    #[cfg(test)]
+    super::module_parse::record_tree_copy(source);
+    Ok((*module).clone())
 }
 
 #[cfg(test)]

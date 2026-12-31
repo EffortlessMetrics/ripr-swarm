@@ -51,16 +51,15 @@ impl FieldsApart {
         let Mod::Module(new) = new.as_ref() else {
             return None;
         };
-        let new = new.body.as_slice();
         let text = SourceText::new(source);
-        let function = function_of(new, &text, owner)?;
+        let function = function_of(&new.body, &text, owner)?;
         let built = Built::on_line(&function.body, &text, line)?;
         let class = built.class()?;
         let mut fields = match built.name {
             Some(name) => fields_set_later(function, source, &built, name)?,
             None => BTreeSet::new(),
         };
-        let class_fields = match class_definition(new, &class) {
+        let class_fields = match class_definition(&new.body, &class) {
             Definition::Elsewhere => None,
             Definition::Here(definition) => Some(ClassFields::of(definition, source)?),
             Definition::Unclear => return None,
@@ -72,9 +71,12 @@ impl FieldsApart {
         }
 
         let old_source = with_old_line(source, line, old_line)?;
-        let old = parse(&old_source)?;
+        let old = parse_module_shared(Path::new("<fields>"), &old_source).ok()?;
+        let Mod::Module(old) = old.as_ref() else {
+            return None;
+        };
         let old_text = SourceText::new(&old_source);
-        let old_function = function_of(&old, &old_text, owner)?;
+        let old_function = function_of(&old.body, &old_text, owner)?;
         let old_built = Built::on_line(&old_function.body, &old_text, built.line)?;
         if old_built.class()? != class || old_built.name != built.name {
             return None;

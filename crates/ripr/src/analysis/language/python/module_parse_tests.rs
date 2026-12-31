@@ -179,3 +179,96 @@ fn a_text_over_the_per_text_cap_bypasses_the_memo() -> Check {
     }
     Ok(())
 }
+
+/// Functions no case below asks about, so a copy of the whole file outweighs
+/// every copy of an assertion or a function body.
+fn filler() -> String {
+    (0..60)
+        .map(|n| format!("def filler_{n}(value):\n    return value * {n} + {n}\n\n\n"))
+        .collect()
+}
+
+/// One changed line of `body`, classified against `tests`: how many times the
+/// whole file was copied, in text bytes, and the length of the file.
+fn copied_for(body: &str, new: &str, old: &str, tests: &str) -> Result<(usize, usize), String> {
+    let source = format!("{}{body}", filler());
+    let file = Path::new("subject.py");
+    let line = source
+        .lines()
+        .position(|line| line == new)
+        .ok_or_else(|| format!("no line {new:?}"))?
+        + 1;
+    let owners = super::super::owners_tests::extract_owners(file, &source);
+    let tests = super::super::owners_tests::extract_tests(Path::new("test_subject.py"), tests);
+    if tests.is_empty() {
+        return Err("the case has no test".to_string());
+    }
+    let before = copied_tree_bytes();
+    super::super::classify::classify_change_with_source(
+        file,
+        line,
+        new,
+        Some(old),
+        &owners,
+        &tests,
+        Some(&source),
+    )
+    .ok_or_else(|| format!("no finding for {new:?}"))?;
+    Ok((copied_tree_bytes() - before, source.len()))
+}
+
+#[test]
+fn a_changed_line_does_not_copy_its_whole_file_per_reader() -> Check {
+    let cases = [
+        (
+            "returned local",
+            "def total(n):\n    result = n + 1\n    return result\n",
+            "    result = n + 1",
+            "    result = n + 2",
+            "from subject import total\n\n\ndef test_total():\n    assert total(1) == 2\n",
+        ),
+        (
+            "guard of a raise",
+            "def check(n):\n    if n > 3:\n        raise ValueError(\"too big\")\n    return int(n)\n",
+            "    if n > 3:",
+            "    if n > 4:",
+            "import pytest\nfrom subject import check\n\n\ndef test_check():\n    with pytest.raises(ValueError, match=\"invalid literal\"):\n        check(\"x\")\n",
+        ),
+        (
+            "raised message",
+            "def check(n):\n    if n > 3:\n        raise ValueError(\"too big\")\n    return int(n)\n",
+            "        raise ValueError(\"too big\")",
+            "        raise ValueError(\"too large\")",
+            "import pytest\nfrom subject import check\n\n\ndef test_check():\n    with pytest.raises(ValueError):\n        check(5)\n",
+        ),
+        (
+            "case of a match",
+            "def name(kind):\n    match kind:\n        case \"a\" | \"b\":\n            return 1\n        case _:\n            return 2\n",
+            "        case \"a\" | \"b\":",
+            "        case \"a\":",
+            "from subject import name\n\n\ndef test_name():\n    assert name(\"a\") == 1\n",
+        ),
+        (
+            "constructor argument",
+            "class Context:\n    def __init__(self, role):\n        self.role = role\n        self.size = 1\n\n\ndef make():\n    return Context(\"b\")\n",
+            "    return Context(\"b\")",
+            "    return Context(\"a\")",
+            "from subject import make\n\n\ndef test_make():\n    assert make().size == 1\n",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, body, new, old, tests) in cases {
+        let (copied, whole) = copied_for(body, new, old, tests)?;
+        // `later_raise` still copies the tree once per line (#22534 ends that).
+        if copied >= 2 * whole {
+            wrong.push(format!(
+                "{name}: copied {copied} bytes of a {whole} byte file"
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
