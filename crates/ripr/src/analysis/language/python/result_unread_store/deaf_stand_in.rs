@@ -157,7 +157,7 @@ impl DeafStandIn {
             let root = parts.next()?;
             let holder = if root == "self" {
                 Holder::field(class?, parts.next()?)?
-            } else if is_parameter(root) {
+            } else if is_parameter(root) || defaults_when_left_out(body, root, owner) {
                 Holder::Parameter(root.to_string())
             } else {
                 return None;
@@ -457,6 +457,40 @@ impl Holder {
     }
 }
 
+/// Whether the owner's one store to its parameter `name` is a default taken
+/// when no object was given: `c = c or DEFAULT`, `if c is None: c = DEFAULT`.
+/// What a test passes is true ([`stand_in`]) and stays.
+fn defaults_when_left_out(body: &[Stmt], name: &str, owner: &PythonOwner) -> bool {
+    let is_name = |expr: &Expr| matches!(expr, Expr::Name(other) if other.id.as_str() == name);
+    let left_out = |test: &Expr| match test {
+        Expr::UnaryOp(unary) => unary.op == ast::UnaryOp::Not && is_name(&unary.operand),
+        Expr::Compare(compare) => {
+            is_name(&compare.left)
+                && compare.ops == [ast::CmpOp::Is]
+                && matches!(compare.comparators.as_slice(),
+                    [Expr::Constant(none)] if none.value == ast::Constant::None)
+        }
+        _ => false,
+    };
+    let stores = |statement: &Stmt| {
+        matches!(statement, Stmt::Assign(assign)
+            if matches!(assign.targets.as_slice(), [target] if is_name(target)))
+    };
+    owner.parameters.iter().any(|p| p.name == name)
+        && count_bindings(body, name) == 1
+        && body.iter().any(|statement| match statement {
+            Stmt::Assign(assign) if stores(statement) => match assign.value.as_ref() {
+                Expr::BoolOp(either) => {
+                    either.op == ast::BoolOp::Or && either.values.first().is_some_and(is_name)
+                }
+                Expr::IfExp(choice) => left_out(&choice.test) && is_name(&choice.orelse),
+                _ => false,
+            },
+            Stmt::If(branch) => left_out(&branch.test) && branch.body.iter().any(stores),
+            _ => false,
+        })
+}
+
 /// The two versions of the owner's file, which differ on one line.
 struct Versions<'a> {
     new: &'a str,
@@ -711,5 +745,7 @@ fn function_of<'a>(
 mod called_tests;
 #[cfg(test)]
 mod class_tests;
+#[cfg(test)]
+mod form_tests;
 #[cfg(test)]
 mod tests;

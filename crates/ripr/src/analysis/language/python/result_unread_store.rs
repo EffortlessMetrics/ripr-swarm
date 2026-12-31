@@ -1702,6 +1702,13 @@ fn needs_number(expr: &Expr, numeric: &mut Vec<String>) -> Option<()> {
             numeric.push(name.id.to_string());
             Some(())
         }
+        // `-x`; a sign before a literal is read below.
+        Expr::UnaryOp(sign)
+            if matches!(sign.op, ast::UnaryOp::USub | ast::UnaryOp::UAdd)
+                && matches!(sign.operand.as_ref(), Expr::Name(_) | Expr::BinOp(_)) =>
+        {
+            needs_number(&sign.operand, numeric)
+        }
         Expr::BinOp(operation)
             if matches!(operation.op, Operator::Add | Operator::Sub | Operator::Mult) =>
         {

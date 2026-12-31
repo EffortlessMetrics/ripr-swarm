@@ -5,11 +5,13 @@
 //! - a `Mock`, `MagicMock` or `AsyncMock` that answers with a set
 //!   `return_value`, a list of answers or a raised built-in exception;
 //! - a `lambda` or a local function that names none of its parameters;
-//! - a `SimpleNamespace` holding one of these;
+//! - a `SimpleNamespace` holding one of these, written out or by its name in the
+//!   test;
 //! - an instance of a plain class of the test or its file whose method names none of
 //!   its parameters (`local_receivers.rs`).
 //!
-//! A mock and a namespace are followed through the test: any use that may read
+//! A mock and a namespace are followed through the test, also under a second name
+//! (`inner = c.get`): any use that may read
 //! the argument (`assert_called_with`, `call_args`, a helper that takes the
 //! mock) means it is not ignored. An unknown object is not read as one.
 
@@ -37,6 +39,9 @@ pub(super) struct StandIns<'a> {
     pub(super) same_shape: bool,
 }
 
+/// Most places followed from one object to the next (`c`, what `c` holds).
+const MAX_HANDED: usize = 8;
+
 /// The reads of a mock that show no argument.
 const SILENT_READS: [&str; 6] = [
     "return_value",
@@ -60,59 +65,70 @@ impl StandIns<'_> {
         !shown
             && self.paths.iter().all(|path| {
                 let path: Vec<&str> = path.iter().map(String::as_str).collect();
-                let Expr::Name(local) = value else {
-                    return self.ignores(value, &path);
-                };
-                let local = local.id.as_str();
-                if self.parameters.iter().any(|parameter| parameter == local)
-                    || count_bindings(self.body, local) != 1
-                {
-                    return false;
-                }
-                let mut ignores = false;
-                visit_statements(self.body, &mut |statement| match statement {
-                    Stmt::Assign(assign) => {
-                        if let [Expr::Name(target)] = assign.targets.as_slice()
-                            && target.id.as_str() == local
-                        {
-                            ignores = match assign.value.as_ref() {
-                                value @ Expr::Lambda(_) => self.ignores(value, &path),
-                                value if self.is_deaf_instance(value, &path) => {
-                                    self.stays_as_built(local, &path, given)
-                                }
-                                value => {
-                                    self.ignores(value, &path)
-                                        && self.shows_nothing(local, &path, given)
-                                }
-                            };
-                        }
-                    }
-                    Stmt::FunctionDef(function) if function.name.as_str() == local => {
-                        ignores = self.same_shape
-                            && path.is_empty()
-                            && function.decorator_list.is_empty()
-                            && names_none_of(&all_argument_names(&function.args), |visit| {
-                                visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
-                            });
-                    }
-                    Stmt::AsyncFunctionDef(function) if function.name.as_str() == local => {
-                        ignores = self.same_shape
-                            && path.is_empty()
-                            && function.decorator_list.is_empty()
-                            && names_none_of(&all_argument_names(&function.args), |visit| {
-                                visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
-                            });
-                    }
-                    _ => {}
-                });
-                ignores
+                self.ignores(value, &path, given)
             })
+    }
+
+    /// The same for the object the test calls `local`. `given` are the places
+    /// that hand it, or what holds it, to the owner.
+    fn local_ignores(&self, local: &str, path: &[&str], given: &[Expr]) -> bool {
+        if self.parameters.iter().any(|parameter| parameter == local)
+            || count_bindings(self.body, local) != 1
+        {
+            return false;
+        }
+        let mut ignores = false;
+        visit_statements(self.body, &mut |statement| match statement {
+            Stmt::Assign(_) | Stmt::AnnAssign(_) => {
+                if let Some((Expr::Name(target), value)) = assignment(statement)
+                    && target.id.as_str() == local
+                {
+                    ignores = match value {
+                        value @ Expr::Lambda(_) => self.ignores(value, path, given),
+                        value if self.is_deaf_instance(value, path) => {
+                            self.stays_as_built(local, path, given)
+                        }
+                        value => {
+                            self.ignores(value, path, given)
+                                && self.shows_nothing(local, path, given)
+                        }
+                    };
+                }
+            }
+            Stmt::FunctionDef(function) if function.name.as_str() == local => {
+                ignores = self.same_shape
+                    && path.is_empty()
+                    && function.decorator_list.is_empty()
+                    && names_none_of(&all_argument_names(&function.args), |visit| {
+                        visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
+                    });
+            }
+            Stmt::AsyncFunctionDef(function) if function.name.as_str() == local => {
+                ignores = self.same_shape
+                    && path.is_empty()
+                    && function.decorator_list.is_empty()
+                    && names_none_of(&all_argument_names(&function.args), |visit| {
+                        visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
+                    });
+            }
+            _ => {}
+        });
+        ignores
     }
 
     /// The same for an expression that builds the object, `path` being what is
     /// left to the called function.
-    fn ignores(&self, value: &Expr, path: &[&str]) -> bool {
+    fn ignores(&self, value: &Expr, path: &[&str], given: &[Expr]) -> bool {
         match value {
+            Expr::Name(local) => {
+                // `a.get = b` and `b.get = a` would go on for ever.
+                if given.len() > MAX_HANDED {
+                    return false;
+                }
+                let mut given = given.to_vec();
+                given.push(value.clone());
+                self.local_ignores(local.id.as_str(), path, &given)
+            }
             Expr::Lambda(lambda) => {
                 self.same_shape
                     && path.is_empty()
@@ -125,8 +141,10 @@ impl StandIns<'_> {
                 call.args.len() <= 1
                     && call.args.iter().all(|value| dotted(value).is_some())
                     && call.keywords.iter().all(|keyword| match &keyword.arg {
-                        Some(name) => self.set_ignores(&[name.as_str()], &keyword.value, path),
-                        None => self.spread_ignores(&keyword.value, path),
+                        Some(name) => {
+                            self.set_ignores(&[name.as_str()], &keyword.value, path, given)
+                        }
+                        None => self.spread_ignores(&keyword.value, path, given),
                     })
             }
             Expr::Call(call) if self.is_namespace(&call.func) => {
@@ -138,7 +156,7 @@ impl StandIns<'_> {
                         .keywords
                         .iter()
                         .find(|keyword| keyword.arg.as_deref() == Some(first))
-                        .is_some_and(|keyword| self.ignores(&keyword.value, rest))
+                        .is_some_and(|keyword| self.ignores(&keyword.value, rest, given))
             }
             value => self.is_deaf_instance(value, path),
         }
@@ -190,7 +208,7 @@ impl StandIns<'_> {
     }
 
     /// `Mock(**{"get.return_value": 5})`.
-    fn spread_ignores(&self, value: &Expr, path: &[&str]) -> bool {
+    fn spread_ignores(&self, value: &Expr, path: &[&str], given: &[Expr]) -> bool {
         let Expr::Dict(dict) = value else {
             return false;
         };
@@ -201,18 +219,18 @@ impl StandIns<'_> {
             let Constant::Str(key) = &key.value else {
                 return false;
             };
-            self.set_ignores(&key.split('.').collect::<Vec<_>>(), value, path)
+            self.set_ignores(&key.split('.').collect::<Vec<_>>(), value, path, given)
         })
     }
 
     /// Whether the call at `path` still ignores its arguments once the mock's
     /// attribute at `chain` is set to `value`.
-    fn set_ignores(&self, chain: &[&str], value: &Expr, path: &[&str]) -> bool {
+    fn set_ignores(&self, chain: &[&str], value: &Expr, path: &[&str], given: &[Expr]) -> bool {
         let shared = shared_steps(chain, path);
         match (&chain[shared..], &path[shared..]) {
             (["wraps", ..], _) => false,
-            ([], rest) => self.ignores(value, rest),
-            (["side_effect"], []) => answers_from_a_list(value) || self.ignores(value, &[]),
+            ([], rest) => self.ignores(value, rest, given),
+            (["side_effect"], []) => answers_from_a_list(value) || self.ignores(value, &[], given),
             _ => true,
         }
     }
@@ -223,8 +241,20 @@ impl StandIns<'_> {
         let mut silent = true;
         for (range, chain, load) in &self.chains_of(local) {
             let chain: Vec<&str> = chain.split('.').skip(1).collect();
-            if chain.is_empty() {
-                silent &= !load || given.iter().any(|value| value.range() == *range);
+            if chain.is_empty() && (!load || given.iter().any(|value| value.range() == *range)) {
+                continue;
+            }
+            // `inner = c.get`: the same mock under another name.
+            if *load
+                && let Some(rest) = path.strip_prefix(chain.as_slice())
+                && let Some(alias) = self.named_at(*range)
+            {
+                silent &= alias != local
+                    && !self.parameters.iter().any(|parameter| parameter == alias)
+                    && count_bindings(self.body, alias) == 1
+                    && self.shows_nothing(alias, rest, given);
+            } else if chain.is_empty() {
+                silent = false;
             } else if *load {
                 let shared = shared_steps(&chain, path);
                 silent &= match (&chain[shared..], &path[shared..]) {
@@ -249,7 +279,7 @@ impl StandIns<'_> {
             } else {
                 silent &= self
                     .assigned_at(*range)
-                    .is_some_and(|value| self.set_ignores(&chain, value, path));
+                    .is_some_and(|value| self.set_ignores(&chain, value, path, given));
             }
         }
         silent
@@ -283,20 +313,36 @@ impl StandIns<'_> {
         chains
     }
 
+    /// The name a statement of the test gives the value at `range`.
+    fn named_at(&self, range: TextRange) -> Option<&str> {
+        self.assigned(&|target, value| match target {
+            Expr::Name(name) if value.range() == range => Some(name.id.as_str()),
+            _ => None,
+        })
+    }
+
     /// The value a plain assignment stores in the target at `range`.
     fn assigned_at(&self, range: TextRange) -> Option<&Expr> {
-        fn find(statements: &[Stmt], range: TextRange) -> Option<&Expr> {
+        self.assigned(&|target, value| (target.range() == range).then_some(value))
+    }
+
+    /// The first answer of `pick` for the target and value of an assignment
+    /// that every run of the test makes.
+    fn assigned<'b, T>(&'b self, pick: &dyn Fn(&'b Expr, &'b Expr) -> Option<T>) -> Option<T> {
+        fn find<'b, T>(
+            statements: &'b [Stmt],
+            pick: &dyn Fn(&'b Expr, &'b Expr) -> Option<T>,
+        ) -> Option<T> {
             statements.iter().find_map(|statement| match statement {
-                Stmt::Assign(assign) => {
-                    matches!(assign.targets.as_slice(), [target] if target.range() == range)
-                        .then_some(assign.value.as_ref())
+                Stmt::With(with) => find(&with.body, pick),
+                Stmt::AsyncWith(with) => find(&with.body, pick),
+                statement => {
+                    let (target, value) = assignment(statement)?;
+                    pick(target, value)
                 }
-                Stmt::With(with) => find(&with.body, range),
-                Stmt::AsyncWith(with) => find(&with.body, range),
-                _ => None,
             })
         }
-        find(self.body, range)
+        find(self.body, pick)
     }
 
     fn is_namespace(&self, callee: &Expr) -> bool {
@@ -316,6 +362,18 @@ impl StandIns<'_> {
         imported
             && count_bindings(self.body, first) == 0
             && !self.test.constant_rebinding.module_rebinds(first)
+    }
+}
+
+/// The target and the value of `name = value` and `name: type = value`.
+fn assignment(statement: &Stmt) -> Option<(&Expr, &Expr)> {
+    match statement {
+        Stmt::Assign(assign) => match assign.targets.as_slice() {
+            [target] => Some((target, &assign.value)),
+            _ => None,
+        },
+        Stmt::AnnAssign(assign) => Some((&assign.target, assign.value.as_deref()?)),
+        _ => None,
     }
 }
 

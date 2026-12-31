@@ -108,7 +108,7 @@ fn any_other_use_of_the_mock_keeps_the_credit() -> Result<(), String> {
         ),
         (
             MOCK,
-            "c = Mock()\nd = c\nassert f(c, 1) is True\nassert c.send.called",
+            "c = Mock()\nd = c\nassert f(c, 1) is True\nd.send.assert_called_once_with(1, timeout=5)",
         ),
         (
             "from fakes import Mock",

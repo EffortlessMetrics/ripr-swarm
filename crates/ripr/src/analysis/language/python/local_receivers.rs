@@ -205,6 +205,10 @@ fn deaf_methods(
     if DISPATCH_HOOKS
         .iter()
         .any(|hook| *hook != "__init__" && members.contains_key(*hook))
+        // An instance that is false gives way to a default (`c or Client()`).
+        || ["__bool__", "__len__"]
+            .iter()
+            .any(|method| members.contains_key(*method))
     {
         return Vec::new();
     }
