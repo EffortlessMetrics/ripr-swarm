@@ -1705,7 +1705,11 @@ fn body_calls_enumerated(
                         None => constructed(&tokens, i.checked_sub(2)),
                     })
         } else {
-            INERT_BUILTINS.contains(&spelled.as_str()) || also.functions.contains(&spelled.as_str())
+            // `sorted(rows, key=cap)` runs `cap`, which only the caller that
+            // refuses such values may leave aside (#23231).
+            INERT_BUILTINS.contains(&spelled.as_str())
+                || spelled.as_str() == "sorted" && also.reaching.is_some()
+                || also.functions.contains(&spelled.as_str())
         };
         if !allowed {
             return false;
