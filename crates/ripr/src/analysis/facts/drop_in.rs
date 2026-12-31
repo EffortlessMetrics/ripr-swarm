@@ -225,6 +225,24 @@ fn version_locked_in(
         })
 }
 
+/// Whether every locked version of `krate` is in [`AUDITED_MACRO_USE_VERSIONS`]
+/// and one of them satisfies every manifest requirement. Two majors locked
+/// side by side (`thiserror` 1 and 2) are both audited or neither counts.
+fn macro_use_versions_locked(directory: &Path, krate: &str, requirements: &[String]) -> bool {
+    AUDITED_MACRO_USE_VERSIONS
+        .iter()
+        .find(|(name, _, _)| *name == krate)
+        .is_some_and(|(_, lock_name, versions)| {
+            crate::analysis::workspace::locked_audited_versions(directory, lock_name, versions)
+                .iter()
+                .any(|locked| {
+                    requirements
+                        .iter()
+                        .all(|requirement| requirement::satisfies(requirement, locked))
+                })
+        })
+}
+
 /// The source crate names with an audit row, for the cross-check against the
 /// trusted prelude globs in `syntax/owner_pin.rs`.
 #[cfg(test)]
@@ -423,9 +441,8 @@ impl DropInManifests {
         {
             return verdict;
         }
-        let verdict = verify(root, directory, krate).is_some_and(|requirements| {
-            version_locked_in(AUDITED_MACRO_USE_VERSIONS, directory, krate, &requirements)
-        });
+        let verdict = verify(root, directory, krate)
+            .is_some_and(|requirements| macro_use_versions_locked(directory, krate, &requirements));
         if let Ok(mut verdicts) = self.verdicts.lock() {
             verdicts.insert(key, verdict);
         }

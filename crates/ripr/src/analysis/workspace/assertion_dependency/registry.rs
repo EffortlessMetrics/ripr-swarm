@@ -116,6 +116,25 @@ pub(crate) fn locked_audited_version(root: &Path, name: &str, audited: &[&str]) 
         .map(str::to_string)
 }
 
+/// Every locked version of `name`, when each of them comes from the crates.io
+/// registry and is one of the `audited` versions (#23214). A workspace that
+/// locks two majors side by side is judged by both.
+pub(crate) fn locked_audited_versions(root: &Path, name: &str, audited: &[&str]) -> Vec<String> {
+    locked_packages(root, name)
+        .unwrap_or_default()
+        .iter()
+        .map(|package| {
+            let text = |key| package.get(key).and_then(toml::Value::as_str);
+            (text("source") == Some(SOURCE))
+                .then(|| text("version"))
+                .flatten()
+                .filter(|version| audited.contains(version))
+                .map(str::to_string)
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
 /// The function macro, Just strategy and assertion failure path audited in
 /// proptest 1.11.0. Cargo/cache integrity has the same instrument assumptions
 /// as the other registry receipts; a matching spelling is never authority.

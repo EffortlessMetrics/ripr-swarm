@@ -186,6 +186,12 @@ fn an_unproven_macro_use_crate_keeps_the_refusal() -> Result<(), String> {
             "thiserror = \"2\"",
             &[("thiserror", "2.0.3")][..],
         ),
+        // One of two locked majors was never read.
+        (
+            "#[macro_use]\nextern crate thiserror;",
+            "thiserror = \"1\"",
+            &[("thiserror", "1.0.69"), ("thiserror", "2.0.3")][..],
+        ),
         // A version the manifest does not allow, though the lock names an
         // audited one.
         (
@@ -227,6 +233,17 @@ fn an_unproven_macro_use_crate_keeps_the_refusal() -> Result<(), String> {
         if class(&finding) == "exposed" || !names_macro_use(&finding) {
             return Err(format!("`{import}` with `{dependency}`: {finding}"));
         }
+    }
+    Ok(())
+}
+
+/// Large workspaces lock two majors of one crate side by side (#23214).
+#[test]
+fn two_locked_majors_that_were_both_read_keep_the_credit() -> Result<(), String> {
+    let locked = [("thiserror", "1.0.69"), ("thiserror", "2.0.20")];
+    for dependency in ["thiserror = \"1.0.69\"", "thiserror = \"2\""] {
+        let finding = finding("#[macro_use]\nextern crate thiserror;", dependency, &locked)?;
+        assert_eq!(class(&finding), "exposed", "{dependency}: {finding}");
     }
     Ok(())
 }
