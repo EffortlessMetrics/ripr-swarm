@@ -32,7 +32,7 @@ use super::result_reach::assertions_that_run;
 use super::returned_value_witness::strict_primitive_equality;
 use super::source_type_for;
 use super::tsconfig::TsAliasMap;
-use super::types::{TypeScriptOwner, TypeScriptTest};
+use super::types::{Shared, TypeScriptImport, TypeScriptOwner, TypeScriptTest};
 use super::version_run::seen::{self, MethodVersions};
 use super::version_run::{Observed, ObservingFile};
 use crate::domain::{ExposureClass, Finding, OwnerKind};
