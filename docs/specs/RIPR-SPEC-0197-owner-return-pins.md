@@ -7192,7 +7192,8 @@ Under condition 3, a name that reaches its value through a shadowed `let` chain
 (`let total = 20; let total = total - 8;`) or a flat tuple destructure
 (`let (total, member) = (12, true);`) is read too (#23445), and only to
 conclude that the two bodies agree there; any other outcome keeps the
-readings above. It holds only when every mention of the owner sits in a
+readings above (so a chain of more than four plain copies, which the
+reading above does not follow, is read here). It holds only when every mention of the owner sits in a
 top-level statement of the test body that holds no block or closure; the
 body carries no attribute, declares no item, invokes no macro but the
 standard assert and print ones, and its code is ASCII; every top-level
