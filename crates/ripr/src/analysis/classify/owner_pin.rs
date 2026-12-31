@@ -14234,7 +14234,10 @@ fn closed_guard_return(
     before: Option<&str>,
     column: Option<usize>,
 ) -> Option<ReturnPathGate> {
-    let (expression, before) = (expression.trim(), before?.trim());
+    // Comments that differ between the two lines leave the whole old line here.
+    let before = without_trailing_comment(before?).trim();
+    let before = before.strip_suffix(';').unwrap_or(before).trim_end();
+    let expression = expression.trim();
     let value = |text: &str| !text.trim().is_empty() && !text.contains([';', '{', '}']);
     let returned = |text: &str| text.strip_prefix("return ").is_some_and(value);
     let after = body.lines().nth(changed_line)?;
