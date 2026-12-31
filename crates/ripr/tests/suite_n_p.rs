@@ -30,6 +30,8 @@ mod new_test_proposal_attempt;
 mod next_action_conformance;
 #[path = "no_rust_diff_reads_no_rust.rs"]
 mod no_rust_diff_reads_no_rust;
+#[path = "no_tests_message_gating_21966.rs"]
+mod no_tests_message_gating_21966;
 #[path = "non_ascii_called_path_check.rs"]
 mod non_ascii_called_path_check;
 #[path = "non_ascii_identifier_check.rs"]

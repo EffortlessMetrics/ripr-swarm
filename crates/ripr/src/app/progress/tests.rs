@@ -10,12 +10,14 @@ use std::time::Duration;
 
 struct ProgressRecorder {
     events: Arc<Mutex<Vec<AnalysisProgressEvent>>>,
+    deferred_cli_handoff: Arc<Mutex<Option<(u64, AnalysisProgressScope)>>>,
 }
 
 impl ProgressRecorder {
     fn new() -> Self {
         Self {
             events: Arc::new(Mutex::new(Vec::new())),
+            deferred_cli_handoff: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -25,9 +27,27 @@ impl ProgressRecorder {
             Err(poisoned) => poisoned.into_inner().clone(),
         }
     }
+
+    fn deferred_cli_handoff(&self) -> Option<(u64, AnalysisProgressScope)> {
+        match self.deferred_cli_handoff.lock() {
+            Ok(slot) => *slot,
+            Err(poisoned) => *poisoned.into_inner(),
+        }
+    }
 }
 
 impl AnalysisProgressSink for ProgressRecorder {
+    fn note_app_pipeline_finished_for_deferred_cli(
+        &self,
+        app_finished_ms: u64,
+        scope: AnalysisProgressScope,
+    ) {
+        match self.deferred_cli_handoff.lock() {
+            Ok(mut slot) => *slot = Some((app_finished_ms, scope)),
+            Err(poisoned) => *poisoned.into_inner() = Some((app_finished_ms, scope)),
+        }
+    }
+
     fn emit(&self, event: AnalysisProgressEvent) {
         match self.events.lock() {
             Ok(mut events) => events.push(event),
@@ -90,6 +110,7 @@ fn assert_honest_events(
     events: &[AnalysisProgressEvent],
     scope: AnalysisProgressScope,
     secret: &str,
+    expected_terminal_stages: usize,
 ) {
     assert!(
         !events.is_empty(),
@@ -111,7 +132,7 @@ fn assert_honest_events(
             "progress event leaked private text `{secret}`: {rendered}"
         );
     }
-    assert_eq!(terminal_count(events), 1);
+    assert_eq!(terminal_count(events), expected_terminal_stages);
 }
 
 #[test]
@@ -134,12 +155,13 @@ fn check_progress_reports_real_boundaries_without_invented_totals() -> Result<()
         stages(&events),
         [
             AnalysisProgressStage::LoadingInput,
+            AnalysisProgressStage::PreparingWorkspace,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
             AnalysisProgressStage::Completed,
         ]
     );
-    assert_honest_events(&events, AnalysisProgressScope::Diff, &secret);
+    assert_honest_events(&events, AnalysisProgressScope::Diff, &secret, 1);
     Ok(())
 }
 
@@ -187,7 +209,7 @@ fn missing_diff_fails_after_loading_input_without_false_completion() -> Result<(
     );
     assert!(!stages(&events).contains(&AnalysisProgressStage::Completed));
     assert!(!stages(&events).contains(&AnalysisProgressStage::BuildingOutput));
-    assert_honest_events(&events, AnalysisProgressScope::Diff, &secret);
+    assert_honest_events(&events, AnalysisProgressScope::Diff, &secret, 1);
     Ok(())
 }
 
@@ -210,6 +232,7 @@ fn suppression_policy_failure_after_analysis_is_failed_not_completed() -> Result
         stages(&events),
         [
             AnalysisProgressStage::LoadingInput,
+            AnalysisProgressStage::PreparingWorkspace,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
             AnalysisProgressStage::Failed,
@@ -249,7 +272,7 @@ fn git_candidate_bind_failure_never_claims_analysis_or_completion() -> Result<()
     )?;
     let events = recorder.events();
     assert_eq!(events[0].stage, AnalysisProgressStage::LoadingInput);
-    assert!(stages(&events).contains(&AnalysisProgressStage::Analyzing));
+    assert!(!stages(&events).contains(&AnalysisProgressStage::Analyzing));
     assert_eq!(
         events.last().map(|event| event.stage),
         Some(AnalysisProgressStage::Failed)
@@ -313,6 +336,7 @@ fn repo_scope_uses_the_same_producer_boundaries() -> Result<(), String> {
         stages(&events),
         [
             AnalysisProgressStage::LoadingInput,
+            AnalysisProgressStage::PreparingWorkspace,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
             AnalysisProgressStage::Completed,
@@ -322,6 +346,7 @@ fn repo_scope_uses_the_same_producer_boundaries() -> Result<(), String> {
         &events,
         AnalysisProgressScope::Repo,
         &sample_root().display().to_string(),
+        1,
     );
     Ok(())
 }
@@ -504,11 +529,18 @@ fn repo_inventory_with_progress_reports_the_diff_stage_shape_at_repo_scope() -> 
             AnalysisProgressStage::LoadingInput,
             AnalysisProgressStage::Analyzing,
             AnalysisProgressStage::BuildingOutput,
-            AnalysisProgressStage::Completed,
         ],
-        "repo inventory must reuse the diff-scoped stage shape"
+        "in-app repo inventory stops before completed; the CLI owns the terminal stage"
     );
-    assert_honest_events(&events, AnalysisProgressScope::Repo, "private-root-text");
+    assert!(
+        !stages(&events).contains(&AnalysisProgressStage::Completed),
+        "completed must not be emitted on the recorder sink: {events:?}"
+    );
+    let Some((_, scope)) = recorder.deferred_cli_handoff() else {
+        return Err("repo inventory must hand terminal completion to the outer owner".to_string());
+    };
+    assert_eq!(scope, AnalysisProgressScope::Repo);
+    assert_honest_events(&events, AnalysisProgressScope::Repo, "private-root-text", 0);
     Ok(())
 }
 
@@ -618,10 +650,19 @@ fn phase_timing_lines_name_the_previous_stage_duration_and_the_terminal_total() 
         phase_timing_lines(
             scope,
             Some((AnalysisProgressStage::LoadingInput, 5)),
-            AnalysisProgressStage::Analyzing,
-            17,
+            AnalysisProgressStage::PreparingWorkspace,
+            9,
         ),
-        vec!["ripr: timing [diff] loading_input took 12 ms".to_string()]
+        vec!["ripr: timing [diff] loading_input took 4 ms".to_string()]
+    );
+    assert_eq!(
+        phase_timing_lines(
+            scope,
+            Some((AnalysisProgressStage::PreparingWorkspace, 100)),
+            AnalysisProgressStage::Analyzing,
+            120,
+        ),
+        vec!["ripr: timing [diff] preparing_workspace took 20 ms".to_string()]
     );
     assert_eq!(
         phase_timing_lines(

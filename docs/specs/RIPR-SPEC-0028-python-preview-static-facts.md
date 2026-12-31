@@ -305,6 +305,35 @@ Test discovery:
   and run through another, and a placement names one file for both. When it
   is the first runnable related test, the placement is withheld rather than
   passed to a later relation
+- the `test`-prefixed methods of a top-level class whose unittest case base
+  another module defines (#21496): `class StatsTest(WgerTestCase)` with
+  `from tests.base import WgerTestCase`. The base is followed through project
+  classes, re-exports, star imports and classes nested in a class
+  (`ViewTestCases.ListViewTestCase`) until it reaches a unittest case class.
+  A base outside the project counts when it has one of the unittest case names
+  above, or when its full path is on a short list of library cases, such as
+  `rest_framework.test.APITestCase`. The module path is read from the test's
+  own directory and each directory above it, and must name exactly one file
+  that ripr read. A class must be its module's only binding of the name.
+  When any of this fails, the class is not collected, as before. The tests
+  take the `test_activation_unresolved` limit and earn no credit when a
+  project class on the way replaces a `TestCase` member such as `assertEqual`
+  or `run`, has a class keyword, or has a setup hook that mentions a skip, a
+  patch, `setattr`, `__dict__` or `addTypeEqualityFunc`. The same holds
+  (amended 2026-12-30) for a class decorator other than Django's `override_settings`, `modify_settings` and
+  `tag`, a decorated setup hook, `__unittest_skip__`, a lookup hook such as
+  `__init_subclass__`, a method that stores over a `TestCase` member, a class
+  body statement other than a definition or an assignment, a later statement
+  of the module that names the class or a unittest case class
+  (`unittest.TestCase.assertEqual = check`), and a base that ripr did not
+  read and that stands before the case class. It also holds for `__test__`,
+  for a `pytestmark` other than plain `pytest.mark` marks (`skip`, `skipif`,
+  `xfail`, `usefixtures` and marks bound to other names refuse the credit),
+  and for a pytest fixture on the class that mentions a skip, a patch or
+  `setattr` or takes a fixture other than `request`, `db`, `tmp_path`,
+  `capsys` or `caplog`. A setup hook that calls a helper which skips or
+  patches is not seen (#22845). The `test*` methods that the imported base itself
+  defines are not added to the class
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
 - pytest fixture and parameter names captured from test function signatures
@@ -803,7 +832,17 @@ Another workspace file whose path ends with the name
 (`libs/b/lib/liba/mathx.py`) withholds this: a test run can put any directory
 on `sys.path` ahead of the install (a pytest `pythonpath` entry, a
 `conftest.py` path insert), so that file may be the one loaded (#17879). A
-bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
+bare one-segment name (`core`) keeps the project-root gate, except the name of
+a package directory at the root of an installable project (`liba` for
+`libs/a/liba/__init__.py`, #22751): it is the installed name too, so `from liba
+import scale` in `libs/b/tests` reaches what that `__init__.py` defines or
+re-exports. Any module file or package of the name outside that directory
+(`libs/b/liba.py`, `tools/liba/`) withholds it, and `src`, `test` and `tests` are
+never such names. Neither is a package named like a standard library module
+(`libs/a/math/`), dotted or not, because Python loads its own. An `__init__.py` of another project (`from liba.mathx import
+scale` in `libs/b/libb/__init__.py`) re-exports the owner when it imports it by an
+installed name, and `libb` then names it under `libs/b`'s own root gate
+(#22752). In diff checks, a
 test in a rival project that imports the owner's name from that project's own
 module of a shared name (`from common.util import norm` in `libs/b`, where
 `libs/b/common/util.py` defines `norm`) exercises the rival, so it is not a
