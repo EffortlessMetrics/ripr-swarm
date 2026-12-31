@@ -1377,6 +1377,87 @@ fn given_getattr_rebound_by_the_module_or_a_parameter_then_no_dispatch_edge() ->
 }
 
 #[test]
+fn given_writes_on_the_method_receiver_then_the_dispatch_edge_stays() -> Result<(), String> {
+    let base = dispatch_source(CALLED_DISPATCH);
+    for method in [
+        "    def configure(self, **options):\n        for key, value in options.items():\n            setattr(self, key, value)\n",
+        "    def configure(self, **options):\n        self.__dict__.update(options)\n",
+        "    def configure(self, **options):\n        vars(self).update(options)\n",
+        "    def forget(self, name):\n        delattr(self, name)\n",
+        "    def store(self, key, value):\n        self.__dict__[key] = value\n        del self.__dict__[key]\n",
+        "    def describe(self, text):\n        return '{text}'.format(**locals())\n",
+        "    async def configure(this, key, value):\n        if key:\n            setattr(this, key, value)\n        return this.__dict__\n",
+    ] {
+        let source = format!("{base}\n{method}");
+        assert_related_through(&dispatched_finding(&source)?, "Parser.parse");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_dynamic_write_off_the_method_receiver_then_no_dispatch_edge() -> Result<(), String> {
+    let base = dispatch_source(CALLED_DISPATCH);
+    let mut sources = vec![
+        // Writers that can reach the module or the builtins.
+        format!(
+            "import builtins\n\n{base}\n\ndef install():\n    setattr(builtins, 'get' + 'attr', str)\n"
+        ),
+        format!("{base}\n\ndef install(name):\n    globals()[name] = str\n"),
+        format!("{base}\n\ndef fill(target, name):\n    setattr(target, name, 3)\n"),
+        format!("{base}\n\ndef lookup(name):\n    return vars()[name]\n"),
+        format!("import sys\n\n{base}\n\ndef loaded(name):\n    return name in sys.modules\n"),
+        format!("import builtins\n\n{base}\n\ndef install():\n    builtins.getattr = str\n"),
+        // The method can be handed a module in place of an instance.
+        format!(
+            "import builtins\n\n{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n\n\nParser.configure(builtins, 'size', 3)\n"
+        ),
+        format!(
+            "import importlib\n\n{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n\n\nParser.configure(importlib.import_module('os'), 'size', 3)\n"
+        ),
+        format!(
+            "{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n\n\nNAMES = ['getattr']\n"
+        ),
+        // The receiver form with a writer name the module rebinds.
+        format!(
+            "from pkg.compat import setattr\n\n{base}\n    def configure(self, key, value):\n        setattr(self, key, value)\n"
+        ),
+        format!(
+            "vars = globals\n\n{base}\n    def configure(self, options):\n        vars(self).update(options)\n"
+        ),
+    ];
+    for method in [
+        // Not the receiver, or no longer the parameter.
+        "    def configure(self, other, key):\n        setattr(other, key, 1)\n",
+        "    def configure(self, other):\n        other.__dict__.update(a=1)\n",
+        "    def configure(self, other):\n        vars(other).update(a=1)\n",
+        "    def configure(self):\n        vars().update(a=1)\n",
+        "    def configure(self, key):\n        import builtins as self\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        for self in table:\n            setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        return [setattr(self, key, str) for self in table]\n",
+        "    def configure(self, key, table):\n        return (lambda self: setattr(self, key, str))(table)\n",
+        "    def configure(self, key, table):\n        if (self := table):\n            setattr(self, key, str)\n",
+        "    def configure(self, key):\n        def swap(target):\n            nonlocal self\n            self = target\n        swap(key)\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        self.__dict__ = table\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        self.__dict__, key = table, None\n        setattr(self, key, str)\n",
+        "    def configure(self, key, table):\n        self.__dict__ |= table\n        setattr(self, key, str)\n",
+        // A writer name bound inside a function is not the builtin.
+        "    def configure(self, key):\n        from pkg.compat import setattr\n        setattr(self, key, str)\n",
+        "    def configure(self, key):\n        def delattr(target, name):\n            return None\n        delattr(self, key)\n",
+        // A nested scope, a decorated method and a keyword call are not read.
+        "    def configure(self, key):\n        def inner(self):\n            setattr(self, key, str)\n        return inner\n",
+        "    @staticmethod\n    def configure(target, key):\n        setattr(target, key, str)\n",
+        "    def configure(self, key):\n        setattr(self, key, value=str)\n",
+        "    def configure(*self):\n        setattr(self, 'key', str)\n",
+    ] {
+        sources.push(format!("{base}\n{method}"));
+    }
+    for source in sources {
+        assert_unrelated(&dispatched_finding(&source)?);
+    }
+    Ok(())
+}
+
+#[test]
 fn given_a_class_that_answers_lookups_itself_then_no_dispatch_edge() -> Result<(), String> {
     let base = dispatch_source(CALLED_DISPATCH);
     let own = format!("{base}\n    def __getattribute__(self, name):\n        return str\n");
