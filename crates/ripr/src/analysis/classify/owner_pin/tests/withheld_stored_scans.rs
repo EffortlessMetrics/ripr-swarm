@@ -122,7 +122,7 @@ fn the_withheld_fold_reads_stored_scans_and_keeps_its_result() -> Result<(), Str
 /// #13754: a stored scan is served only while the drop-in questions it
 /// asked still get the answers it recorded. One store is read under two
 /// manifest states for the same text: the fold under each state is the one
-/// a parse gives, the two differ, and the changed answer parses again.
+/// a parse gives, the two differ, and the changed answer parses once more.
 #[test]
 fn the_withheld_fold_rescans_when_a_recorded_drop_in_answer_changes() -> Result<(), String> {
     use crate::analysis::seam_cache::RepoMacroSiteScanCache;
@@ -168,8 +168,13 @@ fn the_withheld_fold_rescans_when_a_recorded_drop_in_answer_changes() -> Result<
     );
     // The answer is now `false`: the stored scan does not replay.
     assert_eq!(fold(&unverified, Some(&cache)), parsed_unverified);
-    assert_eq!(fold(&unverified, Some(&cache)), parsed_unverified);
-    // The entry is written once, so the first answer still replays.
+    // That scan has its own entry (#11613), so the changed answer is served
+    // its own result from now on.
+    assert_eq!(
+        fold(&unverified, Some(&cache)),
+        (parsed_unverified.0.clone(), 0)
+    );
+    // An entry is written once, so the first answer still replays.
     assert_eq!(fold(&verified, Some(&cache)), (parsed_verified.0, 0));
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())
