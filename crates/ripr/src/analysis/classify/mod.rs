@@ -145,6 +145,10 @@ pub(in crate::analysis) use activation::drop_receivers_built_by_changed_code;
 pub(in crate::analysis) use activation::prime_rebound_scans;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
+use activation::{
+    LineGate, is_falls_through_macro_name, owner_call_surely_reaches_line, owner_line_gate,
+    owner_result_comes_from_line,
+};
 pub(in crate::analysis) use activation::{
     LocalBoundary, MovedThreshold, TestValueFacts, UnselectedArm, activation_and_boundary_input,
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,
@@ -165,7 +169,6 @@ pub(in crate::analysis) use activation::{
     UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
     owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
 };
-use activation::{owner_call_surely_reaches_line, owner_result_comes_from_line};
 pub(in crate::analysis) use arm_selection::match_layout::read_layout;
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,

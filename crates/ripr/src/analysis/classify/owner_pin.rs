@@ -423,7 +423,7 @@ fn imported_comparison_macros(source: &str) -> BTreeSet<&'static str> {
 }
 
 /// Every name some `macro_rules!` in the index defines.
-fn macro_rules_names(index: &RustIndex) -> BTreeSet<String> {
+pub(super) fn macro_rules_names(index: &RustIndex) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for file in index.files().values() {
         let masked = mask_comments_and_strings(&file.source);

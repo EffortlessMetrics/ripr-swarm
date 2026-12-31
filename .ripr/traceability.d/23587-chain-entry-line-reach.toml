@@ -11,9 +11,16 @@ tests = [
   "crates/ripr/tests/chain_entry_line_reach.rs::a_pinned_value_no_other_exit_returns_shows_the_line_ran",
   "crates/ripr/tests/chain_entry_line_reach.rs::a_macro_before_the_changed_line_counts_only_when_it_cannot_leave",
   "crates/ripr/tests/chain_entry_line_reach.rs::a_short_circuited_operand_counts_only_when_the_call_runs_it",
+  "crates/ripr/tests/chain_entry_line_reach.rs::an_exit_earlier_in_the_same_expression_is_not_passed",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_labeled_break_past_the_line_is_an_exit",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_local_macro_under_a_standard_name_may_leave",
+  "crates/ripr/tests/chain_entry_line_reach.rs::an_attribute_around_the_changed_line_is_not_read",
+  "crates/ripr/tests/chain_entry_line_reach.rs::a_guard_against_a_literal_name_is_read",
 ]
 code = [
   "crates/ripr/src/analysis/classify/helper_transfer.rs::chain_entry_call_runs_line",
   "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::call_surely_reaches_line",
   "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::result_comes_from_line",
+  "crates/ripr/src/analysis/classify/activation/earlier_exit.rs::line_gate",
+  "crates/ripr/src/analysis/classify/helper_transfer.rs::owner_macro_may_be_rebound",
 ]

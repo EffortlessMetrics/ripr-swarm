@@ -349,3 +349,207 @@ fn helper(a: bool, x: u64) -> bool {
     )?;
     assert_class(lib, edit, "assert_eq!(double(true, 4), true);", "exposed")
 }
+
+/// `double` forwarding to `helper`, both returning `ty`, beside `items`.
+fn typed(ty: &str, items: &str, body: &str) -> String {
+    format!(
+        "{items}pub fn double(x: u64) -> {ty} {{\n    helper(x)\n}}\n\nfn helper(x: u64) -> {ty} {{\n{body}}}\n"
+    )
+}
+
+const TAIL_EDIT: (&str, &str) = ("    x * 2", "    x * 3");
+const ARGUMENT_EDIT: (&str, &str) = ("        x * 2,", "        x * 3,");
+const HELPERS: &str = "fn add(a: u64, b: u64) -> u64 {
+    a + b
+}
+
+fn check(_b: bool) -> u64 {
+    0
+}
+
+fn need(x: u64) -> Option<u64> {
+    if x < 10 {
+        return None;
+    }
+    Some(x)
+}
+
+";
+
+#[test]
+fn an_exit_earlier_in_the_same_expression_is_not_passed() -> Result<(), String> {
+    let none = "assert_eq!(double(4), None);";
+    let four = "assert_eq!(double(4), 4);";
+    let one_line = [
+        "Some(x.checked_sub(10)?.wrapping_add(x * 2))",
+        "Some(x.checked_sub(10)? + x * 2)",
+    ];
+    for line in one_line {
+        let lib = typed("Option<u64>", "", &format!("    {line}\n"));
+        let was = format!("    {line}");
+        let now = was.replace("x * 2", "x * 3");
+        assert_class(&lib, (&was, &now), none, "weakly_exposed")?;
+    }
+    let wrapped = typed(
+        "Option<u64>",
+        "",
+        "    Some(x.checked_sub(10)?.wrapping_add(\n        x * 2,\n    ))\n",
+    );
+    assert_class(&wrapped, ARGUMENT_EDIT, none, "weakly_exposed")?;
+    let second_line = [
+        (
+            "    Some(x.checked_sub(10)?\n        .saturating_add(x * 2))\n",
+            "        .saturating_add(x * 2))",
+        ),
+        ("    Some(need(x)?\n        + x * 2)\n", "        + x * 2)"),
+    ];
+    for (body, was) in second_line {
+        let now = was.replace("x * 2", "x * 3");
+        assert_class(
+            &typed("Option<u64>", HELPERS, body),
+            (was, &now),
+            none,
+            "weakly_exposed",
+        )?;
+    }
+    let argument = typed(
+        "Option<u64>",
+        HELPERS,
+        "    Some(add(\n        need(x)?,\n        x * 2,\n    ))\n",
+    );
+    assert_class(&argument, ARGUMENT_EDIT, none, "weakly_exposed")?;
+    for first in [
+        "match x {\n            4 => return 4,\n            v => v,\n        }",
+        "if x < 10 { return x } else { x }",
+        "check(x > 10 || return x)",
+    ] {
+        let body = format!("    add(\n        {first},\n        x * 2,\n    )\n");
+        assert_class(
+            &typed("u64", HELPERS, &body),
+            ARGUMENT_EDIT,
+            four,
+            "weakly_exposed",
+        )?;
+    }
+    // A filled result shows that the `?` before the line did not leave.
+    let lib = typed("Option<u64>", "", "    Some(x.checked_sub(10)? + x * 2)\n");
+    assert_class(
+        &lib,
+        (
+            "    Some(x.checked_sub(10)? + x * 2)",
+            "    Some(x.checked_sub(10)? + x * 3)",
+        ),
+        "assert_eq!(double(20), Some(70));",
+        "exposed",
+    )
+}
+
+#[test]
+fn a_labeled_break_past_the_line_is_an_exit() -> Result<(), String> {
+    let value = typed(
+        "u64",
+        "",
+        "    'a: {\n        if x == 0 {\n            return 0;\n        }\n        if x < 100 {\n            break 'a x;\n        }\n        x * 2\n    }\n",
+    );
+    assert_class(
+        &value,
+        ("        x * 2", "        x * 3"),
+        "assert_eq!(double(4), 4);",
+        "weakly_exposed",
+    )?;
+    let option = "    'a: {\n        if x < 10 {\n            break 'a None;\n        }\n        Some(x * 2)\n    }\n";
+    let bound = "    let y = 'a: {\n        if x < 10 {\n            break 'a None;\n        }\n        Some(x * 2)\n    };\n    y\n";
+    let edit = ("        Some(x * 2)", "        Some(x * 3)");
+    for body in [option, bound] {
+        let lib = typed("Option<u64>", "", body);
+        assert_class(&lib, edit, "assert_eq!(double(4), None);", "weakly_exposed")?;
+        // The `break` is not taken, so the call runs the line.
+        assert_class(&lib, edit, "assert_eq!(double(20), Some(60));", "exposed")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_macro_under_a_standard_name_may_leave() -> Result<(), String> {
+    let debug = "macro_rules! debug {
+    ($x:ident) => {
+        if $x < 10 {
+            return $x;
+        }
+    };
+}
+
+";
+    for (name, items) in [
+        ("debug", debug.to_string()),
+        ("println", debug.replace("debug", "println")),
+    ] {
+        let body = format!("    {name}!(x);\n    x * 2\n");
+        assert_class(
+            &typed("u64", &items, &body),
+            TAIL_EDIT,
+            "assert_eq!(double(4), 4);",
+            "weakly_exposed",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_attribute_around_the_changed_line_is_not_read() -> Result<(), String> {
+    let lib = typed(
+        "u64",
+        "",
+        "    #[cfg(any())]\n    {\n        return x * 2;\n    }\n    x\n",
+    );
+    assert_class(
+        &lib,
+        ("        return x * 2;", "        return x * 3;"),
+        "assert_eq!(double(4), 4);",
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_guard_against_a_literal_name_is_read() -> Result<(), String> {
+    let guard = "    if x > MAX {\n        return MAX;\n    }\n    x * 2\n";
+    let constant = typed("u64", "const MAX: u64 = 100;\n\n", guard);
+    let local = typed(
+        "u64",
+        "",
+        "    let limit = 100;\n    if x > limit {\n        return limit;\n    }\n    x * 2\n",
+    );
+    for lib in [&constant, &local] {
+        assert_class(lib, TAIL_EDIT, "assert_eq!(double(4), 8);", "exposed")?;
+        assert_class(
+            lib,
+            TAIL_EDIT,
+            "assert_eq!(double(200), 100);",
+            "weakly_exposed",
+        )?;
+    }
+    // A computed, mutable or shadowed name is no literal.
+    for body in [
+        "    let limit = x * 1000;\n    if x > limit {\n        return 0;\n    }\n    x * 2\n",
+        "    let mut limit = 100;\n    limit = 0;\n    if x > limit {\n        return 0;\n    }\n    x * 2\n",
+        "    let limit = 100;\n    let limit = limit - 100;\n    if x > limit {\n        return 0;\n    }\n    x * 2\n",
+    ] {
+        assert_class(
+            &typed("u64", "", body),
+            TAIL_EDIT,
+            "assert_eq!(double(4), 0);",
+            "weakly_exposed",
+        )?;
+    }
+    let shadowed = typed(
+        "u64",
+        "const MAX: u64 = 100;\n\n",
+        "    let MAX = 0;\n    if x > MAX {\n        return 0;\n    }\n    x * 2\n",
+    );
+    assert_class(
+        &shadowed,
+        TAIL_EDIT,
+        "assert_eq!(double(4), 0);",
+        "weakly_exposed",
+    )
+}

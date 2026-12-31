@@ -3934,7 +3934,18 @@ fn chain_entry_call_runs_line(
     let Some(entry) = chain.hops.last().map(|hop| &hop.caller) else {
         return false;
     };
-    let reach = super::line_reach(&owner.body, line.saturating_sub(owner.start_line));
+    let gate = super::owner_line_gate(owner, line);
+    if gate == super::LineGate::Attributed || owner_macro_may_be_rebound(owner, index) {
+        return false;
+    }
+    // `line_reach` does not read a labeled `break` as an exit, so the readings
+    // that rest on it stand aside past one.
+    let reach = match gate {
+        super::LineGate::Clear => {
+            super::line_reach(&owner.body, line.saturating_sub(owner.start_line))
+        }
+        _ => LineReach::Unknown,
+    };
     let filled = || {
         let operands = super::reveal::equality_operands(assertion_text);
         super::shows_a_filled_result(
@@ -3970,6 +3981,52 @@ fn chain_entry_call_runs_line(
     );
     let arguments = forwarded_arguments(&owner.name, chain, arguments.unwrap_or_default());
     super::owner_call_surely_reaches_line(owner, line, test, &arguments, index)
+}
+
+/// Whether the owner invokes, by a bare name, a macro this reading takes to
+/// fall through but the workspace may define itself (`macro_rules! debug`) or
+/// the owner's file imports from elsewhere. Such a macro may leave the owner.
+fn owner_macro_may_be_rebound(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&owner.body);
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    let invoked: BTreeSet<&str> = masked
+        .match_indices('!')
+        .filter(|(at, _)| !masked[at + 1..].starts_with('='))
+        .filter_map(|(at, _)| {
+            let head = &masked[..at];
+            let from = head.rfind(|ch: char| !is_word(ch)).map_or(0, |end| {
+                end + head[end..].chars().next().map_or(1, char::len_utf8)
+            });
+            let name = &head[from..];
+            let trusted =
+                super::PLAIN_MACROS.contains(&name) || super::is_falls_through_macro_name(name);
+            (trusted && !head[..from].ends_with("::")).then_some(name)
+        })
+        .collect();
+    if invoked.is_empty() {
+        return false;
+    }
+    let defined = index
+        .files()
+        .values()
+        .any(|file| file.source.contains("macro_rules"))
+        .then(|| super::owner_pin::macro_rules_names(index))
+        .unwrap_or_default();
+    let imports = index
+        .files()
+        .get(&owner.file)
+        .map(|file| super::reveal::flattened_use_paths(&file.source))
+        .unwrap_or_default();
+    invoked.into_iter().any(|name| {
+        defined.contains(name)
+            || imports.iter().any(|import| {
+                let path = import.path.strip_prefix("::").unwrap_or(&import.path);
+                let root = path.split("::").next().unwrap_or("");
+                let last = path.rsplit("::").next().unwrap_or("");
+                import.alias.as_deref().unwrap_or(last) == name
+                    && !matches!(root, "std" | "core" | "log" | "tracing")
+            })
+    })
 }
 
 /// Whether the body of `caller_body` is one call of `callee` and nothing

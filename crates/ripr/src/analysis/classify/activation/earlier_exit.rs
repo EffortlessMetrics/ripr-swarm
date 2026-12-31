@@ -76,7 +76,7 @@ use super::ParameterValue;
 use crate::analysis::classify::PLAIN_MACROS;
 use crate::analysis::facts::{FunctionSummary, member_crates::MemberCrates};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
-use ra_ap_syntax::ast::{self, HasAttrs, HasGenericArgs, HasLoopBody, HasName};
+use ra_ap_syntax::ast::{self, HasAttrs, HasGenericArgs, HasLoopBody, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -406,6 +406,9 @@ impl<'a> EarlierExit<'a> {
         let range = target.text_range();
         let within = |node: &SyntaxNode| node.text_range().contains_range(range);
         for node in target.ancestors().skip(1) {
+            if self.may_leave_within(&node, range) {
+                return false;
+            }
             if let Some(list) = ast::StmtList::cast(node.clone()) {
                 if !list
                     .statements()
@@ -467,6 +470,22 @@ impl<'a> EarlierExit<'a> {
             }
         }
         false
+    }
+
+    /// Whether something `node` evaluates before the code at `range`, inside
+    /// the same expression, may leave: an earlier operand, receiver or
+    /// argument, the condition of an `if` or the scrutinee of a `match`.
+    /// Statements are read by [`Self::statement_passes`]; an earlier branch or
+    /// arm does not run.
+    fn may_leave_within(&self, node: &SyntaxNode, range: TextRange) -> bool {
+        let before = |it: &SyntaxNode| it.text_range().end() <= range.start() && may_leave(it);
+        if ast::StmtList::can_cast(node.kind()) || ast::MatchArmList::can_cast(node.kind()) {
+            false
+        } else if let Some(branch) = ast::IfExpr::cast(node.clone()) {
+            branch.condition().is_some_and(|it| before(it.syntax()))
+        } else {
+            node.children().any(|child| before(&child))
+        }
     }
 
     /// Whether control goes on past `statement` for these inputs.
@@ -1670,12 +1689,13 @@ pub(super) fn call_surely_reaches_line(
     (arguments, test_file): (&[Option<String>], &Path),
     crates: &MemberCrates,
 ) -> bool {
-    let Some(read) = EarlierExit::read_targets(owner, file_source, line, Targets::Reached, crates)
+    let Some(mut read) =
+        EarlierExit::read_targets(owner, file_source, line, Targets::Reached, crates)
     else {
         return false;
     };
     // A method's receiver shifts the positions, so its inputs stay unread.
-    let inputs: Vec<(String, String)> = read
+    let mut inputs: Vec<(String, String)> = read
         .typed
         .iter()
         .filter_map(|(name, ty)| {
@@ -1687,6 +1707,12 @@ pub(super) fn call_surely_reaches_line(
             cell_fits(ty, value).then(|| (name.clone(), value.to_string()))
         })
         .collect();
+    for (name, ty, value) in literal_names(&read, owner, file_source) {
+        if cell_fits(&ty, &value) {
+            read.typed.push((name.clone(), ty));
+            inputs.push((name, value));
+        }
+    }
     read.surely_reaches(&Call {
         inputs,
         build: Build {
@@ -1698,24 +1724,137 @@ pub(super) fn call_surely_reaches_line(
     })
 }
 
+/// #23587: `(name, type, literal)` for each name an owner condition may read
+/// as that literal: an immutable `let NAME = <integer>;` statement of the
+/// body, or a module-level `const NAME: <integer type> = <integer>;` of the
+/// owner's file beside a module-level owner. A name bound, declared or
+/// imported anywhere else is not read.
+fn literal_names(
+    read: &EarlierExit<'_>,
+    owner: &FunctionSummary,
+    file_source: Option<&str>,
+) -> Vec<(String, String, String)> {
+    let literal = |expr: Option<ast::Expr>| {
+        let text = expr?.syntax().text().to_string();
+        decimal(&text).is_some().then_some(text)
+    };
+    let plain_name = |pat: Option<ast::Pat>| match pat? {
+        ast::Pat::IdentPat(ident) if ident.mut_token().is_none() && ident.pat().is_none() => {
+            ident.name()
+        }
+        _ => None,
+    };
+    let bound = |name: &str| {
+        read.file
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter(|ident| ident.name().is_some_and(|it| it.text() == name))
+            .count()
+    };
+    let mut found = Vec::new();
+    for statement in read
+        .body
+        .stmt_list()
+        .into_iter()
+        .flat_map(|it| it.statements())
+    {
+        let ast::Stmt::LetStmt(binding) = statement else {
+            continue;
+        };
+        if binding.attrs().next().is_some() || binding.let_else().is_some() {
+            continue;
+        }
+        let (Some(name), Some(value)) = (plain_name(binding.pat()), literal(binding.initializer()))
+        else {
+            continue;
+        };
+        let name = name.text().to_string();
+        let ty = binding
+            .ty()
+            .map_or_else(|| "i32".to_string(), |ty| ty.syntax().text().to_string());
+        if bound(&name) == 1 {
+            found.push((name, ty, value));
+        }
+    }
+    let Some(file) = file_source.and_then(parse_clean_source_file_memoized) else {
+        return found;
+    };
+    let file = file.tree();
+    let module_level_owner = file_source
+        .zip(owner.start_line.checked_sub(1))
+        .and_then(|(source, at)| source.lines().nth(at))
+        .is_some_and(|first| !first.starts_with(char::is_whitespace));
+    if !module_level_owner {
+        return found;
+    }
+    for item in file.items() {
+        let ast::Item::Const(constant) = item else {
+            continue;
+        };
+        let (Some(name), Some(ty), Some(value)) =
+            (constant.name(), constant.ty(), literal(constant.body()))
+        else {
+            continue;
+        };
+        let name = name.text().to_string();
+        // Any other declaration, pattern or import of the name may be the one
+        // the condition reads.
+        let declared = file
+            .syntax()
+            .descendants()
+            .filter_map(ast::Name::cast)
+            .filter(|it| it.text() == name)
+            .count();
+        let imported = file
+            .syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .any(|tree| {
+                tree.syntax()
+                    .descendants()
+                    .filter_map(ast::NameRef::cast)
+                    .any(|it| it.text() == name)
+            });
+        if constant.attrs().next().is_none() && declared == 1 && !imported && bound(&name) == 0 {
+            found.push((name, ty.syntax().text().to_string(), value));
+        }
+    }
+    found
+}
+
 /// Whether `node` holds anything that can hand control out of the code
 /// around it: `return`, `?`, `break`, `continue`, a `let ... else`, or a
 /// macro not known to fall through.
 fn may_leave(node: &SyntaxNode) -> bool {
-    node.descendants().any(|inner| match inner.kind() {
-        SyntaxKind::RETURN_EXPR
-        | SyntaxKind::TRY_EXPR
-        | SyntaxKind::BREAK_EXPR
-        | SyntaxKind::CONTINUE_EXPR
-        | SyntaxKind::LET_ELSE => true,
-        SyntaxKind::MACRO_CALL => !falls_through(&inner),
+    // What a closure, nested `fn` or `async` block holds stays inside it.
+    let confined = |inner: &SyntaxNode| match inner.kind() {
+        SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN => true,
+        SyntaxKind::BLOCK_EXPR => ast::BlockExpr::cast(inner.clone())
+            .is_some_and(|block| matches!(block.modifier(), Some(ast::BlockModifier::Async(_)))),
         _ => false,
+    };
+    node.descendants().any(|inner| {
+        let leaves = match inner.kind() {
+            SyntaxKind::RETURN_EXPR
+            | SyntaxKind::TRY_EXPR
+            | SyntaxKind::BREAK_EXPR
+            | SyntaxKind::CONTINUE_EXPR
+            | SyntaxKind::LET_ELSE => true,
+            SyntaxKind::MACRO_CALL => !falls_through(&inner),
+            _ => false,
+        };
+        leaves
+            && !inner
+                .ancestors()
+                .take_while(|outer| outer != node)
+                .any(|outer| confined(&outer))
     })
 }
 
 /// Macros beyond [`PLAIN_MACROS`] that hand control back: the standard
 /// library's expression macros, and the `log` and `tracing` levels.
-const FALLS_THROUGH_MACROS: [&str; 19] = [
+pub(super) const FALLS_THROUGH_MACROS: [&str; 19] = [
     "cfg",
     "column",
     "concat",
@@ -1751,6 +1890,81 @@ fn falls_through(node: &SyntaxNode) -> bool {
         })
 }
 
+/// #23587: what about the code on `line` no reading of values settles.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(in crate::analysis) enum LineGate {
+    /// Nothing of the kinds below.
+    Clear,
+    /// The line sits in a labeled block that a `break` above it may leave.
+    PastLabeledBreak,
+    /// An attribute on the line or around it may drop or rewrite it, or the
+    /// line is not read.
+    Attributed,
+}
+
+/// Attributes that change no code.
+const INERT_ATTRIBUTES: [&str; 5] = ["allow", "deny", "expect", "forbid", "warn"];
+
+/// Reads [`LineGate`] for the code that starts on `line` of `owner`.
+pub(super) fn line_gate(owner: &FunctionSummary, line: usize) -> LineGate {
+    let read = || -> Option<LineGate> {
+        let offset = line.checked_sub(owner.start_line)?;
+        let text = owner.body.as_str();
+        let start: usize = text.split_inclusive('\n').take(offset).map(str::len).sum();
+        let changed = text.split_inclusive('\n').nth(offset)?;
+        let line_range = TextRange::new(
+            TextSize::try_from(start).ok()?,
+            TextSize::try_from(start + changed.trim_end().len()).ok()?,
+        );
+        let file = parse_clean_source_file_memoized(text)?.tree();
+        let body = file
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?
+            .body()?;
+        let targets: Vec<SyntaxNode> = body
+            .syntax()
+            .descendants()
+            .filter(|node| line_range.contains(node.text_range().start()))
+            .collect();
+        if targets.is_empty() {
+            return None;
+        }
+        let mut gate = LineGate::Clear;
+        for target in targets {
+            for node in target.ancestors() {
+                let attributed = node.children().filter_map(ast::Attr::cast).any(|attr| {
+                    attr.path().is_none_or(|path| {
+                        !INERT_ATTRIBUTES.contains(&path.syntax().text().to_string().as_str())
+                    })
+                });
+                if attributed {
+                    return Some(LineGate::Attributed);
+                }
+                let labeled = ast::BlockExpr::cast(node.clone()).is_some_and(|block| {
+                    matches!(block.modifier(), Some(ast::BlockModifier::Label(_)))
+                });
+                if labeled
+                    && node
+                        .descendants()
+                        .filter_map(ast::BreakExpr::cast)
+                        .any(|exit| {
+                            exit.lifetime().is_some()
+                                && exit.syntax().text_range().end() <= target.text_range().start()
+                        })
+                {
+                    gate = LineGate::PastLabeledBreak;
+                }
+                if node == *body.syntax() {
+                    break;
+                }
+            }
+        }
+        Some(gate)
+    };
+    read().unwrap_or(LineGate::Attributed)
+}
+
 /// #23587: whether a result of `expected`, an integer or `bool` literal, can
 /// only have left `owner` through the returned value that holds `line`:
 /// every other returned value is a literal of another value. So a pin of
@@ -1778,6 +1992,13 @@ pub(super) fn result_comes_from_line(owner: &FunctionSummary, line: usize, expec
         for node in body.syntax().descendants() {
             match node.kind() {
                 SyntaxKind::TRY_EXPR | SyntaxKind::CLOSURE_EXPR | SyntaxKind::FN => return None,
+                // A labeled `break` hands a value out of a block, past the
+                // exits read here.
+                SyntaxKind::BREAK_EXPR
+                    if ast::BreakExpr::cast(node.clone())?.lifetime().is_some() =>
+                {
+                    return None;
+                }
                 SyntaxKind::MACRO_CALL if !falls_through(&node) => return None,
                 SyntaxKind::RETURN_EXPR => exits.push(ast::ReturnExpr::cast(node)?.expr()?),
                 _ => {}

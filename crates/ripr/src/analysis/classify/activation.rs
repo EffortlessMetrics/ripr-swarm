@@ -319,6 +319,18 @@ pub(in crate::analysis) fn owner_result_comes_from_line(
     earlier_exit::result_comes_from_line(owner, line, expected)
 }
 
+/// #23587: what keeps the code on `line` of `owner` from being read at all.
+pub(in crate::analysis) fn owner_line_gate(owner: &FunctionSummary, line: usize) -> LineGate {
+    earlier_exit::line_gate(owner, line)
+}
+
+/// #23587: whether `name` is a macro this reading takes to fall through.
+pub(in crate::analysis) fn is_falls_through_macro_name(name: &str) -> bool {
+    earlier_exit::FALLS_THROUGH_MACROS.contains(&name)
+}
+
+pub(in crate::analysis) use earlier_exit::LineGate;
+
 /// `test` as [`reached_test_views`] read it: its view when it has one.
 pub(in crate::analysis) fn reached_view_of<'a>(
     tests: &[&'a TestSummary],

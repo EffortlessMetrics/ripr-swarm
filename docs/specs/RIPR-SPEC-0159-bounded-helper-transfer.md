@@ -189,7 +189,15 @@ can only hint that a caller "may lead here" without changing anything.
   hands the owner's result back unchanged and the pinned integer or `bool`
   literal is a value no other exit returns; or the literal arguments the
   chain hands on unchanged decide every enclosing `if`, `match`, `&&` or `||` towards the
-  line and no earlier statement can leave the owner. Otherwise the pin is not
+  line, and neither an earlier statement nor anything evaluated earlier in the
+  same expression can leave the owner; an immutable `let` or a module-level
+  `const` of the owner's file bound to an integer literal reads as that
+  literal. None of these holds, whatever the pin, where an attribute other
+  than a lint level sits on or around the line, or the owner invokes a
+  trusted macro name that the workspace defines or the file imports from
+  elsewhere; past a labeled `break` only the last reading applies. The line
+  running is not the line's value mattering: a changed argument or element
+  that the result discards is still credited, as a direct call is. Otherwise the pin is not
   credited. An argument a hop transforms is not read, so such a pin past a
   guard reads `weakly_exposed` even when it runs the line. A changed line
   inside a closure the owner may not call, in an otherwise unconditional
