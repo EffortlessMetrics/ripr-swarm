@@ -232,12 +232,12 @@ fn a_sibling_that_replaces_an_assert_method_or_a_built_in_earns_nothing() -> Res
 
     let new = added();
     let floored = new.replace("Math.round", "Math.floor");
-    let plain = test_of("expect(show(250)).toBe('2H');")
-        .replace("{ expect, it }", "{ expect, it, vitest }");
+    let plain = test_of("expect(show(250)).toBe('2H');");
     let findings = helper_findings(&new, &floored, &plain)?;
     assert_eq!(credited(&findings), [5], "{findings:?}");
     let stubbed = format!(
-        "{plain}it('z', () => {{\n  vitest.stubGlobal('Math', {{ round: (x) => x }});\n}});\n"
+        "{}it('z', () => {{\n  vitest.stubGlobal('Math', {{ round: (x) => x }});\n}});\n",
+        plain.replace("{ expect, it }", "{ expect, it, vitest }")
     );
     let findings = helper_findings(&new, &floored, &stubbed)?;
     uncredited("vitest.stubGlobal", &findings);
