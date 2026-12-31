@@ -1,0 +1,8 @@
+# The startup guard judges owned memory (#21259).
+[[extend]]
+id = "RIPR-SPEC-0206"
+tests = [
+  "crates/ripr/tests/cli_smoke/startup_budget.rs::startup_commands_stay_inside_their_cpu_and_memory_budgets",
+  "crates/ripr/src/analysis/resource_cost/tests.rs::private_memory_counts_only_mappings_no_file_backs",
+]
+code = ["crates/ripr/src/analysis/resource_cost.rs"]
