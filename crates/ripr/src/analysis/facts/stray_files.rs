@@ -238,6 +238,48 @@ fn local_member_patterns(members: &toml::Value) -> bool {
     })
 }
 
+/// Whether some indexed source may compile `file`, which no module edge
+/// reaches and which holds no `#[test]` ripr credits (#23286). It does when `file`
+/// has the name or place of a Cargo target, when a source declares a module of
+/// its name anywhere, a macro body included, or when one spells that name while
+/// a macro of the workspace builds declarations from its arguments.
+pub(in crate::analysis) fn may_be_compiled_unseen(index: &RustIndex, file: &Path) -> bool {
+    let Some((name, stem)) = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .zip(file.file_stem().and_then(|stem| stem.to_str()))
+    else {
+        return true;
+    };
+    let beside_targets = file
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|directory| directory.to_str())
+        .is_some_and(|directory| ["tests", "benches", "examples", "bin"].contains(&directory));
+    if beside_targets || ["mod.rs", "main.rs", "lib.rs", "build.rs"].contains(&name) {
+        return true;
+    }
+    let stem = stem.to_ascii_lowercase();
+    let mut spelled = false;
+    for (path, facts) in index.files().iter() {
+        let source: &str = &facts.source;
+        if path == file || !source.to_ascii_lowercase().contains(&stem) {
+            continue;
+        }
+        spelled = true;
+        let mut declared = BTreeSet::new();
+        collect_declared_modules(source, &mut declared);
+        if declared.contains(&stem) {
+            return true;
+        }
+    }
+    spelled
+        && index
+            .files()
+            .iter()
+            .any(|(_, facts)| may_build_mount_operands(&facts.source))
+}
+
 /// `source` with every block and line comment replaced by one space; block
 /// comments nest as in Rust. Strings are not tracked, so callers also scan the
 /// raw text and a stripped scan only ever adds names.

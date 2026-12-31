@@ -34,6 +34,14 @@ fn mount_operand_doubt_needs_a_dynamic_mount_operand() {
         "macro_rules! m { ($a:meta) => { #[$a] mod inner; }; }",
         "macro m($n:ident) { mod $n; }",
         "macro_rules! m { ($n:ident) => { r#mod $n; }; }",
+        "macro_rules! m { () => { mod test { mod other; } }; }",
+        "use std::include as inc;",
+        "use std::{include, vec};",
+        "call!(include, \"case.rs\");",
+        "vec![call!(include)]",
+        "fn f() { std::include!(NAME); }",
+        "macro_rules! m { ($p:literal) => { mod t { #[path = $p] mod x; } }; }",
+        "macro_rules! m { ($($t:tt)*) => { #[path $($t)*] mod x {} }; }",
         // Review round 6 (n7): an aliased or re-exported `include`.
         "use std::include as inc;\ninc!(concat!(env!(\"OUT_DIR\"), \"/plain.rs\"));",
         "use core::include;",
@@ -46,6 +54,11 @@ fn mount_operand_doubt_needs_a_dynamic_mount_operand() {
     }
     for plain in [
         "macro_rules! twice { ($e:expr) => { $e * 2 }; }",
+        "struct M { include: Vec<u8> }\nfn f(m: M) { let include = m.include; vec![include, g]; }",
+        "fn f() { say!(\"{}\", m.include()); }",
+        // #23313: Cargo's `unstable_cli_options!` and `impl_from_tuple..!`.
+        "macro_rules! m { () => { mod test { fn f() {} } }; }",
+        "macro_rules! m { ($a:ident) => { fn f(path: $a) { g(path) } }; }",
         "macro_rules! m { ($mod:ident) => { $mod::One }; }\nmod tests {}",
         "macro_rules! m { ($include:expr) => { $include }; }",
         "include!(\"gen.rs\");",

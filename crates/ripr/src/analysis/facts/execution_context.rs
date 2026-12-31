@@ -32,6 +32,33 @@ impl RustIndex {
         Some(ExecutionContext { roots, edges })
     }
 
+    /// The roots of the crates that compile `file`, which did not parse
+    /// (#23182). It has no context of its own, since modules it mounts leave no
+    /// edge, but the files that mount it did parse.
+    pub(crate) fn unparsed_file_roots(&self, file: &Path) -> Option<BTreeSet<PathBuf>> {
+        let parents = self.execution_module_parents.as_ref()?;
+        let facts = self.files().get(file)?;
+        if !facts.used_lexical_fallback
+            || facts.role_provenance.earliest_unresolved_reason.is_some()
+            || self.include_targets.contains(file)
+            || self.include_parents.contains_key(file)
+        {
+            return None;
+        }
+        let Some(incoming) = parents.get(file).filter(|edges| !edges.is_empty()) else {
+            return facts
+                .role_provenance
+                .edges
+                .is_empty()
+                .then(|| BTreeSet::from([file.to_path_buf()]));
+        };
+        let mut roots = BTreeSet::new();
+        for edge in incoming {
+            roots.extend(self.execution_context(&edge.parent)?.roots);
+        }
+        Some(roots)
+    }
+
     fn execution_context_height(
         &self,
         file: &Path,
