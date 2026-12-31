@@ -347,8 +347,8 @@ fn is_plain_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|c| crate::analysis::is_name_letter(c) || c == '_')
 }
 
 /// The comma-separated arguments of a macro call, each as source text. A

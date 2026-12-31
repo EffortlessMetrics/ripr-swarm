@@ -33,7 +33,7 @@ Start here:
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     - reach yes: Related tests appear to reach is_separator: comma_separates, dot_does_not_separate
     - infection weak: Related tests contain input values, but the equality-boundary check is missing
-    - 7 more detail line(s) in --format human-full
+    - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

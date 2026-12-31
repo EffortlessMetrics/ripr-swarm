@@ -318,12 +318,94 @@ fn constructed_class(expression: &str) -> Option<String> {
     ts_is_one_argument_list(rest[class.len()..].trim_start()).then(|| class.to_string())
 }
 
+/// `true` when `line_index` starts inside a template literal (not an
+/// interpolation expression), so a diff on that line must not drive owner
+/// branch reads.
+fn line_index_starts_in_template_literal(source: &str, line_index: usize) -> bool {
+    let mut line = 0usize;
+    let mut in_template = false;
+    let mut in_string = None::<char>;
+    let mut in_line_comment = false;
+    let mut in_block_comment = false;
+    let mut chars = source.chars().peekable();
+    while let Some(c) = chars.next() {
+        if line == line_index {
+            return in_template;
+        }
+        if c == '\n' {
+            in_line_comment = false;
+            line += 1;
+            continue;
+        }
+        if in_line_comment {
+            continue;
+        }
+        if in_block_comment {
+            if c == '*' && chars.peek() == Some(&'/') {
+                chars.next();
+                in_block_comment = false;
+            }
+            continue;
+        }
+        if let Some(quote) = in_string {
+            if c == '\\' {
+                chars.next();
+                continue;
+            }
+            if c == quote {
+                in_string = None;
+            }
+            continue;
+        }
+        if in_template {
+            if c == '\\' {
+                chars.next();
+                continue;
+            }
+            if c == '$' && chars.peek() == Some(&'{') {
+                chars.next();
+                in_template = false;
+                continue;
+            }
+            if c == '`' {
+                in_template = false;
+            }
+            continue;
+        }
+        match c {
+            '`' => in_template = true,
+            '"' | '\'' => in_string = Some(c),
+            '/' if chars.peek() == Some(&'/') => {
+                chars.next();
+                in_line_comment = true;
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                in_block_comment = true;
+            }
+            _ => {}
+        }
+    }
+    line == line_index && in_template
+}
+
+/// `true` when some line equal to `line_text` lies inside a template literal.
+fn any_trimmed_line_in_template_literal(source: &str, line_text: &str) -> bool {
+    let target = line_text.trim();
+    source.lines().enumerate().any(|(index, line)| {
+        line.trim() == target && line_index_starts_in_template_literal(source, index)
+    })
+}
+
 /// The classes the changed `if` (`line_text`, found once in the owner)
 /// returns on its true and false branches, each `return new X(...)`, read by
 /// the RIPR-SPEC-0027 branch scan. String and comment text is blanked first
 /// so a message such as `"missing"` does not stop the scan. The masker keeps a
 /// comment's line breaks, so a multi-line comment keeps line counts aligned.
 fn branch_classes(owner_source: &str, line_text: &str) -> Option<(String, String)> {
+    if any_trimmed_line_in_template_literal(owner_source, line_text) {
+        return None;
+    }
     let blank = |text: &str| ts_mask_literals_and_comments(text).replace(['"', '\'', '`'], " ");
     let masked = blank(owner_source);
     let lines: Vec<&str> = masked.lines().collect();
