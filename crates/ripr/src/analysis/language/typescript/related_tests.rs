@@ -8349,6 +8349,26 @@ pub(crate) fn import_alias_owner_locals<'t>(
         .collect()
 }
 
+/// The locals that `test` imports the owner as and calls: a rename
+/// (`import { owner as local }`) or the default export under any name
+/// (`import local from "./owner"`, `const local = require("./owner")`, #23640).
+pub(crate) fn imported_owner_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<&'t str> {
+    let mut locals = import_alias_owner_locals(test, owner, alias_map, workspace_root);
+    locals.extend(default_import_locals(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+        true,
+    ));
+    locals
+}
+
 /// Shadow-checked named imports of the owner in this one test.
 pub(crate) fn named_import_owner_locals<'t>(
     test: &'t TypeScriptTest,
