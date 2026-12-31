@@ -792,7 +792,7 @@ fn str_parse_delegation_target(function: &ast::Fn, self_type: &str) -> Option<St
     }
     let ret = function.ret_type()?.ty()?;
     let ret = ret.syntax().text().to_string().replace(' ', "");
-    if !(ret.contains(&format!("Result<Self,")) || ret.contains(&format!("Result<{self_type},"))) {
+    if !(ret.contains("Result<Self,") || ret.contains(&format!("Result<{self_type},"))) {
         return None;
     }
     Some("from_str".to_string())
