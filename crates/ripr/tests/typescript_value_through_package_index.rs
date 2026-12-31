@@ -50,6 +50,7 @@ fn classes(source: &str, index: &str, test_file: &str, test: &str) -> Result<Vec
         ("packages/b/package.json", PACKAGE_B),
         ("packages/b/src/z.ts", "export const z = 1;\n"),
         (test_file, test),
+        ("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n"),
         ("change.diff", diff.as_str()),
     ] {
         let path = scratch.0.join(name);
