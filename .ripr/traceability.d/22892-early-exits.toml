@@ -1,0 +1,14 @@
+# Early exits on both versions (#22892).
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = [
+  "fixtures/early_exit_before_the_change_agreeing",
+  "fixtures/early_exit_before_the_change_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/early_exit_before_the_change_agreeing",
+  "fixtures/early_exit_before_the_change_separating",
+]

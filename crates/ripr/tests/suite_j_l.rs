@@ -44,6 +44,10 @@ mod library_example_check_diff;
 mod library_example_explain;
 #[path = "library_example_render_json.rs"]
 mod library_example_render_json;
+#[path = "limit_call_21263.rs"]
+mod limit_call_21263;
+#[path = "limit_call_callers_21263.rs"]
+mod limit_call_callers_21263;
 #[path = "linguist_attributes_scope.rs"]
 mod linguist_attributes_scope;
 #[path = "literal_arithmetic_observation.rs"]
@@ -68,6 +72,8 @@ mod local_namesake_of_the_owner;
 mod local_snapshot_helper_limit;
 #[path = "local_value_transfer_semantics.rs"]
 mod local_value_transfer_semantics;
+#[path = "locked_write_23301.rs"]
+mod locked_write_23301;
 #[path = "loop_accumulator_call_term.rs"]
 mod loop_accumulator_call_term;
 #[path = "loop_accumulator_pin.rs"]

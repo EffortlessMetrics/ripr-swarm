@@ -1,0 +1,2 @@
+crates/ripr/tests/locked_write_23301.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove a write behind a mutex both versions agree on is not credited. No shell, network, or user-repository mutation.
+crates/ripr/tests/locked_write_23301.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

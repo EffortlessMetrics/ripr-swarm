@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,5 @@
+ pub fn first_code(items: u32) -> Option<u32> {
+-    if items > 10 {
++    if items >= 10 {
+         Some(items)
+     } else {
+         None

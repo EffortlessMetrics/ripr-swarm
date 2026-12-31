@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,5 @@
+ use std::time::Duration;
+ 
+ pub fn padded(left: Duration) -> u128 {
+-    left.as_millis() * 2
++    left.as_millis() + 2
+ }

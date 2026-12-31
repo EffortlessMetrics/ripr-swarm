@@ -92,13 +92,30 @@ fn extreme(name: &str, values: &[Operand]) -> Option<Option<Operand>> {
     Some(best.cloned())
 }
 
-fn order(left: &Operand, right: &Operand) -> Option<Ordering> {
+pub(super) fn order(left: &Operand, right: &Operand) -> Option<Ordering> {
     match (left, right) {
         (Operand::Int { value: left, .. }, Operand::Int { value: right, .. }) => {
             Some(left.cmp(right))
         }
         (Operand::Text(left), Operand::Text(right)) => Some(left.cmp(right)),
         (Operand::Bool(left), Operand::Bool(right)) => Some(left.cmp(right)),
+        (Operand::Maybe(Some(left)), Operand::Maybe(Some(right))) => order(left, right),
+        // `None` comes before every `Some`.
+        (Operand::Maybe(_) | Operand::Empty(_), Operand::Maybe(_) | Operand::Empty(_)) => {
+            let is_some = |value: &Operand| matches!(value, Operand::Maybe(Some(_)));
+            Some(is_some(left).cmp(&is_some(right)))
+        }
+        // The first part that differs decides, then the length.
+        (Operand::List(left), Operand::List(right))
+        | (Operand::Vector(left), Operand::Vector(right)) => {
+            for (left, right) in left.iter().zip(right) {
+                match order(left, right)? {
+                    Ordering::Equal => {}
+                    decided => return Some(decided),
+                }
+            }
+            Some(left.len().cmp(&right.len()))
+        }
         _ => None,
     }
 }

@@ -252,50 +252,32 @@ fn a_changed_error_return_in_a_guard_the_tests_enter_names_nothing() -> Result<(
 }
 
 #[test]
-fn shared_refusals_keep_the_exposed_reading_for_error_returns() -> Result<(), String> {
+fn shared_refusals_name_no_guard_for_error_returns() -> Result<(), String> {
     type Tweak = fn(&str) -> String;
-    // #20277: with a compound guard the unentered-guard reading refuses, but
-    // every exact pin's call (`discount(-1, 1)`) leaves at the first guard,
-    // and no test enters `if price > 1_000_000 && qty > 0`, so no test
-    // catches the edit: `weakly_exposed` is the honest reading there. The
-    // mutable and rebound parameters keep `exposed` because the earlier-exit
-    // reader refuses them too.
-    let rows: [(&str, Tweak, ExposureClass); 3] = [
-        (
-            "a mutable parameter",
-            |source| source.replace("price: i64", "mut price: i64"),
-            ExposureClass::Exposed,
-        ),
-        (
-            "a compound guard",
-            |source| {
-                source.replace(
-                    "if price > 1_000_000 {",
-                    "if price > 1_000_000 && qty > 0 {",
-                )
-            },
-            ExposureClass::WeaklyExposed,
-        ),
-        (
-            "a rebound parameter",
-            |source| {
-                source.replace(
-                    "    }\n    if price > 1_000_000 {",
-                    "    } let price = price + 0;\n    if price > 1_000_000 {",
-                )
-            },
-            ExposureClass::Exposed,
-        ),
+    let rows: [(&str, Tweak); 3] = [
+        ("a mutable parameter", |source| {
+            source.replace("price: i64", "mut price: i64")
+        }),
+        ("a compound guard", |source| {
+            source.replace(
+                "if price > 1_000_000 {",
+                "if price > 1_000_000 && qty > 0 {",
+            )
+        }),
+        ("a rebound parameter", |source| {
+            source.replace(
+                "    }\n    if price > 1_000_000 {",
+                "    } let price = price + 0;\n    if price > 1_000_000 {",
+            )
+        }),
     ];
-    for (label, tweak, expected) in rows {
+    for (label, tweak) in rows {
         let found = readings_with(MISSING_TESTS, 12, &tweak)?;
-        if found
-            .iter()
-            .any(|(class, named)| *named || *class != expected)
-        {
-            return Err(format!(
-                "{label} must read {expected:?} and unnamed: {found:?}"
-            ));
+        // These tests pass on both versions, so running the function may
+        // withhold the credit (#20831, #21535). The guard reading itself
+        // answers for no finding.
+        if found.is_empty() || found.iter().any(|(_, named)| *named) {
+            return Err(format!("{label} must name no guard: {found:?}"));
         }
     }
     Ok(())

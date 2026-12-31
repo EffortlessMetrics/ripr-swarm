@@ -5877,7 +5877,10 @@ assertions. This repair shares the existing callback without that larger migrati
     attribute, no `!` or `-` directly before another, at most 160
     tokens, 8 `if`s and 8 nested brackets. An owner call that needs more
     than 12 nested or 64 calls in all has no value. Any other owner
-    keeps the reading it had.
+    keeps the reading it had, unless its whole body can be run with the
+    functions of its file (#21263): then `cut(3)`, 6 on both versions,
+    reads `weakly_exposed` also in an owner of two integer types, one that
+    calls a helper, and one past these limits.
 
 ## Test Mapping
 
@@ -7610,7 +7613,7 @@ branches and keep `exposed`.
 
 When the owner does not return one integer or `bool`, the evaluation above runs
 its body on the call's arguments, once per version. It reads immutable `let`s,
-`if` statements that return, and a tail expression. The parameters have to be
+`if` statements that return, a `match` on literals, and a tail expression. The parameters have to be
 integers, `bool`, `&str` or `String`. The values it holds are string and
 character literals, `vec![..]`, `Some`, `None`, `Ok`, `Err`, and a constant or
 unit variant spelled with a path.
@@ -7624,8 +7627,8 @@ or `vec!` gets no answer; an import from the standard library is not its own.
 
 A body or an operand that is not read keeps its credit. These still read
 `exposed` although the assertion passes on both versions: a comparison with a
-named constant (`n >= LIMIT`), a `match` or `format!` tail, a method owner,
-`map_or`, and `u8::try_from(..).is_ok()`.
+named constant (`n >= LIMIT`), a `format!` tail or one that matches on more than
+literals, a method owner, `map_or`, and `u8::try_from(..).is_ok()`.
 
 The tests are `crates/ripr/tests/equal_branch_projection_20307.rs`.
 
@@ -7652,6 +7655,412 @@ read of the local hides the change and another shows it, as in
 `r.abs() + r`, the credit stays.
 
 The tests for both parts are `crates/ripr/tests/part_read_21523.rs`.
+
+### A returned text another input also gives (#20831)
+
+`if n == 0 { return "0s"; }` changed to `return "0sec";` read `exposed` beside
+`assert_eq!(f(3), "0sec")`, because the assertion and the changed line share
+the text. `f(3)` returns `"0sec"` from the tail on both versions.
+
+For a changed returned value the evaluation above also refuses an assertion
+when each compared operand is read and has one value on both versions. Several
+calls of the owner are read together. An operand that is not read (a named
+constant as the input, a loop variable, a tail with an unread call) keeps its
+credit, and so does an assertion whose call takes the changed exit.
+
+This reading is asked of a finding that is otherwise `exposed`, and it needs
+all of these:
+
+- At least one assertion of the related tests calls the owner, and every such
+  assertion has one value on both versions. An assertion on the owner that is
+  not read keeps the credit, since it may notice the change.
+- The related tests do nothing else with what the owner returns. A test that
+  checks it by hand keeps the credit: `if f(0) != "0sec" { panic!(..) }`, a
+  `match` or `let .. else` on it, `f(0).unwrap();`.
+- No test in these files runs the owner by another way: a helper that calls it,
+  another function that uses its result, a renaming import, or a value that
+  holds the function. Such a test may notice the change.
+- No test in another file does so either, and no test of these files does it
+  through another file. The other files are searched for the owner's name and
+  the names of its callers. A parameter, an earlier `let` or a field of that name
+  is not the owner, and a private function of another file is not a caller. More
+  than 64 such files, or one that does not parse, keep the credit.
+- Some other input gives the owner two values. The versions are run on up to
+  512 inputs made from the numbers and texts that the code and its tests spell.
+  A rewrite such as `2 * n` for `n * 2` has none, so the test that pins its
+  value keeps `exposed`.
+
+The body may also end in a `match` whose patterns are literals, `|` and `_`.
+
+The tests are `crates/ripr/tests/string_exit_other_input_20831.rs`.
+
+### A struct field both versions build alike (#20934)
+
+`minor: minor * 2` changed to `minor: minor + 2` builds the same `Version` for
+`minor` 2, so `assert_eq!(bump(1, 2, 3), Version { major: 1, minor: 4, patch: 3 })`
+passes on both versions. The finding reads `weakly_exposed`, as it does when a
+function returns the number itself.
+
+A changed field uses the evaluation above, which holds a struct literal by its
+path and its fields and reads one field with `.name`. Structs are compared
+field by field, so the type's own `PartialEq` is not asked. A literal with
+`..base`, a field built by a call that is not read, and a
+method on the struct keep their credit.
+
+The tests are `crates/ripr/tests/struct_field_same_value_20934.rs`.
+
+### Other forms of a returned value both versions agree on (#20956)
+
+`format!("v{}", n * 2)` changed to `format!("v{}", n + 2)` returns `"v4"` for 2
+on both versions, so `assert_eq!(label(2), "v4")` reads `weakly_exposed`. The
+evaluation above also reads:
+
+- `format!` with `{}` and `{name}` placeholders;
+- a tuple struct or a variant with fields, by its path and its fields;
+- a changed `match` arm, and an owner that returns a plain number;
+- `f64` and `f32` values: casts, `+ - * /`, comparisons and exact rounding;
+- `sum()` and `product()` of integers that are not negative, and `map`,
+  `filter`, `any`, `all` and `collect` over a slice, an array or a vector, with
+  a closure of one name;
+- `rev`, `skip`, `take`, `first` and `last` of those, and the `trim` methods of
+  ASCII text.
+
+A width, a precision or `{:?}` in `format!`, and arithmetic between two float
+literals without a type, are not read, so the finding keeps its credit.
+
+The tests are `crates/ripr/tests/returned_form_same_value_20956.rs`.
+
+### A receiver both versions agree on (#20969)
+
+`Some(self.k * 2)` changed to `Some(self.k + 2)` returns `Some(4)` on both
+versions for `C { k: 2 }`, so an assertion on that receiver reads
+`weakly_exposed`. A changed function without a receiver, called as `C::f(2)`, is
+run on each version in the same way, and `Self` in it is the type's name. The evaluation above runs a method with `self` held as the
+struct literal the test builds, or as the value of a constructor
+(`C::new(2)`) that is the only function of its name on the type and whose body
+the evaluation reads.
+
+The owner's file has to declare the struct at its top level, once and without a
+type parameter, so that each number is held to the type its field has. The
+method has to be the only one of its name on the type. A field of any type but
+a number, a text or a list of those is not read. Any other call, a `mut`
+binding, `&mut self` and a file with an item macro keep the finding's credit.
+
+The tests are `crates/ripr/tests/receiver_same_value_20969.rs`.
+
+### A write both versions agree on (#20986)
+
+`self.k *= 2;` changed to `self.k += 2;` leaves 4 in `C { k: 2 }` on both
+versions, so `assert_eq!(c.k, 4)` after the call reads `weakly_exposed`.
+
+The assertion reads a place and not a call, so the test's statements ahead of it
+are run on each version: a `let` whose value the evaluation reads, and a call of
+the changed function on such a local, as the receiver or as a `&mut` argument.
+The function's body may assign to a local, a field or a `&mut` parameter, and
+call `push`, `push_str` and `clear`.
+
+A name that any other statement of the test mentions is forgotten, since the
+statement may have written it. An assertion on a forgotten name, one inside a
+block or a loop, and a body with a statement that is not read keep the finding's
+credit. So does a test in which another assertion differs between the versions or
+is not read.
+
+A `call_deletion` finding is not asked. It says whether a test notices the call
+gone, and two versions that both hold the call do not tell.
+
+The tests are `crates/ripr/tests/written_same_value_20986.rs`.
+
+### A write behind a mutex both versions agree on (#23301)
+
+`*self.t.lock().unwrap() = n * 2;` changed to `n + 2` leaves 4 on both versions
+for `n` of 2, so `assert_eq!(*b.t.lock().unwrap(), 4)` after the call reads
+`weakly_exposed`. A mutex is read as a struct with one field, and
+`lock().unwrap()`, with `expect` or `unwrap_or_else` in place of `unwrap`, as
+that field. `let mut held = self.t.lock().unwrap();` names the value until its
+block ends, and what `held` holds then is left in the mutex.
+
+The one finding on such a line is a `call_deletion`, because of its `lock()`. It
+is asked about the write, unlike the `call_deletion` of any other line.
+
+A mutex can be written through `&self` and through a second `Arc`. So the credit
+stays when the function or the test may reach the value by another name: a
+`clone()`, a local or a returned value that holds a mutex, or a reference to one.
+It also stays after `drop(held)`, with `if let Ok(held) = self.t.lock()`, and for
+an `RwLock` or a `RefCell`.
+
+The tests are `crates/ripr/tests/locked_write_23301.rs`.
+
+### A comparison both versions return one value after (#21006)
+
+`if n > 5 || self.k > 0` changed to `if n >= 5 || self.k > 0` returns the same
+value at 5 on `C { k: 1 }`, since `self.k > 0` decides there. An assertion on
+that call reads `weakly_exposed`.
+
+The evaluation above is asked about a changed condition only when a related test
+is established at the input that separates the old condition from the new one.
+Without such a test the finding already asks for that input, and its reading
+does not change.
+
+The tests are `crates/ripr/tests/condition_same_result_21006.rs`.
+
+### Constants and guarded arms (#21014)
+
+The evaluation reads a constant by its value: `f(TWO)` is `f(2)` beside
+`const TWO: u64 = 2;`. The owner's file or the test's body has to declare the
+name once, with a number, a `bool`, a text or a list of these as its type. A
+constant whose lines the diff changes is not read, since the old version has
+another value. A constant of the test's body is not read when the owner spells
+the same name. `u64::MAX`, `i32::MIN` and the other integer limits are read too,
+and so is a guarded `match` arm (`x if x > 5 => ..`).
+
+The tests are `crates/ripr/tests/constant_inputs_21014.rs`.
+
+### One of several collected results (#21131)
+
+`let both = vec![f(10), f(11)]; assert_eq!(both[1], true)` compares the result
+at 11 only. Beside `n > 10` changed to `n >= 10` both versions give `true`
+there, so the assertion reads `weakly_exposed`; `both[0]` keeps its credit. The
+calls of `vec!` and `format!` are followed to the assertion that reads them, and
+`&`, `|` and `^` between booleans and `len()` of a list are evaluated.
+
+The tests are `crates/ripr/tests/collected_results_21131.rs`.
+
+### A struct handed to the function (#21261)
+
+A parameter of type `C`, `&C` or `&mut C` is read when the owner's file declares
+the struct once, without a type parameter, and the function is an item of that
+file or a method of the struct. The field types come from the declaration, as
+they do for `self` (#20969). `f(&C { k: 2 })` then has a value on each version,
+and what the function writes through `&mut C` is compared field by field. A field
+of another type than a number, a `bool`, a text or a list of these is not read,
+and a function that uses one keeps its credit.
+
+The tests are `crates/ripr/tests/struct_argument_same_value_21261.rs`.
+
+### A result read through a match, a closure or a list (#21262)
+
+Where the owner's value is read on both versions, so is what the test does with
+it: a `match` without guards over literals, `Some(..)`, `Ok(..)`, `Err(..)` and
+`None`; `map`, `map_err`, `and_then`, `unwrap_or_else`, `is_some_and` and
+`is_ok_and` with a closure of one argument; `contains` on a list; and `{:?}` of a
+number or a `bool`. `f(10).map(|n| n + 1).unwrap_or(11)` is 11 on both versions of
+`n > 10` changed to `n >= 10` and reads `weakly_exposed`; `unwrap_or(0)` keeps its
+credit. A closure or an arm that reads another local is not evaluated.
+
+The tests are `crates/ripr/tests/hidden_result_same_value_21262.rs`.
+
+### An old expression that names another function (#21318)
+
+`helper(n)` replaced by `n * 3` gives 12 at 4 on both versions when `helper(4)`
+is 12, so `assert_eq!(f(4), 12)` reads `weakly_exposed`. To see that, a version
+runs the functions it calls. A function is run when the owner's file declares its
+name once, at the top, in a module that stands there (`limits::raised(n)`) or in
+an inherent `impl` (`Rate::of(n)`), when the diff leaves its lines alone, and when
+its body is one the evaluation reads. It takes no type parameter, writes nothing
+its caller sees and has no attribute that may remove it. Calls nest at most eight
+deep. Constants are read in the same three places, `i64::from(n)` keeps the
+value, and an `unsafe` block gives the value of its tail.
+
+An old expression that is not worked out keeps the credit, since a real
+replacement of `old_helper(n)` is noticed by its tests. So does one that equals
+the new one at every tried input (`n.wrapping_mul(3)` for `n * 3`): no test can
+notice that rewrite (#20831).
+
+The tests are `crates/ripr/tests/old_expression_same_value_21318.rs`.
+
+### The condition of a bare `assert!` (#21370)
+
+`assert!(!f(0, false))` compares its condition with `true`, so the condition is
+evaluated on both versions like a side of an equality. Beside `x > 100 && flag`
+changed to `x > 100 || flag` both operands are false at that input, both versions
+return `false`, and the assertion reads `weakly_exposed`. `assert!(f(0, true))`
+keeps its credit: the operators differ where exactly one operand is true. A
+condition that is not worked out keeps its reading.
+
+The tests are `crates/ripr/tests/connective_same_value_21370.rs`.
+
+### The letter case and the padding of a returned text (#21438)
+
+`format!("{:03}", n)` changed to `format!("{:02}", n)` prints `123` for 123 on
+both versions, so `assert_eq!(f(123), "123")` reads `weakly_exposed`, and
+`assert_eq!(f(7), "07")` keeps its credit. The same holds for `to_lowercase()`
+changed to `to_uppercase()` beside a text without letters.
+
+The evaluation reads a placeholder's fill, alignment, width, zeros and
+precision, and `?` for integers and `bool`. A sign (`+`), `#`, another radix, a
+width taken from an argument, a placeholder that takes its argument by number
+and `?` for a text or a float are not read. Such a text keeps its reading.
+
+The tests are `crates/ripr/tests/text_format_21438.rs`.
+
+### A test that hands its inputs to a check or a table (#21474)
+
+`check(12, true)` with `fn check(n: i64, want: bool) { assert_eq!(fizz(n), want); }`
+asserts about `n` and `want`, which have a value only per call, and
+`for (x, want) in [(5, 5), (3, 3)] { assert_eq!(limit(x), want); }` only per row.
+Such a test is written out once per call and per row, with the names bound to
+the values, and each of these cases is read like a test of its own. The
+assertion loses its credit when every case has one value on both versions while
+another input tells them apart. One case that tells them apart keeps it.
+
+A test is written out only in full. It keeps its reading when a check is called
+anywhere but in a statement of its own, when a check or a loop may stop early
+(`return`, `?`, `break`), is generic or binds something `mut`, when the table is
+not spelled out in the test, and past 64 cases.
+
+Three more things are read for this: an `Option` argument, a comparison of two
+texts, and a call that the diff takes out of the returned expression, which no
+test notices when they all agree with both versions.
+
+The tests are `crates/ripr/tests/check_cases_21474.rs`.
+
+### An error on the line of a guard that moved (#21535)
+
+`if n < 5 { return Err(E::Low); }` changed to `n <= 5` has a finding for the
+condition and one for the returned error. The error is the same on both versions,
+so a test that asserts it for 1 observes nothing of the change. The finding for
+the error is therefore asked the same question as the others: it loses its
+credit when every related test has one value on both versions of the whole owner
+while another input tells them apart. A test of 5 keeps it.
+
+The tests are `crates/ripr/tests/unchanged_error_21535.rs`.
+
+### An item of another file that the owner names (#21792)
+
+`use crate::limits::GAP;` above `n + GAP` names a constant of another file. For
+the run on both versions, the owner's file is read as if that constant stood in
+it. The same holds for a function without type parameters and for a struct, and
+for the forms `use super::limits::GAP;`, `use crate::limits::*;`, and
+`limits::GAP` under `use crate::limits;` or `mod limits;`.
+
+An item is taken from the other file only when all of these hold; otherwise the
+finding keeps its reading.
+
+- Every module on the way is declared once by a plain `mod name;`, and its file
+  is indexed.
+- The diff changes neither the other file nor the lines that import or declare
+  it, and no module of the crate is added, moved or gated.
+- The other file declares the name once, at its top.
+- What the item itself names belongs to `std`, or can be taken along in the same
+  way without meeting a name of the owner's file.
+
+A renamed import, a re-export and an associated constant are not followed.
+
+The tests are `crates/ripr/tests/items_of_another_file_21792.rs`.
+
+### More forms of the changed function (#21660)
+
+The run on both versions reads these forms of the changed function too. An
+assertion keeps no credit when it has one value on both versions while another
+input tells them apart, and keeps it when it separates them.
+
+- **Parameters and results.** An enum of the file, with the fields its variants
+  carry; an array, also of a length that is a `const` parameter; a tuple; a
+  reference; the value in a `Box`, `Rc` or `Arc`; a struct with a lifetime; and a
+  type parameter whose bounds only let the function clone, compare or print the
+  value, or read it as a text (`AsRef<str>`, `Into<String>`).
+- **Patterns.** Variants, structs, tuples, slices with one `..`, ranges,
+  alternatives, guards and bound names, in `match`, `if let`, `let .. else`,
+  `matches!` and `for`. A name in capitals without a path may be a constant, so
+  its pattern is not read.
+- **Statements.** `for` over a list or a range and `while`, up to 256 turns, with
+  `break` and `continue`; `assert!`, `assert_eq!` and `assert_ne!` that hold; a
+  print of plain names; a constant, a function or an import from `std` declared
+  in the body.
+- **Values.** `Size { w, ..base }`, with a base that is a value or a derived
+  `Default`; `==` on an enum that derives `PartialEq`; and `Kind::High as i32`.
+
+A version is not read, and the finding keeps its reading, when an enum's lines are
+in the diff, when a type has a type parameter or a `cfg` on a variant, when a name
+that a pattern binds is written, or when a `break` leaves a label or carries a
+value.
+
+A parameter or a local that has the changed function's name is not a use of that
+function (#21819), and `type Err = ..;` in an `impl` gives `Err` no other meaning
+(#21900).
+
+The tests are `crates/ripr/tests/changed_function_forms_21660.rs`.
+
+### More of the standard library in the changed function (#21662, #21789)
+
+The run on both versions computes these too:
+
+- **Numbers.** Bit counts and rotations, `abs_diff`, `div_ceil`, `isqrt`, `ilog2`,
+  `overflowing_add` and its siblings, `T::try_from(n)`, `T::from_str_radix(text, radix)`
+  and `text.parse::<T>()`. A result that depends on the width of `usize` is not read.
+- **Decimals.** `sqrt`, a power of whole numbers that stays whole, `hypot` with a
+  whole result, `min`, `max`, `clamp`, sums, and the fixed points of the other
+  functions, such as `exp` at 0. Std leaves the last digit of their other results
+  open, so those are not read.
+- **Orders.** `cmp`, `partial_cmp` and the methods and patterns of `Ordering`.
+- **Durations.** The constructors of `Duration`, its parts, sums and comparisons.
+- **Lists and texts.** `fold`, `filter_map`, `enumerate`, `zip`, `take_while`, `find`,
+  `position`, `flatten`, `split_at`, `windows`, `splitn`, `strip_prefix`, `replace`,
+  `join` and similar methods; a closure of one or two patterns, a closure held in a
+  local, or a named function of std; and `sort`, `sort_by_key`, `dedup`, `retain`,
+  `reverse`, `truncate` and `extend` as statements.
+- **Texts from `format!`.** A sign, `#`, another radix, `{:?}` of numbers, texts,
+  options, results and lists, and arguments and widths given by name or number.
+  `{:?}` of a text of one letter is not read, because a `char` has other quotes.
+- **The rest of #22140.** A list of characters as the pattern of a text method,
+  `f64::INFINITY` and the other limits and constants of a decimal, `mem::swap` of two
+  places, `binary_search` in a sorted list without equal hits, and the order of two
+  options, tuples or lists. `f64::NAN` equals nothing and is not read.
+
+`collect()` gives a list, a `String`, or a `Result` or an `Option` of a list, as the
+type argument or the declared type says. A set, a map or a queue holds other values
+than it was given, so it is not read.
+
+### Methods of the file's own types (#22839, #21686)
+
+The run on both versions also runs a method that the changed function, or the test,
+calls on a struct or an enum of the owner's file: one the type declares, one a trait
+of the file gives it, or the `add`, `sub`, `mul`, `div` or `rem` behind an operator.
+A parameter `&dyn Rate`, `impl Rate` or `R: Rate` holds a value of the types the file
+implements its trait `Rate` for, and all of them are tried for an input that tells the
+versions apart.
+
+The method is not run when several `impl` blocks may answer the call, when an `impl`
+for a type parameter declares the name, when an item macro stands in the file, when
+the diff touches the method, or when it takes `&mut self`. A type that the test's
+file declares is not read, whether or not the owner's file has one of that name.
+
+### 128-bit numbers and durations (#21946)
+
+The run on both versions reads numbers of `u128` and `i128` as far as an `i128` goes,
+and has no value for one beyond. What depends on the limits of the type (`checked_add`,
+`wrapping_mul`, a shift) is not read for them. A parameter `std::time::Duration` is
+tried in seconds, milliseconds and nanoseconds. A type of that name from another crate
+is built by calls that are not read, so its tests keep their credit.
+
+### Early exits and values taken one by one (#22892)
+
+The run on both versions follows `?` and `return` out of an expression. An error that
+`?` may turn into another type is held as that error, which is one value for one
+error. `text.parse()` gives the type that the `let`, the `?` and the signature around
+it settle; where they do not, it is not read. `next()` on a local iterator and `pop()`
+take their value out before the rest of the statement is read. A call that may be
+skipped, in a closure, a branch or the right side of `&&`, is not read.
+
+### A return before the changed condition (#22965)
+
+A test at the boundary of a changed condition shows nothing when the function has
+returned before it. The run on both versions reads an owner that returns a number from
+inside a `for`, `while`, `loop`, `match`, `if let`, `let .. else` or block, as it
+already read one that returns a text. One value on both versions, for arguments at
+which the condition itself answers differently, withholds the credit. A `loop` is
+followed for a bounded number of turns, and one that ends with a value is not read. A
+loop over a value that is not read keeps the earlier reading. A `return` in a plain
+`if` among the statements of the function is left to the infection stage, which names
+the input that is missing.
+
+### Sets, maps and queues (#22920)
+
+The run on both versions holds `HashSet`, `BTreeSet`, `HashMap` and `BTreeMap` by their
+keys, and a `VecDeque` as a list. `insert` and `remove` give what std gives, and a
+write through `entry(key).or_insert(value)` or `or_default()` is followed. `HashMap` and
+`HashSet` give several entries in no settled order, so a function that walks through
+them is not read, while counting and looking up are. Other collections are not read.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 

@@ -1,0 +1,14 @@
+# Methods, traits and operators of the file on both versions (#22839).
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = [
+  "fixtures/method_calls_own_method_agreeing",
+  "fixtures/method_calls_own_method_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/method_calls_own_method_agreeing",
+  "fixtures/method_calls_own_method_separating",
+]

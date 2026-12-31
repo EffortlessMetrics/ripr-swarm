@@ -1,0 +1,14 @@
+# More of the standard library, and constructors a changed method calls, on both versions (#21662, #21900).
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = [
+  "fixtures/method_builds_with_constructor_agreeing",
+  "fixtures/method_builds_with_constructor_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/method_builds_with_constructor_agreeing",
+  "fixtures/method_builds_with_constructor_separating",
+]

@@ -70,6 +70,12 @@ mod standard_wrapper_disclosure;
 mod starter_examples;
 #[path = "string_continuation_text_probe_family.rs"]
 mod string_continuation_text_probe_family;
+#[path = "string_exit_other_input_20831.rs"]
+mod string_exit_other_input_20831;
+#[path = "struct_argument_same_value_21261.rs"]
+mod struct_argument_same_value_21261;
+#[path = "struct_field_same_value_20934.rs"]
+mod struct_field_same_value_20934;
 #[path = "subdirectory_root_repair_route.rs"]
 mod subdirectory_root_repair_route;
 #[path = "summary_comment_ledger_row.rs"]
@@ -90,6 +96,8 @@ mod test_file_macro_crate_path;
 mod test_file_type_call_identity;
 #[path = "tested_private_helper_reach_21668.rs"]
 mod tested_private_helper_reach_21668;
+#[path = "text_format_21438.rs"]
+mod text_format_21438;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
 #[path = "tokio_select_versions_20595.rs"]
@@ -118,6 +126,8 @@ mod unary_tail_return_pin;
 mod uncertain_delivery_helper;
 #[path = "unchanged_closure_tail.rs"]
 mod unchanged_closure_tail;
+#[path = "unchanged_error_21535.rs"]
+mod unchanged_error_21535;
 #[path = "unindexed_guidance.rs"]
 mod unindexed_guidance;
 #[path = "unindexed_member_own_path.rs"]
@@ -184,5 +194,7 @@ mod wrapped_call_arguments_helper_chain;
 mod wrapper_fixed_argument;
 #[path = "wrapping_helper_20329.rs"]
 mod wrapping_helper_20329;
+#[path = "written_same_value_20986.rs"]
+mod written_same_value_20986;
 #[path = "zero_factor_product_19699.rs"]
 mod zero_factor_product_19699;
