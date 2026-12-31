@@ -479,6 +479,7 @@ test = [
   { name = "owner_module_constant", path = "tests/owner_module_constant.rs", test = false },
   { name = "owner_pin_execution", path = "tests/owner_pin_execution.rs", test = false },
   { name = "owner_pin_helper_wrapped_call", path = "tests/owner_pin_helper_wrapped_call.rs", test = false },
+  { name = "owner_pin_named_expected", path = "tests/owner_pin_named_expected.rs", test = false },
   { name = "owner_result_binding_rebinding", path = "tests/owner_result_binding_rebinding.rs", test = false },
   { name = "owner_result_field_unicode_receiver", path = "tests/owner_result_field_unicode_receiver.rs", test = false },
   { name = "owner_result_match_arm_assertion", path = "tests/owner_result_match_arm_assertion.rs", test = false },
