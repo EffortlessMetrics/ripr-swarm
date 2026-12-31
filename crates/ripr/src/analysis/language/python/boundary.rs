@@ -4293,7 +4293,7 @@ mod case_keywords;
 mod constructor_rows;
 mod derived_numeric_local;
 mod moved_bound;
-mod setup_side;
+pub(super) mod setup_side;
 
 pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
 
