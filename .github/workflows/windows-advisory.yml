@@ -278,10 +278,10 @@ jobs:
     needs: windows-advisory-integration
     if: ${{ !cancelled() && !inputs.runner_probe_only && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'windows-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: windows-latest
-    # The hosted maximum. The cargo step deadlines below sum to 480 minutes
-    # (15+15+45+20+15+45+115+95+20+20+25+50: checks, runner build,
-    # no-default-features unit tests and doctests, the test-binary build, both unit runs, both
-    # doctest runs, real-ACL and file-policy), more than any job may run, so
+    # The hosted maximum. The cargo step deadlines below sum to 515 minutes
+    # (15+15+45+20+15+45+35+115+95+20+20+25+50: checks, runner build,
+    # no-default-features unit tests and doctests, the test-binary build and its
+    # second pass, both unit runs, both doctest runs, real-ACL and file-policy), more than any job may run, so
     # they cannot all be exhausted in one night. A night that does is cancelled
     # by this limit and fails the job; it cannot report green. Before the
     # integration targets moved to their own jobs, nights took about 4 hours
@@ -419,6 +419,29 @@ jobs:
         shell: bash
         run: |
           mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log target/windows-build.log --status target/windows-build.status -- cargo test --workspace --no-run || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
+
+      # #20633: on hosted Windows the build above can fail two ways: rustc runs
+      # out of commit memory ("failed to mmap ... The paging file is too small
+      # (os error 1455)", cargo exit 101, run 52456475225), or the 40-minute
+      # deadline ends it (status 124, run 52907601902). Either leaves the
+      # executable list incomplete, so both samples are incomplete evidence.
+      # Cargo keeps the artifacts it finished, so a second pass resumes rather
+      # than starting over, and `--jobs 2` lowers peak memory. This does not
+      # make the first build fit, and a second failure still leaves both
+      # samples incomplete. The first pass's log and status are kept as
+      # `windows-build-pass1.*`; the summarizer reads only the second pass.
+      - name: Finish workspace test binaries after an incomplete build (advisory)
+        if: ${{ !cancelled() }}
+        timeout-minutes: 35
+        shell: bash
+        run: |
+          mkdir -p target
+          first="$(cat target/windows-build.status 2>/dev/null || echo missing)"
+          if [ "$first" = "0" ]; then echo "the workspace build finished; no second pass is needed"; exit 0; fi
+          mv -f target/windows-build.log target/windows-build-pass1.log 2>/dev/null || true
+          mv -f target/windows-build.status target/windows-build-pass1.status 2>/dev/null || true
+          printf '\nThe first workspace test-binary build did not finish (status %s); running a second pass with 2 jobs (issue 20633).\n' "$first" >> "$GITHUB_STEP_SUMMARY" || true
+          target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 30 --log target/windows-build.log --status target/windows-build.status -- cargo test --workspace --no-run --jobs 2 || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
 
       # Both runs now start from the binaries built above. Run 1 still pays the
       # first-use costs inside tests (the 2026-11-08 xtask unit binary took
@@ -703,6 +726,8 @@ jobs:
             target/windows-env.log
             target/windows-build.log
             target/windows-build.status
+            target/windows-build-pass1.log
+            target/windows-build-pass1.status
             target/windows-run1.log
             target/windows-run2.log
             target/windows-run1.status
