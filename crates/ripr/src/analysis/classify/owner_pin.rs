@@ -1985,7 +1985,7 @@ impl OwnerPinSyntax {
                                 site, path, &test.file, roots, index, &carries, &jumps,
                             ) =>
                     {
-                        roots.workspace_include.clone()
+                        roots.workspace_include.clone().map(Box::new)
                     }
                     _ => None,
                 };
@@ -5244,7 +5244,7 @@ pub(in crate::analysis) enum AssertionRefusal {
         /// The first include that disabled placement, when a private unscoped
         /// foreign glob that would otherwise be module-confined is ambiguous
         /// because it cannot be. `None` when placement is not the cause.
-        placement_include: Option<RustIncludeLimitation>,
+        placement_include: Option<Box<RustIncludeLimitation>>,
     },
     /// The test's only `return` sits under `if <condition> { return; }`,
     /// whose condition compares `subject` (the call the assertion compares)

@@ -276,9 +276,15 @@ fn sibling_member_reexports_preserve_assertion_admission_with_an_include_limit()
     let lib = "mod model;\nuse model::*;\npub(crate) use model::{A, B};\nmod suite;\npub fn weight(x: u32) -> u32 { x * 3 }\n";
     for (model, admitted) in [
         ("pub struct A; pub struct B;", true),
-        // A local module's real public macro import must still be seen.
+        // #23470: rustc refuses a bare call where a glob of a macro import
+        // meets the prelude's macro (E0659).
         (
             "pub struct A; pub struct B; pub use foreign::assert_eq;",
+            true,
+        ),
+        // A local module's real macro definition must still be seen.
+        (
+            "pub struct A; pub struct B; macro_rules! assert_eq { ($($t:tt)*) => {} }",
             false,
         ),
     ] {
@@ -408,16 +414,15 @@ fn a_glob_of_a_declared_module_named_like_a_standard_crate_does_not_block_the_te
         let local = index(&[(LIB, lib), (SUITE, suite.as_str()), (&member, weight)]);
         assert_eq!(refusal_of(&local, SUITE), None, "declared `{root}`");
     }
-    // The module's own macro import is still reported at its file. The
-    // glob chain (`core::*`, then `super::*`) carries it to the test's call.
+    // A macro the module defines is still reported at its file.
     let suite = format!("mod core;\nuse core::*;\n{tests}");
-    let rebinding = format!("pub use dep::assert_eq;\n{weight}");
+    let rebinding = format!("macro_rules! assert_eq {{ ($($t:tt)*) => {{}} }}\n{weight}");
     let rebound = index(&[
         (LIB, lib),
         (SUITE, suite.as_str()),
         (CORE, rebinding.as_str()),
     ]);
-    assert!(is_binding(&refusal_of(&rebound, SUITE)), "member import");
+    assert!(is_binding(&refusal_of(&rebound, SUITE)), "member macro");
     // An inline module scopes its imports, so its glob stays foreign.
     let inline = format!("mod core {{ {weight} }}\nuse core::*;\n{tests}");
     let inline = index(&[(LIB, lib), (SUITE, inline.as_str())]);
