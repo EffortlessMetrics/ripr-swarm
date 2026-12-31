@@ -174,7 +174,9 @@ fn source_contains_owner_invocation(source: &str, owner: &str) -> bool {
             || !body
                 .as_bytes()
                 .get(start.saturating_sub(1))
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+                .is_some_and(|byte| {
+                    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+                });
         if !before_ok || is_function_declaration_name(&body[..start]) {
             return false;
         }
@@ -192,10 +194,9 @@ fn is_function_declaration_name(prefix: &str) -> bool {
         return false;
     };
     before_fn.is_empty()
-        || before_fn
-            .as_bytes()
-            .last()
-            .is_some_and(|byte| !(byte.is_ascii_alphanumeric() || *byte == b'_'))
+        || before_fn.as_bytes().last().is_some_and(|byte| {
+            !((byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_')
+        })
 }
 
 fn turbofish_then_call(tail: &str) -> bool {

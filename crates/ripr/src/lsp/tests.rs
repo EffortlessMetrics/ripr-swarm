@@ -47,9 +47,9 @@ use super::{
     COLLECT_REPAIR_PACKET_COMMAND, COLLECT_TOP_LIMITATION_COMMAND,
     COLLECT_WORKSPACE_STATUS_COMMAND, COPY_AFTER_SNAPSHOT_COMMAND, COPY_AGENT_BRIEF_COMMAND,
     COPY_AGENT_PACKET_COMMAND, COPY_AGENT_RECEIPT_COMMAND, COPY_AGENT_REPAIR_COMMAND,
-    COPY_AGENT_VERIFY_COMMAND, COPY_CONTEXT_COMMAND, COPY_SUGGESTED_ASSERTION_COMMAND,
-    COPY_TARGETED_TEST_BRIEF_COMMAND, HOVER_TEXT, OPEN_RELATED_TEST_COMMAND, REFRESH_COMMAND,
-    SHOW_RELATED_TEST_COMMAND, build_service,
+    COPY_AGENT_VERIFY_COMMAND, COPY_BEFORE_SNAPSHOT_COMMAND, COPY_CONTEXT_COMMAND,
+    COPY_SUGGESTED_ASSERTION_COMMAND, COPY_TARGETED_TEST_BRIEF_COMMAND, HOVER_TEXT,
+    OPEN_RELATED_TEST_COMMAND, REFRESH_COMMAND, SHOW_RELATED_TEST_COMMAND, build_service,
 };
 use crate::analysis::cancellation::AnalysisCancellationToken;
 use crate::analysis::is_test_surface_path;
@@ -1177,6 +1177,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     };
 
     // Build snapshot satisfying is_consistent().
@@ -1231,6 +1232,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -5658,6 +5660,7 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
             COPY_AGENT_REPAIR_COMMAND,
             COPY_AGENT_PACKET_COMMAND,
             COPY_AGENT_BRIEF_COMMAND,
+            COPY_BEFORE_SNAPSHOT_COMMAND,
             COPY_AFTER_SNAPSHOT_COMMAND,
             COPY_AGENT_VERIFY_COMMAND,
             COPY_AGENT_RECEIPT_COMMAND,
@@ -5735,10 +5738,21 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     );
     assert_eq!(
         commands[5].0,
-        "Verify after test: copy after-snapshot command"
+        "Before adding the test: copy before-snapshot command"
     );
     assert_eq!(
         commands[5].2[0]["command"],
+        format!(
+            "ripr pilot --root {} --mode draft",
+            crate::agent::loop_commands::shell_arg(&command_root)
+        )
+    );
+    assert_eq!(
+        commands[6].0,
+        "Verify after test: copy after-snapshot command"
+    );
+    assert_eq!(
+        commands[6].2[0]["command"],
         crate::agent::loop_commands::check_repo_exposure_command(
             &command_root,
             "draft",
@@ -5746,17 +5760,17 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
         )
         .as_str()
     );
-    assert_eq!(commands[6].0, "Verify after test: copy verify command");
+    assert_eq!(commands[7].0, "Verify after test: copy verify command");
     assert_eq!(
-        commands[6].2[0]["command"],
+        commands[7].2[0]["command"],
         format!(
             "ripr agent verify --root {} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
             crate::agent::loop_commands::shell_arg(&command_root)
         )
     );
-    assert_eq!(commands[7].0, "Review result: copy receipt command");
+    assert_eq!(commands[8].0, "Review result: copy receipt command");
     assert_eq!(
-        commands[7].2[0]["command"],
+        commands[8].2[0]["command"],
         format!(
             "ripr agent receipt --root {} --verify-json target/ripr/agent/agent-verify.json --seam-id {} --json --out target/ripr/agent/agent-receipt.json",
             crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
@@ -5766,22 +5780,25 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
         )
     );
     assert_eq!(
-        commands[8].0,
+        commands[9].0,
         "Write targeted test: copy suggested assertion"
     );
     assert!(
-        commands[8].2[0]["assertion"]
+        commands[9].2[0]["assertion"]
             .as_str()
             .is_some_and(|value| value.contains("assert_eq!(discounted_total")),
         "expected assertion argument, got {:?}",
-        commands[8].2
+        commands[9].2
     );
-    assert_eq!(commands[9].0, "Write targeted test: open best related test");
     assert_eq!(
-        commands[9].2[0]["uri"],
+        commands[10].0,
+        "Write targeted test: open best related test"
+    );
+    assert_eq!(
+        commands[10].2[0]["uri"],
         "file:///workspace/tests/pricing.rs"
     );
-    assert_eq!(commands[9].2[0]["line"], 12);
+    assert_eq!(commands[10].2[0]["line"], 12);
     Ok(())
 }
 
@@ -6540,6 +6557,7 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
                 COPY_AGENT_REPAIR_COMMAND,
                 COPY_AGENT_PACKET_COMMAND,
                 COPY_AGENT_BRIEF_COMMAND,
+                COPY_BEFORE_SNAPSHOT_COMMAND,
                 COPY_AFTER_SNAPSHOT_COMMAND,
                 COPY_AGENT_VERIFY_COMMAND,
                 COPY_AGENT_RECEIPT_COMMAND,
@@ -9733,6 +9751,12 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             ),
         ),
         (
+            COPY_BEFORE_SNAPSHOT_COMMAND,
+            "before_snapshot",
+            "target/ripr/pilot/repo-exposure.json",
+            format!("ripr pilot --root {root} --mode ready"),
+        ),
+        (
             COPY_AFTER_SNAPSHOT_COMMAND,
             "after_snapshot",
             "target/ripr/pilot/after.repo-exposure.json",
@@ -9883,6 +9907,7 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
             "Start repair: copy repair command",
             "Agent handoff: copy packet command",
             "Agent handoff: copy brief command",
+            "Before adding the test: copy before-snapshot command",
             "Verify after test: copy after-snapshot command",
             "Verify after test: copy verify command",
             "Review result: copy receipt command",
@@ -9894,10 +9919,10 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
     );
     assert_eq!(commands[0].2[0]["seam_id"], seam.seam.id().as_str());
     assert_eq!(
-        commands[10].2[0]["finding_id"],
+        commands[11].2[0]["finding_id"],
         "probe:pricing:88:predicate"
     );
-    assert_eq!(commands[10].2[0]["probe_id"], "probe:pricing:88:predicate");
+    assert_eq!(commands[11].2[0]["probe_id"], "probe:pricing:88:predicate");
     Ok(())
 }
 
@@ -10500,6 +10525,7 @@ fn seam_code_actions_omit_assertion_and_related_test_when_evidence_is_missing() 
             COPY_CONTEXT_COMMAND,
             COPY_AGENT_PACKET_COMMAND,
             COPY_AGENT_BRIEF_COMMAND,
+            COPY_BEFORE_SNAPSHOT_COMMAND,
             COPY_AFTER_SNAPSHOT_COMMAND,
             COPY_AGENT_VERIFY_COMMAND,
             COPY_AGENT_RECEIPT_COMMAND,
@@ -10508,7 +10534,7 @@ fn seam_code_actions_omit_assertion_and_related_test_when_evidence_is_missing() 
     );
     assert_eq!(commands[0].0, "Inspect Test Gap - Copy Context");
     assert_eq!(commands[1].0, "Agent handoff: copy packet command");
-    assert_eq!(commands[5].0, "Review result: copy receipt command");
+    assert_eq!(commands[6].0, "Review result: copy receipt command");
     Ok(())
 }
 
@@ -12249,6 +12275,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -18218,6 +18245,7 @@ fn sample_analysis_snapshot(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -19219,6 +19247,7 @@ pub(super) fn sample_finding() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -20817,6 +20846,13 @@ fn execute_command_collect_evidence_context_returns_editor_packet_for_known_seam
         );
         // Issue #3872: pasted redirect targets anchor at the resolved
         // --root (the anchor math itself is pinned in loop_commands tests).
+        assert_eq!(
+            packet["before_snapshot_command"],
+            format!(
+                "ripr pilot --root {} --mode draft",
+                crate::agent::loop_commands::shell_arg(&command_root)
+            )
+        );
         assert_eq!(
             packet["after_snapshot_command"],
             crate::agent::loop_commands::check_repo_exposure_command(
@@ -26704,6 +26740,7 @@ fn quarantine_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -27749,6 +27786,7 @@ fn partition_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -28117,6 +28155,7 @@ fn disabled_language_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter,
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -28532,6 +28571,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
             },
         ]),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
         start_here: None,

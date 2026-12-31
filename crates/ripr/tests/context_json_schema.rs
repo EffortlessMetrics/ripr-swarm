@@ -574,3 +574,24 @@ fn published_context_schema_admits_base_line_of_removed_code() -> Result<(), Str
         Err(_) => Ok(()),
     }
 }
+
+/// A removed-code packet in a renamed file also carries `base_file` (#18014);
+/// the schema declares it as text and refuses an empty path.
+#[test]
+fn published_context_schema_admits_base_file_of_a_renamed_file() -> Result<(), String> {
+    let schema = published_schema::read(CONTEXT_SCHEMA)?;
+    let packets = fixture_packets()?;
+    let mut renamed = packets
+        .iter()
+        .find(|(_, packet)| packet["source_currentness"] == "base_deleted")
+        .map(|(_, packet)| packet.clone())
+        .ok_or("no packet is base_deleted")?;
+    renamed["base_line"] = json!(3);
+    renamed["base_file"] = json!("src/old.rs");
+    conforms(&renamed, &schema, "a removed-code packet with base_file")?;
+    renamed["base_file"] = json!("");
+    match conforms(&renamed, &schema, "an empty base_file") {
+        Ok(()) => Err("the schema accepted an empty base_file".to_string()),
+        Err(_) => Ok(()),
+    }
+}

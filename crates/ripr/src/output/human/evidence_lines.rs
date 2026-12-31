@@ -542,9 +542,9 @@ fn evidence_path<T>(
             // claim can be checked in the source.
             let mut line = format!(
                 "related test {}:{} {} {why}",
-                display_path(&test.file),
+                crate::output::path::prose_path_text(&display_path(&test.file)),
                 test.line,
-                test.name,
+                crate::output::path::prose_path_text(&test.name),
             );
             if let Some(oracle) = &test.oracle {
                 line.push_str(&format!(
@@ -569,9 +569,9 @@ fn evidence_path<T>(
         }
         let mut line = format!(
             "related test {}:{} {} uses {}",
-            display_path(&test.file),
+            crate::output::path::prose_path_text(&display_path(&test.file)),
             test.line,
-            test.name,
+            crate::output::path::prose_path_text(&test.name),
             crate::output::related_test_miss::oracle_projection(
                 &test.oracle_strength,
                 &test.oracle_kind,

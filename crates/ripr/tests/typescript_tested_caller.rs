@@ -346,6 +346,18 @@ it("g", () => {
                 ],
             ),
             (
+                "a bare caller call in the owner's own test",
+                &DOUBLE_WITH_CALLER,
+                r#"import { expect, it } from "vitest";
+import { f, g } from "./m";
+it("f", () => {
+  expect(f(0)).toBe(0);
+  g(5);
+});
+"#,
+                &[],
+            ),
+            (
                 "a caller test that replaces the owner's module",
                 &DOUBLE,
                 BLIND,
