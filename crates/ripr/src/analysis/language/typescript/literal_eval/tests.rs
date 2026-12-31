@@ -203,11 +203,9 @@ fn unsupported_inputs_stay_unknown() {
     // mixed-type coercion is not modelled, except joining to text
     assert_eq!(agree("n - 1", "n - 2", &params, &["\"a\""]), None);
     assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), Some(false));
-    assert_eq!(agree("n + 1", "n + \"1\"", &params, &["\"a\""]), Some(true));
-    assert_eq!(
-        agree("1 + n", "1 + n + \"\"", &params, &["\"a\""]),
-        Some(true)
-    );
+    assert_eq!(agree("1 + n", "2 + n", &params, &["\"a\""]), Some(false));
+    // the same text on both sides, and no near input separates them
+    assert_eq!(agree("n + 1", "n + \"1\"", &params, &["\"a\""]), None);
     assert_eq!(agree("n + 0.5", "n + 1", &params, &["\"a\""]), None);
 }
 
