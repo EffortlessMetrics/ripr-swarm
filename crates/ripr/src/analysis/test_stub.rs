@@ -717,6 +717,46 @@ fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
     package_edition(root, &manifest, &package) == Some(2015)
 }
 
+/// Whether every target of the package that owns `file` (relative to `root`)
+/// is positively on edition 2018 or later (#21740). The owner is the nearest
+/// manifest with a `[package]` table at or above the file. A manifest on the
+/// way that cannot be read or parsed, no such package, an edition that does
+/// not resolve, or a target with an older `edition` of its own is `false`.
+pub(crate) fn owning_package_is_2018_or_later(root: &Path, file: &Path) -> bool {
+    for dir in file.ancestors().skip(1) {
+        let manifest = dir.join("Cargo.toml");
+        if !root.join(&manifest).exists() {
+            continue;
+        }
+        let Some(parsed) = crate::bounded_input::read_metadata_toml(root.join(&manifest))
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+        else {
+            return false;
+        };
+        let Some(package) = parsed.get("package").and_then(toml::Value::as_table) else {
+            continue;
+        };
+        let targets_are_modern = ["lib", "bin", "test", "example", "bench"]
+            .iter()
+            .filter_map(|kind| parsed.get(*kind))
+            .flat_map(|target| match target {
+                toml::Value::Array(targets) => targets.iter().collect(),
+                target => vec![target],
+            })
+            .filter_map(|target| target.get("edition"))
+            .all(|edition| {
+                edition
+                    .as_str()
+                    .and_then(|year| year.parse::<u32>().ok())
+                    .is_some_and(|year| year >= 2018)
+            });
+        return targets_are_modern
+            && package_edition(root, &manifest, package).is_some_and(|year| year >= 2018);
+    }
+    false
+}
+
 /// Whether the uniqueness scope already holds an actual `#[test]` function
 /// identical to `rendered` — same `name`, same rendered text, modulo line
 /// endings and indentation. Parser-backed (#8990 review X2): a copy of the

@@ -9,7 +9,13 @@
 //! must come to one literal. Anything else gives no value: a binding of the
 //! name in any pattern, a `static`, a computed or attributed `const`, a
 //! re-export, two globs, a `crate::` path, a `mod` written out of line, a
-//! macro that is not a standard assertion or formatting macro.
+//! module name that an `extern crate` binds, a macro that is not a standard
+//! assertion or formatting macro.
+//!
+//! A `use` path that starts with a plain name starts at the crate root in
+//! edition 2015, so it is read only where the file's package is known to be
+//! on edition 2018 or later. `self::`, `super::` and a `const` written in the
+//! block or module itself mean the same in every edition.
 //!
 //! Which item a name means may depend on the build configuration, so nothing
 //! on the way is chosen past a condition: a `cfg` other than `cfg(test)`, a
@@ -38,6 +44,13 @@ const LIMIT: usize = 256;
 pub(super) struct Cache {
     functions: RefCell<HashMap<SyntaxNode, Rc<Function>>>,
     scopes: RefCell<HashMap<SyntaxNode, Rc<Scope>>>,
+    /// Each module [`module_adds_no_item`] was asked about, with the answer:
+    /// it walks the whole module.
+    closed: RefCell<HashMap<SyntaxNode, bool>>,
+    /// Whether the file's package is known to be on edition 2018 or later,
+    /// where a `use` path may start at a name in scope. In 2015 it starts at
+    /// the crate root.
+    relative_imports: bool,
 }
 
 /// One test `fn`.
@@ -78,6 +91,13 @@ enum Binding {
 }
 
 impl Cache {
+    pub(super) fn new(relative_imports: bool) -> Self {
+        Self {
+            relative_imports,
+            ..Self::default()
+        }
+    }
+
     /// The literal every read of `name` in `function` comes to.
     pub(super) fn value(&self, function: &ast::Fn, name: &str) -> Option<String> {
         let home = function.syntax().parent()?;
@@ -220,6 +240,8 @@ impl Cache {
             "self" => home.clone(),
             "super" => parent_module(home)?,
             "crate" | "" => return None,
+            // From the crate root, which this file need not be.
+            _ if !self.relative_imports => return None,
             _ => self.first_module(first, from, home)?,
         };
         if matches!(first.as_str(), "self" | "super") {
@@ -285,7 +307,12 @@ impl Cache {
         }
         let items = ast::ItemList::cast(home.clone())?;
         let module = ast::Module::cast(home.parent()?)?;
-        if !module_adds_no_item(&module, &items) {
+        let adds_no_item = *self
+            .closed
+            .borrow_mut()
+            .entry(home.clone())
+            .or_insert_with(|| module_adds_no_item(&module, &items));
+        if !adds_no_item {
             return None;
         }
         let file = parent_module(home)?;
@@ -319,12 +346,12 @@ impl Scope {
                     .or_default()
                     .push(item.clone());
             }
+            let ty = match &item {
+                ast::Item::ExternCrate(item) => extern_crate_binding(item),
+                _ => ty.map(|name| name.text().to_string()),
+            };
             if let Some(name) = ty {
-                scope
-                    .types
-                    .entry(name.text().to_string())
-                    .or_default()
-                    .push(item.clone());
+                scope.types.entry(name).or_default().push(item.clone());
             }
             if let ast::Item::Use(item) = &item
                 && let Some(tree) = item.use_tree()
@@ -366,6 +393,15 @@ impl Scope {
         } else if let Some(name) = binds {
             self.imports.entry(name).or_default().push(import);
         }
+    }
+}
+
+/// The name `extern crate` binds: its alias, or else the crate's own name.
+/// `as _` binds none.
+fn extern_crate_binding(item: &ast::ExternCrate) -> Option<String> {
+    match item.rename() {
+        Some(rename) => rename.name().map(|name| name.text().to_string()),
+        None => item.name_ref().map(|name| name.syntax().text().to_string()),
     }
 }
 

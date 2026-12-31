@@ -32,7 +32,8 @@
 //! #21740: a `const` that the test `fn` or its module brings in by an item
 //! is read by Rust's item lookup instead, in any case of name (`{ use k::x;
 //! assert_eq!(dbl(x), 4) }`), by [`scoped_import`]. It reads only an
-//! unattributed literal integer const and keeps the name otherwise.
+//! unattributed literal integer const and keeps the name otherwise. A `use`
+//! path that starts with a plain name needs edition 2018 or later.
 //!
 //! The literal is the const's value in the analyzed tree. A diff that also
 //! retunes the const does not change the question asked of the owner's
@@ -69,13 +70,20 @@ pub(super) fn with_test_file_constants(
     {
         return arguments;
     }
-    let Some(entry) = index.and_then(|index| index.files().get(test.file.as_path())) else {
+    let Some(index) = index else {
+        return arguments;
+    };
+    let Some(entry) = index.files().get(test.file.as_path()) else {
         return arguments;
     };
     if test.generated.is_some() {
         return arguments;
     }
-    let reading = FileReading::of(&test.file, &entry.data().source);
+    let reading = FileReading::of(
+        &test.file,
+        &entry.data().source,
+        index.has_relative_imports(&test.file),
+    );
     let Some(items) = reading.items.as_ref() else {
         return arguments;
     };
@@ -142,6 +150,7 @@ const ITEM_FREE_MACROS: &[&str] = &[
 struct FileReading {
     path: PathBuf,
     source: Arc<str>,
+    relative_imports: bool,
     /// `None` when the file's text leaves every name open.
     items: Option<FileItems>,
 }
@@ -170,14 +179,16 @@ thread_local! {
 }
 
 impl FileReading {
-    fn of(path: &Path, source: &Arc<str>) -> Rc<Self> {
+    fn of(path: &Path, source: &Arc<str>, relative_imports: bool) -> Rc<Self> {
         FILE_READINGS.with(|readings| {
             let mut readings = readings.borrow_mut();
-            // The text decides: a long-lived process sees a file change.
-            if let Some(hit) = readings
-                .iter()
-                .find(|reading| reading.path == path && reading.source == *source)
-            {
+            // The text and the edition decide: a long-lived process sees a
+            // file or its manifest change.
+            if let Some(hit) = readings.iter().find(|reading| {
+                reading.path == path
+                    && reading.source == *source
+                    && reading.relative_imports == relative_imports
+            }) {
                 return Rc::clone(hit);
             }
             readings.retain(|reading| reading.path != path);
@@ -187,7 +198,8 @@ impl FileReading {
             let reading = Rc::new(Self {
                 path: path.to_path_buf(),
                 source: Arc::clone(source),
-                items: FileItems::read(source),
+                relative_imports,
+                items: FileItems::read(source, relative_imports),
             });
             readings.push(Rc::clone(&reading));
             reading
@@ -196,7 +208,7 @@ impl FileReading {
 }
 
 impl FileItems {
-    fn read(source: &str) -> Option<Self> {
+    fn read(source: &str, relative_imports: bool) -> Option<Self> {
         let masked = mask_comments_and_strings(source);
         // A raw identifier (`r#A`) or one that only normalizes to the name
         // (`\u{212A}` is `K`) declares the name without spelling it.
@@ -237,7 +249,7 @@ impl FileItems {
             declarations,
             imports,
             modules: RefCell::new(HashMap::new()),
-            scoped: scoped_import::Cache::default(),
+            scoped: scoped_import::Cache::new(relative_imports),
         })
     }
 
