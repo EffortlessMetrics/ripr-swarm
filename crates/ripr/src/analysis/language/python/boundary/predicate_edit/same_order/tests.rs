@@ -147,7 +147,7 @@ fn an_input_that_tells_the_operators_apart_keeps_its_reading() -> Result<(), Str
             "def f(n):\n    for n in range(n):\n        if EDIT:\n            return \"one\"\n    return \"many\"\n",
             "n <= 1",
             "n == 1",
-            vec!["f(5) == \"one\""],
+            vec!["f(1) == \"one\""],
         ),
         // Another call runs the function with a value no test spells.
         (

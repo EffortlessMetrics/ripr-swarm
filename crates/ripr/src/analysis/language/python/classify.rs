@@ -3784,10 +3784,16 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
-            vec![format!(
-                "A strong Python oracle reaches `{}`, but {}. Add a test input where `{}`.",
-                owner.name, term.reason, term.discriminator,
-            )],
+            vec![match &term.discriminator {
+                Some(discriminator) => format!(
+                    "A strong Python oracle reaches `{}`, but {}. Add a test input where `{discriminator}`.",
+                    owner.name, term.reason,
+                ),
+                None => format!(
+                    "A strong Python oracle reaches `{}`, but {}. Add a test with an input that tells the two apart.",
+                    owner.name, term.reason,
+                ),
+            }],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
@@ -4482,12 +4488,12 @@ fn classify_change_for_owner_inner<'a>(
         } else if term_downgraded {
             inactive_term
                 .as_ref()
-                .map(|term| {
-                    MissingDiscriminatorFact::equality_spelled(
-                        term.discriminator.clone(),
+                .and_then(|term| {
+                    Some(MissingDiscriminatorFact::equality_spelled(
+                        term.discriminator.clone()?,
                         term.reason.clone(),
                         flow_sink.clone(),
-                    )
+                    ))
                 })
                 .into_iter()
                 .collect()

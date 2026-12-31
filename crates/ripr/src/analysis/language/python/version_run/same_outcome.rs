@@ -17,9 +17,10 @@ use super::super::boundary::{
     strong_owner_call_rows_with_gaps, unrebound_constants, weaker_owner_call_rows,
 };
 use super::super::related_tests::PythonRelatedCandidate;
-use super::telling_input::{Arguments, telling_input, telling_outcome_separator};
+use super::methods::{Arguments, Given};
+use super::telling_input::telling_input;
 use super::witness::{WitnessSite, literal, may_replace, with_versions};
-use super::{Module, Run};
+use super::Module;
 use crate::analysis::language::python::OwnerKind;
 use crate::analysis::language::python::PythonTest;
 use crate::analysis::language::python::constant_arithmetic::RunOwnersAndTests;
@@ -51,6 +52,21 @@ fn row_arguments(owner: &PythonOwner, row: &CallRow, init_owner: bool) -> Option
         }
     }
     Some((positional, keywords))
+}
+
+fn row_given(owner: &PythonOwner, row: &CallRow, init_owner: bool) -> Option<Given> {
+    let call = row_arguments(owner, row, init_owner)?;
+    Some(if init_owner {
+        Given {
+            object: Some(call),
+            call: (Vec::new(), Vec::new()),
+        }
+    } else {
+        Given {
+            object: None,
+            call,
+        }
+    })
 }
 
 fn strong_related_candidates<'c, 'a>(
@@ -151,7 +167,7 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
     }
     let constants = unrebound_constants(owner, candidates);
     let trusted_constants: HashSet<&str> = constants.iter().map(|c| c.name.as_str()).collect();
-    let (rows, _gaps, callable) = strong_call_rows(
+    let (rows, _gaps, _callable) = strong_call_rows(
         owner,
         source,
         (new_line, Some(old_line)),
@@ -183,13 +199,11 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
                 .iter()
                 .flatten(),
         ) {
-            let (positional, keywords) = row_arguments(owner, row, init_owner)?;
-            let mut old_run = Run::new(old_module);
-            let mut new_run = Run::new(new_module);
-            let before = old_run.answer(&callable, positional.clone(), keywords.clone())?;
-            let after = new_run.answer(&callable, positional, keywords)?;
-            read.extend(old_run.read);
-            read.extend(new_run.read);
+            let given = row_given(owner, row, init_owner)?;
+            let (before, old_read) = old_module.answer(owner, &given)?;
+            let (after, new_read) = new_module.answer(owner, &given)?;
+            read.extend(old_read);
+            read.extend(new_read);
             if !before.alike(&after, |left, right| left.equals(right) == Some(true)) {
                 return None;
             }
@@ -206,9 +220,9 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
         if read.iter().any(replaced) {
             return None;
         }
-        let arguments: Vec<Arguments> = rows
+        let given: Vec<Given> = rows
             .iter()
-            .filter_map(|row| row_arguments(owner, row, init_owner))
+            .filter_map(|row| row_given(owner, row, init_owner))
             .collect();
         let changed = &[old_line, new_line];
         let input = region_for_header(old_line, new_line).or_else(|| {
@@ -216,21 +230,11 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
             let new_condition = branch_condition(new_line)?;
             (old_condition == new_condition).then(|| old_condition.to_string())
         })?;
-        let results_text = telling_input(owner, (old_module, new_module), &arguments, changed)
-            .or_else(|| {
-                telling_outcome_separator(
-                    owner,
-                    &callable,
-                    (old_module, new_module),
-                    &arguments,
-                    changed,
-                )
-            })
-            .map(|found| found.results)
-            .unwrap_or_else(|| {
-                "every strong related call gets the same observable outcome on both versions"
-                    .to_string()
-            });
+        let default =
+            "every strong related call gets the same observable outcome on both versions";
+        let results_text = telling_input(owner, (old_module, new_module), &given, changed)
+            .and_then(|found| found.shown.map(|(_, results)| results))
+            .unwrap_or_else(|| default.to_string());
         Some((input, results_text))
     })?;
     Some(PythonBoundaryEvidence {
