@@ -709,6 +709,7 @@ test = [
   { name = "typescript_offpath_mocks", path = "tests/typescript_offpath_mocks.rs", test = false },
   { name = "typescript_one_line_method", path = "tests/typescript_one_line_method.rs", test = false },
   { name = "typescript_operand_comparison_far_input", path = "tests/typescript_operand_comparison_far_input.rs", test = false },
+  { name = "typescript_other_package_import", path = "tests/typescript_other_package_import.rs", test = false },
   { name = "typescript_owner_first_related_tests", path = "tests/typescript_owner_first_related_tests.rs", test = false },
   { name = "typescript_package_test_script", path = "tests/typescript_package_test_script.rs", test = false },
   { name = "typescript_paths_case_variant", path = "tests/typescript_paths_case_variant.rs", test = false },
