@@ -1558,11 +1558,13 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
         // `price(2)` alone never takes the changed branch. Where running both
         // versions shows that, the credit goes; the entry reader stays silent.
         let blind = test.contains("price(2)") && !test.contains("'HALF'");
-        assert!(
-            finding.class == ExposureClass::Exposed
-                || blind && finding.class == ExposureClass::WeaklyExposed,
-            "{label}: {:?} {:?}",
+        if blind && finding.class == ExposureClass::WeaklyExposed {
+            continue;
+        }
+        assert_eq!(
             finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
             finding.missing
         );
     }
