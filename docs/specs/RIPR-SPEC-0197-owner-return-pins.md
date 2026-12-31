@@ -5190,7 +5190,11 @@ file has the same limit. This is a recorded limit. The rows are in
   leaves the placement of every other file alone unless it spells a `mod name;`,
   an `include!` or a `#[path]`, whose target ripr then cannot place.
   Its crates are those of the files that declare it as a module, or its own when
-  it is a target root; one that no module names stays workspace-wide.
+  it is a target root. One that no module edge reaches is in no crate, so it
+  binds nothing (#23286, `a_file_that_no_crate_compiles_takes_no_credit`), unless
+  it has the name or place of a Cargo target, a source declares a module of its
+  name anywhere, or a source spells that name while a macro of the workspace
+  builds declarations from its arguments; then it stays workspace-wide.
   A narrowed run indexes a dependent's file that does not parse, so its crate is
   known there too. Workspace-wide
   too is any file another crate can also compile: an `include!` fragment or a module below one (a

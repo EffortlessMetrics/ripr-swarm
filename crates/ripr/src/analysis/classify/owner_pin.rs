@@ -4643,11 +4643,20 @@ impl TargetRoots {
             // #23182: a file that does not parse is compiled where the files
             // that mount it are.
             if matches!(site.kind, MacroBindingKind::Unparsed)
-                && let Some(roots) = index
-                    .unparsed_file_roots(file)
-                    .and_then(|roots| recognized_target_roots(file, roots, index, &self.src_dirs))
+                && let Some(roots) = index.unparsed_file_roots(file)
             {
-                return Some(roots);
+                // #23286: test data that no crate compiles binds nothing.
+                let alone = roots.len() == 1 && roots.contains(file);
+                let recognized = recognized_target_roots(file, roots, index, &self.src_dirs);
+                if recognized.is_some() {
+                    return recognized;
+                }
+                if alone
+                    && index.member_crates.has_readable_package_manifest(file)
+                    && !crate::analysis::facts::may_be_compiled_unseen(index, file)
+                {
+                    return Some(BTreeSet::new());
+                }
             }
         }
         self.binary_roots(file, index)

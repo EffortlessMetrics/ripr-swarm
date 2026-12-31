@@ -1,6 +1,7 @@
 //! What a file that does not parse, an unresolved `#[macro_use]` module or a
 //! macro of its own named `pin!` may do to an assertion stays in the crate that
-//! holds it (#23182; RIPR-SPEC-0197).
+//! holds it (#23182; RIPR-SPEC-0197), and one that no crate compiles has none
+//! (#23286).
 
 use ripr::{CheckInput, OutputFormat, check_workspace, render_check};
 use std::path::PathBuf;
@@ -92,8 +93,6 @@ const SSR: &str = "bench/src/ssr.rs";
 fn a_file_that_does_not_parse_keeps_the_doubt_in_its_crate() -> Result<(), String> {
     assert_eq!(class("", SSR, BROKEN)?, "exposed");
     assert_eq!(class("", "bench/src/lib.rs", BROKEN)?, "exposed");
-    // Nothing says which crate compiles a file that no module names.
-    assert_ne!(class("", "bench/src/unnamed.rs", BROKEN)?, "exposed");
     // One that may mount a file ripr then cannot place reaches every crate.
     for mount in ["mod other;\n", "include!(\"other.rs\");\n"] {
         assert_ne!(
@@ -120,6 +119,26 @@ fn a_file_that_does_not_parse_keeps_the_doubt_in_its_crate() -> Result<(), Strin
         )?,
         "exposed"
     );
+    Ok(())
+}
+
+/// Test data, such as the inputs of rustfix (#23286).
+#[test]
+fn a_file_that_no_crate_compiles_takes_no_credit() -> Result<(), String> {
+    for file in ["bench/tests/data/E0178.rs", "bench/src/unnamed.rs"] {
+        assert_eq!(class("", file, BROKEN)?, "exposed", "{file}");
+    }
+    // A test that reads the file as text does not compile it.
+    let reads = "#[test]\nfn t() { run(\"data/E0178.rs\"); }\n";
+    assert_eq!(
+        class(reads, "bench/tests/data/E0178.rs", BROKEN)?,
+        "exposed"
+    );
+    // A macro may declare the module from its argument.
+    let mounts = "macro_rules! load { ($n:ident) => { mod $n; } }\nload!(unnamed);\n";
+    assert_ne!(class(mounts, "app/src/unnamed.rs", BROKEN)?, "exposed");
+    // Cargo builds a file directly below `tests`; here its crate stays apart.
+    assert_eq!(class("", "bench/tests/it.rs", BROKEN)?, "exposed");
     Ok(())
 }
 
