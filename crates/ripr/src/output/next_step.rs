@@ -95,14 +95,23 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
 pub(crate) fn with_names_on_one_line(root: &Path, finding: &Finding, text: &str) -> String {
     let mut text = text.to_string();
     // Some producers trim a quoted site, `file:line`, and so drop the start of
-    // a name that begins with a line break or tab. Put it back, spelled.
-    for test in &finding.related_tests {
-        let file = crate::output::path::display_path(&test.file);
+    // a name that begins with a line break or tab. Put it back, spelled,
+    // unless another related test already has the trimmed name: the sentence
+    // alone cannot say which of the two files it means.
+    let files: Vec<String> = finding
+        .related_tests
+        .iter()
+        .map(|test| crate::output::path::display_path(&test.file))
+        .collect();
+    for file in &files {
         let kept = file.trim_start();
-        if file[..file.len() - kept.len()].contains(['\r', '\n', '\t']) {
+        let trimmed_name_is_another_file = files.iter().any(|other| other == kept);
+        if !trimmed_name_is_another_file
+            && file[..file.len() - kept.len()].contains(['\r', '\n', '\t'])
+        {
             text = text.replace(
                 &format!("`{kept}:"),
-                &format!("`{}:", prose_path_text(&file)),
+                &format!("`{}:", prose_path_text(file)),
             );
         }
     }
