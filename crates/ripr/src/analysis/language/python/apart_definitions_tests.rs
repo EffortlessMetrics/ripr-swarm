@@ -20,9 +20,19 @@ const BLIND: &str = "    assert check(1, 0) is True\n";
 /// Classify the edit that adds `== 2` to a line of `module` against the test
 /// files `tests`, each a list of imported names and an indented test body.
 fn classify(module: &str, tests: &[(&str, &str)]) -> Result<ExposureClass, String> {
+    classify_edit(module, (EDIT, ""), tests)
+}
+
+/// Classify the edit that puts `new` in the place of `old` in `module`, which
+/// holds `new`.
+fn classify_edit(
+    module: &str,
+    (new, old): (&str, &str),
+    tests: &[(&str, &str)],
+) -> Result<ExposureClass, String> {
     let index = module
         .lines()
-        .position(|line| line.contains(EDIT))
+        .position(|line| line.contains(new))
         .ok_or("module has the edited line")?;
     let new_line = module.lines().nth(index).ok_or("line")?;
     let owners = extract_owners(Path::new("src/m.py"), module);
@@ -39,7 +49,7 @@ fn classify(module: &str, tests: &[(&str, &str)]) -> Result<ExposureClass, Strin
         Path::new("src/m.py"),
         index + 1,
         new_line,
-        Some(&new_line.replace(EDIT, "")),
+        Some(&new_line.replace(new, old)),
         &owners,
         &tests,
         PythonNoBehaviorContext::default(),
@@ -237,4 +247,45 @@ fn a_test_that_uses_a_reaching_definition_without_a_call_keeps_credit() -> Resul
     let body = format!("{BLIND}    assert max([5, 2], key=judge) == 2\n");
     let module = format!("{CHECK}{judge}");
     assert_class(&module, &[("check, judge", &body)], ExposureClass::Exposed)
+}
+
+/// `size % 3` to `size % 4` answers alike for 1 and 2 (#23150). The module's
+/// class and a test of another function are no way to the changed one.
+#[test]
+fn a_changed_number_is_judged_beside_a_class_and_other_tests() -> Result<(), String> {
+    const TOTAL: &str = "def total(size):\n    return size % 4\n";
+    const OTHER: &str = "\n\ndef other(n):\n    return n\n";
+    let edit = ("% 4", "% 3");
+    let blind = "    assert total(1) == 1\n";
+    let more = "    assert other(1) == 1\n    assert total(2) == 2\n";
+    let good = "    assert total(1) == 1\n    assert total(3) == 3\n";
+    let class = "\n\nclass Box:\n    def __init__(self, n):\n        self.n = n\n";
+    let reaching = "\n\nclass Box:\n    def run(self, n):\n        return total(n)\n";
+    let through = "    assert total(1) == 1\n    assert Box().run(3) == 3\n";
+    let value = "    assert total(1) == 1\n    assert list(map(total, [3])) == [3]\n";
+    let raises = "    assert total(1) == 1\n    pytest.raises(TypeError, total, None)\n";
+    let weak = ExposureClass::WeaklyExposed;
+    for (beside, names, body, expected) in [
+        ("", "total", blind, &weak),
+        (class, "total", blind, &weak),
+        (class, "total, Box", blind, &weak),
+        (OTHER, "total, other", more, &weak),
+        (class, "total", good, &ExposureClass::Exposed),
+        (OTHER, "total, other", good, &ExposureClass::Exposed),
+        (reaching, "total, Box", through, &ExposureClass::Exposed),
+        (class, "total", value, &ExposureClass::Exposed),
+        // The rows do not hold the input of a `raises` that is handed the
+        // function.
+        (class, "total", raises, &ExposureClass::Exposed),
+    ] {
+        let module = format!("{TOTAL}{beside}");
+        let class = classify_edit(&module, edit, &[(names, body)])?;
+        assert_eq!(&class, expected, "{module}\n{body}");
+    }
+    // Another file's test, through a definition that leads to the function.
+    let module = format!("{TOTAL}{reaching}");
+    let other = "    assert Box().run(3) == 3\n";
+    let class = classify_edit(&module, edit, &[("total", blind), ("Box", other)])?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
 }

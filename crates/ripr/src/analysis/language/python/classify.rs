@@ -2110,7 +2110,7 @@ fn classify_change_for_owner_inner<'a>(
         // shows, so either gate holds only when every path is a direct call
         // (#16973 review). Checked last: it scans the run's tests.
         .filter(|_| {
-            super::constant_arithmetic::owner_paths_enumerated(
+            super::constant_arithmetic::rows_show_every_call(
                 owner,
                 owner_source,
                 &related_candidates,
