@@ -932,13 +932,10 @@ fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [T
     }
     for owner in owners.iter_mut() {
         // A value is the default export only while no later write replaces it,
-        // so a `let` keeps its named reading (#22713). `memo(..)` and
-        // `forwardRef(..)` build what a test renders by default import
-        // (#22929).
+        // so a `let` keeps its named reading (#22713).
         if owner.class_name.is_none()
             && default_locals.contains(owner.name.as_str())
             && (owner.owner_kind != OwnerKind::ModuleFunction
-                || owner.constructor_callback
                 || whole_export_value::is_module_const(body, &owner.name))
         {
             owner.exported_as_default = true;

@@ -439,7 +439,9 @@ fn a_wrapped_component_exported_under_another_name_relates_to_its_tests() -> Res
         "React.forwardRef<HTMLButtonElement, any>((props, ref) => {",
     ] {
         let source = |export: &str| {
-            format!("const MenubarTrigger = {built}\n{body}\n}});\n{label}{export}\n")
+            format!(
+                "import React, {{ memo }} from 'react'; const MenubarTrigger = {built}\n{body}\n}});\n{label}{export}\n"
+            )
         };
         let renamed = source("export { MenubarTrigger as Trigger, MenubarLabel as Label };");
         let default = source("export { MenubarLabel };\nexport default MenubarTrigger;");

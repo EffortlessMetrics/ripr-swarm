@@ -5,15 +5,50 @@ use super::*;
 use oxc_ast::ast::VariableDeclarationKind;
 use oxc_ast_visit::{Visit, walk};
 
+/// Whether `value` is what `memo(..)` or `forwardRef(..)` of React builds. A
+/// test renders it, and React runs the function handed to it (#22929). Another
+/// wrapper may drop its argument.
+fn is_react_component(body: &[Statement<'_>], value: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = value.get_inner_expression() else {
+        return false;
+    };
+    let (local, imported) = match &call.callee {
+        Expression::Identifier(callee) => (callee.name.as_str(), callee.name.as_str()),
+        Expression::StaticMemberExpression(member) => match &member.object {
+            Expression::Identifier(object) => (object.name.as_str(), member.property.name.as_str()),
+            _ => return false,
+        },
+        _ => return false,
+    };
+    matches!(imported, "memo" | "forwardRef")
+        && body.iter().any(|statement| {
+            let Statement::ImportDeclaration(import) = statement else {
+                return false;
+            };
+            import.source.value == "react"
+                && import.specifiers.iter().flatten().any(|specifier| {
+                    let named = matches!(
+                        specifier,
+                        ImportDeclarationSpecifier::ImportSpecifier(named)
+                            if named.imported.name() == imported
+                    );
+                    specifier.local().name == local && named == (local == imported)
+                })
+        })
+}
+
 /// Whether `name` is declared by exactly one top-level `const`, exported in
-/// place or not, whose value is no function ([`may_be_a_function`]).
+/// place or not, whose value is no function ([`may_be_a_function`]) or a React
+/// component ([`is_react_component`]).
 pub(super) fn is_module_const(body: &[Statement<'_>], name: &str) -> bool {
     let declares = |declaration: &oxc_ast::ast::VariableDeclaration<'_>| {
         declaration.kind == VariableDeclarationKind::Const
             && !declaration.declare
             && declaration.declarations.iter().any(|declarator| {
                 binding_identifier_name(&declarator.id) == Some(name)
-                    && !declarator.init.as_ref().is_some_and(may_be_a_function)
+                    && !declarator.init.as_ref().is_some_and(|value| {
+                        may_be_a_function(value) && !is_react_component(body, value)
+                    })
             })
     };
     body.iter()
