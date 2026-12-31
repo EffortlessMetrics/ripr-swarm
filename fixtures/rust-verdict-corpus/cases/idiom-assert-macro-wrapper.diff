@@ -6,7 +6,7 @@ diff --git a/src/helpers.rs b/src/helpers.rs
  
  pub fn surcharge(base: u32) -> u32 {
 -    base + base / 10
-+    base + (base / 10)
++    base / 10 + base
  }
  
  #[cfg(test)]

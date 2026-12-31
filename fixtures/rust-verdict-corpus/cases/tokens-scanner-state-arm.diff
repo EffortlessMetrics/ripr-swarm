@@ -7,7 +7,7 @@ index 0421b61..ed56e08 100644
          state = match (state, sym) {
              (_, ' ') => State::Space,
 -            (State::Space, _) => State::Word,
-+            (State::Space, _) => { State::Word }
++            (State::Space, _) => State::from(State::Word),
              (_, _) => State::Word,
          };
      }

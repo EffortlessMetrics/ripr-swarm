@@ -7,7 +7,7 @@ index c5fdd42..0a83114 100644
  
      pub fn finish(&mut self) {
 -        self.state = JobState::Done;
-+        self.state = (JobState::Done);
++        self.state = JobState::from(JobState::Done);
      }
  }
  

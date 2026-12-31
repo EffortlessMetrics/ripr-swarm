@@ -1,0 +1,10 @@
+# A function that clippy or rustfmt only wrote in another style (#23424).
+[[extend]]
+id = "RIPR-SPEC-0348"
+tests = [
+  "crates/ripr/src/analysis/probes/same_meaning/tests.rs::two_ways_to_write_the_same_have_one_form",
+  "crates/ripr/src/analysis/probes/same_meaning/tests.rs::a_change_of_meaning_changes_the_form",
+  "crates/ripr/src/analysis/probes/same_meaning/tests.rs::an_edit_beside_a_rewrite_keeps_its_own_lines",
+  "crates/ripr/tests/style_only_rewrite.rs::a_function_in_another_style_seeds_no_probe",
+  "crates/ripr/tests/style_only_rewrite.rs::a_change_of_meaning_beside_a_rewrite_keeps_its_finding",
+]

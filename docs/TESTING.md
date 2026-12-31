@@ -360,8 +360,8 @@ sequencing and failure handling, not a real SDK, native host, full setup pass,
 saved-environment restoration or measured resource envelope.
 
 Run `cargo test -p xtask --bin xtask golden_drift` to check the classification
-of human evidence drift, including the detail-window swap from
-`manual_let_else_pairing`, and its Markdown and JSON reports.
+of human evidence drift, including a swap of the detail window, and its Markdown
+and JSON reports.
 
 On native Windows, run `cargo xtask precommit` from the repository root. It
 checks formatting in bounded rustfmt batches before running other gates. On

@@ -7,7 +7,7 @@ index fbfe305..d6dcf29 100644
      #[inline(always)]
      pub fn as_mb(&self) -> f64 {
 -        self.0 as f64 / MB as f64
-+        self.0 as f64 / (MB as f64)
++        self.0 as f64 / (1.0 * MB as f64)
      }
  
      /// Returns byte count as mebibytes.

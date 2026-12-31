@@ -6,7 +6,7 @@ diff --git a/src/lib.rs b/src/lib.rs
      }
      if price > 1_000_000 {
 -        return Err(PriceError::TooLarge);
-+        return Err(PriceError::TooLarge)
++        return Err(PriceError::from(PriceError::TooLarge));
      }
      Ok(price - price * pct / 100)
  }

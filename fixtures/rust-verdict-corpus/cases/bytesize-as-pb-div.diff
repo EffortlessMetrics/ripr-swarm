@@ -7,7 +7,7 @@ index fbfe305..c3e1a04 100644
      #[inline(always)]
      pub fn as_pb(&self) -> f64 {
 -        self.0 as f64 / PB as f64
-+        self.0 as f64 / (PB as f64)
++        self.0 as f64 / (1.0 * PB as f64)
      }
  
      /// Returns byte count as pebibytes.

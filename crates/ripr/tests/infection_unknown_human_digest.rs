@@ -25,8 +25,8 @@ fn infection_unknown_digest_labels_only_the_witnessed_helper_limit() -> Result<(
             "  Missing check",
         ),
         (
-            "manual_let_else_pairing",
-            "probe:src_impls.rs:return_value:cb506e85",
+            "rust_into_from_doctest_own_types",
+            "probe:src_lib.rs:return_value:a379808a",
             StageState::Weak,
             None,
             "  Missing check",

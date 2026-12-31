@@ -7,7 +7,7 @@ index 0be15fd..6a95538 100644
  pub fn check_unwrap_err(len: usize) -> Result<usize, E> {
      if len >= 256 {
 -        return Err(E::TooLong);
-+        return Err(E::TooLong)
++        return Err(E::from(E::TooLong));
      }
      Ok(len)
  }

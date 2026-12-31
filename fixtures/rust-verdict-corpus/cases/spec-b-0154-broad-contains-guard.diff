@@ -6,7 +6,7 @@ diff --git a/src/g_contains.rs b/src/g_contains.rs
  
  pub fn banner(name: &str) -> String {
 -    format!("hello, {name}!")
-+    format!("hello, {}!", name)
++    format!("{}, {name}!", "hello")
  }
  
  #[cfg(test)]

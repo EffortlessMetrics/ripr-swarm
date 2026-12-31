@@ -400,6 +400,38 @@ adapter drops the finding on a re-indented line only when all of these hold:
 A line that leaves an `if` that stays, that moves from one branch to another,
 or that enters a block ripr reports nothing about keeps its finding.
 
+### Rule 10: a Rust function written in another style has no finding (#23424)
+
+`cargo clippy --fix` and `cargo fmt` rewrite code without changing what it does.
+Both versions of a function are written in one common form, and the lines whose
+statements have the same form seed no probe. The whole body is compared first,
+then its statements in pairs, then the blocks inside a pair that differs, so an
+edit keeps its own lines and loses those that were only rewritten.
+
+The functions are paired by header and owner, wherever they stand in the file, so
+methods that only changed places have no finding either (#23416).
+
+These have one form:
+
+- `match E { Some(v) => v, None => D }`, `if let Some(v) = E { v } else { D }`
+  and `let Some(v) = E else { D };` in a `let`, for any variant with one value
+  and another arm that binds no name; also `let v = E?;` when `D` is
+  `return None`;
+- `return x;` and `x` at the end of a function or closure, in each branch that
+  ends it, and `let v = E; v` and `E`;
+- `if c { return a; } else { b }` and `if c { return a; } b`;
+- `if a { if b { .. } }` and `if a && b { .. }`, when neither holds a `let`;
+- a match arm, an `else` or a closure body with braces and without;
+- a `;` after a last `return`, `break` or `continue`, a trailing comma,
+  redundant parentheses, a `mut` that is not needed, `_` in a number;
+- `P { a: a }` and `P { a }`, `|x| f(x)` and `f`, `core::x` and `std::x`;
+- the ways to pass an argument to a standard format macro: `{}`, `{0}`, `{n}`.
+
+These keep their probes: a rewrite whose meaning rests on a type (`v = v + 2`
+and `v += 2`, `len() == 0` and `is_empty()`, an added type annotation), a
+function whose header or owner changed or stands twice in the file, a line in a
+macro that can read its tokens or its position, and a file that does not parse.
+
 ## Required Evidence
 
 - Unit: `is_behavior_neutral_rewrap` accepts `["let a = b;"]` against
@@ -534,6 +566,10 @@ or that enters a block ripr reports nothing about keeps its finding.
   into a bare block, a line moved between blocks, a re-indented string, a call
   over several lines that is only wrapped or also changes further down, and a
   call that was a comment.
+- `crates/ripr/src/analysis/probes/same_meaning/tests.rs` (Rule 10): forms that
+  are one, changes that only look like them, and an edit beside a rewrite.
+- `crates/ripr/tests/style_only_rewrite.rs` (Rule 10, real Git fixtures): the
+  rewrites of semver and humantime and changes of meaning beside a rewrite.
 
 ## Implementation Mapping
 
@@ -568,6 +604,10 @@ or that enters a block ripr reports nothing about keeps its finding.
   `drop_reindented_line_probes` (Rule 8), applied at the end of
   `probes_for_file_with_relations`, once a changed file's new-side and
   old-side probes are known.
+
+- `crates/ripr/src/analysis/probes/same_meaning.rs`, `same_meaning_lines`
+  (Rule 10), applied in `probes_for_file_with_relations`; the common form is in
+  `same_meaning/canonical.rs`.
 
 ## Metrics
 

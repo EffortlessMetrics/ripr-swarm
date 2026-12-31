@@ -70,6 +70,8 @@ mod standard_wrapper_disclosure;
 mod starter_examples;
 #[path = "string_continuation_text_probe_family.rs"]
 mod string_continuation_text_probe_family;
+#[path = "style_only_rewrite.rs"]
+mod style_only_rewrite;
 #[path = "subdirectory_root_repair_route.rs"]
 mod subdirectory_root_repair_route;
 #[path = "summary_comment_ledger_row.rs"]

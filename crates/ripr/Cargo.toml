@@ -619,6 +619,7 @@ test = [
   { name = "standard_wrapper_disclosure", path = "tests/standard_wrapper_disclosure.rs", test = false },
   { name = "starter_examples", path = "tests/starter_examples.rs", test = false },
   { name = "string_continuation_text_probe_family", path = "tests/string_continuation_text_probe_family.rs", test = false },
+  { name = "style_only_rewrite", path = "tests/style_only_rewrite.rs", test = false },
   { name = "subdirectory_root_repair_route", path = "tests/subdirectory_root_repair_route.rs", test = false },
   { name = "summary_comment_ledger_row", path = "tests/summary_comment_ledger_row.rs", test = false },
   { name = "suppression_warning_pointer", path = "tests/suppression_warning_pointer.rs", test = false },

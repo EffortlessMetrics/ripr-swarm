@@ -12587,7 +12587,8 @@ fn golden_drift_semantics_summarize_json_changes() {
 
 #[test]
 fn golden_drift_human_evidence_classification() {
-    let before = include_str!("../../fixtures/manual_let_else_pairing/expected/human.txt");
+    let before =
+        include_str!("../../fixtures/asserting_same_file_test_positive_control/expected/human.txt");
     let classify =
         |after: &str| super::golden_drift_type(&golden_drift_semantics("human.txt", before, after));
     let detail =

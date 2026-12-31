@@ -2022,6 +2022,8 @@ fn trailing_line_comment_only_edits_seed_no_probe() {
         // Spacing before the comment and a string beside it.
         ("    log(\"a // b\");   // note", "    log(\"a // b\");"),
         ("    let c = '/'; // slash", "    let c = '/'; // divide"),
+        // The code is only indented anew (#23424).
+        ("        g(total); // note", "    g(total);"),
     ] {
         let seeded = probes(added, removed);
         assert!(seeded.is_empty(), "{added} vs {removed}: {seeded:?}");
@@ -2038,8 +2040,6 @@ fn trailing_line_comment_only_edits_seed_no_probe() {
         ("    log(\"a\"); // b", "    log(\"a // b\");"),
         // The `//` sits in a block comment that then closes onto code.
         ("    /* x // y */ g(total);", "    /* x // y */ h(total);"),
-        // Indentation is code layout the whitespace rule owns.
-        ("        g(total); // note", "    g(total);"),
     ] {
         let seeded = probes(added, removed);
         assert!(!seeded.is_empty(), "{added} vs {removed} lost its probe");

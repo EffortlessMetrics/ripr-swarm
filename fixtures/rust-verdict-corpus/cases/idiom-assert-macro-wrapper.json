@@ -21,14 +21,14 @@
         "mutated_line": "base + base / 5",
         "outcome": "tests_failed",
         "failing_test": "helpers::tests::macro_pins_surcharge",
-        "equivalence_review": "not equivalent: `base + (base / 10)` becomes `base + base / 5`"
+        "equivalence_review": "not equivalent: `base / 10 + base` becomes `base + base / 5`"
       },
       {
         "replacement": "base - base / 10",
         "mutated_line": "base - base / 10",
         "outcome": "tests_failed",
         "failing_test": "helpers::tests::macro_pins_surcharge",
-        "equivalence_review": "not equivalent: `base + (base / 10)` becomes `base - base / 10`"
+        "equivalence_review": "not equivalent: `base / 10 + base` becomes `base - base / 10`"
       }
     ]
   },

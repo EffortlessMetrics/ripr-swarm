@@ -392,7 +392,7 @@ fn code_start(node: &SyntaxNode) -> Option<usize> {
         .map(|token| usize::from(token.text_range().start()))
 }
 
-fn is_optional_trailing_comma(token: &SyntaxToken) -> bool {
+pub(super) fn is_optional_trailing_comma(token: &SyntaxToken) -> bool {
     if token.kind() != SyntaxKind::COMMA {
         return false;
     }
