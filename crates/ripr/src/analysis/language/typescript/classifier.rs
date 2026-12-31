@@ -518,7 +518,15 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             // #22719: `codes.B` for a change of `codes.A`. An expected value
             // that is no literal can read the changed key.
             if !assertion.has_dynamic_matcher_arg
-                && constant_key.is_some_and(|path| path.only_other_keys(observed, &owner_names))
+                && constant_key.is_some_and(|path| {
+                    path.only_other_keys(observed, &owner_names, &|key| {
+                        super::constant_key_guard::test_may_run_key(
+                            candidate.test,
+                            &owner_names,
+                            key,
+                        )
+                    })
+                })
             {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
@@ -19930,7 +19938,7 @@ fn ts_bracket_string_mentions(body: &str, name: &str) -> bool {
 }
 
 /// Whether `name` occurs in `masked` as a whole identifier.
-fn ts_mentions_identifier(masked: &str, name: &str) -> bool {
+pub(crate) fn ts_mentions_identifier(masked: &str, name: &str) -> bool {
     let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
     !name.is_empty()
         && masked.match_indices(name).any(|(idx, _)| {

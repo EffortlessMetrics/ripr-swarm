@@ -5321,10 +5321,14 @@ value that is no literal (`toBe(codes.A - 500)`) can hold the changed key and
 keeps its credit. The other key must be written in the literal and its
 value must hold no function, class, `this` or counter (`next++`) and must not
 name the constant,
-because such a value can answer with the changed one. No other key is ruled out
-when the changed key's own value names `this` or the constant, or assigns or
-counts something: `code() { this.count = 2 }` writes `count` when a test calls
-it (#23381). A read of the changed
+because such a value can answer with the changed one. A key that the
+changed key's own code writes is not ruled out for a test that may run that
+code: after `codes.code()`, `code() { this.count = 2 }` changes `count`
+(#23381). A test may run it when its body, or a hook or helper of its file,
+spells the changed key or uses the constant other than by a static read, or
+when its body uses another import of the project. Code that writes something
+other than a named key of `this` or the constant, or hands one of them to a
+call, may write every key. A read of the changed
 key, of an object around it, of the whole constant or through a computed key
 keeps its credit. A constant built by any other call (`make({ ... })`) is not
 read by key: the call can tie its keys together.

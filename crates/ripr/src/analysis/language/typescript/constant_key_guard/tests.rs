@@ -1,5 +1,7 @@
-use super::{ConstantKeyPath, Level, constant_object, member, read_levels};
-use crate::analysis::language::typescript::source_type_for;
+use super::{
+    ConstantKeyPath, Level, Writes, constant_object, member, read_levels, test_may_run_key,
+};
+use crate::analysis::language::typescript::{extract_tests, source_type_for};
 use std::path::Path;
 
 /// The path to the line that holds `500` in the constant `codes`.
@@ -24,6 +26,7 @@ fn the_path_holds_one_level_for_each_object_around_the_line() -> Result<(), Stri
     let level = |changed: &str, others: &[&str]| Level {
         changed: changed.to_string(),
         others: others.iter().map(ToString::to_string).collect(),
+        writes: Writes::Nothing,
     };
     assert_eq!(path(FLAT)?.levels, [level("A", &["B", "c-d"])]);
     assert_eq!(
@@ -47,7 +50,7 @@ fn a_read_of_another_key_leaves_the_change_out() -> Result<(), String> {
         (NESTED, "codes.y.A"),
     ] {
         assert!(
-            path(source)?.only_other_keys(observed, &["codes"]),
+            path(source)?.only_other_keys(observed, &["codes"], &|_| true),
             "{observed}"
         );
     }
@@ -75,7 +78,7 @@ fn a_read_that_can_see_the_change_keeps_its_credit() -> Result<(), String> {
         (NESTED, "codes.x.A.B"),
     ] {
         assert!(
-            !path(source)?.only_other_keys(observed, &["codes"]),
+            !path(source)?.only_other_keys(observed, &["codes"], &|_| true),
             "{observed}"
         );
     }
@@ -108,22 +111,70 @@ fn a_key_that_can_answer_with_the_changed_value_is_no_other_key() -> Result<(), 
 }
 
 #[test]
-fn a_changed_method_that_writes_state_can_reach_another_key() -> Result<(), String> {
-    for (value, others) in [
-        ("A() { this.B = 500 }", 0),
-        ("A: () => { codes.B = 500 }", 0),
-        ("A: () => reset(codes, 500)", 0),
-        ("A: () => { shared.total = 500 }", 0),
-        ("A: () => next++ + 500", 0),
-        ("A: (n: number) => n + 500", 1),
-        ("A() { return 500 }", 1),
+fn a_changed_method_rules_out_the_keys_it_cannot_write() -> Result<(), String> {
+    let keys = |keys: &[&str]| Writes::Keys(keys.iter().map(ToString::to_string).collect());
+    for (value, writes) in [
+        ("A() { this.B = 500 }", keys(&["B"])),
+        ("A: () => { codes.B = 500 }", keys(&["B"])),
+        ("A() { this.B += this.C + 500 }", keys(&["B"])),
+        ("A() { this.B.x = 500; this.C++ }", keys(&["B", "C"])),
+        ("A: () => reset(codes, 500)", Writes::Unknown),
+        ("A() { this.list.push(500) }", Writes::Unknown),
+        ("A() { [this.B] = [500] }", Writes::Unknown),
+        ("A() { this[key] = 500 }", Writes::Unknown),
+        ("A: () => { shared.total = 500 }", Writes::Unknown),
+        ("A: () => next++ + 500", Writes::Unknown),
+        ("A: (n: number) => n + 500", Writes::Nothing),
+        ("A() { return this.C + 500 }", Writes::Nothing),
     ] {
         let source = format!("export const codes = {{\n  {value},\n  B: 1\n}}\n");
-        let found = path(&source)?
-            .levels
-            .into_iter()
-            .flat_map(|level| level.others);
-        assert_eq!(found.count(), others, "{value}");
+        let found = path(&source)?.levels.pop().ok_or("one level")?;
+        assert_eq!(found.others, ["B"], "{value}");
+        assert_eq!(found.writes, writes, "{value}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_written_key_counts_only_where_the_changed_one_may_run() -> Result<(), String> {
+    let source = "export const codes = {\n  A() { this.B = 500 },\n  B: 1,\n  C: 7\n}\n";
+    let left_alone = |observed: &str, runs: bool| -> Result<bool, String> {
+        Ok(path(source)?.only_other_keys(observed, &["codes"], &|key| runs && key == "A"))
+    };
+    assert!(!left_alone("codes.B", true)?);
+    assert!(left_alone("codes.B", false)?);
+    assert!(left_alone("codes.C", true)?);
+    Ok(())
+}
+
+#[test]
+fn a_test_may_run_a_key_it_spells_or_hands_on() -> Result<(), String> {
+    let head = "import { it, expect, beforeEach } from 'vitest';\nimport { codes } from './m';\nimport { helper } from './h';\n";
+    let read = "expect(codes.B).toBe(1);";
+    for (around, body, runs) in [
+        ("", "codes.A(); expect(codes.B).toBe(1);", true),
+        ("", "codes['A'](); expect(codes.B).toBe(1);", true),
+        ("", "codes[key](); expect(codes.B).toBe(1);", true),
+        ("", "run(codes); expect(codes.B).toBe(1);", true),
+        ("", "helper(); expect(codes.B).toBe(1);", true),
+        ("beforeEach(() => codes.A());\n", read, true),
+        ("const go = () => codes.A();\n", read, true),
+        ("", read, false),
+        ("", "expect(codes['B']).toBe(1);", false),
+        // Another test calls it.
+        ("it('a', () => { codes.A(); });\n", read, false),
+    ] {
+        let file = format!("{head}{around}it('t', () => {{ {body} }});\n");
+        let tests = extract_tests(Path::new("m.test.ts"), &file);
+        let test = tests
+            .iter()
+            .find(|test| test.local_name == "t")
+            .ok_or("the test t")?;
+        assert_eq!(
+            test_may_run_key(test, &["codes"], "A"),
+            runs,
+            "{around}{body}"
+        );
     }
     Ok(())
 }
