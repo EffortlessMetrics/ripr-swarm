@@ -1572,12 +1572,15 @@ fn folded_versions(
     // The rebuilt `-> bool` names no integer width, so the peeled payload's
     // intermediates are held to the parameters' one shared declared width;
     // without one the peeled boolean stays unread like a bare one.
-    let bool_operand_range = peeled
-        .as_ref()
-        .and_then(|(current_payload, baseline_payload)| {
-            let range = bool_payload_operand_range(current_payload)?;
-            (bool_payload_operand_range(baseline_payload) == Some(range)).then_some(range)
-        });
+    // #21148: an unwrapped `-> bool` owner is read the same way, under the
+    // same guard: its parameters' one shared declared integer width.
+    let (bool_current, bool_baseline) = peeled.as_ref().map_or(
+        (current, baseline),
+        |(current_payload, baseline_payload)| (current_payload.as_str(), baseline_payload.as_str()),
+    );
+    let bool_operand_range = bool_payload_operand_range(bool_current).and_then(|range| {
+        (bool_payload_operand_range(bool_baseline) == Some(range)).then_some(range)
+    });
     let peeled_payload = peeled.is_some();
     let (current_value, baseline_value) =
         peeled.unwrap_or_else(|| (current.to_string(), baseline.to_string()));
