@@ -13,8 +13,8 @@ use super::super::boundary::predicate_edit::{
 };
 use super::super::boundary::{
     BoundaryActivation, CallRow, PythonBoundaryEvidence, constructor_call_rows,
-    integer_equivalent_rewrite, strong_owner_call_rows_with_gaps, unrebound_constants,
-    weaker_owner_call_rows,
+    integer_equivalent_rewrite, owner_call_rows_for_candidate_lenient,
+    strong_owner_call_rows_with_gaps, unrebound_constants, weaker_owner_call_rows,
 };
 use super::super::related_tests::PythonRelatedCandidate;
 use super::telling_input::{Arguments, telling_input, telling_outcome_separator};
@@ -88,15 +88,29 @@ fn strong_call_rows(
     } else {
         owner.name.clone()
     };
-    if init_owner && rows.is_empty() {
+    if init_owner {
         let strong = strong_related_candidates(candidates, focus);
-        match constructor_call_rows(owner, owner_source, edit, constants, &strong) {
-            Some(built) if !built.is_empty() => {
+        if rows.is_empty() {
+            if let Some(built) =
+                constructor_call_rows(owner, owner_source, edit, constants, &strong)
+                && !built.is_empty()
+            {
                 rows = built;
                 gaps = false;
             }
-            _ if !strong.is_empty() => return None,
-            _ => {}
+        }
+        if rows.is_empty() && !strong.is_empty() {
+            let mut stand_in = owner.clone();
+            stand_in.name.clone_from(&owner.class_path);
+            stand_in.qualified_name.clone_from(&owner.class_path);
+            stand_in.owner_kind = Some(OwnerKind::Function);
+            stand_in.class_path.clear();
+            for candidate in &strong {
+                rows.extend(owner_call_rows_for_candidate_lenient(
+                    &stand_in, constants, candidate,
+                ));
+            }
+            gaps = false;
         }
     }
     Some((rows, gaps, callable))
@@ -137,7 +151,7 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
     }
     let constants = unrebound_constants(owner, candidates);
     let trusted_constants: HashSet<&str> = constants.iter().map(|c| c.name.as_str()).collect();
-    let (rows, gaps, callable) = strong_call_rows(
+    let (rows, _gaps, callable) = strong_call_rows(
         owner,
         source,
         (new_line, Some(old_line)),
@@ -145,7 +159,7 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
         candidates,
         focus,
     )?;
-    if rows.is_empty() || gaps {
+    if rows.is_empty() {
         return None;
     }
     let site = WitnessSite {

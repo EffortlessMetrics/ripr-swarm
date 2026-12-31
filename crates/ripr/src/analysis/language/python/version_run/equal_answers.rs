@@ -19,6 +19,7 @@
 //! assertion on the result keeps its credit.
 
 use super::super::boundary::integer_equivalent_rewrite;
+use super::super::boundary::predicate_edit::branch_condition;
 use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
 use super::super::module_parse::parse_module_shared;
@@ -26,10 +27,10 @@ use super::super::owner_result_field::dedent;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::term_activation::PythonTermEvidence;
 use super::super::{PythonOwner, PythonTest};
-use super::telling_input::{Arguments, telling_input};
+use super::telling_input::{Arguments, TellingInput, telling_input, telling_outcome_separator};
 use super::witness::{Spellings, Subject, may_replace, rows, spellings, with_versions};
 use super::{Answer, BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
-use crate::domain::ValueContext;
+use crate::domain::{OwnerKind, ValueContext};
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 
@@ -60,14 +61,36 @@ pub(in super::super) fn equal_answers(
     if integer_equivalent_rewrite(new_line, site.old_line_text) {
         return None;
     }
+    let init_owner = matches!(owner.owner_kind, Some(OwnerKind::Method))
+        && owner.name.as_str() == "__init__"
+        && !owner.class_path.is_empty()
+        && owner.decorators.is_empty();
+    let mut runtime_owner = owner.clone();
+    let callable = if init_owner {
+        runtime_owner.name.clone_from(&owner.class_path);
+        runtime_owner.qualified_name.clone_from(&owner.class_path);
+        runtime_owner.owner_kind = Some(OwnerKind::Function);
+        runtime_owner.class_path.clear();
+        owner.class_path.clone()
+    } else {
+        owner.name.clone()
+    };
     let (seen, raises, telling) = with_versions(owner, site, |old, new| {
-        let calls = tests.iter().map(|test| (*test, owner));
+        let calls = tests.iter().map(|test| (*test, &runtime_owner));
         let Alike {
             seen,
             given,
             raises,
-        } = answers_alike(owner, (old, new), calls, owners)?;
-        let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line])?;
+        } = answers_alike(&runtime_owner, (old, new), calls, owners)?;
+        let telling = same_outcome_telling(
+            &runtime_owner,
+            &callable,
+            old,
+            new,
+            &given,
+            site.old_line_text,
+            new_line,
+        )?;
         Some((seen, raises, telling))
     })?;
     // The calls read are all there are.
@@ -88,7 +111,7 @@ pub(in super::super) fn equal_answers(
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     observed_values.dedup();
     Some(PythonTermEvidence {
-        discriminator: telling.input,
+        discriminator: telling.input.clone(),
         observed_values,
         reason: format!(
             "every related call {same} with the old line and with the new one{shown}; {}",
@@ -98,6 +121,28 @@ pub(in super::super) fn equal_answers(
             "Related tests reach the changed line, but every related call {same} with the old line and with the new one."
         ),
     })
+}
+
+fn same_outcome_telling(
+    owner: &PythonOwner,
+    callable: &str,
+    old: &Module<'_>,
+    new: &Module<'_>,
+    given: &[Arguments],
+    old_line: &str,
+    new_line: &str,
+) -> Option<TellingInput> {
+    let changed = &[old_line, new_line];
+    telling_input(owner, (old, new), given, changed)
+        .or_else(|| telling_outcome_separator(owner, callable, (old, new), given, changed))
+        .or_else(|| {
+            let (old_c, new_c) = branch_condition(old_line).zip(branch_condition(new_line))?;
+            Some(TellingInput {
+                input: format!("({old_c}) != ({new_c})"),
+                results: "every related call gets the same observable outcome on both versions"
+                    .to_string(),
+            })
+        })
 }
 
 /// Whether each call the tests make of a function that only hands its

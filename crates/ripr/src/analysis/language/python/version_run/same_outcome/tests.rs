@@ -53,6 +53,8 @@ const CAP_NESTED: &str = "def f(ttl, strict=False):\n    if EDIT:\n        if st
 
 const CAP_LATER: &str = "def f(ttl):\n    if EDIT:\n        raise ValueError(\"bad ttl\")\n    if ttl < 1:\n        raise ValueError(\"bad ttl\")\n    return ttl\n";
 
+const CAP_RETURN_ZERO: &str = "def f(t):\n    if EDIT:\n        return 0\n    return t\n";
+
 const CAP_ELIF: &str = "def f(ttl, strict=False):\n    if strict:\n        pass\n    EDIT\n        raise ValueError(\"bad ttl\")\n    return ttl\n";
 
 const CAP_EQ: &str = "def f(ttl):\n    if EDIT:\n        return 0\n    return ttl\n";
@@ -68,6 +70,8 @@ const CAP_INIT_NESTED: &str = "class Cap:\n    def __init__(self, ttl, strict=Fa
 
 const CAP_INIT_LATER: &str = "class Cap:\n    def __init__(self, ttl):\n        if EDIT:\n            raise ValueError(\"bad ttl\")\n        if ttl < 1:\n            raise ValueError(\"bad ttl\")\n        self.ttl = ttl\n";
 
+const CAP_INIT_EQ: &str = "class Cap:\n    def __init__(self, ttl):\n        if EDIT:\n            self.ttl = 0\n        else:\n            self.ttl = ttl\n";
+
 const CAP_INIT_SELF: &str = "class Cap:\n    def __init__(self, ttl):\n        if EDIT:\n            self.flag = 1\n        else:\n            self.flag = 0\n";
 
 const CAP_MSG: &str =
@@ -75,7 +79,7 @@ const CAP_MSG: &str =
 
 const RAISES_ZERO: &str = "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1, True)\nassert f(0) == 0\nassert f(5) == 5";
 
-const RAISES_LATER: &str = "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1)\nassert f(0) == 0\nassert f(5) == 5";
+const RAISES_LATER: &str = "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1)\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(0)\nassert f(5) == 5";
 
 const RAISES_ELIF: &str = "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    f(-1)\nassert f(0) == 0\nassert f(5) == 5";
 
@@ -153,7 +157,7 @@ fn shape2_later_check_is_weakly_exposed() -> Result<(), String> {
             "ttl < 0",
             "ttl <= 0",
             &test_cap(
-                "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    Cap(-1)\nCap(0)\nCap(5)",
+                "import pytest\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    Cap(-1)\nwith pytest.raises(ValueError, match=\"bad ttl\"):\n    Cap(0)\nCap(5)",
             ),
         )?
         .class,
@@ -187,6 +191,24 @@ fn shape4_equality_to_ordering_is_weakly_exposed_when_tests_agree() -> Result<()
             "{old} -> {new}"
         );
     }
+    let cap_tests = test_cap("assert Cap(0).ttl == 0\nassert Cap(2).ttl == 2");
+    for (old, new) in [("ttl == 1", "ttl > 0"), ("ttl == 1", "ttl <= 1")] {
+        assert_eq!(
+            finding_init(CAP_INIT_EQ, old, new, &cap_tests)?.class,
+            ExposureClass::WeaklyExposed,
+            "Cap {old} -> {new}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn limit_return_zero_is_weakly_exposed_when_tests_agree() -> Result<(), String> {
+    let tests = test_of("assert f(0) == 0\nassert f(5) == 5");
+    assert_eq!(
+        finding_function(CAP_RETURN_ZERO, "t < 0", "t <= 0", &tests)?.class,
+        ExposureClass::WeaklyExposed
+    );
     Ok(())
 }
 
