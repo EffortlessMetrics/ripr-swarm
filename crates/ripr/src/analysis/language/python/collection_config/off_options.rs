@@ -11,13 +11,16 @@
 //! read as off only while the conftest declares it as a plain switch, nothing
 //! in a conftest of the chain can set it, and `addopts` does not pass it.
 
-use super::super::module_constants::visit_exprs_in_statements;
-use rustpython_parser::ast::{self, Constant, Expr, Stmt};
+use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
+use super::super::source_facts::parse_module_result;
+use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// Spellings, compared with whitespace removed, by which a conftest may set
 /// an option or change the command line.
-const SETTERS: [&str; 7] = [
+const SETTERS: [&str; 8] = [
+    "pytest_plugins",
     ".option",
     "setattr(",
     "set_defaults",
@@ -27,10 +30,80 @@ const SETTERS: [&str; 7] = [
     "pytest_load_initial_conftests",
 ];
 
-/// Whether the conftest may set an option at run time.
+/// What a conftest may use of pytest's `config` without setting an option.
+const CONFIG_READS: [&str; 11] = [
+    "addinivalue_line",
+    "cache",
+    "getini",
+    "getoption",
+    "getvalue",
+    "hook",
+    "inipath",
+    "invocation_params",
+    "rootdir",
+    "rootpath",
+    "stash",
+];
+
+/// Whether the conftest may set an option at run time: itself, through a
+/// plugin or a hook it takes from another module, or by handing `config` on.
 pub(super) fn may_set_options(source: &str) -> bool {
     let compact: String = source.chars().filter(|ch| !ch.is_whitespace()).collect();
-    SETTERS.iter().any(|setter| compact.contains(setter))
+    if SETTERS.iter().any(|setter| compact.contains(setter)) {
+        return true;
+    }
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("conftest.py"), source) else {
+        return true;
+    };
+    let mut takes_hooks = false;
+    visit_statements(&module.body, &mut |stmt| {
+        if let Stmt::ImportFrom(node) = stmt {
+            takes_hooks |= node.names.iter().any(|alias| {
+                let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                bound.as_str() == "*" || bound.starts_with("pytest_")
+            });
+        }
+    });
+    let (mut mentions, mut reads) = (0usize, 0usize);
+    visit_exprs_in_statements(&module.body, &mut |expr| {
+        mentions += usize::from(names_config(expr));
+        match expr {
+            Expr::Attribute(node) => {
+                reads += usize::from(
+                    names_config(&node.value) && CONFIG_READS.contains(&node.attr.as_str()),
+                );
+            }
+            // `hasattr(config, "workerinput")`
+            Expr::Call(call) => {
+                let looks_up = matches!(call.func.as_ref(), Expr::Name(name)
+                    if matches!(name.id.as_str(), "hasattr" | "getattr"));
+                let other_name = call
+                    .args
+                    .get(1)
+                    .and_then(string)
+                    .is_some_and(|name| name != "option");
+                if looks_up && other_name {
+                    reads += call.args.iter().filter(|arg| names_config(arg)).count();
+                }
+            }
+            // `pytest_configure = helpers.configure`
+            Expr::Name(node) => {
+                takes_hooks |=
+                    node.ctx == ExprContext::Store && node.id.as_str().starts_with("pytest_");
+            }
+            _ => {}
+        }
+    });
+    takes_hooks || mentions != reads
+}
+
+/// `config`, `session.config`.
+fn names_config(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(node) => node.id.as_str() == "config",
+        Expr::Attribute(node) => node.attr.as_str() == "config",
+        _ => false,
+    }
 }
 
 /// The switches one conftest declares, and the names of a hook bound to them.
@@ -84,10 +157,13 @@ impl OffOptions {
     }
 
     /// Read the names `hook` binds once, at its top level, to the state of a
-    /// switch.
-    pub(super) fn bind(&mut self, hook: &[Stmt]) {
+    /// switch. `false` when the hook gives the name `config` to something else.
+    pub(super) fn bind(&mut self, hook: &[Stmt]) -> bool {
         let mut bound = BTreeMap::new();
         count_bound(hook, &mut bound, 0);
+        if bound.contains_key("config") {
+            return false;
+        }
         for stmt in hook {
             if let Stmt::Assign(node) = stmt
                 && let [Expr::Name(name)] = node.targets.as_slice()
@@ -97,6 +173,7 @@ impl OffOptions {
                 self.names.insert(name.id.to_string(), value);
             }
         }
+        true
     }
 
     /// The truth value of a condition in a run without the switches, or

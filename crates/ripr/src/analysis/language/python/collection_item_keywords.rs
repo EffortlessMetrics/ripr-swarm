@@ -591,7 +591,8 @@ impl<'a> Reader<'a> {
 
     /// Whether `func` is a class of the project, so that the row is an object
     /// of that class (#23303). The object is no `pytest.param`, and a mark of
-    /// its class or of a base says nothing about the test.
+    /// its class or of a base says nothing about the test. A `__new__` or a
+    /// metaclass of a base is not read.
     fn builds_object(&self, func: &Expr, depth: usize) -> bool {
         match func {
             Expr::Name(node) => self.names_class(node.id.as_str(), None, depth + 1),

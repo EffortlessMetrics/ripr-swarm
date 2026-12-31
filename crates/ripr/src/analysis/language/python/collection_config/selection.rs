@@ -974,6 +974,10 @@ impl ModifyItems {
         {
             return None;
         }
+        let takes_config = arguments
+            .args
+            .iter()
+            .any(|argument| argument.def.arg.as_str() == "config");
         let mut read = HookSelectors {
             source,
             ..HookSelectors::default()
@@ -983,7 +987,7 @@ impl ModifyItems {
         let selectors = if read.unread { Vec::new() } else { read.found };
         Some(Self {
             selectors,
-            by_default: default_run(source, &module.body, body, text),
+            by_default: default_run(source, &module.body, body, text).filter(|_| takes_config),
         })
     }
 
@@ -1058,7 +1062,9 @@ fn default_run(source: &str, module: &[Stmt], body: &[Stmt], text: &str) -> Opti
     if off.is_empty() || uses_session || !text.contains("getoption") || text.contains(":=") {
         return None;
     }
-    off.bind(body);
+    if !off.bind(body) {
+        return None;
+    }
     let mut read = HookSelectors {
         source,
         off,

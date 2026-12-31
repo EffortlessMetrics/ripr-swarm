@@ -3043,8 +3043,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     except one on a switch of the project's own (#23303): an option the same
     conftest declares by one long name with `action="store_true"` and no
     default other than `False` is off, and what the hook does only under it
-    is left out, while `addopts` does not pass it and no chain conftest may
-    set options (`config.option`, `setattr`, `pytest_cmdline_*`). A row that
+    is left out, while `addopts` does not pass it, load a plugin (`-p`) or
+    read an `@file`, and no chain conftest may set options: `config.option`,
+    `setattr`, `pytest_cmdline_*`, `pytest_plugins`, a `pytest_*` hook or `*`
+    from another module, or `config` handed on. A row that
     calls a project class holds an object of it and no mark, and the
     `monkeypatch` fixture sets no attribute before the tests are chosen. A
     `setattr` with a literal name counts for that name only.
