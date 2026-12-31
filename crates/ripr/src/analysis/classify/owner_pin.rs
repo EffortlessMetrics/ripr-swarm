@@ -914,7 +914,10 @@ impl WithheldMacroBindings {
     /// core-prelude site goes to `expansion` (#16197), anything else
     /// refuses `name` for every test as before.
     fn absorb_workspace_site(&mut self, name: String, path: PathBuf, site: MacroBindingSite) {
-        if expansion_prelude_site(&name, &site) || file_import_site(&name, &site) {
+        if expansion_prelude_site(&name, &site)
+            || file_import_site(&name, &site)
+            || std_glob_site(&name, &site)
+        {
             let holder = ExpansionHolder::new(&path, &site, None);
             self.expansion
                 .entry(name.clone())
@@ -3807,6 +3810,8 @@ struct ExpansionHolder {
     own_file: bool,
     /// Whether the site is a named import ([`file_import_site`]).
     import: bool,
+    /// Whether the site is a glob import ([`std_glob_site`]).
+    glob: bool,
     /// The only crates the site can reach (#17106), when known.
     roots: Option<BTreeSet<PathBuf>>,
 }
@@ -3817,6 +3822,7 @@ impl ExpansionHolder {
             file: file.to_path_buf(),
             own_file: expansion_reaches_own_file(site),
             import: is_named_import(site),
+            glob: matches!(site.kind, MacroBindingKind::ForeignGlob(_)),
             roots,
         }
     }
@@ -4963,7 +4969,9 @@ impl OwnerPinSyntax {
                 .roots(test_file, index)
                 .is_some_and(|tests| tests.is_disjoint(roots))
         });
-        let reached = if holder.import {
+        let reached = if holder.glob {
+            false
+        } else if holder.import {
             import_reaches(&holder.file, test_file, index, &self.withheld.joins_no_file)
         } else {
             expansion_site_reaches(&holder.file, holder.own_file, test_file, index)
@@ -4971,23 +4979,7 @@ impl OwnerPinSyntax {
         !other_crate
             && (reached
                 || (crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name)
-                    && self.may_lack_std_prelude(test_file, index)))
-    }
-
-    /// Whether a crate that compiles `file` may be `#![no_std]`: one of its
-    /// roots spells `no_std`, or its roots are not known.
-    fn may_lack_std_prelude(&self, file: &Path, index: &RustIndex) -> bool {
-        self.target_roots(index)
-            .roots(file, index)
-            .is_none_or(|roots| {
-                roots.is_empty()
-                    || roots.iter().any(|root| {
-                        index
-                            .files()
-                            .get(root)
-                            .is_none_or(|facts| facts.source.contains("no_std"))
-                    })
-            })
+                    && may_lack_std_prelude(self.target_roots(index), test_file, index)))
     }
 
     /// Trusted names a private file-level foreign glob makes ambiguous for
@@ -6378,6 +6370,54 @@ pub(super) fn file_import_site(name: &str, site: &MacroBindingSite) -> bool {
             || crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name))
 }
 
+/// Whether `site` is a glob that may bring in the `std`-only prelude macro
+/// `name`. rustc refuses the bare call as ambiguous (E0659) wherever `std`'s
+/// macro prelude supplies the name too, so the glob matters only in a crate
+/// that may lack that prelude ([`crate_may_lack_std_prelude`]).
+pub(super) fn std_glob_site(name: &str, site: &MacroBindingSite) -> bool {
+    matches!(site.kind, MacroBindingKind::ForeignGlob(_))
+        && crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name)
+}
+
+/// Whether the [`std_glob_site`] `site` stays inside crates that all have
+/// `std`'s macro prelude, so it rebinds the name for no call.
+fn idle_std_glob(
+    name: &str,
+    site: &MacroBindingSite,
+    path: &Path,
+    roots: &TargetRoots,
+    index: &RustIndex,
+) -> bool {
+    std_glob_site(name, site)
+        && (site.crate_local || site.scope.is_some())
+        && !may_lack_std_prelude(roots, path, index)
+}
+
+/// Whether a crate that compiles `file` may be `#![no_std]`: one of its roots
+/// spells `no_std`, or its roots are not known.
+fn may_lack_std_prelude(roots: &TargetRoots, file: &Path, index: &RustIndex) -> bool {
+    roots
+        .roots(file, index)
+        .is_none_or(|roots| roots_may_lack_std_prelude(&roots, index))
+}
+
+/// [`may_lack_std_prelude`] by the module edges alone.
+pub(super) fn crate_may_lack_std_prelude(file: &Path, index: &RustIndex) -> bool {
+    index
+        .execution_context(file)
+        .is_none_or(|context| roots_may_lack_std_prelude(&context.roots, index))
+}
+
+fn roots_may_lack_std_prelude(roots: &BTreeSet<PathBuf>, index: &RustIndex) -> bool {
+    roots.is_empty()
+        || roots.iter().any(|root| {
+            index
+                .files()
+                .get(root)
+                .is_none_or(|facts| facts.source.contains("no_std"))
+        })
+}
+
 /// Whether the import that [`file_import_site`] describes in `holding` may
 /// stand in the module of a test in `test_file`: the same file, or two files
 /// that an `include!` may join. `joins_no_file` answers for files outside the
@@ -6460,7 +6500,7 @@ fn retain_macro_sites(
     index: &RustIndex,
 ) {
     for (path, name, position, site) in sites {
-        if site.scope.is_some() {
+        if site.scope.is_some() || idle_std_glob(name, site, path, roots, index) {
             continue;
         }
         if module_confined(site, path, roots, index) {
@@ -6474,7 +6514,9 @@ fn retain_macro_sites(
             continue;
         }
         let contexts = roots.binding_roots(path, site, index);
-        if site.call.is_some() && expansion_prelude_site(name, site) || file_import_site(name, site)
+        if site.call.is_some() && expansion_prelude_site(name, site)
+            || file_import_site(name, site)
+            || std_glob_site(name, site)
         {
             retained
                 .expansion
@@ -6615,6 +6657,9 @@ fn absorb_macro_sites(
 ) {
     retain_macro_sites(&sites.retained, retained, roots, index);
     for (path, name, site) in &sites.ambiguities {
+        if idle_std_glob(name, site, path, roots, index) {
+            continue;
+        }
         if site.scope.is_some() {
             scoped
                 .entry(path.clone())
@@ -6635,7 +6680,9 @@ fn absorb_macro_sites(
                 .push((name.clone(), inside));
         }
         let contexts = roots.binding_roots(path, site, index);
-        if site.call.is_some() && expansion_prelude_site(name, site) || file_import_site(name, site)
+        if site.call.is_some() && expansion_prelude_site(name, site)
+            || file_import_site(name, site)
+            || std_glob_site(name, site)
         {
             expansion
                 .entry(name.clone())

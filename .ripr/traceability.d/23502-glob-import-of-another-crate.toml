@@ -1,0 +1,10 @@
+# A glob import cannot replace a macro the standard prelude holds (#23502), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_other_file_import.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/classify/activation.rs",
+]

@@ -1,5 +1,6 @@
 //! An import of `vec` or `format` binds the name in its own module, so it leaves
-//! the tests of other files alone (#23470).
+//! the tests of other files alone (#23470). A glob import cannot bind either
+//! name where the standard prelude holds it (#23502).
 
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
 use serde_json::Value;
@@ -138,6 +139,78 @@ fn an_import_the_test_can_see_gives_no_credit() -> Result<(), String> {
             "pub mod lists;\n",
             &no_std,
             &[("crates/gauge/src/lists.rs", IMPORT)],
+        ),
+    ] {
+        if exposed(rest, test, more)? {
+            credited.push(case);
+        }
+    }
+    assert_eq!(credited, Vec::<&str>::new());
+    Ok(())
+}
+
+const GLOB: &str = "pub use outer::prelude::*;\n";
+
+#[test]
+fn a_glob_from_another_crate_leaves_the_credit() -> Result<(), String> {
+    let same_file = format!("use outer::prelude::*;\n{TEST}");
+    let same_body = TEST.replace("{\n    assert", "{\n    use outer::prelude::*;\n    assert");
+    let handed_on = format!("use gauge::lists::*;\n{TEST}");
+    let lists = [("crates/gauge/src/lists.rs", GLOB)];
+    let other = [
+        (
+            "crates/other/Cargo.toml",
+            "[package]\nname = \"other\"\nversion = \"0.1.0\"\n[dependencies]\nouter = \"1\"\n",
+        ),
+        (
+            "crates/other/src/lib.rs",
+            "#![no_std]\npub use outer::prelude::*;\n",
+        ),
+    ];
+    let mut lost = Vec::new();
+    for (case, rest, test, more) in [
+        ("in a module", "pub mod lists;\n", TEST, &lists[..]),
+        ("in the library's root", GLOB, TEST, &[]),
+        ("in the test's file", "", &same_file, &[]),
+        ("in the test's body", "", &same_body, &[]),
+        (
+            "through a second glob",
+            "pub mod lists;\n",
+            &handed_on,
+            &lists,
+        ),
+        ("in another crate without std", "", TEST, &other),
+    ] {
+        if !exposed(rest, test, more)? {
+            lost.push(case);
+        }
+    }
+    assert_eq!(lost, Vec::<&str>::new());
+    Ok(())
+}
+
+#[test]
+fn a_glob_keeps_its_doubt_without_the_standard_prelude() -> Result<(), String> {
+    let own = format!("#![no_std]\nuse outer::prelude::*;\n{TEST}");
+    let handed_on = format!("#![no_std]\nuse gauge::lists::*;\n{TEST}");
+    let gated = format!("#![cfg_attr(slim, no_std)]\nuse outer::prelude::*;\n{TEST}");
+    let lists = [("crates/gauge/src/lists.rs", GLOB)];
+    let mut credited = Vec::new();
+    for (case, rest, test, more) in [
+        ("in the test's file", "", &own, &[][..]),
+        (
+            "through a second glob",
+            "pub mod lists;\n",
+            &handed_on,
+            &lists,
+        ),
+        ("behind a build condition", "", &gated, &[]),
+        // The prelude does not shield a name that is imported.
+        (
+            "an import of the name from the glob",
+            "pub mod lists;\n",
+            &format!("use gauge::lists::vec;\n{TEST}"),
+            &lists,
         ),
     ] {
         if exposed(rest, test, more)? {

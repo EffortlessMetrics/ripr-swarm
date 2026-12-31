@@ -5310,6 +5310,13 @@ file has the same limit. This is a recorded limit. The rows are in
   can hand them on
   (`an_import_in_another_file_leaves_the_credit`,
   `an_import_the_test_can_see_gives_no_credit`).
+- A glob import from outside the workspace (`use other::*;`) cannot bring in a
+  macro that the prelude also supplies: rustc refuses the bare call (E0659). For
+  `vec`, `format`, `print`, `println`, `eprint`, `eprintln` and `dbg` it refuses
+  a test only where the test's crate may be `no_std`, or where RIPR does not know
+  the crate (#23502). Names no prelude holds keep the refusal
+  (`a_glob_from_another_crate_leaves_the_credit`,
+  `a_glob_keeps_its_doubt_without_the_standard_prelude`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

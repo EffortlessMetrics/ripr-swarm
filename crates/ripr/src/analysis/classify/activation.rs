@@ -8750,11 +8750,14 @@ pub(in crate::analysis) struct ReboundSites {
     calls: std::collections::BTreeSet<(std::path::PathBuf, (usize, usize))>,
     /// #23470: files with a named import of such a name at their top.
     imports: std::collections::BTreeSet<std::path::PathBuf>,
+    /// Whether a glob import may bring in such a name, which only a crate
+    /// without `std`'s macro prelude lets it do.
+    std_glob: bool,
 }
 
 impl ReboundSites {
     pub(super) fn is_empty(&self) -> bool {
-        !self.anywhere && self.expansion.is_empty() && self.imports.is_empty()
+        !self.anywhere && self.expansion.is_empty() && self.imports.is_empty() && !self.std_glob
     }
 
     /// Whether a site may rebind the name for a call in one of `tests`.
@@ -8779,7 +8782,8 @@ impl ReboundSites {
                             index,
                             &std::collections::BTreeSet::new(),
                         )
-                    })
+                    }) || (self.std_glob
+                        && super::owner_pin::crate_may_lack_std_prelude(&test.file, index))
                 }))
     }
 }
@@ -8831,6 +8835,10 @@ impl ReboundSites {
         for (name, site) in sites {
             if super::owner_pin::file_import_site(name, site) {
                 self.imports.insert(path.to_path_buf());
+                continue;
+            }
+            if super::owner_pin::std_glob_site(name, site) {
+                self.std_glob = true;
                 continue;
             }
             if !super::owner_pin::binds_through_expansion(site) {
