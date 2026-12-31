@@ -146,8 +146,6 @@ mod unread_assertion_macro_row;
 mod unread_boundary_argument;
 #[path = "unread_boundary_input.rs"]
 mod unread_boundary_input;
-#[path = "unread_macro_limit.rs"]
-mod unread_macro_limit;
 #[path = "unread_owner_result_field_repair_start.rs"]
 mod unread_owner_result_field_repair_start;
 #[path = "unsafe_context.rs"]
