@@ -1994,7 +1994,7 @@ impl OwnerPinSyntax {
         let resolved = |path: &Path, line: usize, declaration: &str| {
             module_declaration_resolved(resolved_modules, index, path, line, declaration)
         };
-        let test_roots = self.target_roots(index).roots(&test.file, index);
+        let test_roots = self.target_roots(index).test_roots(&test.file, index);
         // #8255: the single ambiguity pass retained the earliest
         // sites; a lookup completes that pass once when it stopped
         // early, instead of rescanning the workspace per
@@ -2046,7 +2046,7 @@ impl OwnerPinSyntax {
         name: &str,
         index: &RustIndex,
     ) -> Option<(PathBuf, MacroBindingSite)> {
-        let roots = self.target_roots(index).roots(&test.file, index);
+        let roots = self.target_roots(index).test_roots(&test.file, index);
         let resolved_modules = self.resolved_module_declarations(index);
         let resolved = |path: &Path, line: usize, declaration: &str| {
             resolved_modules.contains(&(path.to_path_buf(), line, declaration.to_string()))
@@ -4236,7 +4236,8 @@ struct TargetRoots {
     /// under these roots are unplaced while every other crate keeps
     /// placement.
     tainted: BTreeSet<PathBuf>,
-    /// #14116: the roots in `tainted` whose package includes its build output.
+    /// #14116: the roots in `tainted` only because their package includes its
+    /// build output.
     built: BTreeSet<PathBuf>,
     /// #14116: indexed files, relative to the workspace root, that an
     /// unindexed member mounts through `#[path]`. Each is also compiled in a
@@ -4565,6 +4566,7 @@ impl TargetRoots {
                 IncludeReach::Roots(roots) => tainted.extend(roots),
             }
         }
+        built.retain(|root| !tainted.contains(root));
         tainted.extend(built.iter().cloned());
         let non_include_disabled = mounted.is_none()
             || (output.read && !output_confined)
@@ -4667,6 +4669,23 @@ impl TargetRoots {
             }
         }
         self.binary_roots(file, index)
+    }
+
+    /// The crates a crate-local site must share with the tests of `file` to
+    /// reach them: [`Self::roots`], or the crates of a package that lost its
+    /// placement to nothing but its own build output (#23211), which mounts no
+    /// other file.
+    fn test_roots(&self, file: &Path, index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
+        self.roots(file, index).or_else(|| {
+            if self.disabled || self.is_mounted(file) || self.built.is_empty() {
+                return None;
+            }
+            target_context_roots(file, index, &self.src_dirs).filter(|roots| {
+                roots
+                    .iter()
+                    .all(|root| self.built.contains(root) || !self.tainted.contains(root))
+            })
+        })
     }
 
     /// Whether `site` binds `name` only through an expansion that may not
@@ -4873,7 +4892,7 @@ impl OwnerPinSyntax {
         let Some(by_root) = by_root.as_ref().filter(|by_root| !by_root.is_empty()) else {
             return Vec::new();
         };
-        match self.target_roots(index).roots(&test.file, index) {
+        match self.target_roots(index).test_roots(&test.file, index) {
             Some(roots) => roots
                 .iter()
                 .flat_map(|root| by_root.get(root).into_iter().flatten())
@@ -4947,7 +4966,7 @@ impl OwnerPinSyntax {
         let context = self.execution_context(&test.file, index);
         let roots = self.target_roots(index);
         let ancestry = module_ancestry(&context, &test.file, roots, index);
-        let test_roots = roots.roots(&test.file, index);
+        let test_roots = roots.test_roots(&test.file, index);
         let carries = |file: &Path| self.file_may_carry_glob_chain(file, index);
         let jumps = |file: &Path| self.file_may_skip_glob_parent(file, index);
         by_module
