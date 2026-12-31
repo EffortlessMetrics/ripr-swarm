@@ -104,6 +104,44 @@ fn stored_facts_restore_every_interned_field() -> Result<(), String> {
     Ok(())
 }
 
+/// The names a file with a dynamic writer still shows bound again (#21238) are
+/// one stored list, shared by its functions, and survive the store.
+#[test]
+fn opaque_module_rebound_names_are_stored_once_per_file() -> Result<(), String> {
+    let source = "from other import *\n\n\ndef one():\n    return 1\n\n\ndef two():\n    return 2\n\n\none = two\n";
+    let facts = extract_source_facts(Path::new("src/names.py"), source);
+    let stored = StoredFacts::from_facts(&facts);
+    let shown: Vec<_> = stored
+        .owner_opaque_rebound_names
+        .values
+        .iter()
+        .filter(|names| !names.is_empty())
+        .collect();
+    assert_eq!(shown.len(), 1);
+    assert!(
+        shown
+            .iter()
+            .all(|names| names.iter().any(|name| name == "one"))
+    );
+    let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
+    let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let restored = decoded.into_facts().ok_or("store did not restore")?;
+    let sharing = restored
+        .owners
+        .iter()
+        .filter(|owner| {
+            owner
+                .class_facts
+                .opaque_module_rebound_names
+                .iter()
+                .any(|name| name == "one")
+        })
+        .count();
+    assert_eq!(sharing, 2);
+    assert_eq!(restored, served_view(facts));
+    Ok(())
+}
+
 #[test]
 fn module_instances_and_subclasses_survive_store_and_load_once_per_module() -> Result<(), String> {
     let source = "from rules import Target\n\n\nclass Sub(Target):\n    pass\n\n\nSUBJECT = Target()\n\n\ndef test_one():\n    assert SUBJECT.total(1)\n\n\ndef test_two():\n    assert Sub().total(1)\n";

@@ -1185,6 +1185,15 @@ reason = "#1604 in-progress review-comments receipt checkpoint (open phase and m
 covered_by = ["cargo test -p ripr --lib app::review_comments_receipt::tests", "cargo test -p xtask --bin xtask reports::review_comments", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "crates/ripr/tests/data/typescript_added_operand.json"
+kind = "typescript_added_operand_rows"
+owner = "analysis/typescript"
+surface = "fixtures"
+classification = "fixture"
+reason = "RIPR-SPEC-0243 added-operand source, test and expected-credit rows read by the integration test."
+covered_by = ["cargo test -p ripr --test suite_typescript typescript_added_operand::", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/tests/data/typescript_new_default_mock.json"
 kind = "typescript_new_default_mock_rows"
 owner = "analysis/typescript"
@@ -1509,6 +1518,15 @@ surface = "repo"
 classification = "metadata"
 reason = "Pinned TypeScript package list (full SHAs, Stryker version, mutate globs) read by .github/workflows/mutation-spot-check-typescript.yml for the Stryker real-mutant spot check (#12901); declarative data, no logic."
 covered_by = ["cargo xtask check-workflows", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "crates/ripr/tests/data/typescript_asserted_binding.json"
+kind = "typescript_asserted_binding_rows"
+owner = "analysis/typescript"
+surface = "fixtures"
+classification = "fixture"
+reason = "RIPR-SPEC-0243 asserted-binding source, test and expected-credit rows read by the integration test."
+covered_by = ["cargo test -p ripr --test suite_typescript typescript_asserted_binding::", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "benchmarks/mutation_spot_check/corpus-python.json"

@@ -295,22 +295,28 @@ pub fn rust_markers_at(root: &Path) -> bool {
     root.join("Cargo.toml").exists() || shallow_has_extension(root, "rs")
 }
 
+/// A `Cargo.toml` one or two directories below `root` (`backend/Cargo.toml`,
+/// `crates/core/Cargo.toml`), not counting hidden, `target`, `node_modules` or
+/// `vendor` trees. Mixed-language repos whose root has no Rust marker still
+/// carry Rust sources `ripr check` analyzes when this holds (#7648, #21849).
+pub fn enablement_tip_nested_cargo(root: &Path) -> bool {
+    searchable_child_dirs(root).iter().any(|child| {
+        child.join("Cargo.toml").is_file()
+            || searchable_child_dirs(child)
+                .iter()
+                .any(|grandchild| grandchild.join("Cargo.toml").is_file())
+    })
+}
+
 /// Whether an enablement tip's `[languages] enabled` list must name `rust`:
 /// the root has Rust markers ([`rust_markers_at`]), or a Cargo manifest sits
-/// one or two directories below it (`backend/Cargo.toml`,
-/// `crates/core/Cargo.toml`). The second form is the mixed-language
-/// repository whose root holds no Rust marker but whose Rust files `ripr
-/// check` analyzes all the same; following a list without `rust` switches
-/// that analysis off. Hidden directories and `target`, `node_modules` and
-/// `vendor` trees are not searched. Presence-only, and not adapter routing.
+/// one or two directories below it ([`enablement_tip_nested_cargo`]). The
+/// second form is the mixed-language repository whose root holds no Rust marker
+/// but whose Rust files `ripr check` analyzes all the same; following a list
+/// without `rust` switches that analysis off. Presence-only, and not adapter
+/// routing.
 pub fn enablement_tip_keeps_rust(root: &Path) -> bool {
-    rust_markers_at(root)
-        || searchable_child_dirs(root).iter().any(|child| {
-            child.join("Cargo.toml").is_file()
-                || searchable_child_dirs(child)
-                    .iter()
-                    .any(|grandchild| grandchild.join("Cargo.toml").is_file())
-        })
+    rust_markers_at(root) || enablement_tip_nested_cargo(root)
 }
 
 fn searchable_child_dirs(dir: &Path) -> Vec<std::path::PathBuf> {
@@ -592,6 +598,11 @@ pub enum StaticLimitKind {
     /// against the asserted value. The gap is withheld and the class is
     /// `static_unknown`. See RIPR-SPEC-0231 / #7133.
     RustLogCaptureUnresolved,
+    /// A related test calls a changed `&mut self` method that returns nothing
+    /// and then compares the same object with an exact assertion, but ripr
+    /// does not follow the change through the object. The gap is withheld and
+    /// the class is `static_unknown`. See RIPR-SPEC-0240 / #22603.
+    RustReceiverStateUnresolved,
     /// A related `#[should_panic]` test with no assertion calls the owner,
     /// and the owner can panic at or after the changed line, but ripr does
     /// not resolve whether the changed code decides the panic the test
@@ -822,6 +833,7 @@ impl StaticLimitKind {
             }
             StaticLimitKind::RustAssertionContextUnresolved => "rust_assertion_context_unresolved",
             StaticLimitKind::RustLogCaptureUnresolved => "rust_log_capture_unresolved",
+            StaticLimitKind::RustReceiverStateUnresolved => "rust_receiver_state_unresolved",
             StaticLimitKind::RustPanicOutcomeUnresolved => "rust_panic_outcome_unresolved",
             StaticLimitKind::RustDebugAssertionProfileUnresolved => {
                 "rust_debug_assertion_profile_unresolved"
@@ -988,6 +1000,11 @@ impl StaticLimitKind {
                  the captured records, but ripr does not resolve the logger or match the log \
                  format against the asserted text. ripr does not claim a gap; this is a named \
                  limitation, not a coverage claim."
+            }
+            StaticLimitKind::RustReceiverStateUnresolved => {
+                "A related Rust test calls this method and then compares the object it changes \
+                 with an exact assertion, but ripr does not follow the change through the object. \
+                 ripr does not claim a gap; this is a named limitation, not a coverage claim."
             }
             StaticLimitKind::RustPanicOutcomeUnresolved => {
                 "A related Rust `#[should_panic]` test contains a call to this code and passes \

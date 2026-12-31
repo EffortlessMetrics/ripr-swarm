@@ -25,6 +25,17 @@ fn else_branch_named_activation_unknown(report: &Value) -> bool {
     })
 }
 
+/// #20315: the seam the warning names is the one listed row, as a change ripr
+/// could not judge. Nothing else is suppressed.
+fn only_the_else_branch_is_listed(report: &Value) -> bool {
+    report["summary"]["suppressed"] == 1
+        && report["suppressed"].as_array().is_some_and(|rows| {
+            matches!(rows.as_slice(), [row] if row["reason"] == "static_limitation"
+                && row["file"].as_str().is_some_and(|file| file.starts_with("src/"))
+                && row["line"] == 5)
+        })
+}
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -200,7 +211,7 @@ fn review_comments_discloses_removed_and_inline_test_edits()
             || card["suggested_test"]["near_test"] != near_test
             || card["placement"]["side"] != "RIGHT"
             || card["placement"]["line"] != 2
-            || report["summary"]["suppressed"] != 0
+            || !only_the_else_branch_is_listed(&report)
         {
             return Err(format!(
                 "test edits must preserve recommendation, classification and placement: {report}"
@@ -267,7 +278,7 @@ fn review_comments_preserves_unchanged_tests_for_test_named_production()
         ])?;
         let report: Value = serde_json::from_slice(&std::fs::read(output)?)?;
         assert_resolved_test_attribution(&report)?;
-        assert_eq!(report["summary"]["suppressed"], 0, "{report}");
+        assert!(only_the_else_branch_is_listed(&report), "{report}");
         assert_eq!(
             report["summary"]["comments"], 0,
             "legacy placement is unchanged"
@@ -384,7 +395,7 @@ fn review_comments_marks_whole_file_deletions_unresolved() -> Result<(), Box<dyn
         assert_eq!(card["placement"]["path"], "src/lib.rs");
         assert_eq!(card["placement"]["side"], "RIGHT");
         assert_eq!(card["placement"]["line"], 2);
-        assert_eq!(report["summary"]["suppressed"], 0);
+        assert!(only_the_else_branch_is_listed(&report), "{report}");
         assert_eq!(report["status"], "advisory");
         assert_eq!(report["analysis_scope"]["downstream_consumable"], true);
         let receipt: Value =

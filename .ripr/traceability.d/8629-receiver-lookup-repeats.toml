@@ -1,0 +1,9 @@
+# Whole-repo lookups of a receiver call run once per question (#8629).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::unindexed_rivals_are_searched_once_per_function_and_call_kind",
+  "crates/ripr/src/analysis/classify/related_tests/tests.rs::every_changed_expression_of_an_owner_shares_its_test_relations",
+  "crates/ripr/src/analysis/classify/related_tests/tests.rs::only_operands_that_spell_the_method_are_parsed",
+  "crates/ripr/src/analysis/classify/related_tests/tests.rs::test_module_rebinds_free_function_matches_start_line_issue_8917",
+]

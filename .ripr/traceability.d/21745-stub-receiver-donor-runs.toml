@@ -1,0 +1,10 @@
+# Registers the donor-runs-the-call rule for the receiver constructor copy
+# of `ripr agent stub` (#21745) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/analysis/test_stub/tests.rs::receiver_reuse_needs_a_call_the_test_runs",
+]
+code = [
+  "crates/ripr/src/analysis/test_stub/receiver.rs",
+]

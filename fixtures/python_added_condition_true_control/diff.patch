@@ -1,0 +1,8 @@
+diff --git a/src/shop.py b/src/shop.py
+--- a/src/shop.py
++++ b/src/shop.py
+@@ -1,2 +1,4 @@
+ def total(values, limit=0):
++    if limit > 2:
++        return -1
+     return sum(values)

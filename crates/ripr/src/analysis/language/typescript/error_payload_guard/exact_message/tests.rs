@@ -204,3 +204,45 @@ fn a_same_class_message_rewrite_keeps_the_message_payload_reading() {
     assert!(credits("{ message: 'charge must be positive' }", old, new));
     assert!(credits("new Error('charge must be positive')", old, new));
 }
+
+#[test]
+fn a_new_throw_of_another_message_is_not_the_error_a_check_saw() {
+    // #22811: the check passes with the new line, so its error came from
+    // another site.
+    let credits = |payload: &str, line: &str, owner: &str| {
+        let facts = ErrorChangeFacts::read(None, line).with_owner_source(
+            Some(owner),
+            &[],
+            line,
+            None,
+            None,
+        );
+        exact_message_payload_credits(payload, &facts)
+    };
+    let line = "    throw new RangeError('negative')";
+    let owner = format!("function f (a) {{\n  if (a) {{\n{line}\n  }}\n  return size\n}}");
+    for (payload, same) in [
+        ("{ message: 'negative' }", true),
+        ("new RangeError('negative')", true),
+        ("{ message: 'closed' }", false),
+        ("new Error('closed')", false),
+        // The whole message is compared, not a part of it.
+        ("{ message: 'nega' }", false),
+    ] {
+        assert_eq!(credits(payload, line, &owner), same, "{payload}");
+    }
+    let closed = "{ message: 'closed' }";
+    // An owner that catches can give the error another message.
+    let caught = owner.replace("return size", "try { go() } catch (e) { fail(e) }");
+    assert!(credits(closed, line, &caught));
+    // A user class can build another text, and a template is not read.
+    for line in [
+        "throw new LimitError('negative')",
+        "throw new Error(`${a} negative`)",
+    ] {
+        assert!(
+            credits(closed, line, &format!("function f (a) {{\n{line}\n}}")),
+            "{line}"
+        );
+    }
+}
