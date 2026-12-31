@@ -168,7 +168,7 @@ fn findings(caller: &str, gates: &str, shards: &str) -> Vec<&'static str> {
         (
             gates,
             "Repository policy preflight",
-            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy",
+            "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy ${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}",
         ),
         (
             gates,

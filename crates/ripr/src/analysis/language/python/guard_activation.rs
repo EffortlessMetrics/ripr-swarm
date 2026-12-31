@@ -110,8 +110,36 @@ pub(super) fn arm_gap_beside_raising_calls(
         related_candidates,
         focus,
         every_path_is_read,
-        None,
+        ArmReading::default(),
     )
+}
+
+/// [`python_guarded_arm_gap`] for one test, whatever the strength of its
+/// assertions (#21981). `None` too when one of its calls cannot be read, or may
+/// get past an earlier exit.
+pub(super) fn one_test_guarded_arm_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    candidate: &PythonRelatedCandidate<'_>,
+    focus: &PythonAssertionFocus,
+) -> Option<GuardedArmGap> {
+    let candidates = std::slice::from_ref(candidate);
+    let constants = unrebound_constants(owner, candidates);
+    let rows = super::boundary::owner_call_rows_for_candidate(owner, &constants, candidate)?;
+    guarded_arm_gap(
+        owner,
+        owner_source,
+        changed_line,
+        candidates,
+        focus,
+        &|| false,
+        ArmReading {
+            old_side_parameters: None,
+            read_rows: Some(rows),
+        },
+    )
+    .filter(|gap| !gap.passage_not_established())
 }
 
 /// An operand can explain what the inputs do *at* the chain, even when a
@@ -280,8 +308,20 @@ pub(super) fn python_old_side_guarded_arm_gap(
         related_candidates,
         focus,
         every_path_is_read,
-        Some(parameters),
+        ArmReading {
+            old_side_parameters: Some(parameters),
+            read_rows: None,
+        },
     )
+}
+
+/// What a caller of [`guarded_arm_gap`] already settled about the reading.
+#[derive(Default)]
+struct ArmReading<'a> {
+    /// The parameters a condition may name, when the line is an old one.
+    old_side_parameters: Option<&'a [String]>,
+    /// Call rows read by the caller, in place of the strong candidates' ones.
+    read_rows: Option<Vec<CallRow>>,
 }
 
 /// The part of an enclosing guard an old-side read may evaluate: the whole
@@ -407,8 +447,12 @@ fn guarded_arm_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     every_path_is_read: &dyn Fn() -> bool,
-    old_side_parameters: Option<&[String]>,
+    reading: ArmReading<'_>,
 ) -> Option<GuardedArmGap> {
+    let ArmReading {
+        old_side_parameters,
+        read_rows,
+    } = reading;
     let GuardWalk {
         conditions,
         else_chains,
@@ -489,8 +533,12 @@ fn guarded_arm_gap(
     }
     let readable_chains = spelled(readable_whole(&else_chains));
     let constants = unrebound_constants(owner, related_candidates);
-    let (mut rows, gaps) =
-        strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus);
+    let (mut rows, gaps) = match read_rows {
+        Some(rows) => (rows, false),
+        None => {
+            strong_owner_call_rows_expanding_loops(owner, &constants, related_candidates, focus)
+        }
+    };
     if rows.is_empty() {
         // No strong related test binds a readable literal input, so static
         // evidence cannot see reachability either way; the existing oracle

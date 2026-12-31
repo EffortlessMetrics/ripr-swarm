@@ -1,0 +1,23 @@
+{
+  "case_id": "py-mined-control-subtest-varying-fallback",
+  "subject_id": "authored-py-mined-traps",
+  "origin": "authored",
+  "anchor": "mined/table_positive.py:5",
+  "behavior_family": "default_return",
+  "test_shape": "unittest_subtest_table_varying_default",
+  "hard_case": false,
+  "truth": "discriminated",
+  "ideal_verdict": "credited",
+  "observed_verdict": "credited",
+  "followed_retarget": false,
+  "changed_since_labeling": false,
+  "observed_classifications": [
+    "exposed"
+  ],
+  "stop_reasons": [],
+  "outcome": "ideal",
+  "contradictions": [],
+  "findings_scored": 1,
+  "findings_contradicted": 0,
+  "contradiction_counts": {}
+}
