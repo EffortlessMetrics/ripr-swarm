@@ -14,12 +14,16 @@
 //! A changed `x.field = ..` reads like a field of the returned value, so an
 //! exact check whose text calls the function counted as its witness. When the
 //! function returns nothing, the check can only see the field where the test
-//! file names it.
+//! file names it, or where other code of the module reads it:
+//! `expect((q.clear(), q.pending())).toBe(0)` with a `pending` that counts the
+//! jobs that are not `gone`.
 
 use super::*;
 use oxc_ast::ast::{
-    ArrowFunctionExpression, AssignmentExpression, AssignmentOperator, Class, Function,
-    ReturnStatement, YieldExpression,
+    ArrowFunctionExpression, AssignmentExpression, AssignmentOperator, AssignmentTarget,
+    AssignmentTargetProperty, BindingProperty, Class, Function, IdentifierReference,
+    ObjectExpression, ObjectPropertyKind, PropertyKey, ReturnStatement, StaticMemberExpression,
+    StringLiteral, YieldExpression,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::ScopeFlags;
@@ -31,9 +35,13 @@ pub(super) struct VoidOwnerWrite {
 
 impl VoidOwnerWrite {
     /// `None` unless the changed line is one plain write to a field of an
-    /// object that is neither `this` nor a parameter, and the owner returns no
-    /// value.
-    pub(super) fn read(line_text: &str, owner: &TypeScriptOwner) -> Option<Self> {
+    /// object that is neither `this` nor a parameter, the owner returns no
+    /// value, and no code of its file reads the field.
+    pub(super) fn read(
+        line_text: &str,
+        owner: &TypeScriptOwner,
+        workspace_root: Option<&Path>,
+    ) -> Option<Self> {
         if owner.method_kind != TypeScriptMethodKind::Ordinary {
             return None;
         }
@@ -66,32 +74,51 @@ impl VoidOwnerWrite {
                     .ok()
                     .flatten()
                 })?;
-        returns_nothing.then_some(Self { field })
+        if !returns_nothing {
+            return None;
+        }
+        let module = read_source_text(&workspace_root?.join(&owner.file))?;
+        let name = field.clone();
+        let is_read = parse_on_worker(&owner.file, &module, move |file, text, allocator| {
+            let parsed = Parser::new(allocator, text, source_type_for(file)).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return true;
+            }
+            let mut reads = FieldReads {
+                field: &name,
+                found: false,
+            };
+            reads.visit_program(&parsed.program);
+            reads.found
+        });
+        matches!(is_read, Ok(false)).then_some(Self { field })
     }
 
-    /// Whether `test` may see the field: its file names it, or holds text of
-    /// whole values.
+    /// Whether `test` may see the field: its file names it, holds text of
+    /// whole values, or loads another module of the workspace, which may read
+    /// it.
     pub(super) fn may_be_seen_by(
         &self,
         test: &TypeScriptTest,
+        owner: &TypeScriptOwner,
+        alias_map: Option<&TsAliasMap>,
         workspace_root: Option<&Path>,
     ) -> bool {
+        let loads_more = test.imports_in_file.iter().any(|import| {
+            import.source.starts_with('.')
+                && !import_source_matches_owner(
+                    import,
+                    &test.file,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
+        });
+        if loads_more {
+            return true;
+        }
         let source = workspace_root.and_then(|root| read_source_text(&root.join(&test.file)));
-        source.is_none_or(|source| {
-            // An expected value from another file may hold the field.
-            let imported = test.assertions.iter().any(|assertion| {
-                assertion
-                    .expected_value_or_variant
-                    .iter()
-                    .chain(&assertion.dynamic_expected_text)
-                    .any(|expected| {
-                        test.imports_in_file
-                            .iter()
-                            .any(|import| names(expected, &import.local))
-                    })
-            });
-            imported || names(&source, &self.field) || source.contains("napshot")
-        })
+        source.is_none_or(|source| names(&source, &self.field) || source.contains("napshot"))
     }
 }
 
@@ -125,6 +152,70 @@ fn written_field(parsed: &oxc_parser::ParserReturn<'_>) -> Option<(String, Strin
         return None;
     };
     Some((root.name.to_string(), field))
+}
+
+/// Whether a module reads `field`, or hands on an object whole.
+struct FieldReads<'f> {
+    field: &'f str,
+    found: bool,
+}
+
+impl FieldReads<'_> {
+    fn note_key(&mut self, key: &PropertyKey<'_>) {
+        self.found |= key.static_name().is_none_or(|name| name == self.field);
+    }
+}
+
+impl<'a> Visit<'a> for FieldReads<'_> {
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.found |= member.property.name == self.field;
+        walk::walk_static_member_expression(self, member);
+    }
+
+    /// `x.field = value` writes it.
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if assignment.operator == AssignmentOperator::Assign
+            && let AssignmentTarget::StaticMemberExpression(member) = &assignment.left
+        {
+            self.visit_expression(&member.object);
+            self.visit_expression(&assignment.right);
+        } else {
+            walk::walk_assignment_expression(self, assignment);
+        }
+    }
+
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        self.note_key(&property.key);
+        walk::walk_binding_property(self, property);
+    }
+
+    fn visit_assignment_target_property(&mut self, property: &AssignmentTargetProperty<'a>) {
+        match property {
+            AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(property) => {
+                self.found |= property.binding.name == self.field;
+            }
+            AssignmentTargetProperty::AssignmentTargetPropertyProperty(property) => {
+                self.note_key(&property.name);
+            }
+        }
+        walk::walk_assignment_target_property(self, property);
+    }
+
+    fn visit_string_literal(&mut self, text: &StringLiteral<'a>) {
+        self.found |= text.value == self.field;
+    }
+
+    fn visit_object_expression(&mut self, object: &ObjectExpression<'a>) {
+        self.found |= object
+            .properties
+            .iter()
+            .any(|property| matches!(property, ObjectPropertyKind::SpreadProperty(_)));
+        walk::walk_object_expression(self, object);
+    }
+
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        self.found |= matches!(name.name.as_str(), "JSON" | "Object" | "structuredClone");
+    }
 }
 
 /// Whether the outermost function returns nothing.

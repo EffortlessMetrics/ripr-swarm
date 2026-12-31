@@ -4,8 +4,16 @@
 exact check that calls the function confirms it. A function without a
 `return value` hands nothing back: `expect(run((q) => { q.clear(); })).toBe(0)`
 sees nothing of `task.gone = true` in `clear`. Such a check confirms the change
-only when the test file names the field, compares with an imported value or
-uses a snapshot. The rule reads one plain `=` to a field of a local or
+only when something may show the field:
+
+- the test file names it, compares with an imported value, uses a snapshot or
+  loads another module of the workspace;
+- other code of the function's file reads it (`pending()` counts the jobs that
+  are not `gone`), or that file spreads an object or hands one to `JSON`,
+  `Object` or `structuredClone`. A type member and another plain write of the
+  field are no read.
+
+The rule reads one plain `=` to a field of a local or
 module name of the changed function's file. A field of `this`, a field of a
 parameter, a getter, a setter, a constructor, a generator and an arrow function
 with an expression body keep the reading they had.
@@ -13,5 +21,5 @@ with an expression body keep the reading they had.
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/void_owner_write.rs` reads the
-  write, the function and the test file; `classifier.rs` asks it before a call
+  write, the function, its file and the test file; `classifier.rs` asks it before a call
   in an exact check counts.

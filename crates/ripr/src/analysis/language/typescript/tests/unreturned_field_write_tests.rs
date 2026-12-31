@@ -13,8 +13,13 @@ fn class_of(
 ) -> Result<ExposureClass, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/lib.ts"), source)?;
+    let data = if body.contains("emptied") {
+        "import { emptied } from \"./data\";\n"
+    } else {
+        ""
+    };
     let test = format!(
-        "import {{ expect, test }} from \"vitest\";\nimport {{ Q }} from \"../src/lib\";\nimport {{ emptied }} from \"./data\";\nconst run = (use: (q: Q) => unknown) => {{\n  const q = new Q();\n  q.add();\n  use(q);\n  return {{ n: q.size, all: [...q.waiting] }};\n}};\ntest(\"clears\", () => {{\n  {body}\n}});\n"
+        "import {{ expect, test }} from \"vitest\";\nimport {{ Q }} from \"../src/lib\";\n{data}test(\"clears\", () => {{\n  {body}\n}});\n"
     );
     ts_write_file(&root.join("tests/lib.test.ts"), &test)?;
     let line = source.lines().position(|text| text == new_line);
@@ -45,10 +50,6 @@ fn a_call_that_returns_nothing_shows_no_field_it_wrote() -> Result<(), String> {
     let edit = ("      task.gone = false;", "      task.gone = true;");
     for (label, body) in [
         (
-            "void-callback",
-            "expect(run((q) => { q.clear(); }).n).toBe(0);",
-        ),
-        (
             "void-result",
             "const q = new Q();\n  q.add();\n  expect(q.clear()).toBe(undefined);",
         ),
@@ -64,27 +65,61 @@ fn a_call_that_returns_nothing_shows_no_field_it_wrote() -> Result<(), String> {
     for (label, body) in [
         (
             "void-named",
-            "expect(run((q) => { q.clear(); })).toEqual({ n: 0, all: [{ gone: true }] });",
+            "const q = new Q();\n  q.add();\n  expect((q.clear(), [...q.waiting])).toEqual([{ gone: true }]);",
         ),
         (
             "void-imported",
-            "expect(run((q) => { q.clear(); })).toEqual(emptied);",
+            "const q = new Q();\n  q.add();\n  expect((q.clear(), q.size)).toEqual(emptied);",
         ),
     ] {
         let class = class_of(label, QUEUE, edit, body)?;
         assert_eq!(class, ExposureClass::Exposed, "{label}");
     }
+    // Other code of the module reads the field, or hands the object on whole.
+    let pending = "expect((q.clear(), q.pending())).toBe(0);";
+    let body = format!("const q = new Q();\n  q.add();\n  {pending}");
+    for (label, reads) in [
+        (
+            "void-filtered",
+            "[...this.waiting].filter((job) => !job.gone).length",
+        ),
+        (
+            "void-destructured",
+            "[...this.waiting].filter(({ gone }) => !gone).length",
+        ),
+        (
+            "void-computed",
+            "[...this.waiting].filter((job) => !job[\"gone\"]).length",
+        ),
+        (
+            "void-spread",
+            "[...this.waiting].map((job) => ({ ...job })).length",
+        ),
+    ] {
+        let source = QUEUE.replace(
+            "  clear(): void {",
+            &format!("  pending(): number {{\n    return {reads};\n  }}\n  clear(): void {{"),
+        );
+        let class = class_of(label, &source, edit, &body)?;
+        assert_eq!(class, ExposureClass::Exposed, "{label}");
+    }
+    let counted = QUEUE.replace(
+        "  clear(): void {",
+        "  pending(): number {\n    return this.waiting.size;\n  }\n  clear(): void {",
+    );
+    let class = class_of("void-counted", &counted, edit, &body)?;
+    assert_eq!(class, ExposureClass::WeaklyExposed, "void-counted");
     // The function hands the object back, or the write is to its own object.
     let returned = QUEUE
         .replace("clear(): void", "clear()")
         .replace("    this.size = 0;\n", "    return [...this.waiting];\n");
     let own = ("    this.size = 1;", "    this.size = 0;");
-    let nested = "expect(run((q) => { q.clear(); }).n).toBe(0);";
+    let size = "const q = new Q();\n  q.add();\n  expect((q.clear(), q.size)).toBe(0);";
     for (label, source, edit) in [
         ("void-returned", returned.as_str(), edit),
         ("void-own", QUEUE, own),
     ] {
-        let class = class_of(label, source, edit, nested)?;
+        let class = class_of(label, source, edit, size)?;
         assert_eq!(class, ExposureClass::Exposed, "{label}");
     }
     Ok(())

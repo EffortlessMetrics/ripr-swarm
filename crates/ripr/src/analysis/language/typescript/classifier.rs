@@ -324,7 +324,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
     let owner_name = owner.name.as_str();
     let change_facts = super::exact_actual_guard::change_facts(line_text, changed_fields);
     let void_owner_write = matches!(probe_shape.family, ProbeFamily::FieldConstruction)
-        .then(|| super::void_owner_write::VoidOwnerWrite::read(line_text, owner))
+        .then(|| super::void_owner_write::VoidOwnerWrite::read(line_text, owner, workspace_root))
         .flatten();
     // Apply the guard to effect families (SideEffect / CallDeletion) and value
     // families (ReturnValue / FieldConstruction). All other families keep the
@@ -623,10 +623,9 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             }
             // #23392: the call returns nothing, so what the check reads holds
             // no trace of a field that the test file never names.
-            if void_owner_write
-                .as_ref()
-                .is_some_and(|write| !write.may_be_seen_by(candidate.test, workspace_root))
-            {
+            if void_owner_write.as_ref().is_some_and(|write| {
+                !write.may_be_seen_by(candidate.test, owner, alias_map, workspace_root)
+            }) {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
             }
