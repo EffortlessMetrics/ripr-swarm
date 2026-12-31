@@ -1,0 +1,8 @@
+# An unread include hides no other macro binding of its file (#23157), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_include_beside_macro.rs::an_include_does_not_hide_another_binding_of_the_assertion",
+  "crates/ripr/tests/rust_include_beside_macro.rs::an_include_alone_keeps_the_credit",
+  "crates/ripr/src/analysis/classify/owner_pin/tests/glob_prelude_macros.rs::an_unread_include_hides_no_other_site",
+]

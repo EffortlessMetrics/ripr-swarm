@@ -5239,6 +5239,10 @@ file has the same limit. This is a recorded limit. The rows are in
   ambiguity
   (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
   `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
+- An unread `include!` hides no other binding of its file. A `macro_rules!
+  assert_eq`, a `use other::assert_eq;` or a `#[macro_use] extern crate` beside
+  it refuses the assertion as it does without the include (#23157;
+  `an_include_does_not_hide_another_binding_of_the_assertion`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
