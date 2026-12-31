@@ -328,6 +328,19 @@ pub(crate) struct CallIdentityMemos {
     /// `cargo test` runs compiles it.
     pub(super) ordinarily_tested:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<std::path::PathBuf, bool>>,
+    /// #22234: how many parse-assertion prep tables were built on this index.
+    /// Test-only scaling probe: every assertion of one related test must reuse
+    /// the first prep instead of re-parsing its body.
+    #[cfg(test)]
+    parse_assertion_prep_builds: std::sync::atomic::AtomicUsize,
+    /// #22234: per (owner, test, impl type), linked parse sites and scope
+    /// syntax for parse-result assertion admission (#5334).
+    parse_assertion_preps: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<super::related_tests::ParseAssertionPrep>>,
+    >,
+    /// #22234: per `from_str` owner id, the `type Err = ..` name when declared.
+    parse_owner_error_types:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<Option<String>>>>,
     /// #10977: how many unmemoized rebound scans ran on this index.
     /// Test-only scaling probe: repeated probes must not rescan.
     #[cfg(test)]
@@ -710,6 +723,44 @@ impl CallIdentityMemos {
         compute: impl FnOnce() -> bool,
     ) -> bool {
         *self.memo_flags.get_or_build(&key, compute)
+    }
+
+    /// The linked-parse prep for `key`, built by `build` on first use.
+    pub(super) fn parse_assertion_prep(
+        &self,
+        key: String,
+        build: impl FnOnce() -> super::related_tests::ParseAssertionPrep,
+    ) -> std::sync::Arc<super::related_tests::ParseAssertionPrep> {
+        if let Some(found) = self.parse_assertion_preps.borrow().get(&key) {
+            return std::sync::Arc::clone(found);
+        }
+        let built = std::sync::Arc::new(build());
+        #[cfg(test)]
+        self.parse_assertion_prep_builds
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::sync::Arc::clone(
+            self.parse_assertion_preps
+                .borrow_mut()
+                .entry(key)
+                .or_insert(built),
+        )
+    }
+
+    /// How many parse-assertion prep tables this index built (#22234 scaling
+    /// probe).
+    #[cfg(test)]
+    pub(in crate::analysis) fn parse_assertion_prep_build_count(&self) -> usize {
+        self.parse_assertion_prep_builds
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The memoized `type Err` name of a `from_str` owner (#22234).
+    pub(super) fn parse_owner_error_type(
+        &self,
+        key: String,
+        build: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        (*self.parse_owner_error_types.get_or_build(&key, build)).clone()
     }
 
     /// The memoized macro definitions of #21901, built by `build` on first use.
