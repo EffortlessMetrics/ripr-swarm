@@ -13842,6 +13842,17 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
     Some(view)
 }
 
+/// Whether a returned value's text is one comparison and nothing else, by the
+/// rules of [`returned_comparison_view`]: `n >= limit`, not `f(n >= limit)` or
+/// `n >= limit && open`.
+pub(in crate::analysis) fn is_bare_returned_comparison(text: &str) -> bool {
+    let (text, _) = strip_explicit_return(text);
+    is_top_level_comparison(&text)
+        && !text.contains("&&")
+        && !text.contains("||")
+        && comparison_operands(&text).is_some()
+}
+
 /// `return x > 1;` -> (`x > 1`, true); a text without a leading `return`
 /// keyword comes back unchanged and `false`. The keyword must be followed by
 /// whitespace (space, tab, newline), so `returnx > 1`, `return_x > 1` and
