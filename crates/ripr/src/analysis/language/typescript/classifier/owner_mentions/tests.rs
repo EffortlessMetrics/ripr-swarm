@@ -450,9 +450,17 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
             "a build, member by member",
             vec![(
                 "tests/g.test.ts",
-                "import * as m from '../dist/m';\nfor (const k of Object.keys(m)) m[k](5);",
+                "import * as m from '../dist/m';\nfor (const k of Object.keys(m)) expect(m[k](5)).toBe(1);",
             )],
             true,
+        ),
+        (
+            "a build, member by member without a check",
+            vec![(
+                "tests/g.test.ts",
+                "import * as m from '../dist/m';\nfor (const k of Object.keys(m)) m[k](5);",
+            )],
+            false,
         ),
         (
             "a test of types alone",
