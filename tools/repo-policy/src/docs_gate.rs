@@ -665,167 +665,6 @@ fn check_spec(
     }
 }
 
-const ALLOWED_CHANGELOG_SECTIONS: &[&str] = &[
-    "Added",
-    "Changed",
-    "Deprecated",
-    "Removed",
-    "Fixed",
-    "Security",
-    "Docs",
-    "Internal / CI",
-];
-
-fn has_issue_reference(line: &str) -> bool {
-    let bytes = line.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if *byte == b'#'
-            && (index == 0 || matches!(bytes[index - 1], b' ' | b'(' | b'['))
-            && bytes[index + 1..]
-                .iter()
-                .take_while(|b| b.is_ascii_digit())
-                .count()
-                > 0
-        {
-            return true;
-        }
-    }
-    line.contains("/issues/") || line.contains("/pull/")
-}
-
-/// Mirrors the canonical fragment validator in
-/// `xtask/src/policy/changelog_fragments.rs` for one changed fragment.
-fn check_changelog_fragment(rel: &str, text: &str, violations: &mut Vec<String>) {
-    let file_name = Path::new(rel)
-        .file_name()
-        .and_then(|v| v.to_str())
-        .unwrap_or_default();
-    if file_name != "README.md" {
-        match file_name.strip_suffix(".md") {
-            None => violations.push(format!(
-                "{rel}: fragments must be `.md` files [check-changelog-fragments]"
-            )),
-            Some(stem) => {
-                let kebab = !stem.is_empty()
-                    && stem.split('-').all(|part| {
-                        !part.is_empty()
-                            && part
-                                .bytes()
-                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-                    });
-                if !kebab {
-                    violations.push(format!(
-                        "{rel}: name must be lowercase kebab case [check-changelog-fragments]"
-                    ));
-                } else if stem.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
-                    violations.push(format!(
-                        "{rel}: name needs a slug, not just a number [check-changelog-fragments]"
-                    ));
-                }
-            }
-        }
-    }
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines = text.lines();
-    let first = lines.next().unwrap_or_default();
-    let section = first
-        .trim()
-        .strip_prefix("<!--")
-        .and_then(|v| v.strip_suffix("-->"))
-        .map(str::trim)
-        .and_then(|v| v.strip_prefix("section:"))
-        .map(str::trim);
-    match section {
-        Some(section) if ALLOWED_CHANGELOG_SECTIONS.contains(&section) => {}
-        Some(section) => violations.push(format!(
-            "{rel}: unknown section `{section}` [check-changelog-fragments]"
-        )),
-        None => violations.push(format!(
-            "{rel}:1 first line must be `<!-- section: X -->` [check-changelog-fragments]"
-        )),
-    }
-    let body: Vec<&str> = lines.collect();
-    if body.iter().any(|line| line.contains("<!--")) {
-        violations.push(format!(
-            "{rel}: only the first line may hold an HTML comment [check-changelog-fragments]"
-        ));
-    }
-    let mut entries: Vec<&str> = Vec::new();
-    for line in &body {
-        if line.trim().is_empty() || line.trim_start().starts_with("<!--") {
-            continue;
-        }
-        if line.starts_with(char::is_whitespace) {
-            continue;
-        }
-        if !line.starts_with("- ") {
-            violations.push(format!(
-                "{rel}: entry must start with a `- ` bullet at column 0 [check-changelog-fragments]"
-            ));
-        } else if line[2..].trim().is_empty() {
-            violations.push(format!(
-                "{rel}: the bullet line has no entry text [check-changelog-fragments]"
-            ));
-        }
-        entries.push(line);
-    }
-    if entries.is_empty() {
-        violations.push(format!("{rel}: entry is empty [check-changelog-fragments]"));
-    }
-    for entry in entries {
-        if !has_issue_reference(entry) {
-            violations.push(format!(
-                "{rel}: entry `{}` names no issue or PR [check-changelog-fragments]",
-                entry.trim()
-            ));
-        }
-        if is_internal_bookkeeping_line(entry) && section != Some("Internal / CI") {
-            violations.push(format!(
-                "{rel}: entry `{}` is bookkeeping; use the Internal / CI section [check-changelog-fragments]",
-                entry.trim()
-            ));
-        }
-    }
-}
-
-/// Bookkeeping entries that belong under `Internal / CI`, ported from the
-/// canonical `is_internal_bookkeeping_line` in
-/// `xtask/src/policy/changelog_fragments.rs`.
-fn is_internal_bookkeeping_line(line: &str) -> bool {
-    let text = line.strip_prefix("- ").unwrap_or(line).trim_start();
-    text.starts_with("Verdict corpus:")
-        || text.starts_with("Repo ops:")
-        || text.starts_with("Labeled Rust verdict corpus")
-        || opens_with_maintainer_path(text)
-}
-
-/// Maintainer-tooling subjects: an entry whose first token is a backticked
-/// `cargo xtask` command, workflow file, `policy/` file, agent instruction
-/// file, or maintainer doc (canonical `opens_with_maintainer_path`).
-fn opens_with_maintainer_path(text: &str) -> bool {
-    const MAINTAINER_PREFIXES: &[&str] = &[
-        "cargo xtask",
-        ".github/",
-        "policy/",
-        "AGENTS.md",
-        "CLAUDE.md",
-        "docs/CI.md",
-        "docs/CLIPPY_POLICY.md",
-        "docs/IMPLEMENTATION_PLAN.md",
-        "docs/MERGE_FLOW.md",
-        "docs/POLICY_ALLOWLISTS.md",
-    ];
-    let Some(rest) = text.strip_prefix('`') else {
-        return false;
-    };
-    let Some(token) = rest.split('`').next() else {
-        return false;
-    };
-    MAINTAINER_PREFIXES
-        .iter()
-        .any(|prefix| token.starts_with(prefix))
-}
-
 /// The ledger is TOML in `xtask` (`toml::from_str` into a serde struct);
 /// parsing it faithfully is why `repo-policy` depends on `toml`.
 fn check_disposition(root: &Path, violations: &mut Vec<String>) -> Result<(), String> {
@@ -957,8 +796,14 @@ fn check_scoped_tree(root: &Path, changed: &[String]) -> Result<DocsGateReport, 
         {
             check_spec(root, &rel, &text, &mut violations, &inventory);
         }
-        if rel.starts_with("changelog.d/") && rel != "changelog.d/README.md" {
-            check_changelog_fragment(&rel, &text, &mut violations);
+        if let Some(name) = rel.strip_prefix("changelog.d/")
+            && name != crate::changelog_fragments::README
+        {
+            violations.extend(
+                crate::changelog_fragments::fragment_violations(name, &text)
+                    .into_iter()
+                    .map(|message| format!("{message} [check-changelog-fragments]")),
+            );
         }
     }
     Ok(DocsGateReport { plan, violations })
