@@ -1,0 +1,8 @@
+# Files ripr does not analyze have a changed-line ceiling of their own (#23517).
+[[extend]]
+id = "RIPR-SPEC-0309"
+tests = [
+  "crates/ripr/src/analysis/diff/parse/stream/tests.rs::files_ripr_does_not_analyze_do_not_use_up_the_source_line_budget",
+  "crates/ripr/src/analysis/diff/copy_section/tests.rs::copied_files_count_against_the_ceiling_of_their_kind",
+  "crates/ripr-contract/src/diff_scope_guard/tests.rs::a_refusal_over_other_files_names_them_and_the_way_past",
+]
