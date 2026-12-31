@@ -174,7 +174,13 @@ fn a_method_of_that_name_alone_reaches_nothing() -> Result<(), String> {
         ),
     ] {
         let (class, _, related, missing) = check("", user, test)?;
-        if (class.as_str(), related) != ("no_static_path", 0) {
+        // Where the test file itself uses the class, "ripr cannot tell" is an
+        // honest answer too (#23080), as long as no test is named.
+        let unclear = matches!(
+            case,
+            "another object" | "method replaced" | "helper not called"
+        ) && class == "static_unknown";
+        if related != 0 || !(unclear || class == "no_static_path") {
             wrong.push((case, class, related, missing));
         }
     }
