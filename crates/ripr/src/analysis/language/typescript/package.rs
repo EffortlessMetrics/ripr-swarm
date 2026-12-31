@@ -69,6 +69,10 @@ pub(crate) struct PackageDiscovery {
     /// resolved framework is that runner, and is withheld when the path
     /// cannot be printed (#17346).
     pub(crate) script_framework_config: Option<(TsFramework, String)>,
+    /// `scripts.test` as written in the manifest read at discovery time
+    /// (original casing). Used for per-file verify when a Vitest dependency
+    /// backs the framework hint but the script runs Node's test runner (#22346).
+    pub(crate) package_test_script_raw: Option<String>,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -306,6 +310,7 @@ pub(crate) fn resolve_package_discovery(
                 own_config_framework: None,
                 own_test_script_runs_file: false,
                 script_framework_config: None,
+                package_test_script_raw: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -326,6 +331,7 @@ pub(crate) fn resolve_package_discovery(
             own_config_framework: None,
             own_test_script_runs_file: false,
             script_framework_config: None,
+            package_test_script_raw: None,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -353,6 +359,7 @@ pub(crate) fn resolve_package_discovery(
                 own_config_framework: None,
                 own_test_script_runs_file: false,
                 script_framework_config: None,
+                package_test_script_raw: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -401,6 +408,7 @@ pub(crate) fn resolve_package_discovery(
         own_config_framework: detect_config_file_framework(&pkg_root),
         own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
         script_framework_config: script_config::script_framework_config(&pkg_json_text),
+        package_test_script_raw: package_json_test_script_raw(&pkg_json_text),
         confidence,
         limitations,
     }
@@ -420,26 +428,9 @@ fn package_json_test_script_raw(pkg_json: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Read this package's `scripts.test` for per-file verify routing (#22346).
-pub(crate) fn package_test_script(
-    workspace_root: &Path,
-    discovery: &PackageDiscovery,
-) -> Option<String> {
-    let pkg_root = discovery.package_root.as_ref()?;
-    let manifest_path = workspace_root.join(pkg_root).join("package.json");
-    read_config_capped(workspace_root, &manifest_path)
-        .ok()
-        .and_then(|text| package_json_test_script_raw(&text))
-}
-
-/// Vitest dependency-backed verify routing reads raw `scripts.test` when this
-/// package's own script can take a file (#22346).
-pub(crate) fn vitest_verify_test_script(
-    workspace_root: &Path,
-    discovery: &PackageDiscovery,
-) -> Option<String> {
+fn vitest_owned_test_script(discovery: &PackageDiscovery) -> Option<&str> {
     (discovery.framework_hint == Some(TsFramework::Vitest) && discovery.own_test_script_runs_file)
-        .then(|| package_test_script(workspace_root, discovery))
+        .then(|| discovery.package_test_script_raw.as_deref())
         .flatten()
 }
 
@@ -2056,7 +2047,6 @@ fn verify_command_for_discovery_on(
 pub(crate) fn verify_command_for_test_file(
     discovery: &PackageDiscovery,
     test_file: &Path,
-    test_script: Option<&str>,
     mut registered_with_node: impl FnMut() -> bool,
 ) -> Option<String> {
     if discovery.framework_hint.is_none()
@@ -2069,7 +2059,7 @@ pub(crate) fn verify_command_for_test_file(
         let file_str = package_relative_file_arg(discovery, test_file, cfg!(windows), true)?;
         return Some(format!("node --test {file_str}"));
     }
-    if let Some(script) = test_script {
+    if let Some(script) = vitest_owned_test_script(discovery) {
         let explicit_targets = node_script_explicit_test_targets(script);
         if !explicit_targets.is_empty() && registered_with_node() {
             let target = package_relative_normalized_path(discovery, test_file)?;

@@ -2770,17 +2770,11 @@ impl TypeScriptAdapter {
                     let verify_discovery = verify_discovery.filter(|_| !runs_build);
                     let inferred_cmd = match verify_discovery {
                         Some(discovery) => best_test.as_ref().and_then(|(file, line)| {
-                            verify_command_for_test_file(
-                                discovery,
-                                file,
-                                package::vitest_verify_test_script(&options.root, discovery)
-                                    .as_deref(),
-                                || {
-                                    node_test_lines
-                                        .get(file)
-                                        .is_some_and(|lines| lines.contains(line))
-                                },
-                            )
+                            verify_command_for_test_file(discovery, file, || {
+                                node_test_lines
+                                    .get(file)
+                                    .is_some_and(|lines| lines.contains(line))
+                            })
                         }),
                         None => None,
                     };

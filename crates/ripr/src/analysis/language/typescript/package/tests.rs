@@ -428,6 +428,7 @@ fn evidence_lines_emits_typescript_test_runner_when_framework_detected() {
         own_config_framework: None,
         own_test_script_runs_file: false,
         script_framework_config: None,
+        package_test_script_raw: None,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     };
@@ -452,6 +453,7 @@ fn evidence_lines_no_typescript_test_runner_when_no_framework() {
         own_config_framework: None,
         own_test_script_runs_file: false,
         script_framework_config: None,
+        package_test_script_raw: None,
         confidence: TsPackageConfidence::None,
         limitations: vec![TsPackageLimitation::PackageRootNotFound],
     };
@@ -852,6 +854,7 @@ fn make_discovery(
         own_config_framework: None,
         own_test_script_runs_file: false,
         script_framework_config: None,
+        package_test_script_raw: None,
         confidence: TsPackageConfidence::High,
         limitations: Vec::new(),
     }
@@ -1845,6 +1848,7 @@ fn route_discovery(
         own_config_framework,
         own_test_script_runs_file,
         script_framework_config: None,
+        package_test_script_raw: None,
         confidence: TsPackageConfidence::Medium,
         limitations: Vec::new(),
     }
@@ -2364,7 +2368,7 @@ fn a_vitest_projects_file_gets_no_root_command() -> std::io::Result<()> {
 
 // ── Per-file verify when Vitest is installed (#22346) ──────────────────────
 
-fn vitest_with_node_test_script_discovery(_script: &str) -> PackageDiscovery {
+fn vitest_with_node_test_script_discovery(script: &str) -> PackageDiscovery {
     PackageDiscovery {
         package_root: Some(PathBuf::from(".")),
         workspace_root: Some(PathBuf::from(".")),
@@ -2376,6 +2380,7 @@ fn vitest_with_node_test_script_discovery(_script: &str) -> PackageDiscovery {
         own_config_framework: None,
         own_test_script_runs_file: true,
         script_framework_config: None,
+        package_test_script_raw: Some(script.to_string()),
         confidence: TsPackageConfidence::High,
         limitations: Vec::new(),
     }
@@ -2385,7 +2390,7 @@ fn vitest_with_node_test_script_discovery(_script: &str) -> PackageDiscovery {
 fn verify_command_uses_node_for_bare_node_test_script_with_vitest_dep() {
     let discovery = vitest_with_node_test_script_discovery("node --test");
     let test_file = PathBuf::from("test/s.test.js");
-    let cmd = verify_command_for_test_file(&discovery, &test_file, Some("node --test"), || true);
+    let cmd = verify_command_for_test_file(&discovery, &test_file, || true);
     assert_eq!(cmd.as_deref(), Some("node --test test/s.test.js"));
 }
 
@@ -2393,12 +2398,7 @@ fn verify_command_uses_node_for_bare_node_test_script_with_vitest_dep() {
 fn verify_command_uses_node_for_glob_node_test_script_with_vitest_dep() {
     let discovery = vitest_with_node_test_script_discovery("node --test test/*.test.js");
     let test_file = PathBuf::from("test/s.test.js");
-    let cmd = verify_command_for_test_file(
-        &discovery,
-        &test_file,
-        Some("node --test test/*.test.js"),
-        || true,
-    );
+    let cmd = verify_command_for_test_file(&discovery, &test_file, || true);
     assert_eq!(cmd.as_deref(), Some("node --test test/s.test.js"));
 }
 
@@ -2406,12 +2406,7 @@ fn verify_command_uses_node_for_glob_node_test_script_with_vitest_dep() {
 fn verify_command_prefers_node_when_script_selects_node_test_file() {
     let discovery = vitest_with_node_test_script_discovery("node --test test/s.test.js");
     let test_file = PathBuf::from("test/s.test.js");
-    let cmd = verify_command_for_test_file(
-        &discovery,
-        &test_file,
-        Some("node --test test/s.test.js"),
-        || true,
-    );
+    let cmd = verify_command_for_test_file(&discovery, &test_file, || true);
     assert_eq!(cmd.as_deref(), Some("node --test test/s.test.js"));
 }
 
@@ -2419,7 +2414,7 @@ fn verify_command_prefers_node_when_script_selects_node_test_file() {
 fn verify_command_keeps_vitest_for_real_vitest_file() {
     let discovery = vitest_with_node_test_script_discovery("vitest run");
     let test_file = PathBuf::from("test/api.test.ts");
-    let cmd = verify_command_for_test_file(&discovery, &test_file, Some("vitest run"), || false);
+    let cmd = verify_command_for_test_file(&discovery, &test_file, || false);
     assert_eq!(
         cmd.as_deref(),
         Some("npx --no-install vitest run test/api.test.ts")
@@ -2430,12 +2425,7 @@ fn verify_command_keeps_vitest_for_real_vitest_file() {
 fn verify_command_withholds_vitest_when_node_script_skips_target() {
     let discovery = vitest_with_node_test_script_discovery("node --test test/other.test.js");
     let test_file = PathBuf::from("test/s.test.js");
-    let cmd = verify_command_for_test_file(
-        &discovery,
-        &test_file,
-        Some("node --test test/other.test.js"),
-        || true,
-    );
+    let cmd = verify_command_for_test_file(&discovery, &test_file, || true);
     assert_eq!(cmd, None);
 }
 
@@ -2470,27 +2460,15 @@ fn node_script_explicit_paths_extracts_direct_and_flagged_invocations() {
 fn verify_command_matches_node_script_paths_with_original_casing() {
     let discovery = vitest_with_node_test_script_discovery("node --test test/User.test.js");
     let matching = PathBuf::from("test/User.test.js");
-    let cmd = verify_command_for_test_file(
-        &discovery,
-        &matching,
-        Some("node --test test/User.test.js"),
-        || true,
-    );
+    let cmd = verify_command_for_test_file(&discovery, &matching, || true);
     assert_eq!(cmd.as_deref(), Some("node --test test/User.test.js"));
     let mismatch = PathBuf::from("test/user.test.js");
-    let withheld = verify_command_for_test_file(
-        &discovery,
-        &mismatch,
-        Some("node --test test/User.test.js"),
-        || true,
-    );
+    let withheld = verify_command_for_test_file(&discovery, &mismatch, || true);
     assert_eq!(withheld, None);
 }
 
 #[test]
 fn verify_command_withholds_bare_node_when_script_names_loader_flags() {
-    let discovery =
-        vitest_with_node_test_script_discovery("node --import tsx --test test/s.test.js");
     let test_file = PathBuf::from("test/s.test.js");
     for script in [
         "node --import tsx --test test/s.test.js",
@@ -2498,7 +2476,8 @@ fn verify_command_withholds_bare_node_when_script_names_loader_flags() {
         "node --import=tsx --test test/s.test.js",
         "node --require=./test/setup.cjs --test test/s.test.js",
     ] {
-        let cmd = verify_command_for_test_file(&discovery, &test_file, Some(script), || true);
+        let discovery = vitest_with_node_test_script_discovery(script);
+        let cmd = verify_command_for_test_file(&discovery, &test_file, || true);
         assert_eq!(cmd, None, "{script}");
     }
 }

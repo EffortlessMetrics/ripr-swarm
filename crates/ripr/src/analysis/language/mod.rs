@@ -112,8 +112,6 @@ pub(crate) fn presence_input(_name: &str) -> bool {
     false
 }
 #[cfg(feature = "lang-typescript")]
-pub(crate) use typescript::vitest_verify_test_script;
-#[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
     TsPackageConfidence, WorkspaceVitest, detect_framework_for_root, file_has_direct_vitest,
     file_has_node_test_registration, file_names_node_test, is_test_file, resolve_package_discovery,

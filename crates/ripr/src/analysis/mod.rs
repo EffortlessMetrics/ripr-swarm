@@ -560,7 +560,6 @@ pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
 
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
-    use language::vitest_verify_test_script;
     use language::{
         TsPackageConfidence, WorkspaceVitest, file_has_direct_vitest,
         file_has_node_test_registration, file_names_node_test, is_test_file,
@@ -625,12 +624,9 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
             let names_node_test = !discovery.node_test_from_typings_only
                 || file_names_node_test(root, &root.join(file));
             let discovery = discovery.clone().for_test_file(names_node_test);
-            if verify_command_for_test_file(
-                &discovery,
-                file,
-                vitest_verify_test_script(root, &discovery).as_deref(),
-                || file_has_node_test_registration(root, &root.join(file)),
-            )
+            if verify_command_for_test_file(&discovery, file, || {
+                file_has_node_test_registration(root, &root.join(file))
+            })
             .is_some()
             {
                 verify_command_count += 1;
