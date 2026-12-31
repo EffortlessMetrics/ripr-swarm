@@ -1,0 +1,13 @@
+# A call on a value of another type gives the owner no boundary input (#22871).
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/other_receiver_method.rs::only_a_call_on_the_owners_type_gives_the_boundary_input",
+]
+code = [
+  "crates/ripr/src/analysis/classify/other_receiver_method.rs",
+]
+fixtures = [
+  "fixtures/same_method_number_receiver_boundary_input",
+  "fixtures/same_method_other_receiver_assertion",
+]

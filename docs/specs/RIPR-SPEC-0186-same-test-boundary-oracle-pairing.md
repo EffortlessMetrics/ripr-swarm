@@ -32,6 +32,7 @@ Linked issues:
   associated owner)
 - #19647 (a method call on another type supplies no boundary input of a
   method owner)
+- #22871 (a call on a value of another type supplies no boundary input either)
 - #22672 (a method's named constant pairs like its number; a binding of another
   type pairs with nothing)
 
@@ -158,7 +159,13 @@ type of that name has a same-named method) (#19638). A bare `check(10)` of the
 test file's own `fn check`, `L::check(10)` on a test-file type, and a line that
 also holds such a call (`C::check(50) && !check(10)`) supply no boundary input,
 whether they sit in the test that runs the owner, another test or another test
-file. A test with no such call reads as before. A type path the reader cannot
+file. A line whose every call of the name is a method call on a value the test
+built as another workspace type, or on a number whose own method has that name
+(`5u32.wrapping_add(5)`), supplies none either (#22871). A line that also calls
+the owner keeps its arguments. So does every line of a test that passes the
+owner a local (`let run = |x| m.over(x);`), whose value its call does not show.
+A line that holds a block or a closure, and a receiver whose type is not
+established, are read as before. A test with no such call reads as before. A type path the reader cannot
 settle also supplies none, so it can only withhold: a renaming import of the
 type, `<C as Tr>::check`, `Tr::check`, a leading `::demo::C::check`, a generic
 `C::<u8>::check`, and `C::check(10)` for a trait-declared default owner. The reader does not
@@ -587,6 +594,8 @@ boundary credit.
 - `crates/ripr/tests/rival_name_boundary_input.rs` (#19638)
 - `crates/ripr/tests/trait_owner_rival_receiver.rs` (#19647)
 - `crates/ripr/tests/method_constant_boundary.rs` (#22672)
+- `crates/ripr/tests/other_receiver_method.rs::only_a_call_on_the_owners_type_gives_the_boundary_input`
+  (#22871)
 - `fixtures/boundary_pairing_sibling_owner`
 - `fixtures/boundary_pairing_sibling_element`
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`
@@ -620,7 +629,9 @@ boundary credit.
 - `crates/ripr/src/analysis/classify/activation.rs`:
   `settled_owner_call_views`, the per-call owner identity activation reads
   for `impl` and `trait` owners (#19638), with the rival-receiver check
-  `related_tests::method_calls_name_a_rival_receiver` (#19647).
+  `related_tests::method_calls_name_a_rival_receiver` (#19647) and the
+  receiver types `other_receiver_method::line_calls_only_other_receivers`
+  reads from the test (#22871).
 - `crates/ripr/src/analysis/classify/boundary_pairing.rs`: pairing authority,
   including `loan_pairs_boundary_call` for borrowed check-helper assertions.
 - `crates/ripr/src/analysis/classify/helper_transfer.rs`: the hop forwarding

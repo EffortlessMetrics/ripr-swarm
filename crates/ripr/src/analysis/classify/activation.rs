@@ -167,7 +167,8 @@ pub(in crate::analysis) fn activation_and_boundary_input(
 /// ([`text_calls_only_owner`](super::call_identity::text_calls_only_owner):
 /// a method call, or a type path that names the owner's self type). A bare `check(10)` of the test file's own `fn check`,
 /// or `L::check(10)` on another type, names another function, so its
-/// arguments are no input of the owner. Such calls are dropped from that
+/// arguments are no input of the owner. Neither are those of `flag.check(10)`,
+/// where the test built `flag` as another type (#22871). Such calls are dropped from that
 /// test's view; a test with none is borrowed unchanged. Free and local owners
 /// keep today's reading (their bare and module-qualified spellings have their
 /// own identity rules), as does an owner whose container is not established.
@@ -198,6 +199,8 @@ fn settled_owner_call_views<'t>(
                         index, owner, test, &call.text,
                     ) || super::related_tests::method_calls_name_a_rival_receiver(
                         index, owner, &call.text,
+                    ) || super::other_receiver_method::line_calls_only_other_receivers(
+                        index, test, owner, &call.text,
                     ))
             };
             // #19634: a test whose every owner-named call goes through one

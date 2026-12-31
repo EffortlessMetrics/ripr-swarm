@@ -32,7 +32,7 @@ Start here:
   Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
     - reach yes: Related tests appear to reach discount: method_call
     - infection yes: Detected related test input at the changed boundary
-    - 10 more detail line(s) in --format human-full
+    - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

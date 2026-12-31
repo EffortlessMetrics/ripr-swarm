@@ -191,22 +191,134 @@ pub(in crate::analysis::classify) fn without_other_receiver_calls(
             .trim_end()
             .strip_suffix('.')
             .and_then(|before| receiver_expression(&masked, before.len()))
-            .and_then(|receiver| {
-                other_type_method(index, test, owner, &owner_type, &receiver).or_else(|| {
-                    let lets = lets.get_or_init(|| SoleLets::of_test(test));
-                    written_value_method(index, test, owner, &owner_type, lets, &receiver)
-                })
-            })
-            .is_some_and(|other| {
-                !method_may_run_owner(other, name, &|called| {
-                    may_run_by_name(index, called, name, &mut std::collections::BTreeSet::new())
-                })
+            .is_some_and(|receiver| {
+                receiver_runs_another_type(index, test, owner, &owner_type, &lets, &receiver)
             });
         if runs_another && blanked.is_char_boundary(at) && blanked.is_char_boundary(end) {
             blanked.replace_range(at..end, &"_".repeat(name.len()));
         }
     }
     (blanked != text).then_some(blanked)
+}
+
+/// Whether `receiver` is a value of another workspace type whose own method of
+/// the owner's name cannot run the owner.
+fn receiver_runs_another_type(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    owner_type: &str,
+    lets: &std::cell::OnceCell<SoleLets>,
+    receiver: &str,
+) -> bool {
+    let name = owner.name.as_str();
+    other_type_method(index, test, owner, owner_type, receiver)
+        .or_else(|| {
+            let lets = lets.get_or_init(|| SoleLets::of_test(test));
+            written_value_method(index, test, owner, owner_type, lets, receiver)
+        })
+        .is_some_and(|other| {
+            !method_may_run_owner(other, name, &|called| {
+                may_run_by_name(index, called, name, &mut std::collections::BTreeSet::new())
+            })
+        })
+}
+
+/// #22871: whether `text`, a call line of `test`, mentions the owner's name only
+/// in method calls that run another type's or a number's own method. Its
+/// arguments are then no input of the owner.
+pub(in crate::analysis::classify) fn line_calls_only_other_receivers(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    text: &str,
+) -> bool {
+    if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
+        return false;
+    }
+    let name = owner.name.as_str();
+    let number_method = INTEGER_METHODS.contains(&name) || FLOAT_METHODS.contains(&name);
+    let namesakes = index
+        .call_identity_memos
+        .function_positions_named(index, name)
+        .len();
+    if !number_method && namesakes < 2 {
+        return false;
+    }
+    let Some(owner_type) = impl_self_type(owner) else {
+        return false;
+    };
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let lets = std::cell::OnceCell::new();
+    // Each whole-word mention of the name in `masked`, with the text after it
+    // and whether it is a method call that runs another type's method.
+    let mentions = |masked: &str| -> Vec<(String, bool)> {
+        masked
+            .match_indices(name)
+            .filter_map(|(at, _)| {
+                let after = &masked[at + name.len()..];
+                if masked[..at].chars().next_back().is_some_and(is_word)
+                    || after.chars().next().is_some_and(is_word)
+                {
+                    return None;
+                }
+                let runs_another = after.trim_start().starts_with('(')
+                    && masked[..at]
+                        .trim_end()
+                        .strip_suffix('.')
+                        .and_then(|before| receiver_expression(masked, before.len()))
+                        .is_some_and(|receiver| {
+                            receiver_runs_another_type(
+                                index,
+                                test,
+                                owner,
+                                &owner_type,
+                                &lets,
+                                &receiver,
+                            ) || (number_method
+                                && primitive_receiver(
+                                    lets.get_or_init(|| SoleLets::of_test(test)),
+                                    &receiver,
+                                )
+                                .is_some_and(|primitive| primitive_defines_method(primitive, name)))
+                        });
+                Some((after.trim_start().to_string(), runs_another))
+            })
+            .collect()
+    };
+    let line = mask_comments_and_strings(text);
+    // A block, closure or `match` in the line can bind the receiver's name again.
+    if line.contains(['{', '|']) {
+        return false;
+    }
+    let on_line = mentions(&line);
+    !on_line.is_empty()
+        && on_line.iter().all(|(_, another)| *another)
+        // `let run = |x| m.over(x);` gives the owner values its call does not
+        // show, so the line may name one of them.
+        && mentions(&mask_comments_and_strings(&test.body))
+            .iter()
+            .all(|(after, another)| *another || arguments_are_written_out(after))
+}
+
+/// Whether the parenthesized arguments that `after` starts with name no local:
+/// they are literals, constants and type paths.
+fn arguments_are_written_out(after: &str) -> bool {
+    let mut depth = 0usize;
+    let mut in_word = false;
+    for ch in after.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ if !in_word && (ch.is_lowercase() || ch == '_') => return false,
+            _ => {}
+        }
+        if depth == 0 {
+            return ch == ')';
+        }
+        in_word = ch.is_alphanumeric() || ch == '_';
+    }
+    false
 }
 
 /// `text` with each call of a one-line closure of the test written as what it

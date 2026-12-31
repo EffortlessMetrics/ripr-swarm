@@ -41,8 +41,6 @@ Evidence
   - source function argument value price = 100 at line 4
   - source function argument value price == 100 at line 4
   - source assertion argument value 100 at line 5
-  - source function argument value price = 100 at line 5
-  - source function argument value price == 100 at line 5
 
 Weakness
   - No detected assertion observes the changed value, error, field, or effect
