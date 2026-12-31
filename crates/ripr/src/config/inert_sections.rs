@@ -80,8 +80,17 @@ fn inert(section: &str, language: LanguageId) -> String {
             "{section} has no effect because languages.enabled does not list `{name}`; add `{name}` to languages.enabled, or remove the section"
         );
     }
+    // Perl also needs an exporter that is not published, so a feature build
+    // is not offered as the repair.
+    let repair = if language == LanguageId::Perl {
+        "remove the key; no released ripr setup analyzes Perl yet".to_string()
+    } else {
+        format!(
+            "remove the section, or use a ripr build with that feature and list `{name}` in languages.enabled"
+        )
+    };
     format!(
-        "{section} has no effect because languages.enabled does not list `{name}`, and this ripr binary was built without Cargo feature `{feature}`, so this build cannot analyze `{name}` even when it is listed; remove the section, or use a ripr build with that feature and list `{name}` in languages.enabled",
+        "{section} has no effect because languages.enabled does not list `{name}`, and this ripr binary was built without Cargo feature `{feature}`, so this build cannot analyze `{name}` even when it is listed; {repair}",
         feature = language.required_feature(),
     )
 }

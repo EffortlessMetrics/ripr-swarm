@@ -139,7 +139,8 @@ validate`, `ripr check` and `ripr doctor` print a warning that names the
 section: add the language to `languages.enabled`, or remove the section. A
 binary built without that language's Cargo feature names the feature
 instead of offering the list edit, because it cannot analyze the language
-even when it is listed.
+even when it is listed. That is the default build's answer for `[perl]
+producer`.
 
 Editors can validate and complete the file with the published JSON schema,
 [`schemas/config/ripr-toml.schema.json`](../schemas/config/ripr-toml.schema.json).

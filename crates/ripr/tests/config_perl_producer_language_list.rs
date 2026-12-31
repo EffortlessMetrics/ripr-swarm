@@ -28,7 +28,7 @@ impl Drop for ScratchDir {
 const INERT_WARNING: &str = if cfg!(feature = "lang-perl") {
     "[perl] producer has no effect because languages.enabled does not list `perl`; add `perl` to languages.enabled, or remove the section"
 } else {
-    "[perl] producer has no effect because languages.enabled does not list `perl`, and this ripr binary was built without Cargo feature `lang-perl`, so this build cannot analyze `perl` even when it is listed; remove the section, or use a ripr build with that feature and list `perl` in languages.enabled"
+    "[perl] producer has no effect because languages.enabled does not list `perl`, and this ripr binary was built without Cargo feature `lang-perl`, so this build cannot analyze `perl` even when it is listed; remove the key; no released ripr setup analyzes Perl yet"
 };
 
 struct Run {
