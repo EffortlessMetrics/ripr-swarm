@@ -64,8 +64,10 @@ fn a_line_behind_a_keyword_no_code_passes_earns_no_credit() -> Result<(), String
             "{body}"
         );
     }
-    // Another keyword, and `key=` of a builtin that sorts.
+    // Another keyword, `key=` of a builtin that sorts, and a function handed
+    // to code that passes no such keyword.
     for test in [
+        "def run(fn):\n    return fn(3)\n\n\ndef test_a():\n    assert run(f) == 3\n",
         "def test_a():\n    assert f(3, q=1) == 3\n",
         "def test_a():\n    assert f(3) == 3\n    assert sorted([f(3)], k=1) == [3]\n",
     ] {
@@ -162,6 +164,41 @@ fn a_keyword_some_code_may_pass_keeps_the_credit() -> Result<(), String> {
             "import lib\n\n\ndef test_b():\n    assert lib.g(3) == 5\n",
             "\n\ndef g(x, **more):\n    more.update(MORE)\n    return f(x, **more)\n",
         ),
+        // The function is handed to other code, which passes the keyword.
+        (
+            "def run(fn):\n    return fn(3, k=1)\n\n\ndef test_b():\n    assert run(f) == 5\n",
+            "",
+        ),
+        (
+            "import lib\n\n\ndef test_b():\n    assert lib.run(f) == 5\n",
+            "\n\ndef run(fn):\n    return fn(3, k=1)\n",
+        ),
+        (
+            "class TestB:\n    def setup_method(self):\n        self.fn = f\n\n    def test_b(self):\n        assert self.fn(3, k=1) == 5\n",
+            "",
+        ),
+        (
+            "TABLE = {}\nTABLE['a'] = f\n\n\ndef test_b():\n    assert TABLE['a'](3, k=1) == 5\n",
+            "",
+        ),
+        (
+            "TABLE = []\nTABLE.append(f)\n\n\ndef test_b():\n    assert TABLE[0](3, k=1) == 5\n",
+            "",
+        ),
+        (
+            "@pytest.fixture(name='g')\ndef made():\n    return f\n\n\ndef test_b(g):\n    assert g(3, k=1) == 5\n",
+            "",
+        ),
+        // A wrapper adds it.
+        (
+            "def keep(fn):\n    def inner(*a, **more):\n        more['k'] = 1\n        return fn(*a, **more)\n    return inner\n\n\ndef test_b():\n    assert keep(f)(3) == 5\n",
+            "",
+        ),
+        // A decorated forwarder.
+        (
+            "import lib\n\n\ndef test_b():\n    assert lib.TABLE[0](3, k=1) == 5\n",
+            "\n\n@add\ndef g(x, **more):\n    return f(x, **more)\n",
+        ),
     ] {
         let test = format!("{PLAIN}\n\n{test}");
         assert_eq!(
@@ -188,6 +225,9 @@ fn kwargs_the_function_fills_or_a_value_it_may_change_keeps_the_credit() -> Resu
         "if kwargs.get('k', True):\n        x = x + 2\n    return x",
         "k = kwargs.get('k', OTHER)\n    if k is not None:\n        x = x + 2\n    return x",
         "k = kwargs.get('k')\n    if x > 2:\n        k = 1\n    if k:\n        x = x + 2\n    return x",
+        // The function passes it when it calls itself.
+        "if x > 3:\n        return f(3, k=1)\n    if 'k' in kwargs:\n        x = x + 2\n    return x",
+        "if x > 3:\n        return f(3, **MORE)\n    if 'k' in kwargs:\n        x = x + 2\n    return x",
         "k = kwargs.get('k')\n    for k in [1]:\n        pass\n    if k:\n        x = x + 2\n    return x",
     ] {
         assert_eq!(

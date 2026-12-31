@@ -5,9 +5,16 @@
 //! decorator, a fixture, a forwarder of `**more`. Each of these spells the
 //! keyword, or a `**` of a value this reader cannot see, in a piece of code
 //! that names the owner or something the owner is handed on through. The walk
-//! starts at the owner's name and follows names, not objects, so it finds too
-//! many such pieces rather than too few. Only a file that imports another
-//! module's function of the owner's name is left out.
+//! starts at the owner's name and follows an import under another name and a
+//! function that forwards its own `**more`.
+//!
+//! Code that uses such a name as a value (`run(f)`, `self.fn = f`,
+//! `REG["f"] = f`) may call it anywhere under any name. Then every piece of
+//! code in the workspace counts, whatever it names.
+//!
+//! Names stand for objects here, so the walk finds too many pieces rather than
+//! too few. Only a file that imports another module's function of the owner's
+//! name is left out.
 
 use super::super::PythonOwner;
 use super::super::admission::mentions_word;
@@ -17,7 +24,7 @@ use super::super::other_uses::Modules;
 use super::super::owners_tests::import_source_module;
 use super::super::sink_alignment::argument_names;
 use super::{function_at, text};
-use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Mod, Stmt};
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -68,11 +75,23 @@ fn asked_keywords(owner: &PythonOwner, source: &str) -> Option<BTreeSet<String>>
     let name = arguments.kwarg.as_ref()?.arg.as_str();
     let is_it = |expr: &Expr| matches!(expr, Expr::Name(found) if found.id.as_str() == name);
     let mut asked = BTreeSet::new();
+    let mut passed = BTreeSet::new();
+    let mut unread = false;
     visit_exprs_in_statements(body, &mut |expr| match expr {
         Expr::Compare(compare) if compare.comparators.iter().any(is_it) => {
             asked.extend(text(&compare.left).map(str::to_string));
         }
         Expr::Call(call) => {
+            if calls_itself(&call.func, &owner.name) {
+                for keyword in &call.keywords {
+                    match &keyword.arg {
+                        Some(spelled) => {
+                            passed.insert(spelled.to_string());
+                        }
+                        None => unread |= !is_it(&keyword.value),
+                    }
+                }
+            }
             if let Expr::Attribute(method) = call.func.as_ref()
                 && is_it(&method.value)
             {
@@ -81,7 +100,25 @@ fn asked_keywords(owner: &PythonOwner, source: &str) -> Option<BTreeSet<String>>
         }
         _ => {}
     });
+    if unread {
+        return None;
+    }
+    // The function may pass the keyword when it calls itself.
+    asked.retain(|keyword| !passed.contains(keyword));
     Some(asked)
+}
+
+/// `f(..)` or `self.f(..)` in the body of `f`.
+fn calls_itself(callee: &Expr, name: &str) -> bool {
+    match callee {
+        Expr::Name(found) => found.id.as_str() == name,
+        Expr::Attribute(method) => {
+            method.attr.as_str() == name
+                && matches!(method.value.as_ref(), Expr::Name(on)
+                    if matches!(on.id.as_str(), "self" | "cls"))
+        }
+        _ => false,
+    }
 }
 
 struct Files<'s> {
@@ -95,6 +132,15 @@ struct Files<'s> {
 impl<'s> Files<'s> {
     /// Whether some code may call `owner` with `keyword`.
     fn may_pass(&mut self, owner: &PythonOwner, keyword: &str) -> bool {
+        // Any other decorator may keep the function or call it itself.
+        if owner.decorators.iter().any(|decorator| {
+            !matches!(
+                decorator.as_str(),
+                "async_def" | "staticmethod" | "classmethod"
+            )
+        }) {
+            return true;
+        }
         let mut names = BTreeSet::from([owner.name.clone()]);
         let mut open = vec![owner.name.clone()];
         while let Some(name) = open.pop() {
@@ -118,20 +164,43 @@ impl<'s> Files<'s> {
                     if piece.spells.contains(keyword) || piece.passes_unread_keywords {
                         return true;
                     }
-                    if piece.hands_on(&name) {
-                        for defined in &piece.defines {
-                            if names.insert(defined.clone()) {
-                                open.push(defined.clone());
-                            }
+                    if piece.hands_away(&name) {
+                        return self.any_code_passes(owner, keyword);
+                    }
+                    let forwarder = piece.defines.as_ref().filter(|_| piece.passes_own_keywords);
+                    for followed in piece.aliases_of(&name).chain(forwarder) {
+                        if names.insert(followed.clone()) {
+                            open.push(followed.clone());
                         }
-                        if names.len() > MOST_NAMES {
-                            return true;
-                        }
+                    }
+                    if names.len() > MOST_NAMES {
+                        return true;
                     }
                 }
             }
         }
         false
+    }
+
+    /// Whether any code but the owner's own spells `keyword` or passes a `**`
+    /// this reader cannot see.
+    fn any_code_passes(&mut self, owner: &PythonOwner, keyword: &str) -> bool {
+        self.sources.iter().any(|(file, source)| {
+            (source.contains("**") || mentions_word(source, keyword))
+                && self
+                    .read
+                    .entry(file.as_path())
+                    .or_insert_with(|| pieces(file, source))
+                    .as_ref()
+                    .is_none_or(|pieces| {
+                        pieces
+                            .iter()
+                            .filter(|piece| !(file == &owner.file && piece.is_owner(owner)))
+                            .any(|piece| {
+                                piece.spells.contains(keyword) || piece.passes_unread_keywords
+                            })
+                    })
+        })
     }
 
     /// Whether the owner's name in `file` is only the function another module
@@ -189,8 +258,12 @@ impl<'s> Files<'s> {
 /// A function, a method, or one statement of a module or class body.
 #[derive(Default)]
 struct Piece {
-    /// The names it binds.
-    defines: Vec<String>,
+    /// The name it defines. A plain statement has none.
+    defines: Option<String>,
+    /// A decorator may give a function under another name, or call it.
+    decorated: bool,
+    /// Each name it imports, and the name it gives it.
+    imports: Vec<(String, String)>,
     /// The first line of a function.
     line: Option<usize>,
     /// How often it names something, and how often as what it calls.
@@ -206,17 +279,35 @@ struct Piece {
 
 impl Piece {
     fn is_owner(&self, owner: &PythonOwner) -> bool {
-        self.line == Some(owner.start_line) && self.defines.first() == Some(&owner.name)
+        self.line == Some(owner.start_line) && self.defines.as_ref() == Some(&owner.name)
     }
 
     fn mentions(&self, name: &str) -> bool {
         self.named.contains_key(name)
     }
 
-    /// Whether code that names this piece may reach `name` with a keyword of
-    /// its own: the piece forwards `**more`, or uses `name` as a value.
-    fn hands_on(&self, name: &str) -> bool {
-        self.passes_own_keywords || self.named.get(name) != self.called.get(name)
+    /// Whether some other code may call `name` through this piece without
+    /// naming either: the piece uses `name` as a value, or it forwards its own
+    /// `**more` as a method Python calls itself (`__init__`) or under a
+    /// decorator.
+    fn hands_away(&self, name: &str) -> bool {
+        let count = |uses: &BTreeMap<String, usize>| uses.get(name).copied().unwrap_or(0);
+        let imported = self.imports.iter().filter(|(from, _)| from == name).count();
+        count(&self.named) > count(&self.called) + imported
+            || self.passes_own_keywords
+                && (self.decorated
+                    || self
+                        .defines
+                        .as_ref()
+                        .is_none_or(|defined| defined.starts_with("__")))
+    }
+
+    /// The other names this piece imports `name` under.
+    fn aliases_of<'p>(&'p self, name: &'p str) -> impl Iterator<Item = &'p String> {
+        self.imports
+            .iter()
+            .filter(move |(from, _)| from == name)
+            .map(|(_, given)| given)
     }
 
     fn name(&mut self, name: &str) {
@@ -265,7 +356,10 @@ impl Piece {
 
     fn name_imports(&mut self, names: &[ast::Alias]) {
         for alias in names {
-            self.name(alias.name.rsplit('.').next().unwrap_or(&alias.name));
+            let from = alias.name.rsplit('.').next().unwrap_or(&alias.name);
+            let given = alias.asname.as_ref().map_or(from, |given| given.as_str());
+            self.name(from);
+            self.imports.push((from.to_string(), given.to_string()));
         }
     }
 
@@ -336,21 +430,23 @@ fn pieces(file: &Path, source: &str) -> Option<Vec<Piece>> {
 
 fn collect(statements: &[Stmt], line_of: &impl Fn(usize) -> usize, found: &mut Vec<Piece>) {
     for statement in statements {
-        let (name, arguments, line) = match statement {
+        let (name, arguments, decorated, line) = match statement {
             Stmt::FunctionDef(function) => (
                 function.name.as_str(),
                 &function.args,
+                !function.decorator_list.is_empty(),
                 line_of(function.range.start().into()),
             ),
             Stmt::AsyncFunctionDef(function) => (
                 function.name.as_str(),
                 &function.args,
+                !function.decorator_list.is_empty(),
                 line_of(function.range.start().into()),
             ),
             Stmt::ClassDef(class) => {
                 collect(&class.body, line_of, found);
                 let mut piece = Piece {
-                    defines: vec![class.name.to_string()],
+                    defines: Some(class.name.to_string()),
                     ..Piece::default()
                 };
                 // The bases, keywords and decorators; the body stands alone.
@@ -363,17 +459,19 @@ fn collect(statements: &[Stmt], line_of: &impl Fn(usize) -> usize, found: &mut V
                 continue;
             }
             _ => {
-                let mut piece = Piece {
-                    defines: bound_names(statement),
-                    ..Piece::default()
-                };
+                // `__all__ = ["f"]` only lists names.
+                if lists_exports(statement) {
+                    continue;
+                }
+                let mut piece = Piece::default();
                 piece.read(std::slice::from_ref(statement), None);
                 found.push(piece);
                 continue;
             }
         };
         let mut piece = Piece {
-            defines: vec![name.to_string()],
+            defines: Some(name.to_string()),
+            decorated,
             line: Some(line),
             ..Piece::default()
         };
@@ -383,31 +481,13 @@ fn collect(statements: &[Stmt], line_of: &impl Fn(usize) -> usize, found: &mut V
     }
 }
 
-/// The names a statement that is no definition binds, in nested blocks too.
-fn bound_names(statement: &Stmt) -> Vec<String> {
-    let mut names = Vec::new();
-    visit_statements(std::slice::from_ref(statement), &mut |inner| match inner {
-        Stmt::FunctionDef(function) => names.push(function.name.to_string()),
-        Stmt::AsyncFunctionDef(function) => names.push(function.name.to_string()),
-        Stmt::ClassDef(class) => names.push(class.name.to_string()),
-        Stmt::Import(ast::StmtImport { names: aliases, .. })
-        | Stmt::ImportFrom(ast::StmtImportFrom { names: aliases, .. }) => {
-            names.extend(aliases.iter().map(|alias| {
-                let bound = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
-                bound.split('.').next().unwrap_or(bound).to_string()
-            }));
-        }
-        _ => {}
-    });
-    visit_exprs_in_statements(std::slice::from_ref(statement), &mut |expr| match expr {
-        Expr::Name(name) if !matches!(name.ctx, ExprContext::Load) => {
-            names.push(name.id.to_string());
-        }
-        // `lib.g = f`.
-        Expr::Attribute(attribute) if !matches!(attribute.ctx, ExprContext::Load) => {
-            names.push(attribute.attr.to_string());
-        }
-        _ => {}
-    });
-    names
+/// `__all__ = ["f", "g"]`.
+fn lists_exports(statement: &Stmt) -> bool {
+    let (target, value) = match statement {
+        Stmt::Assign(assign) => (assign.targets.first(), assign.value.as_ref()),
+        Stmt::AugAssign(assign) => (Some(assign.target.as_ref()), assign.value.as_ref()),
+        _ => return false,
+    };
+    matches!(target, Some(Expr::Name(name)) if name.id.as_str() == "__all__")
+        && matches!(value, Expr::List(_) | Expr::Tuple(_))
 }
