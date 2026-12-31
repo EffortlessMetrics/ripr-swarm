@@ -3897,7 +3897,18 @@ No finding is produced for docstring, comment or blank changes, header-only
 lines of a multi-line `def`, annotation-only changes (of a one-line `def`
 header, or of one line directly in a multi-line header's parameter list or
 its closing `) -> T:` line, #20545), a new `def` header
-whose body is also added, and module-scope annotation-only variables. Then
+whose body is also added, and annotation-only variables at module scope or
+in a function body (#23256). The function-body rule reads the parsed file:
+the changed line must open with an annotated plain name that is a statement
+of a `def` body, the nearest `def` or `class` around it being that `def`,
+with the same target and value on both sides. Python does not evaluate or
+store that annotation. A class body keeps its finding, also inside a
+function, and so do an attribute target (`self.x: int = n`), a line inside a
+bracket or string, and a line continued with a backslash. The tests are
+`local_annotation_only_change_in_a_function_emits_no_probe` in
+`crates/ripr/src/analysis/language/python/tests.rs` and the fixtures
+`python_noop_local_annotation` and
+`python_local_annotation_class_in_function`. Then
 the first matching row wins (reach / observe / discriminate):
 
 | # | Condition | Class | R / O / D |

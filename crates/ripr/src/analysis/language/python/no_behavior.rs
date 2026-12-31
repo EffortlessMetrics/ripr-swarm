@@ -1642,6 +1642,83 @@ pub(super) fn is_annotation_only_var_change(old_line: &str, new_line: &str) -> b
     }
 }
 
+/// Whether the 1-based `line` of `source` holds, as its first statement, an
+/// annotated plain name that is a statement of a function body (#23256). The
+/// file is parsed, so text inside a string, a bracket or a line continued
+/// with `\` never counts, and a multi-line `def` header is read as one.
+/// Python does not evaluate or store such an annotation. A class body written
+/// inside a function does, so the nearest `def` or `class` around the
+/// statement must be a `def`. A statement that runs past the line, an
+/// attribute or subscript target, a `match` arm and a file that does not
+/// parse all answer `false`.
+pub(super) fn is_function_local_annotation_line(source: &str, line: usize) -> bool {
+    let Some(index) = line.checked_sub(1) else {
+        return false;
+    };
+    let mut start = 0;
+    let mut own = None;
+    for (at, text) in source.split_inclusive('\n').enumerate() {
+        if at == index {
+            own = Some(text);
+            break;
+        }
+        start += text.len();
+    }
+    let Some(own) = own else {
+        return false;
+    };
+    let first = start + (own.len() - own.trim_start().len());
+    let end = start + own.len();
+    let Ok(module) = super::module_parse::parse_module_shared(Path::new("<annotation>"), source)
+    else {
+        return false;
+    };
+    let Mod::Module(module) = &*module else {
+        return false;
+    };
+    local_annotation_starts_at(&module.body, first, end, false)
+}
+
+/// The walk of [`is_function_local_annotation_line`]: `in_def` says whether
+/// the nearest `def` or `class` around `statements` is a `def`.
+fn local_annotation_starts_at(statements: &[Stmt], first: usize, end: usize, in_def: bool) -> bool {
+    let Some(stmt) = statements.iter().find(|stmt| {
+        let range = stmt.range();
+        usize::from(range.start()) <= first && first < usize::from(range.end())
+    }) else {
+        return false;
+    };
+    let inside = |body: &[Stmt], in_def: bool| local_annotation_starts_at(body, first, end, in_def);
+    match stmt {
+        Stmt::AnnAssign(assign) => {
+            in_def
+                && usize::from(stmt.range().start()) == first
+                && usize::from(stmt.range().end()) <= end
+                && matches!(&*assign.target, Expr::Name(_))
+        }
+        Stmt::FunctionDef(def) => inside(&def.body, true),
+        Stmt::AsyncFunctionDef(def) => inside(&def.body, true),
+        Stmt::ClassDef(class) => inside(&class.body, false),
+        Stmt::If(stmt) => inside(&stmt.body, in_def) || inside(&stmt.orelse, in_def),
+        Stmt::For(stmt) => inside(&stmt.body, in_def) || inside(&stmt.orelse, in_def),
+        Stmt::AsyncFor(stmt) => inside(&stmt.body, in_def) || inside(&stmt.orelse, in_def),
+        Stmt::While(stmt) => inside(&stmt.body, in_def) || inside(&stmt.orelse, in_def),
+        Stmt::With(stmt) => inside(&stmt.body, in_def),
+        Stmt::AsyncWith(stmt) => inside(&stmt.body, in_def),
+        Stmt::Try(stmt) => {
+            inside(&stmt.body, in_def)
+                || inside(&stmt.orelse, in_def)
+                || inside(&stmt.finalbody, in_def)
+                || stmt.handlers.iter().any(
+                    |rustpython_parser::ast::ExceptHandler::ExceptHandler(handler)| {
+                        inside(&handler.body, in_def)
+                    },
+                )
+        }
+        _ => false,
+    }
+}
+
 /// A parameter whose default VALUE changed in a `def`-header diff, with the
 /// position metadata needed to decide whether a call binds it.
 pub(super) struct ChangedDefaultParam {

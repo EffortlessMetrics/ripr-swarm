@@ -3773,6 +3773,78 @@ fn bare_var_annotation_change_in_class_body_still_classifies() -> Result<(), Str
     Ok(())
 }
 
+/// #23256: Python never evaluates or stores the annotation of a name in a
+/// function body, so an edit to it alone is no behavior. A value edit on the
+/// same line, an attribute target, and a class written inside the function
+/// keep their findings.
+#[test]
+fn local_annotation_only_change_in_a_function_emits_no_probe() -> Result<(), String> {
+    let tests = extract_tests(
+        Path::new("tests/test_mod.py"),
+        "from src.mod import f\n\n\ndef test_f():\n    assert f(1) == 1\n",
+    );
+    let run = |source: &str, line: usize, new: &str, old: &str| {
+        let owners = extract_owners(Path::new("src/mod.py"), source);
+        classify_change_with_source(
+            Path::new("src/mod.py"),
+            line,
+            new,
+            Some(old),
+            &owners,
+            &tests,
+            Some(source),
+        )
+    };
+    let local = "def f(n):\n    env: str | None = None\n    if env is None:\n        env = n\n    return env\n";
+    if run(
+        local,
+        2,
+        "    env: str | None = None",
+        "    env: int | None = None",
+    )
+    .is_some()
+    {
+        return Err("a local's annotation alone must emit no probe".to_string());
+    }
+    let bare = "def f(n):\n    if n:\n        env: str\n    env = n\n    return env\n";
+    if run(bare, 3, "        env: str", "        env: int").is_some() {
+        return Err("a bare local annotation under an `if` must emit no probe".to_string());
+    }
+    if run(
+        local,
+        2,
+        "    env: str | None = None",
+        "    env: str | None = 0",
+    )
+    .is_none()
+    {
+        return Err("a value edit on an annotated local must still classify".to_string());
+    }
+    let nested = "def f(n):\n    class Row:\n        env: str = n\n\n    return Row.env\n";
+    if run(nested, 3, "        env: str = n", "        env: int = n").is_none() {
+        return Err("a class body inside a function must still classify".to_string());
+    }
+    // A header written over several lines is still the function's header.
+    let long_header = "def f(\n    n,\n):\n    env: str = n\n    return env\n";
+    if run(long_header, 4, "    env: str = n", "    env: int = n").is_some() {
+        return Err("a local under a multi-line header must emit no probe".to_string());
+    }
+    // Text of a string that reads like a `def` is not the scope of the line.
+    let template = "class Row:\n    TEMPLATE = \"\"\"\ndef main():\n    pass\n\"\"\"\n    env: str = 1\n\n\ndef f(n):\n    return n\n";
+    if run(template, 6, "    env: str = 1", "    env: int = 1").is_none() {
+        return Err(
+            "a class field below a string that spells `def` must still classify".to_string(),
+        );
+    }
+    // A line continued with a backslash is part of a longer statement: here
+    // the changed name is the value the lambda returns.
+    let continued = "def f(n):\n    pick = lambda \\\n    env: str\n    return pick(n)\n";
+    if run(continued, 3, "    env: str", "    env: int").is_none() {
+        return Err("a lambda body on a continued line must still classify".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn non_annotation_assignment_still_classifies() -> Result<(), String> {
     // #1289 safety: a plain assignment (`x = 5`, no annotation) is not an

@@ -859,6 +859,26 @@ fn classify_change_for_owner_inner<'a>(
     {
         return None;
     }
+    // The same edit on a local of a function (#23256): Python never evaluates
+    // or stores the annotation of a name in a function body, so nothing can
+    // read it. The parsed file must show the line as an annotated plain name
+    // directly in a `def`, not in a class written inside one, and outside any
+    // bracket or string.
+    if !owner.is_module_owner()
+        && !no_behavior.new_data_comma
+        && !no_behavior.old_data_comma
+        && !no_behavior.new_line_in_multiline_string
+        && !no_behavior.brackets.new_in
+        && !no_behavior.brackets.old_in
+        && let Some(old) = old_line_text
+        && same_indentation(old, line_text)
+        && is_annotation_only_var_change(old, line_text)
+        && owner_source.is_some_and(|source| {
+            super::no_behavior::is_function_local_annotation_line(source, line)
+        })
+    {
+        return None;
+    }
     let statement_text = bare_string_statement_text(line_text, no_behavior.brackets, owner_source);
     let annotation_read = !no_behavior.annotation_readers.is_empty();
     let (family, delta) = if annotation_read {
