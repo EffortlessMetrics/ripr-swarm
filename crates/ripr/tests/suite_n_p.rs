@@ -10,6 +10,8 @@
 
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;
+#[path = "named_expected_value.rs"]
+mod named_expected_value;
 #[path = "native_host_compiled_out_items.rs"]
 mod native_host_compiled_out_items;
 #[path = "native_host_test_gate.rs"]

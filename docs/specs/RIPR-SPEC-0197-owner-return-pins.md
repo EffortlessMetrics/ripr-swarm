@@ -7803,7 +7803,8 @@ a branch that ends it, and it is the only line of the owner the diff changes.
 
 There is no credit when:
 
-- an argument or the pinned value is not a literal;
+- an argument is not a literal, or the pinned value is neither a literal nor a
+  name for one, as described below;
 - the call runs a `let`, a loop, a macro other than `format!`, a format
   specification such as `{x:>4}`, or any other form not listed above, in
   either version. Such a form in a branch the call does not take is not read;
@@ -7830,6 +7831,14 @@ both versions give one value, for example because `flag` is `false`, the pin
 stays uncredited (#21370 withholds the same case on the lines other readings
 credit). Where this witness is the only one, no other reading of an assertion
 stands in for the pin.
+
+The pinned value may be a name (#23398): a local the test binds once with a
+plain `let` to a literal, or the one constant of that name in scope, a number
+also through a second such name. This holds here and for the closed reading of
+#14387. A `mut` local, a name bound twice, a path (`limits::MAX`) and a computed
+value are not followed. A constant is not followed either when a removed line of
+the diff may have held its old value, because a function and a constant that
+move together pass the test on both versions.
 
 The refusal for a call that never lets the changed comparison decide (#19523)
 also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403), in any

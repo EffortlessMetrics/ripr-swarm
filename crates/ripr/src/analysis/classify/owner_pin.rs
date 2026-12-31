@@ -56,6 +56,8 @@ mod converting_exit;
 pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 pub(in crate::analysis::classify) mod entered_exit;
+mod named_expected;
+pub(in crate::analysis::classify) use named_expected::ReplacedConstants;
 mod exit_record_types;
 mod expected_binding;
 pub(super) mod factory_receiver;
@@ -230,6 +232,9 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// `Err(\n    E::V(..),\n)` construction, so the gate was read against
     /// that enclosing construction and the line's own text holds no `Err(`.
     err_payload_line: bool,
+    /// #23398: the constants the diff replaces, for a pin that names the value
+    /// it expects. `None` until the diff was read.
+    replaced_constants: Option<std::sync::Arc<ReplacedConstants>>,
 }
 
 /// The tuple-struct owner's text, changed line and old text, and whether
@@ -7877,6 +7882,7 @@ impl OwnerReturnPin {
         index: &RustIndex,
         changed_files: Option<&ChangedRustFiles>,
     ) -> Option<Self> {
+        self.replaced_constants = changed_files.map(|changed| changed.replaced_constants().clone());
         // #21380: the two versions run in full, so the diff must change the
         // owner on this line alone and leave the names it uses their meaning.
         if let ReturnPathGate::EnteredExit(change) = &mut self.path {
@@ -8071,6 +8077,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
         })
     }
 
@@ -8538,6 +8545,7 @@ impl OwnerReturnPin {
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
+            replaced_constants: None,
         })
     }
 
@@ -8656,6 +8664,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -8828,6 +8837,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -8955,6 +8965,7 @@ impl OwnerReturnPin {
             float_tail: None,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: false,
+            replaced_constants: None,
             awaited: declares_async(owner, index),
             poll_helpers: if declares_async(owner, index) {
                 super::poll_helper::verified_polling_helpers(index).clone()
@@ -10796,6 +10807,23 @@ impl OwnerReturnPin {
         {
             return false;
         }
+        // #23398: such a pin has to state what one version returns, and a test
+        // often names that value.
+        let named_value = matches!(
+            self.path,
+            ReturnPathGate::ClosedGuardReturn { .. } | ReturnPathGate::EnteredExit(_)
+        )
+        .then(|| {
+            named_expected::named_expected_value(
+                index,
+                test,
+                expected,
+                (&self.name, &self.owner_file),
+                self.replaced_constants.as_deref(),
+            )
+        })
+        .flatten();
+        let versions_pin = named_value.as_deref().unwrap_or(expected);
         // #14387: a guard-return pin holds only where the two versions
         // provably return different values for this call's literal arguments
         // and the pin names one of them.
@@ -10813,7 +10841,7 @@ impl OwnerReturnPin {
                         Some(reading) => closed
                             .guard_float_returns(&self.name, &call)
                             .is_some_and(|(before, after)| reading.separates(before, after)),
-                        None => closed.pin_discriminates(&self.name, &call, expected),
+                        None => closed.pin_discriminates(&self.name, &call, versions_pin),
                     }))
         {
             return false;
@@ -10831,7 +10859,7 @@ impl OwnerReturnPin {
                 && call_text
                     .map(str::to_string)
                     .or_else(|| owner_call_in(&assertion.text, &self.name, false))
-                    .is_some_and(|call| change.pin_discriminates(&self.name, &call, expected)))
+                    .is_some_and(|call| change.pin_discriminates(&self.name, &call, versions_pin)))
         {
             return false;
         }
@@ -21520,26 +21548,7 @@ pub(in crate::analysis) fn expected_operand_value(
     operand: &str,
     owner: &FunctionSummary,
 ) -> Option<String> {
-    let in_scope = constant_scope(index, test, &owner.file);
-    let mut seen = BTreeSet::new();
-    let mut current = mask_comments_and_strings(operand).trim().to_string();
-    let mut value = None;
-    while is_plain_identifier(&current) && current != owner.name && seen.insert(current.clone()) {
-        let next = match receiver_let_bindings(test, &current) {
-            Some(bindings) => match bindings.as_slice() {
-                [binding] => immutable_let_value(index, test, binding),
-                [] => single_constant_value(index, &current, &in_scope),
-                _ => None,
-            },
-            None => None,
-        };
-        let Some(next) = next else {
-            break;
-        };
-        current = next.trim().to_string();
-        value = Some(current.clone());
-    }
-    value
+    named_expected::follow_name(index, test, operand, (&owner.name, &owner.file), &|_| true)
 }
 
 /// The value of the test's one `let` binding `binding` (its text after the
