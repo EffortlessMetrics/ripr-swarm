@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test that reads what a function did to the object it was given earns its credit: `o.b == 3` after `o.b = ..`, `o == {"b": 3}` after `o["b"] = ..`, `o == [2]` after `o.append(..)`. It counts when every call runs the changed write, nothing later writes that part again, the test only reads the object after its one call, and the two lines write different values for the test's input (#23296).

@@ -10,6 +10,7 @@
 //! holding the assertion to call the owner and, for a value the test passes
 //! in, to pass the very local the assertion reads.
 
+use super::mock_call_checks::{MockCallChecks, OwnerCall, call_differs};
 use super::no_behavior::{call_arglists_with_offsets, split_top_level_args};
 use super::related_tests::{
     PythonHiddenCode, import_source_module_matches_owner, is_python_identifier_char,
@@ -513,6 +514,8 @@ pub(super) struct EffectReads {
     /// line sees the state before the changed effect ran, so it observes
     /// nothing of it.
     first_call_line: Option<usize>,
+    /// The other checks of a changed call's arguments (#23273).
+    mock_checks: Option<MockCallChecks>,
 }
 
 impl EffectReads {
@@ -642,6 +645,40 @@ impl EffectReads {
         reads
     }
 
+    /// Reads every check of the changed call's arguments
+    /// ([`super::mock_call_checks`]), and drops the mocks whose call has the
+    /// same arguments on both lines for the input of the test.
+    pub(super) fn with_mock_checks(
+        mut self,
+        effect: &ChangedEffect,
+        test: &PythonTest,
+        owner: &PythonOwner,
+        owner_call: &OwnerCall,
+        lines: (&str, Option<&str>),
+    ) -> Self {
+        if let ChangedEffect::CallOnParameter {
+            receiver,
+            pinnable_rewrite: true,
+            ..
+        } = effect
+        {
+            let locals = owner_call_argument_locals(test, owner, receiver);
+            self.mocked_calls.retain(|mocked| {
+                let local = mocked.split('.').next().unwrap_or(mocked);
+                // The owner's result can be the mock too.
+                let passed = locals.iter().any(|name| name == local).then_some(local);
+                call_differs(owner_call, test, owner, receiver, passed, lines)
+            });
+            if owner_calls_by_class(test, owner).len() == 1
+                && let [local] = locals.as_slice()
+            {
+                self.mock_checks =
+                    MockCallChecks::of(effect, owner_call, test, owner, local, lines);
+            }
+        }
+        self
+    }
+
     /// Whether one assertion (its gate text, starting on file line `line`)
     /// observes the effect. It must run after an owner call: an assertion
     /// with no known line, or one above the first owner call, reads the
@@ -702,10 +739,16 @@ impl EffectReads {
         // Mock inspection happens after its expected arguments are evaluated.
         // An owner call inside those arguments can therefore precede it.
         call_end <= usize::from(range.end())
-            && self
+            && (self
                 .mocked_calls
                 .iter()
                 .any(|mocked| pins_mock_call(assertion, mocked))
+                || !helper_derived
+                    && before_assertion
+                    && self
+                        .mock_checks
+                        .as_ref()
+                        .is_some_and(|checks| checks.observes(assertion)))
     }
 }
 
@@ -761,7 +804,7 @@ fn attribute_write_after(rest: &str) -> Option<&str> {
 
 /// A line that is one call statement `callee(args)`: the dotted callee and the
 /// argument text between its parentheses.
-fn statement_call(line: &str) -> Option<(&str, &str)> {
+pub(super) fn statement_call(line: &str) -> Option<(&str, &str)> {
     let open = line.find('(')?;
     let callee = line[..open].trim_end();
     if callee.is_empty()
@@ -905,7 +948,7 @@ fn owner_call_argument_locals(
 /// Each owner call the test makes, as (end offset of the call in the body,
 /// the argument text bound to `parameter`). The argument is `None` when the
 /// call spreads arguments (`*args`, `**kwargs`) or binds no argument to it.
-fn owner_call_arguments<'a>(
+pub(super) fn owner_call_arguments<'a>(
     test: &'a PythonTest,
     owner: &PythonOwner,
     parameter: &str,
@@ -959,6 +1002,18 @@ fn owner_call_arguments<'a>(
                 }
             }
             (end, None)
+        })
+        .collect()
+}
+
+/// For each owner call the test makes, whether it spreads its arguments.
+pub(super) fn owner_call_spreads(test: &PythonTest, owner: &PythonOwner) -> Vec<bool> {
+    owner_calls(test, owner)
+        .into_iter()
+        .map(|(_, arglist)| {
+            split_top_level_args(arglist)
+                .iter()
+                .any(|argument| argument.trim().starts_with('*'))
         })
         .collect()
 }
@@ -1295,7 +1350,7 @@ fn arguments_rewritten_visibly(old: &str, new: &str) -> bool {
 /// Whether one rewritten argument reads as a different value: neither side
 /// keeps the other inside it, or one side is the other under literal
 /// arithmetic.
-fn visible_rewrite(old: &str, new: &str) -> bool {
+pub(super) fn visible_rewrite(old: &str, new: &str) -> bool {
     let (old, new) = (old.trim(), new.trim());
     if is_literal(old) && is_literal(new) {
         // Compare values, not spellings: `2` is `2.0` and `'hi'` is `"hi"`.

@@ -1404,6 +1404,11 @@ fn classify_change_for_owner_inner<'a>(
                 )
         }) && unread_by(true)
     });
+    let owner_call = owner_source
+        .and_then(|source| super::mock_call_checks::OwnerCall::of(source, owner, line_text));
+    let argument_write = owner_source.and_then(|source| {
+        super::argument_state::ArgumentWrite::of(source, owner, line, old_line_text)
+    });
     let fields_apart =
         owner_source.and_then(|source| FieldsApart::of(source, owner, line, old_line_text));
     let changed_local_unread = owner_source.is_some_and(|source| {
@@ -1480,6 +1485,8 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
+            owner_call: owner_call.as_ref(),
+            argument_write: argument_write.as_ref(),
             unread_store: unread_store.is_some(),
         },
         SinkAlignmentChange {
@@ -4007,6 +4014,8 @@ fn classify_change_for_owner_inner<'a>(
                 unreturned_field_store,
                 self_returned_fields,
                 fields_apart: fields_apart.as_ref(),
+                owner_call: owner_call.as_ref(),
+                argument_write: argument_write.as_ref(),
                 unread_store: unread_store.is_some(),
             },
             SinkAlignmentChange {
@@ -5120,6 +5129,8 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
+            owner_call: owner_call.as_ref(),
+            argument_write: argument_write.as_ref(),
             unread_store: unread_store.is_some(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(

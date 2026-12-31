@@ -14,6 +14,8 @@ mod python_20389_python_field_default_credit;
 mod python_20393_python_early_raise_call_branch;
 #[path = "python_argument_raise_first.rs"]
 mod python_argument_raise_first;
+#[path = "python_argument_write_read.rs"]
+mod python_argument_write_read;
 #[path = "python_bom_source.rs"]
 mod python_bom_source;
 #[path = "python_case_variant_sibling.rs"]
@@ -96,6 +98,8 @@ mod python_parse_nesting;
 mod python_patch_of_another_function;
 #[path = "python_patched_class_receivers.rs"]
 mod python_patched_class_receivers;
+#[path = "python_patched_mock_calls.rs"]
+mod python_patched_mock_calls;
 #[path = "python_plain_case_base.rs"]
 mod python_plain_case_base;
 #[path = "python_preview_refusal_circle.rs"]

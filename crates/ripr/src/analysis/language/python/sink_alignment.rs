@@ -1170,6 +1170,11 @@ pub(super) struct AlignmentSite<'a> {
     pub(super) self_returned_fields: &'a [String],
     /// The result fields a changed constructor argument leaves alone (#21283).
     pub(super) fields_apart: Option<&'a FieldsApart>,
+    /// The owner of a changed call on one of its parameters (#23273).
+    pub(super) owner_call: Option<&'a super::mock_call_checks::OwnerCall>,
+    /// The changed line writes a part of an object the test hands over
+    /// (#23296).
+    pub(super) argument_write: Option<&'a super::argument_state::ArgumentWrite>,
     /// The changed line stores a value that the owner's result cannot carry
     /// and no test reads another way (#17962, [`super::result_unread_store`]).
     pub(super) unread_store: bool,
@@ -1628,6 +1633,8 @@ pub(super) fn sink_alignment_and_rows(
         unreturned_field_store,
         self_returned_fields,
         fields_apart,
+        owner_call,
+        argument_write,
         unread_store,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
@@ -2363,20 +2370,51 @@ pub(super) fn sink_alignment_and_rows(
             (method_owner_identity(unit)
                 || free_fn_module_identity(unit)
                 || calls_owner_through_module(test, owner))
-            .then(|| EffectReads::of(effect, test, owner, guard_entered))
+            .then(|| {
+                let reads = EffectReads::of(effect, test, owner, guard_entered);
+                match owner_call {
+                    Some(call) => reads.with_mock_checks(
+                        effect,
+                        test,
+                        owner,
+                        call,
+                        (line_text, old_line_text),
+                    ),
+                    None => reads,
+                }
+            })
         }))
     });
+    let argument_reads = per_related_test(|unit: &AlignmentUnit<'_>| {
+        Rc::new(argument_write.zip(unit.test).and_then(|(write, test)| {
+            (method_owner_identity(unit)
+                || free_fn_module_identity(unit)
+                || calls_owner_through_module(test, owner))
+            .then(|| super::argument_state::ArgumentReads::of(write, test, owner))
+            .flatten()
+        }))
+    });
+    let argument_observed = |unit: &AlignmentUnit<'_>| {
+        !unit.helper_origin.is_helper()
+            && argument_reads(unit)
+                .as_ref()
+                .as_ref()
+                .is_some_and(|reads| reads.observed_by(&unit.text, unit.source_range))
+    };
+    let channel_observed = |unit: &AlignmentUnit<'_>| {
+        effect_reads(unit).as_ref().as_ref().is_some_and(|reads| {
+            reads.observed_by(
+                &unit.text,
+                unit.line,
+                unit.source_range,
+                &unit.observed_operands,
+                unit.helper_origin.is_helper(),
+            )
+        })
+    };
     let effect_observed = |unit: &AlignmentUnit<'_>| {
         helper_owner_supported(unit)
-            && effect_reads(unit).as_ref().as_ref().is_some_and(|reads| {
-                reads.observed_by(
-                    &unit.text,
-                    unit.line,
-                    unit.source_range,
-                    &unit.observed_operands,
-                    unit.helper_origin.is_helper(),
-                )
-            })
+            && (channel_observed(unit) || argument_observed(unit))
             && field_construction_credit_ok(unit)
             && fstring_credit_ok(unit)
             && !assertion_calls_stand_in(unit, owner)

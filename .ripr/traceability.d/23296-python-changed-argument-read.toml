@@ -1,0 +1,12 @@
+# Registers the reads of an object that the function was given (#23296) under
+# the Python oracle and reach rules spec (rule 17).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_argument_write_read.rs::a_read_of_the_written_part_is_credited",
+  "crates/ripr/tests/python_argument_write_read.rs::a_read_of_another_part_is_not_credited",
+  "crates/ripr/tests/python_argument_write_read.rs::a_part_that_may_be_written_again_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/argument_state.rs",
+]

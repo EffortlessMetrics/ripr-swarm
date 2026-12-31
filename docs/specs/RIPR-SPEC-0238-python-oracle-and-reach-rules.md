@@ -2424,9 +2424,10 @@ mutant calibrates the rule; ripr reports only the static shape.
       every argument pinned. That mock assertion is read as strong for
       this credit only. An argument-free `assert_called_once()`, an `ANY`
       matcher or a starred argument accepts whatever the changed call
-      passes, and `assert_called_with` (last call only) or
-      `assert_any_call` can be met by another call the owner makes on
-      the same method, so none of them credits. A changed `p(...)` that
+      passes, so none of them credits. `assert_called_with` (last call
+      only) and `assert_any_call` can be met by another call the owner
+      makes on the same method; they credit only under the one-call
+      condition below. A changed `p(...)` that
       calls the parameter itself is read the same way, through
       `L.assert_called_once_with(`. When the owner's only `return` is its
       last statement, `return p`, the owner is synchronous, not a
@@ -2451,6 +2452,55 @@ mutant calibrates the rule; ripr reports only the static shape.
       statement (it carries a comment or assigns the result) cannot be
       compared and does not credit; a call to another callee, or a line
       with no old counterpart, does.
+      The other checks of the recorded call (`mock_call_checks.rs`, #23273)
+      credit under the one-call condition: the owner names `p.m` once, uses
+      `p` only to read its other attributes or to compare it by `is`, and
+      has no loop, comprehension, `lambda`, `match` or nested definition;
+      the test has none either, calls the owner once with `L`, and
+      otherwise only reads `L` or sets a `return_value` or `side_effect`.
+      Then these credit when every argument they give is pinned:
+      `L.m.assert_called_with(..)`; `L.m.assert_any_call(..)` and
+      `L.m.assert_has_calls([call(..)])` or `L.assert_has_calls([call.m(..)])`
+      when the test binds `L` itself; and an equality of `L.m.call_args` or
+      `L.m.call_args_list[0]` with `call(..)`, of `L.m.call_args_list` or
+      `L.m.mock_calls` with `[call(..)]`, and of `L.mock_calls` or
+      `L.method_calls` with `[call.m(..)]`. An equality on `.args` / `[0]`,
+      `.kwargs` / `[1]` or one item of them, also through a local bound once
+      (`_, kwargs = L.m.call_args`), credits only when that part changed.
+      Every one of these checks, `assert_called_once_with` included, needs
+      arguments that differ for the input of the test. Where both lines'
+      argument can be worked out from the literals of the test's call
+      (`argument_values.rs`: arithmetic, comparisons, `and` / `or`, plain
+      builtins and text methods, literal defaults, and literals the test
+      file binds once), the two values decide: `n > 5` made `n > 3` does not
+      credit with `n = 10`. Two parameters given the same name (`f(c, x, x)`)
+      hold one value. Where the values are not known,
+      `assert_called_once_with` keeps the credit it has under the text rule.
+      For the other checks a condition or an unread default then does not
+      credit, and any other argument keeps the text rule.
+      Those other checks do not credit in a test with an `if` or a `try`, or
+      on a mock made with a signature (`create_autospec`, `spec=`), which takes
+      `5` and `timeout=5` for one call.
+    - `p.a = v`, `p[k] = v` (or `+=` / `-=`) or `p.append(v)` on an owner
+      parameter `p` (`argument_state.rs`, #23296): the same part of the local
+      `L` the test passes as `p`. The changed line and its old line write the
+      same part, the line is a statement of the body itself with no `return`
+      before it, and the owner is no generator or coroutine, never rebinds or
+      stores `p`, and after the line neither writes that part again, calls
+      another method on `p` nor hands `p` on. The test has no loop,
+      comprehension, `if`, `try`, `lambda` or nested definition, binds `L` once, calls the
+      owner once, and afterwards only reads `L`. An exact comparison (`==`, or
+      `is` with a constant) of `L.a`, `L[k]` or `L.get(k)` then credits, and a
+      bare truth check does when one line writes a true value and the other a
+      false one. A whole `L == {..}` credits an item, a whole `L == [..]` an
+      appended value; `L[-1]` or `L[i]` does where the list starts out known
+      and nothing else is appended. What `L` is bound to must keep the value
+      it is given: a list or dict, `SimpleNamespace`, a mock, or a class of
+      the test file or the owner's module that is read, has no base class and
+      has no setter or `__setattr__` for the part. An alias, a factory or a
+      class of another file does not credit. The two lines must write
+      different values for the input of the test, read as for a mock's
+      arguments above.
     - `self.a = ...` or an augmented assignment in a method owner:
       `L.a`, where `L` is a local bound to the owner's class whose
       method the test calls (rule 9's bound receiver).

@@ -1055,7 +1055,7 @@ pub(super) fn callers_of(source: &str, owner: &PythonOwner) -> Vec<String> {
 
 /// The module's own classes with no decorator but `dataclass`, no base and no
 /// class keyword.
-fn module_classes(source: &str) -> Vec<(String, Vec<String>)> {
+pub(super) fn module_classes(source: &str) -> Vec<(String, Vec<String>)> {
     let Ok(module) = super::module_parse::parse_module_shared(Path::new("<module>"), source) else {
         return Vec::new();
     };
