@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/tests/typescript_no_throw_related_test.rs::a_changed_error_names_the_test_that_sees_it",
+  "crates/ripr/tests/typescript_no_throw_related_test.rs::a_negated_check_keeps_its_not_in_the_text",
+  "crates/ripr/tests/typescript_no_throw_related_test.rs::one_test_with_both_checks_shows_the_one_that_sees_the_error",
+  "crates/ripr/tests/typescript_no_throw_related_test.rs::a_no_throw_check_still_counts_when_it_can_notice",
+  "crates/ripr/tests/typescript_no_throw_related_test.rs::a_no_throw_check_still_counts_when_the_error_is_caught",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/oracle.rs::asserts_nothing_is_thrown",
+  "crates/ripr/src/analysis/language/typescript/uncaught_throw.rs::owner_error_reaches_check",
+]

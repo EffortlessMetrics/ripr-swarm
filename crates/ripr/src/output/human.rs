@@ -2476,6 +2476,7 @@ pub(crate) use evidence_lines::{
     plain_stop_condition,
 };
 pub(crate) use sections::HUMAN_EVIDENCE_LEGEND;
+pub(crate) use sections::name_finding_language;
 pub(crate) use sections::render_finding_with_config;
 pub(crate) use triage::{
     has_unresolved_strong_calls, last_commit_retry_applies, last_commit_retry_command,

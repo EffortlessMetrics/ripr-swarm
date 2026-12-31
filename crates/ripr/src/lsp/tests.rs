@@ -35344,6 +35344,25 @@ fn finding_hover_markdown_for(finding: &Finding) -> Result<String, String> {
     }
 }
 
+/// A hover on a `.js` file named the producer's language, TypeScript.
+#[test]
+fn javascript_finding_hover_names_javascript() -> Result<(), String> {
+    let mut finding = sample_finding();
+    finding.language = Some(LanguageId::JavaScript);
+    finding.language_status = Some(LanguageStatus::Preview);
+    finding.missing =
+        vec!["TypeScript preview adapter found no strong check for `readTypeScript`.".to_string()];
+    let text = finding_hover_markdown_for(&finding)?;
+    assert!(
+        text.contains("JavaScript preview adapter found no strong check for `readTypeScript`."),
+        "{text}"
+    );
+    finding.language = Some(LanguageId::TypeScript);
+    let text = finding_hover_markdown_for(&finding)?;
+    assert!(text.contains("TypeScript preview adapter found"), "{text}");
+    Ok(())
+}
+
 /// Plain-language guard for editor text (#12213): the words the default
 /// `ripr check` screen retired ("seam", "discriminator") must not come
 /// back in LSP status prose. Tokens are split on anything that is not a

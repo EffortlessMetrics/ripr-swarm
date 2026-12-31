@@ -721,6 +721,7 @@ test = [
   { name = "typescript_nested_package_verify_cwd", path = "tests/typescript_nested_package_verify_cwd.rs", test = false },
   { name = "typescript_new_default_mock", path = "tests/typescript_new_default_mock.rs", test = false },
   { name = "typescript_no_config_detection", path = "tests/typescript_no_config_detection.rs", test = false },
+  { name = "typescript_no_throw_related_test", path = "tests/typescript_no_throw_related_test.rs", test = false },
   { name = "typescript_node_test_member_registration", path = "tests/typescript_node_test_member_registration.rs", test = false },
   { name = "typescript_object_method_replacement", path = "tests/typescript_object_method_replacement.rs", test = false },
   { name = "typescript_offpath_mocks", path = "tests/typescript_offpath_mocks.rs", test = false },

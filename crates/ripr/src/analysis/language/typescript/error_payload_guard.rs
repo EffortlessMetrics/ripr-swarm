@@ -541,6 +541,11 @@ pub(crate) struct ErrorChangeFacts {
     pub(crate) old_message: Option<String>,
     /// The new thrown message, read the same way.
     pub(crate) new_message: Option<String>,
+    /// The edit replaced text of the error only, so both versions throw for
+    /// the same inputs: the change lies inside the thrown expression, or in a
+    /// later line of it, where neither side starts a `throw` or a `catch`.
+    /// `false` for an added line.
+    pub(crate) only_the_error_changed: bool,
     /// Both sides throw under the same guard, one a primitive literal and
     /// the other a built-in error (`throw "bad"` to `throw new Error("bad")`,
     /// or back): a bare `Error` class check passes on one side only.
@@ -699,6 +704,15 @@ impl ErrorChangeFacts {
             builtin_class_only,
             old_message,
             new_message,
+            only_the_error_changed: match (old_split, new_split) {
+                (Some((old_prefix, _)), Some((new_prefix, _))) => old_prefix == new_prefix,
+                (None, None) => old_line.is_some_and(|old| {
+                    [old, new_line]
+                        .iter()
+                        .all(|line| !ts_mask_literals_and_comments(line).contains("catch"))
+                }),
+                _ => false,
+            },
             primitive_throw_flips,
             old_string_form,
             new_string_form,

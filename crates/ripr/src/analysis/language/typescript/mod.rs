@@ -309,6 +309,7 @@ mod prototype_methods;
 mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
+mod uncaught_throw;
 mod value_hiding_guard;
 mod vitest_config_selection;
 mod workspace_test_loads;

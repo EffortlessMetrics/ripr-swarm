@@ -992,7 +992,8 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         }
     }
 
-    lines.join("\n")
+    // A finding in a JavaScript file names JavaScript, as `ripr explain` does.
+    crate::output::human::name_finding_language(finding, lines.join("\n"))
 }
 
 fn fix_instruction_label(

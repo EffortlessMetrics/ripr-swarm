@@ -76,7 +76,7 @@ pub(super) fn assign_row_misses(
     debug_assert_eq!(rows.len(), evidence.len());
     for (row, evidence) in rows.iter_mut().zip(evidence) {
         let observed = evidence.observation(context);
-        row.miss = ts_row_miss(evidence, row, &observed);
+        row.miss = ts_row_miss(context, evidence, row, &observed);
         let support = match (row.miss, observed.coverage) {
             (Some(RelatedTestMiss::MissingInput), _) => context.discriminator,
             (
@@ -96,6 +96,7 @@ fn is_strong(strength: &OracleStrength) -> bool {
 /// One row's miss from its own evidence, or `None` when that evidence is
 /// below the honesty threshold.
 fn ts_row_miss(
+    context: &TsRowMissContext<'_>,
     evidence: &row_evidence::RowEvidence<'_>,
     row: &RelatedTest,
     observation: &row_evidence::Observation<'_>,
@@ -129,7 +130,7 @@ fn ts_row_miss(
         // The path is established (a module entry's path is real but
         // indirect). Judge admission, then the family-relevant assertion.
         Disp::TrustedOwnerPath | Disp::ModuleEntryPath => {
-            established_path_miss(evidence, row, observation)
+            established_path_miss(context, evidence, row, observation)
         }
     }
 }
@@ -140,6 +141,7 @@ fn admitted_assertion_row(admission: TypeScriptAssertionAdmission, test: &TypeSc
 }
 
 fn established_path_miss(
+    context: &TsRowMissContext<'_>,
     evidence: &row_evidence::RowEvidence<'_>,
     row: &RelatedTest,
     observation: &row_evidence::Observation<'_>,
@@ -167,6 +169,17 @@ fn established_path_miss(
         }
         TypeScriptAssertionSelection::NoAssertion => return None,
     };
+    // A check that nothing is thrown runs only calls that skip the throw, so
+    // it passes on both versions of an edit inside the thrown error, unless
+    // code between the two catches the error and reads it.
+    if context.probe_shape.family == ProbeFamily::ErrorPath
+        && context.error_facts.only_the_error_changed
+        && asserts_nothing_is_thrown(assertion)
+        && candidate.owner_path() == TypeScriptOwnerPathDisposition::TrustedOwnerPath
+        && uncaught_throw::owner_error_reaches_check(context.owner, &candidate.test.file, assertion)
+    {
+        return Some(RelatedTestMiss::AssertionNotObserving);
+    }
     // 3. Weak oracle. The row's own oracle (selected assertion plus any
     // credit projected onto it) is below the strong threshold.
     let strength = if row.oracle_strength == OracleStrength::Unknown {

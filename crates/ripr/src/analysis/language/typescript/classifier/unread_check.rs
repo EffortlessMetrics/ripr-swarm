@@ -98,7 +98,9 @@ pub(super) fn first_unread_check(
 /// size check is unread only on a page query, which the test body shows.
 fn may_be_unread(assertion: &TypeScriptAssertion, reads_callbacks: bool) -> bool {
     // Another assertion library has its own reading of its methods.
-    if assertion.rendered_call.is_some() {
+    if assertion.rendered_call.is_some()
+        && !super::super::oracle::assertion_is_jest_matcher_form(assertion)
+    {
         return false;
     }
     match assertion.oracle_kind {

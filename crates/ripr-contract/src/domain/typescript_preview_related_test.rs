@@ -49,7 +49,8 @@ pub fn typescript_script_preview_related_test(finding: &Finding) -> Option<&Rela
 }
 
 /// Strongest related-test row whose collapsed oracle can observe `family`.
-/// Equal rank keeps the first listed row (#11228).
+/// Equal rank prefers a row that can observe the change
+/// ([`RelatedTest::observation_tier`]), then the first listed row (#11228).
 fn strongest_family_relevant_related_test<'a>(
     tests: &'a [RelatedTest],
     family: &ProbeFamily,
@@ -59,7 +60,8 @@ fn strongest_family_relevant_related_test<'a>(
         if !typescript_row_carries_family_oracle(test, family) {
             continue;
         }
-        if best.is_none_or(|current| test.oracle_strength.rank() > current.oracle_strength.rank()) {
+        let rank = |row: &RelatedTest| (row.oracle_strength.rank(), row.observation_tier());
+        if best.is_none_or(|current| rank(test) > rank(current)) {
             best = Some(test);
         }
     }
