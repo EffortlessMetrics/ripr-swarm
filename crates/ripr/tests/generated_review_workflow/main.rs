@@ -2229,7 +2229,11 @@ mod replay {
         set: &[(&str, &str)],
     ) -> TestResult<Output> {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ripr"));
-        command.args(args).current_dir(dir).stdin(Stdio::null());
+        command
+            .args(args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .env_remove("RIPR_SUPPRESSION_POLICY");
         for name in removed {
             command.env_remove(name);
         }
@@ -2257,6 +2261,7 @@ mod replay {
             .args(["--noprofile", "--norc", "-eo", "pipefail", "-c", script])
             .current_dir(dir)
             .env("PATH", path_with_ripr()?)
+            .env_remove("RIPR_SUPPRESSION_POLICY")
             .stdin(Stdio::null());
         for (key, value) in env {
             command.env(key, value);
@@ -6036,11 +6041,12 @@ fn ci_packet_replays_child_stderr_inside_a_stop_commands_window() -> Result<(), 
 }
 
 /// A pull request can name a file `a<newline>::error ...`, and a child's
-/// report quotes that path, so the path's second line starts a job-log line
+/// report quotes that path, so a raw line break would start a job-log line
 /// with a workflow command. The real `reports ci-packet` pilot step prints the
-/// line (the fixture is live) with its leading `:` spelled `\u{3a}` (#17467),
-/// so the line stays visible and the runner reads none of it: the only
-/// commands outside a window are the step's own group markers.
+/// path (the fixture is live) on one line, its line breaks spelled `\n`, so it
+/// stays visible and the runner reads none of it: the only commands outside a
+/// window are the step's own group markers. `workflow_command_lines_17467`
+/// covers the escape of a line that does start with a command.
 #[cfg(unix)]
 #[test]
 fn ci_packet_child_report_cannot_issue_workflow_commands() -> Result<(), Box<dyn Error>> {
@@ -6072,10 +6078,10 @@ fn ci_packet_child_report_cannot_issue_workflow_commands() -> Result<(), Box<dyn
         let stdout = String::from_utf8(output.stdout)?;
         let stderr = String::from_utf8(output.stderr)?;
         assert!(output.status.success(), "{stdout}\n--\n{stderr}");
-        let escaped = format!("\\u{{3a}}{}", &forged[1..]);
+        let shown = format!("src/a\\n{forged}\\n/mod.rs");
         assert!(
-            stdout.lines().any(|line| line == escaped),
-            "the pilot report must print the forged line, escaped: {stdout}\n--\n{stderr}"
+            stdout.lines().any(|line| line.contains(&shown)),
+            "the pilot report must print the path on one line: {stdout}\n--\n{stderr}"
         );
         assert!(
             !stdout

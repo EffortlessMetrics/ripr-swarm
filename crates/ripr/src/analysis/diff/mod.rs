@@ -18,7 +18,8 @@ mod unchanged_lines;
 pub(crate) use base_owner::{
     BaseOwner, ModuleDeclarations, OldSources, OmittedGateSources, added_owner_may_be_swapped,
     function_gates_hold_by_default, function_gates_provably, may_declare_module,
-    owner_has_same_path_twin, owner_may_be_swapped, verified_base_owner,
+    owner_has_same_path_twin, owner_may_be_swapped, rust_gap_qualified_owner_still_in_file_source,
+    verified_base_owner,
 };
 pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use separator::separator_only_lines;
@@ -29,7 +30,9 @@ pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_sour
 pub(crate) use unchanged_lines::unchanged_lines;
 pub mod records;
 
-pub(crate) use every_section::{every_changed_file, has_a_rust_binary_patch};
+pub(crate) use every_section::{
+    every_changed_file, has_a_rust_binary_patch, rust_source_hidden_by_deleted_or_binary,
+};
 pub(crate) use load::WORKING_TREE_PROBE_DEADLINE;
 #[cfg(test)]
 pub(crate) use load::bare_repository_message;
@@ -58,7 +61,7 @@ pub use load::{
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_default_base_commit,
     resolve_effective_base, working_tree_has_tracked_changes,
 };
-pub(crate) use parse::{ParsedDiff, parse_unified_diff_with_metadata};
+pub(crate) use parse::{ParsedDiff, parse_unified_diff_with_metadata, stated_old_paths};
 
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 pub(crate) use model::lines_look_alike;

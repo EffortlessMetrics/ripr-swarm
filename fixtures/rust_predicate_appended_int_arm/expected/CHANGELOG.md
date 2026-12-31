@@ -68,3 +68,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_appended_int_arm (7)
+
+Reason:
+RIPR-SPEC-0001: the infection line names the call that separates the two conditions (#21394)
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_int_arm --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

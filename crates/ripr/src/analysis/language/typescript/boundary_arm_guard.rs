@@ -21,7 +21,7 @@ struct Guard<'a> {
 fn simple_operand(text: &str) -> bool {
     !text.is_empty()
         && text.chars().all(|ch| {
-            ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '.' | '-' | '\'' | '"')
+            crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$' | '.' | '-' | '\'' | '"')
         })
 }
 

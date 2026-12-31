@@ -26,7 +26,7 @@ import {
   WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
   withheldFindingsCodeActions
 } from '../../src/withheldFindingsAction';
-import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetMatches, serverShellArg } from '../../src/packetJson';
+import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetIsRiprArtifact, rootedTestRunnerVerifyCommandIsSafe, serverShellArg } from '../../src/packetJson';
 import {
   NO_RUNNING_SERVER_MESSAGE,
   messageClaimsHungServer
@@ -86,6 +86,7 @@ suite('Extension Smoke', () => {
     assert.ok(commands.includes('ripr.copyAgentRepairCommand'));
     assert.ok(commands.includes('ripr.copyAgentPacketCommand'));
     assert.ok(commands.includes('ripr.copyAgentBriefCommand'));
+    assert.ok(commands.includes('ripr.copyBeforeSnapshotCommand'));
     assert.ok(commands.includes('ripr.copyAfterSnapshotCommand'));
     assert.ok(commands.includes('ripr.copyAgentVerifyCommand'));
     assert.ok(commands.includes('ripr.copyAgentReceiptCommand'));
@@ -739,6 +740,12 @@ suite('Extension Smoke', () => {
       'ripr.copyAgentBriefCommand',
       'ripr agent brief'
     );
+    assertCommandAction(
+      actions,
+      'Before adding the test: copy before-snapshot command',
+      'ripr.copyBeforeSnapshotCommand',
+      'ripr pilot'
+    );
     const afterSnapshotCommand = assertCommandAction(
       actions,
       'Verify after test: copy after-snapshot command',
@@ -1372,6 +1379,33 @@ suite('Extension Smoke', () => {
       assert.deepStrictEqual(context.client.requests, []);
       assert.deepStrictEqual(context.clipboardWrites, [
         '# ripr TypeScript repair instructions (preview, advisory)\nVerify: npx vitest run'
+      ]);
+    } finally {
+      await context.dispose();
+      await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+      await removeWorkspacePath(relativePath);
+    }
+  });
+
+  test('copyContext copies Python repair instructions without LSP fallback', async () => {
+    const relativePath = 'src/python_repair_instructions.py';
+    const uri = workspaceFileUri(relativePath);
+    const context = createControllerTestContext({});
+    try {
+      await writeWorkspaceFile(relativePath, 'REPAIR_TARGET = 1\n');
+      const document = await vscode.workspace.openTextDocument(uri);
+      await vscode.window.showTextDocument(document);
+      await context.controller.start();
+      await context.controller.copyContext({
+        label: 'python_repair_instructions',
+        finding_id: 'probe:pricing_core.py:python_preview:6fe72eca',
+        packet: '# ripr Python repair instructions (preview, advisory)\nVerify: python -m pytest tests/test_core.py'
+      });
+
+      // The finding id must not send this down the context-packet route.
+      assert.deepStrictEqual(context.client.requests, []);
+      assert.deepStrictEqual(context.clipboardWrites, [
+        '# ripr Python repair instructions (preview, advisory)\nVerify: python -m pytest tests/test_core.py'
       ]);
     } finally {
       await context.dispose();
@@ -4050,12 +4084,24 @@ suite('Extension Smoke', () => {
     // `ripr check` is admitted as the next step of a manual-review packet only.
     const reviewCommand = 'ripr check --root . --base origin/main --format human-full';
     const manualSelected = manualReviewPacket().selected as Record<string, unknown>;
-    const misplacedReviewCommands: Record<string, unknown>[] = [
-      {
+    // A blocked packet keeps its state, and the editor offers none of its commands (#22585).
+    const blockedWithReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket({
         status: 'blocked',
         selected: { state: 'blocked_artifact', next_command: reviewCommand },
         commands: { next: reviewCommand }
-      },
+      })
+    }));
+    assert.strictEqual(blockedWithReview.state, 'blocked');
+    for (const command of [
+      blockedWithReview.nextCommand,
+      blockedWithReview.verifyCommand,
+      blockedWithReview.receiptCommand
+    ]) {
+      assert.strictEqual(command, undefined, JSON.stringify(blockedWithReview));
+    }
+
+    const misplacedReviewCommands: Record<string, unknown>[] = [
       {
         ...manualReviewPacket(),
         selected: { ...manualSelected, verify_command: reviewCommand }
@@ -6913,6 +6959,12 @@ suite('Extension Smoke', () => {
           { seamId }
         ),
         agentLoopCommandTarget(
+          'before_snapshot',
+          `ripr pilot --root ${rootArg} --mode ready`,
+          'target/ripr/pilot/repo-exposure.json',
+          { mode: 'ready' }
+        ),
+        agentLoopCommandTarget(
           'after_snapshot',
           `ripr check --root ${rootArg} --mode ready --format repo-exposure-json > ${anchored('target/ripr/pilot/after.repo-exposure.json')}`,
           'target/ripr/pilot/after.repo-exposure.json',
@@ -6945,6 +6997,10 @@ suite('Extension Smoke', () => {
         agentLoopCommandTarget(
           'gap_receipt',
           `ripr agent receipt --root ${rootArg} --json`
+        ),
+        agentLoopCommandTarget(
+          'gap_verify',
+          `ripr agent verify --root ${rootArg} --json > ${anchored('target/ripr/agent/agent-verify.json')}`
         )
       ];
 
@@ -7100,35 +7156,152 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('redirectTargetMatches mirrors the server redirect quoting (#4220)', () => {
+  test('a rooted test-runner verify command is accepted only as the server writes it', () => {
+    const drive = process.platform === 'win32' ? 'C:' : '';
+    const root = `${drive}/work/repo`;
+    const spaced = `${root} & co`;
+    const wrap = (dir: string, inner: string) => `(cd -P -- ${dir} && ${inner})`;
+    const accepts = (command: string) => rootedTestRunnerVerifyCommandIsSafe(command, [root, spaced]);
+
+    assert.ok(accepts(wrap(root, 'python -m pytest tests/test_a.py::test_b')));
+    assert.ok(accepts(wrap(serverShellArg(spaced), "npx --no-install vitest run 'src/a b.test.ts'")));
+
+    const runner = 'python -m pytest tests/test_a.py';
+    for (const command of [
+      wrap(`${root}x`, runner),
+      wrap(`${root}; touch pwned`, runner),
+      wrap(`${root} && touch pwned`, runner),
+      wrap(root, `${runner} && touch pwned`),
+      wrap(root, `${runner}; touch pwned`),
+      wrap(root, `${runner} | tee log`),
+      wrap(root, `${runner} $(touch pwned)`),
+      wrap(root, `${runner} > target/ripr/out.txt`),
+      wrap(root, `${runner} < tests/input`),
+      wrap(root, `${runner}) && (touch pwned`),
+      wrap(root, 'python -m pytest ../other/test_a.py'),
+      wrap(root, 'touch pwned'),
+      `${wrap(root, runner)} && touch pwned`,
+      `${wrap(root, runner)}\ntouch pwned`
+    ]) {
+      assert.ok(!accepts(command), command);
+    }
+  });
+
+  test('redirectTargetIsRiprArtifact mirrors the server redirect quoting (#4220, #4001)', () => {
     const artifact = 'target/ripr/agent/agent-packet.json';
-    const root = path.resolve('/work/repo');
-    const spaced = path.resolve('/work/my repo');
-    const slash = (value: string) => value.replace(/\\/g, '/');
+    const root = '/work/repo';
+    const spaced = '/work/my repo';
 
-    assert.ok(redirectTargetMatches(artifact, artifact, []));
-    assert.ok(redirectTargetMatches(`${slash(root)}/${artifact}`, artifact, [root]));
-    assert.ok(redirectTargetMatches(`'${slash(spaced)}/${artifact}'`, artifact, [spaced]));
-    // The server reads its cwd back from the OS, which resolves symlinks.
-    assert.ok(redirectTargetMatches(`${slash(root)}/${artifact}`, artifact, ['/link/to/repo', root]));
+    assert.ok(redirectTargetIsRiprArtifact(`${root}/${artifact}`, root));
+    assert.ok(redirectTargetIsRiprArtifact(`'${spaced}/${artifact}'`, spaced));
 
-    assert.ok(!redirectTargetMatches(`${slash(root)}/${artifact}`, artifact, []));
-    assert.ok(!redirectTargetMatches(`${slash(spaced)}/${artifact}`, artifact, [spaced]));
-    assert.ok(!redirectTargetMatches(`'${artifact}`, artifact, [root]));
-    assert.ok(!redirectTargetMatches(`${slash(root)}/sub/../${artifact}`, artifact, [root]));
-    assert.ok(!redirectTargetMatches(`${slash(root)}/${artifact} extra`, artifact, [root]));
-    assert.ok(!redirectTargetMatches('target/ripr/agent/../agent/agent-packet.json', artifact, [root]));
+    for (const [tail, displayRoot] of [
+      // A relative target follows the terminal's directory.
+      [artifact, root],
+      [`/work/other/${artifact}`, root],
+      [`/work/repo-other/${artifact}`, root],
+      [`${root}/src/lib.rs`, root],
+      [`${root}/target/riprx/out.json`, root],
+      [`${root}/target/ripr`, root],
+      [`${root}/target/ripr/`, root],
+      [`${root}/target/ripr/../../src/lib.rs`, root],
+      [`${root}/sub/../${artifact}`, root],
+      [`${root}/target/ripr/./out.json`, root],
+      [`${root}/target/ripr//out.json`, root],
+      [`${root}/target/ripr/out.json:stream`, root],
+      [`'${root}/target/ripr/.. /out.json'`, root],
+      [`${root}/${artifact} extra`, root],
+      // Quoting other than the server's own rendering of the path.
+      [`${spaced}/${artifact}`, spaced],
+      [`'${root}/${artifact}'`, root],
+      [`'${root}/${artifact}`, root]
+    ]) {
+      assert.ok(!redirectTargetIsRiprArtifact(tail, displayRoot), tail);
+    }
 
     // The server's console double-quoted tail on Windows (#9659), only when
     // the caller says the server quotes for Windows.
-    const consoleTail = `"${slash(spaced)}/${artifact}"`;
-    assert.ok(redirectTargetMatches(consoleTail, artifact, [spaced], true));
-    assert.ok(!redirectTargetMatches(consoleTail, artifact, [spaced]));
-    assert.ok(!redirectTargetMatches(`"${slash(spaced)}/$x/${artifact}"`, artifact, [spaced], true));
-    assert.ok(!redirectTargetMatches(`"${slash(spaced)}/${artifact}`, artifact, [spaced], true));
+    const drive = 'C:';
+    const consoleRoot = `${drive}/work/my repo`;
+    const consoleTail = `"${consoleRoot}/${artifact}"`;
+    assert.ok(redirectTargetIsRiprArtifact(consoleTail, consoleRoot, true));
+    assert.ok(!redirectTargetIsRiprArtifact(consoleTail, consoleRoot));
+    assert.ok(!redirectTargetIsRiprArtifact(`"${consoleRoot}/target/ripr/$x/out.json"`, consoleRoot, true));
+    assert.ok(!redirectTargetIsRiprArtifact(`"${consoleRoot}/${artifact}`, consoleRoot, true));
     // cmd.exe expands `%NAME%` and `!NAME!` inside quotes.
-    assert.ok(!redirectTargetMatches(`"${slash(spaced)}/%x%/${artifact}"`, artifact, [spaced], true));
-    assert.ok(!redirectTargetMatches(`"${slash(spaced)}/!x!/${artifact}"`, artifact, [spaced], true));
+    assert.ok(!redirectTargetIsRiprArtifact(`"${consoleRoot}/target/ripr/%x%/out.json"`, consoleRoot, true));
+    assert.ok(!redirectTargetIsRiprArtifact(`"${consoleRoot}/target/ripr/!x!/out.json"`, consoleRoot, true));
+  });
+
+  test('gap commands accept one redirect under the target/ripr of the root they name (#4001)', () => {
+    const slash = (value: string) => path.resolve(value).replace(/\\/g, '/');
+    const roots = ['/work/repo', '/work/my repo', '/work/R&D/$repo', '/work/a;b'].map(slash);
+    if (process.platform !== 'win32') {
+      roots.push('/work/a > b');
+    }
+    const gap = (label: string, command: string, selected: string[]) =>
+      validatedAgentLoopCommand(agentLoopCommandTarget(label, command), selected);
+
+    for (const root of roots) {
+      const rootArg = serverShellArg(root);
+      const to = (file: string) => serverShellArg(`${root}/${file}`);
+      for (const [label, body] of [
+        ['gap_verify', `ripr agent verify --root ${rootArg} --json`],
+        ['gap_receipt', `ripr agent receipt --root ${rootArg} --json`]
+      ]) {
+        const target = to('target/ripr/agent/agent-verify.json');
+        const accepted = `${body} > ${target}`;
+        // Accepted exactly as written: the client rewrites neither root.
+        assert.strictEqual(gap(label, accepted, [root]), accepted);
+        assert.strictEqual(gap(label, body, [root]), body);
+        // A quoted `>` is part of a gap id, not a redirect. cmd.exe does not
+        // read single quotes, so Windows keeps refusing it.
+        const compared = `${body} --gap-id 'gap:src/lib.rs:amount>=threshold'`;
+        for (const command of [compared, `${compared} > ${target}`]) {
+          const expected = process.platform === 'win32' ? undefined : command;
+          assert.strictEqual(gap(label, command, [root]), expected, command);
+        }
+        assert.strictEqual(gap(label, compared.replace(/'/g, ''), [root]), undefined);
+
+        for (const refused of [
+          `${body} > ${target} > ${target}`,
+          `${body} > ${to('target/ripr/a.json')} > ${to('target/ripr/b.json')}`,
+          `${body} >> ${target}`,
+          `${body} 2> ${target}`,
+          `${body} >${target}`,
+          `${body} >| ${target}`,
+          `${body} > `,
+          `${body} < ${target}`,
+          `${body} > ${target} extra`,
+          `${body} > ${target}; touch pwned`,
+          `${body} > ${target} && touch pwned`,
+          `${body} $(touch pwned) > ${target}`,
+          `${body} > ${to('target/ripr/../../src/lib.rs')}`,
+          `${body} > ${to('src/lib.rs')}`,
+          `${body} > ${to('target/other/out.json')}`,
+          `${body} > ${to('target/ripr')}`,
+          `${body} > target/ripr/agent/agent-verify.json`,
+          `${body} > ${serverShellArg(`${slash('/work/elsewhere')}/target/ripr/out.json`)}`,
+          `${body} --root ${serverShellArg(slash('/work/elsewhere'))} > ${target}`,
+          // The portable root names no directory the redirect could share.
+          `${body.replace(`--root ${rootArg}`, () => '--root .')} > ${target}`,
+          `${body.replace(`--root ${rootArg}`, () => '--root .')} > target/ripr/out.json`,
+          // The redirect does not stand in for the required `--json`.
+          `${body.replace(' --json', '')} > ${to('target/ripr/--json')}`
+        ]) {
+          assert.strictEqual(gap(label, refused, [root]), undefined, refused);
+        }
+      }
+    }
+
+    // Both spellings may be selected (symlink and realpath); the command and
+    // its redirect must use the same one.
+    const [link, real] = [slash('/link/repo'), slash('/real/repo')];
+    const mixed = (commandRoot: string, redirectRoot: string) =>
+      `ripr agent verify --root ${serverShellArg(commandRoot)} --json > ${serverShellArg(`${redirectRoot}/target/ripr/out.json`)}`;
+    assert.strictEqual(gap('gap_verify', mixed(real, real), [link, real]), mixed(real, real));
+    assert.strictEqual(gap('gap_verify', mixed(link, real), [link, real]), undefined);
+    assert.strictEqual(gap('gap_verify', mixed(real, real), [link]), undefined);
   });
 
   test('redirectStaysInWorkspace keeps every redirect inside the workspace (#4265)', () => {
@@ -7199,6 +7372,14 @@ suite('Extension Smoke', () => {
     // retains its portable `root: "."` role. This must fail on the old client.
     const commandRoot = process.platform === 'win32' ? `'${rootDisplay}'` : "'/work/R&D/$repo'";
     assert.ok(accepts(packet(`ripr agent packet --root ${commandRoot} --seam-id ${seamId} --json`)));
+    const before = (command: string, mode = 'fast', artifact = 'target/ripr/pilot/repo-exposure.json') =>
+      agentLoopCommandTarget('before_snapshot', command, artifact, { mode });
+    assert.ok(accepts(before(`ripr pilot --root ${commandRoot} --mode fast`)));
+    assert.ok(!accepts(before(`ripr pilot --root ${commandRoot} --mode ready`)));
+    assert.ok(!accepts(before(`ripr pilot --root ${commandRoot} --mode later`, 'later')));
+    assert.ok(!accepts(before(`ripr pilot --root /elsewhere --mode fast`)));
+    assert.ok(!accepts(before(`ripr pilot --root ${commandRoot} --mode fast > /work/out.json`)));
+    assert.ok(!accepts(before(`ripr pilot --root ${commandRoot} --mode fast`, 'fast', 'src/lib.rs')));
     assert.ok(!accepts(packet(`ripr agent packet --root . --seam-id ${seamId} --json`)));
     const otherRoot = path.resolve('/work/other').replace(/\\/g, '/');
     assert.ok(!accepts(packet(`ripr agent packet --root ${otherRoot} --seam-id ${seamId} --json`)));
@@ -7275,10 +7456,9 @@ suite('Extension Smoke', () => {
     // The quoted redirect span may not carry a line break, a backslash, or a
     // typographic quote that PowerShell reads as the end of the span.
     for (const bad of ['\n', '\\', '\u2019']) {
-      assert.ok(!redirectTargetMatches(
+      assert.ok(!redirectTargetIsRiprArtifact(
         `'/work/a${bad}b/target/ripr/agent/agent-packet.json'`,
-        'target/ripr/agent/agent-packet.json',
-        [`/work/a${bad}b`]
+        `/work/a${bad}b`
       ), JSON.stringify(bad));
     }
     assert.ok(hasUnsafeShellMetacharacter('ripr check $(id)'));
@@ -7298,6 +7478,7 @@ suite('Extension Smoke', () => {
     await vscode.commands.executeCommand('ripr.copyAgentBriefCommand', {
       command: 42
     });
+    await vscode.commands.executeCommand('ripr.copyBeforeSnapshotCommand');
     await vscode.commands.executeCommand('ripr.copyAfterSnapshotCommand');
     await vscode.commands.executeCommand('ripr.copyAgentVerifyCommand', {
       command: ''
