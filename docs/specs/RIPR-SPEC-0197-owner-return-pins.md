@@ -1378,7 +1378,8 @@ wrong credits.
      name: `front` and each workspace library it hands on re-export no outside
      crate by glob and no outside item or module under a name of the import's
      path, rename nothing to the type's name, and hold one declaration of it
-     in all, none from a macro. A rename
+     in all, none from a macro.     A changed free function is followed by the same rule (#23667), so its
+     boundary reads the inputs of `use front::check;` too. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a
      raw-identifier alias rebinds the same name (#7067). Related-test
      reach shares the single-file rename refusal: a rebound receiver keeps

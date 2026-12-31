@@ -1453,7 +1453,7 @@ impl CrateNames {
 /// One-hop `pub use` re-exports of the owner through the library root of
 /// another workspace member the test's crate imports (#15911).
 ///
-/// Bounded syntax over that member's crate root only: a facade root with any
+/// `crates` and `items` read bounded syntax over that member's crate root only: a facade root with any
 /// glob `use`, an `extern crate` item, a module or import that rebinds the
 /// owner's crate name, a `cfg`-gated or renamed item re-export, or a name
 /// more than one `use` binds yields nothing for that name, and a chain
@@ -1466,6 +1466,10 @@ pub(crate) struct MemberReexports {
     /// Members whose root re-exports the owner itself under its own name
     /// (`pub use owner_crate::module::owner;`), with the owner's module.
     items: Vec<(String, Vec<String>)>,
+    /// Members that hand the owner on in some other way (a glob, a module
+    /// around the re-export, a feature), each with the names that lead a path
+    /// through it out of the workspace (#23667).
+    handed_on: Vec<(String, BTreeSet<String>)>,
     /// The owner's own module, when it is established.
     owner_module: Option<Vec<String>>,
 }
@@ -1496,12 +1500,25 @@ impl MemberReexports {
             .map(|(_, module)| module.clone())
     }
 
+    /// The owner's module when `qualifier` starts at a member that hands the
+    /// owner on and leaves the workspace nowhere: nothing else can be what
+    /// `member::..::owner` names there.
+    fn handed_on_module(&self, qualifier: &[String], scope: &NameScope) -> Option<Vec<String>> {
+        let (member, passed) = qualifier.split_first()?;
+        self.handed_on
+            .iter()
+            .find(|(name, _)| name == member && !member_rebound(scope, member))
+            .filter(|(_, outside)| passed.iter().all(|segment| !outside.contains(segment)))
+            .and_then(|_| self.owner_module.clone())
+    }
+
     /// Whether an import whose module path is `module` reaches the owner's
     /// own module through a re-export: the member's item re-export, or its
     /// crate re-export followed by exactly the owner's module. A path that
     /// enters the owner's crate and ends in another module is not the owner.
     fn import_names_owner(&self, module: &[String], scope: &NameScope) -> bool {
         self.item_module(module, scope).is_some()
+            || self.handed_on_module(module, scope).is_some()
             || self
                 .crate_module(module, scope)
                 .is_some_and(|found| self.owner_module.as_deref() == Some(found.as_slice()))
@@ -1980,6 +1997,11 @@ impl OwnerCallIdentity {
                                             crate_names
                                                 .reexports
                                                 .item_module(module, &import_scope)
+                                                .or_else(|| {
+                                                    crate_names
+                                                        .reexports
+                                                        .handed_on_module(module, &import_scope)
+                                                })
                                                 .filter(|_| !first_segment_rebound(scopes, module))
                                         },
                                     ),
@@ -2157,6 +2179,7 @@ impl OwnerCallIdentity {
                         .reexports
                         .crate_module(segments, scope)
                         .or_else(|| crate_names.reexports.item_module(segments, scope))
+                        .or_else(|| crate_names.reexports.handed_on_module(segments, scope))
                 })
                 .map_or_else(Matches::none, |module| self.matches_module(Some(module)))
         };
@@ -6296,16 +6319,23 @@ fn read_member_reexports(
         if unit_test && package_key_in(index, &library) == test_package {
             continue;
         }
+        let members = index.member_crates.import_names(&test.file, &library);
+        if members.is_empty() {
+            continue;
+        }
+        if let Some(outside) =
+            super::owner_pin::function_is_handed_on(&library, name, owner_file, index)
+        {
+            for member in &members {
+                found.handed_on.push((member.clone(), outside.clone()));
+            }
+        }
         let Some(owner_as) = index
             .member_crates
             .library_dependency_name(&library, &owner_root)
         else {
             continue;
         };
-        let members = index.member_crates.import_names(&test.file, &library);
-        if members.is_empty() {
-            continue;
-        }
         let Some(root) = index.files().get(&library) else {
             continue;
         };

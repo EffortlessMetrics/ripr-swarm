@@ -584,6 +584,7 @@ test = [
   { name = "rstest_string_case_columns", path = "tests/rstest_string_case_columns.rs", test = false },
   { name = "rust_assertion_provider_macro_inventory", path = "tests/rust_assertion_provider_macro_inventory.rs", test = false },
   { name = "rust_discovery_comments", path = "tests/rust_discovery_comments.rs", test = false },
+  { name = "rust_function_through_a_facade_crate", path = "tests/rust_function_through_a_facade_crate.rs", test = false },
   { name = "rust_generic_instantiation_receiver", path = "tests/rust_generic_instantiation_receiver.rs", test = false },
   { name = "rust_include_compilation_unit", path = "tests/rust_include_compilation_unit.rs", test = false },
   { name = "rust_local_named_like_callee", path = "tests/rust_local_named_like_callee.rs", test = false },

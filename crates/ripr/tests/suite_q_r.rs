@@ -130,6 +130,8 @@ mod rstest_string_case_columns;
 mod rust_assertion_provider_macro_inventory;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
+#[path = "rust_function_through_a_facade_crate.rs"]
+mod rust_function_through_a_facade_crate;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
 #[path = "rust_include_compilation_unit.rs"]

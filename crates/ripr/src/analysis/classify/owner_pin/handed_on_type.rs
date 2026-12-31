@@ -14,6 +14,8 @@
 //!
 //! Private imports do not matter, because no other crate can name them. A
 //! library whose crate root is not indexed gives no answer.
+//!
+//! A free function follows the same rule ([`function_is_handed_on`]).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -21,8 +23,8 @@ use std::path::{Path, PathBuf};
 use super::super::macro_item_names::macro_may_define_item_named;
 use super::super::reveal::flattened_use_paths;
 use super::{
-    RustIndex, extern_crate_bound_names, library_export_summary, reexports_library_module,
-    strip_raw, target_root, type_name_counts,
+    FunctionContainer, RustIndex, extern_crate_bound_names, library_declares_value_named,
+    library_export_summary, reexports_library_module, strip_raw, target_root, type_name_counts,
 };
 
 /// The names under which `file` imports `name` from a workspace library that
@@ -92,30 +94,83 @@ fn only_the_workspace_type(
     owner_root: &Path,
     index: &RustIndex,
 ) -> bool {
-    let libraries = index.member_crates.library_root_files().unwrap_or_default();
+    follow(library, name, index).is_some_and(|way| {
+        way.types == 1 && way.libraries.contains(owner_root) && passed.is_disjoint(&way.outside)
+    })
+}
+
+/// #23667: the names that a path through `library` may not pass when it ends
+/// in the free function `name` of `owner_file`; any other such path in code
+/// that compiles names that function. `None` when something else on the way
+/// may supply an item of the name.
+pub(in crate::analysis::classify) fn function_is_handed_on(
+    library: &Path,
+    name: &str,
+    owner_file: &Path,
+    index: &RustIndex,
+) -> Option<BTreeSet<String>> {
+    let way = follow(library, name, index)?;
+    if way.types != 0 || way.value {
+        return None;
+    }
+    let functions = index.functions();
+    let mut declared = index
+        .call_identity_memos
+        .function_positions_named(index, name)
+        .iter()
+        .map(|&position| &functions[position])
+        .filter(|function| {
+            matches!(function.item.container, FunctionContainer::Free)
+                && target_root(&function.file, index, &BTreeSet::new())
+                    .is_none_or(|root| way.libraries.contains(&root))
+        });
+    let sole = declared.next()?;
+    (declared.next().is_none() && sole.file == owner_file).then_some(way.outside)
+}
+
+/// What the public re-exports of a library lead to.
+struct Way {
+    /// The workspace libraries, by crate root.
+    libraries: BTreeSet<PathBuf>,
+    /// The names under which one of them hands on an outside crate, module or
+    /// item.
+    outside: BTreeSet<String>,
+    /// How many types of the asked name they declare.
+    types: usize,
+    /// Whether one of them declares a constant or static of the name.
+    value: bool,
+}
+
+/// Follows the public re-exports of `library`. `None` when an item called
+/// `name` may come from outside, from a macro, or from a rename.
+fn follow(library: &Path, name: &str, index: &RustIndex) -> Option<Way> {
+    let libraries = index.member_crates.library_root_files()?;
     let mut waiting: Vec<PathBuf> = vec![library.to_path_buf()];
-    let mut read = BTreeSet::new();
-    let mut declared = 0usize;
+    let mut way = Way {
+        libraries: BTreeSet::new(),
+        outside: BTreeSet::new(),
+        types: 0,
+        value: false,
+    };
     while let Some(root) = waiting.pop() {
-        if !read.insert(root.clone()) {
+        if !way.libraries.insert(root.clone()) {
             continue;
         }
-        if index.files().get(&root).is_none() {
-            return false;
-        }
+        index.files().get(&root)?;
         let summary = index
             .member_crates
             .library_export_summary(&root, || library_export_summary(index, &root));
         if summary.always_exports {
-            return false;
+            return None;
         }
+        way.value |= library_declares_value_named(&summary, name);
         for masked in &summary.masked_files {
-            if macro_may_define_item_named(masked, name)
-                || extern_crate_bound_names(masked).any(|bound| passed.contains(strip_raw(bound)))
-            {
-                return false;
+            if macro_may_define_item_named(masked, name) {
+                return None;
             }
-            declared += type_name_counts::declared_type_names(masked)
+            way.outside
+                .extend(extern_crate_bound_names(masked).map(|bound| strip_raw(bound).to_string()));
+            way.types += type_name_counts::declared_type_names(masked)
                 .into_iter()
                 .filter(|declaration| *declaration == name)
                 .count();
@@ -125,12 +180,10 @@ fn only_the_workspace_type(
             // The summary keeps a declaration without its `;`.
             for import in flattened_use_paths(&format!("{statement};")) {
                 let path = segments(&import.path);
-                let (Some(first), Some(last)) = (path.first(), path.last()) else {
-                    return false;
-                };
+                let (first, last) = (path.first()?, path.last()?);
                 let bound = import.alias.as_deref().map_or(last.as_str(), strip_raw);
                 if bound == name && last != name {
-                    return false;
+                    return None;
                 }
                 if local {
                     continue;
@@ -144,15 +197,15 @@ fn only_the_workspace_type(
                 });
                 match handed_on {
                     Some(library) => waiting.push(library.clone()),
-                    None if bound == "*" || bound == name || passed.contains(bound) => {
-                        return false;
+                    None if bound == "*" || bound == name => return None,
+                    None => {
+                        way.outside.insert(bound.to_string());
                     }
-                    None => {}
                 }
             }
         }
     }
-    declared == 1 && read.contains(owner_root)
+    Some(way)
 }
 
 /// The segments of an import path, `*` for a glob, without a closing `self`.
