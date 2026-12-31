@@ -12,7 +12,8 @@
 //!
 //! The reading follows bindings from file to file and answers "taken" only for
 //! one it can name. An import it cannot place is taken when it comes from
-//! another package than the changed file.
+//! another package than the changed file, unless a branch beside it, or a line
+//! above, holds the changed module: which of the two runs is then not known.
 
 use super::module_constants::{collect_global_declarations, visit_statement_exprs};
 use super::reexports::{
@@ -58,7 +59,20 @@ pub(super) fn mark_lost_modules(
 enum Held {
     /// The changed module, or an object it defines.
     Changed,
+    /// Another object, which the reading can name.
     Other,
+    /// Something from a package that the workspace does not hold.
+    Outside,
+}
+
+impl Held {
+    /// The answer of an `if`, a loop or a `match`: one block with another
+    /// object is enough, and a package that may not be there is not.
+    fn in_any(paths: &[Option<Self>]) -> Option<Self> {
+        [Self::Other, Self::Changed, Self::Outside]
+            .into_iter()
+            .find(|held| paths.contains(&Some(*held)))
+    }
 }
 
 struct Reader<'s> {
@@ -70,15 +84,7 @@ impl Reader<'_> {
     /// Whether every import of `test_file` that names `changed`, or something
     /// in it, has lost its name to another object.
     fn is_lost(&mut self, test_file: &Path, imports: &[PythonImport], changed: &Path) -> bool {
-        let paths = super::related_tests::owner_module_paths(changed);
-        let names_changed = |module: &str| {
-            paths.iter().any(|path| {
-                path == module
-                    || path
-                        .strip_suffix(module)
-                        .is_some_and(|before| before.ends_with('.'))
-            })
-        };
+        let names_changed = |module: &str| names_module(changed, module);
         let mut found = false;
         for import in imports.iter().filter(|import| import.alias != "*") {
             let whole = if import.source_module.is_empty() {
@@ -92,8 +98,11 @@ impl Reader<'_> {
             }
             // `import pkg.core` binds `pkg`.
             let name = import.alias.split('.').next().unwrap_or(&import.alias);
-            let taken =
-                name == import.alias && self.held(test_file, name, changed, 0) == Some(Held::Other);
+            let taken = name == import.alias
+                && matches!(
+                    self.held(test_file, name, changed, 0),
+                    Some(Held::Other | Held::Outside)
+                );
             if !taken {
                 return false;
             }
@@ -124,14 +133,7 @@ impl Reader<'_> {
             return None;
         }
         let body = self.body(file)?;
-        let mut held = None;
-        for statement in body.iter() {
-            if let Some(next) = self.bound_by(statement, file, name, changed, depth) {
-                held = Some(next);
-            }
-        }
-        let mut globals = Vec::new();
-        collect_global_declarations(&body, &mut globals);
+        let held = self.after(body.iter(), None, file, name, changed, depth);
         let written = self.sources.get(file).is_some_and(|source| {
             writes_namespace_dynamically(source)
                 && ['"', '\'']
@@ -139,15 +141,42 @@ impl Reader<'_> {
                     .any(|quote| source.contains(&format!("{quote}{name}{quote}")))
                 && source.contains("globals(")
         });
-        if held.is_some() && (written || globals.iter().any(|global| global == name)) {
-            return Some(Held::Other);
+        if held.is_none() || written {
+            return held.map(|_| Held::Other);
+        }
+        // A function with `global core` may run before the test does.
+        let mut functions = Vec::new();
+        functions_that_declare(&body, name, &mut functions);
+        for function in functions {
+            if let Some(next @ (Held::Other | Held::Outside)) =
+                self.after(function, held, file, name, changed, depth)
+            {
+                return Some(next);
+            }
         }
         held
+    }
+
+    /// What `name` holds after `statements`, when it held `before`.
+    fn after<'b>(
+        &mut self,
+        statements: impl IntoIterator<Item = &'b Stmt>,
+        before: Option<Held>,
+        file: &Path,
+        name: &str,
+        changed: &Path,
+        depth: usize,
+    ) -> Option<Held> {
+        statements.into_iter().fold(before, |held, statement| {
+            self.bound_by(statement, held, file, name, changed, depth)
+                .or(held)
+        })
     }
 
     fn bound_by(
         &mut self,
         statement: &Stmt,
+        before: Option<Held>,
         file: &Path,
         name: &str,
         changed: &Path,
@@ -175,43 +204,147 @@ impl Reader<'_> {
                 .map(|alias| {
                     // Without `as`, `import pkg.core` binds the package.
                     let module = alias.asname.as_ref().map_or(name, |_| alias.name.as_str());
-                    match self.resolve(file, 0, module) {
-                        Some(found) if found == changed => Held::Changed,
-                        None if same_root(module, changed) => Held::Changed,
-                        _ => Held::Other,
-                    }
+                    self.module(file, 0, module, changed)
                 }),
             // `core: ModuleType` gives the name no value.
             Stmt::AnnAssign(assign) if assign.value.is_none() => None,
             // `core = importlib.reload(core)`
             Stmt::Assign(assign) if names(&assign.value, name) => None,
+            Stmt::Assign(assign)
+                if assign
+                    .targets
+                    .iter()
+                    .any(|target| matches!(target, Expr::Name(id) if id.id.as_str() == name)) =>
+            {
+                Some(self.assigned(&assign.value, file, changed))
+            }
             Stmt::If(branch) if is_type_checking(&branch.test) => None,
+            Stmt::Try(tried) => self.after_try(
+                (
+                    &tried.body,
+                    &tried.handlers,
+                    &tried.orelse,
+                    &tried.finalbody,
+                ),
+                before,
+                file,
+                name,
+                changed,
+                depth,
+            ),
+            Stmt::TryStar(tried) => self.after_try(
+                (
+                    &tried.body,
+                    &tried.handlers,
+                    &tried.orelse,
+                    &tried.finalbody,
+                ),
+                before,
+                file,
+                name,
+                changed,
+                depth,
+            ),
             Stmt::If(_)
-            | Stmt::Try(_)
-            | Stmt::TryStar(_)
             | Stmt::With(_)
             | Stmt::AsyncWith(_)
             | Stmt::For(_)
             | Stmt::AsyncFor(_)
             | Stmt::While(_)
             | Stmt::Match(_) => {
-                let mut held = None;
-                for inner in blocks(statement) {
-                    let bound = self.bound_by(inner, file, name, changed, depth);
-                    // One branch with another object is enough.
-                    if bound == Some(Held::Other) {
-                        return bound;
-                    }
-                    held = held.or(bound);
+                if binds_in_header(statement, name) || binds_by_walrus(statement, name) {
+                    return Some(Held::Other);
                 }
-                let own = binds_in_header(statement, name) || binds_by_walrus(statement, name);
-                if own { Some(Held::Other) } else { held }
+                let paths: Vec<_> = blocks(statement)
+                    .into_iter()
+                    .map(|block| self.after(block, before, file, name, changed, depth))
+                    .collect();
+                Held::in_any(&paths)
             }
             Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {
                 stmt_binds(statement, name, true).then_some(Held::Other)
             }
             other => (stmt_binds(other, name, true) || binds_by_walrus(other, name))
                 .then_some(Held::Other),
+        }
+    }
+
+    /// What `name` holds after a `try`. The body runs to its end unless a
+    /// package outside the workspace is missing, so a handler counts only for
+    /// a body that does not settle the name.
+    fn after_try(
+        &mut self,
+        (body, handlers, orelse, finalbody): (&[Stmt], &[ast::ExceptHandler], &[Stmt], &[Stmt]),
+        before: Option<Held>,
+        file: &Path,
+        name: &str,
+        changed: &Path,
+        depth: usize,
+    ) -> Option<Held> {
+        let run = self.after(
+            body.iter().chain(orelse),
+            before,
+            file,
+            name,
+            changed,
+            depth,
+        );
+        let mut held = run;
+        if run != Some(Held::Other) {
+            for handler in handlers {
+                let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                let handled = self.after(&handler.body, before, file, name, changed, depth);
+                held = match (held, handled) {
+                    (Some(Held::Changed), _) | (_, Some(Held::Changed)) => Some(Held::Changed),
+                    (held, handled) => held.or(handled),
+                };
+            }
+        }
+        self.after(finalbody, held, file, name, changed, depth)
+    }
+
+    /// What `import <module>` finds.
+    fn module(&self, file: &Path, level: usize, module: &str, changed: &Path) -> Held {
+        match self.resolve(file, level, module, changed) {
+            Some(found) if found == changed => Held::Changed,
+            Some(_) => Held::Other,
+            None if level > 0 || same_root(module, changed) => Held::Changed,
+            None => Held::Outside,
+        }
+    }
+
+    /// What `core = <value>` stores: the changed module again when the value
+    /// imports it by its path (`import_module("pkg.core")`) or reads it from
+    /// its package (`pkg.core`).
+    fn assigned(&mut self, value: &Expr, file: &Path, changed: &Path) -> Held {
+        if let Expr::Call(call) = value
+            && super::expr_full_name(&call.func)
+                .is_some_and(|name| name.ends_with("import_module") || name == "__import__")
+        {
+            return match call.args.first() {
+                Some(Expr::Constant(ast::ExprConstant {
+                    value: ast::Constant::Str(path),
+                    ..
+                })) => {
+                    let module = path.trim_start_matches('.');
+                    self.module(file, path.len() - module.len(), module, changed)
+                }
+                // A computed path.
+                _ => Held::Changed,
+            };
+        }
+        let Some(path) = super::expr_full_name(value).filter(|path| path.contains('.')) else {
+            return Held::Other;
+        };
+        let (root, rest) = path.split_once('.').unwrap_or((&path, ""));
+        let root = self
+            .body(file)
+            .and_then(|body| imported_path(&body, root))
+            .unwrap_or_else(|| root.to_string());
+        if names_module(changed, &format!("{root}.{rest}")) {
+            Held::Changed
+        } else {
+            Held::Other
         }
     }
 
@@ -231,8 +364,8 @@ impl Reader<'_> {
         } else {
             format!("{module}.{member}")
         };
-        let submodule = self.resolve(file, level, &whole);
-        match self.resolve(file, level, module) {
+        let submodule = self.resolve(file, level, &whole, changed);
+        match self.resolve(file, level, module, changed) {
             // A member of the changed module.
             Some(found) if found == changed => Some(Held::Changed),
             // The package's own name wins over its submodule. A package that
@@ -250,7 +383,7 @@ impl Reader<'_> {
                 Some(found) if found == changed => Some(Held::Changed),
                 Some(_) => Some(Held::Other),
                 None if level > 0 || same_root(module, changed) => Some(Held::Changed),
-                None => Some(Held::Other),
+                None => Some(Held::Outside),
             },
         }
     }
@@ -266,7 +399,7 @@ impl Reader<'_> {
     ) -> Option<Held> {
         let level = import.level.map_or(0, |level| level.to_usize());
         let module = import.module.as_deref().unwrap_or_default();
-        let found = self.resolve(file, level, module)?;
+        let found = self.resolve(file, level, module, changed)?;
         let body = self.body(&found)?;
         let is_exported = match literal_all_names(&body) {
             Some(listed) => listed.iter().any(|listed| listed == name),
@@ -285,8 +418,10 @@ impl Reader<'_> {
         self.held(&found, name, changed, depth + 1)
     }
 
-    /// The file of a module that `file` imports.
-    fn resolve(&self, file: &Path, level: usize, module: &str) -> Option<PathBuf> {
+    /// The file of a module that `file` imports. `core.py` and `tests/core.py`
+    /// can both be `core`, and which one runs depends on how the tests are
+    /// started: the changed file, and then a package around it, comes first.
+    fn resolve(&self, file: &Path, level: usize, module: &str, changed: &Path) -> Option<PathBuf> {
         let below: PathBuf = module.split('.').filter(|part| !part.is_empty()).collect();
         let in_directory = |directory: &Path| {
             let whole = directory.join(&below);
@@ -302,9 +437,92 @@ impl Reader<'_> {
         if below.as_os_str().is_empty() {
             return None;
         }
-        file.ancestors().skip(1).find_map(|directory| {
-            in_directory(directory).or_else(|| in_directory(&directory.join("src")))
+        let fits: Vec<PathBuf> = file
+            .ancestors()
+            .skip(1)
+            .flat_map(|directory| {
+                [
+                    in_directory(directory),
+                    in_directory(&directory.join("src")),
+                ]
+            })
+            .flatten()
+            .collect();
+        let is_around = |found: &&PathBuf| {
+            found.ends_with("__init__.py")
+                && found
+                    .parent()
+                    .is_some_and(|package| changed.starts_with(package))
+        };
+        fits.iter()
+            .find(|found| *found == changed)
+            .or_else(|| fits.iter().find(is_around))
+            .or_else(|| fits.first())
+            .cloned()
+    }
+}
+
+/// Whether `module` is a dotted path of the file `changed`, whole or from one
+/// of its packages on.
+fn names_module(changed: &Path, module: &str) -> bool {
+    super::related_tests::owner_module_paths(changed)
+        .iter()
+        .any(|path| {
+            path == module
+                || path
+                    .strip_suffix(module)
+                    .is_some_and(|before| before.ends_with('.'))
         })
+}
+
+/// The dotted path that a top-level import of `body` binds to `name`.
+fn imported_path(body: &[Stmt], name: &str) -> Option<String> {
+    body.iter().rev().find_map(|statement| match statement {
+        Stmt::Import(import) => import
+            .names
+            .iter()
+            .find(|alias| {
+                alias
+                    .asname
+                    .as_ref()
+                    .is_some_and(|bound| bound.as_str() == name)
+            })
+            .map(|alias| alias.name.to_string()),
+        Stmt::ImportFrom(import) => import
+            .names
+            .iter()
+            .find(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name)
+            .map(|alias| match &import.module {
+                Some(module) => format!("{module}.{}", alias.name),
+                None => alias.name.to_string(),
+            }),
+        _ => None,
+    })
+}
+
+/// The bodies of the functions in `statements` that declare `global name`.
+fn functions_that_declare<'b>(statements: &'b [Stmt], name: &str, found: &mut Vec<&'b [Stmt]>) {
+    for statement in statements {
+        let body = match statement {
+            Stmt::FunctionDef(function) => &function.body,
+            Stmt::AsyncFunctionDef(function) => &function.body,
+            Stmt::ClassDef(class) => {
+                functions_that_declare(&class.body, name, found);
+                continue;
+            }
+            _ => {
+                for block in blocks(statement) {
+                    functions_that_declare(block, name, found);
+                }
+                continue;
+            }
+        };
+        let mut globals = Vec::new();
+        collect_global_declarations(body, &mut globals);
+        if globals.iter().any(|global| global == name) {
+            found.push(body);
+        }
+        functions_that_declare(body, name, found);
     }
 }
 
@@ -348,22 +566,23 @@ fn binds_by_walrus(statement: &Stmt, name: &str) -> bool {
 fn binds_in_header(statement: &Stmt, name: &str) -> bool {
     let in_a_block = blocks(statement)
         .into_iter()
+        .flatten()
         .any(|inner| stmt_binds(inner, name, true));
     !in_a_block && stmt_binds(statement, name, true)
 }
 
-/// The statements in the blocks of a compound statement.
-fn blocks(statement: &Stmt) -> Vec<&Stmt> {
+/// The blocks of a compound statement.
+fn blocks(statement: &Stmt) -> Vec<&[Stmt]> {
     match statement {
-        Stmt::If(s) => s.body.iter().chain(&s.orelse).collect(),
-        Stmt::For(s) => s.body.iter().chain(&s.orelse).collect(),
-        Stmt::AsyncFor(s) => s.body.iter().chain(&s.orelse).collect(),
-        Stmt::While(s) => s.body.iter().chain(&s.orelse).collect(),
-        Stmt::With(s) => s.body.iter().collect(),
-        Stmt::AsyncWith(s) => s.body.iter().collect(),
+        Stmt::If(s) => vec![&s.body, &s.orelse],
+        Stmt::For(s) => vec![&s.body, &s.orelse],
+        Stmt::AsyncFor(s) => vec![&s.body, &s.orelse],
+        Stmt::While(s) => vec![&s.body, &s.orelse],
+        Stmt::With(s) => vec![&s.body],
+        Stmt::AsyncWith(s) => vec![&s.body],
         Stmt::Try(s) => tried(&s.body, &s.handlers, &s.orelse, &s.finalbody),
         Stmt::TryStar(s) => tried(&s.body, &s.handlers, &s.orelse, &s.finalbody),
-        Stmt::Match(s) => s.cases.iter().flat_map(|case| &case.body).collect(),
+        Stmt::Match(s) => s.cases.iter().map(|case| case.body.as_slice()).collect(),
         _ => Vec::new(),
     }
 }
@@ -373,14 +592,13 @@ fn tried<'b>(
     handlers: &'b [ast::ExceptHandler],
     orelse: &'b [Stmt],
     finalbody: &'b [Stmt],
-) -> Vec<&'b Stmt> {
-    let handled = handlers.iter().flat_map(|handler| {
+) -> Vec<&'b [Stmt]> {
+    let handled = handlers.iter().map(|handler| {
         let ast::ExceptHandler::ExceptHandler(handler) = handler;
-        &handler.body
+        handler.body.as_slice()
     });
-    body.iter()
+    [body, orelse, finalbody]
+        .into_iter()
         .chain(handled)
-        .chain(orelse)
-        .chain(finalbody)
         .collect()
 }

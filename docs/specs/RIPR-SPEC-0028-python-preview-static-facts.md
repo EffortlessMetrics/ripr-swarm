@@ -4989,6 +4989,13 @@ and by a star import of a workspace module that binds it. In
 `from pkg import core` returns what the package holds. Bindings are followed
 through at most four files.
 
+A `try` that imports from a package the workspace does not hold, beside a
+handler or an earlier line that gives the changed module, leaves open which of
+the two runs, and so does such an `if`: the credit stays. The credit also stays
+when the same module is bound again (`importlib.import_module("pkg.core")`,
+`pkg.core`, `global core` with `from pkg import core`), and when a second file
+could be the imported one (`core.py` and `tests/core.py`).
+
 The credit stays when the import of the changed module comes last, when the new
 value is made from the name itself (`core = importlib.reload(core)`), when a
 star import leads to no workspace module that binds the name, when the test

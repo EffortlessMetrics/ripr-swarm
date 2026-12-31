@@ -58,11 +58,7 @@ fn class_of(import: &str, lines: &str, package: &str) -> Result<String, String> 
     let test = format!(
         "{import}\nimport fakes\n{lines}\n\n\ndef test_limit():\n    assert {call}(10) == True\n    assert {call}(3) == False\n"
     );
-    let scratch = Scratch::with(&[
-        (
-            "pyproject.toml",
-            "[project]\nname = \"demo\"\nversion = \"0\"\n",
-        ),
+    class_in(&[
         ("pkg/__init__.py", package),
         ("pkg/core.py", "def limit(n):\n    return n >= 10\n"),
         ("pkg/sub.py", "from fakes import core\n"),
@@ -71,7 +67,19 @@ fn class_of(import: &str, lines: &str, package: &str) -> Result<String, String> 
         ("other.py", "z = 1\n"),
         ("tests/test_core.py", &test),
         ("change.diff", DIFF),
-    ])?;
+    ])
+}
+
+/// The class of the one finding in a project of `files`.
+fn class_in(files: &[(&str, &str)]) -> Result<String, String> {
+    let project = (
+        "pyproject.toml",
+        "[project]\nname = \"demo\"\nversion = \"0\"\n",
+    );
+    let files: Vec<_> = std::iter::once(project)
+        .chain(files.iter().copied())
+        .collect();
+    let scratch = Scratch::with(&files)?;
     let report = check_workspace(CheckInput {
         root: scratch.0.clone(),
         diff_file: Some(scratch.0.join("change.diff")),
@@ -150,6 +158,39 @@ fn a_name_that_still_holds_the_module_keeps_its_credit() -> Result<(), String> {
         (MODULE, "", "from .names import *\n"),
         (MODULE, "from pkg import *", "from . import core\n"),
         ("import pkg.core as core", "", ""),
+        // The same module, bound again.
+        (
+            MODULE,
+            "import importlib\ncore = importlib.import_module(\"pkg.core\")",
+            "",
+        ),
+        (MODULE, "import pkg\ncore = pkg.core", ""),
+        (
+            MODULE,
+            "def setup_module():\n    global core\n    from pkg import core",
+            "",
+        ),
+        (
+            MODULE,
+            "",
+            "import importlib\ncore = importlib.import_module(\".core\", __name__)\n",
+        ),
+        // The faster build is not in the workspace, so either may run.
+        (
+            MODULE,
+            "",
+            "try:\n    from fastpkg import core\nexcept ImportError:\n    from . import core\n",
+        ),
+        (
+            MODULE,
+            "",
+            "from . import core\ntry:\n    from fastpkg import core\nexcept ImportError:\n    pass\n",
+        ),
+        (
+            MODULE,
+            "",
+            "import sys\nif sys.version_info < (3, 0):\n    from fastpkg import core\nelse:\n    from . import core\n",
+        ),
     ] {
         let class = class_of(import, lines, package)?;
         if class != "exposed" {
@@ -157,4 +198,26 @@ fn a_name_that_still_holds_the_module_keeps_its_credit() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `tests/core.py` stands nearer, and pytest puts the root on the path when
+/// `tests` is a package.
+#[test]
+fn a_file_of_the_same_name_beside_the_test_leaves_the_question_open() -> Result<(), String> {
+    let diff = DIFF.replace("pkg/core.py", "core.py");
+    let class = class_in(&[
+        ("core.py", "def limit(n):\n    return n >= 10\n"),
+        ("tests/__init__.py", ""),
+        ("tests/core.py", "SIZE = 3\n"),
+        (
+            "tests/test_core.py",
+            "import core\n\n\ndef test_limit():\n    assert core.limit(10) == True\n    assert core.limit(3) == False\n",
+        ),
+        ("change.diff", &diff),
+    ])?;
+    if class == "exposed" {
+        Ok(())
+    } else {
+        Err(class)
+    }
 }
