@@ -153,6 +153,5 @@ mod rust_trait_default_test_double_override;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;
 
-// Apart from the list, away from a queued entry beside its place.
 #[path = "rust_type_from_another_glob.rs"]
 mod rust_type_from_another_glob;
