@@ -30,7 +30,7 @@ fn a_raised_error_both_versions_share_earns_no_credit() -> Result<(), String> {
         ),
         (
             "strip(\"[]\").lower()",
-            error("", "bar"),
+            error(", match=\"not found in\"", "bar"),
             ExposureClass::WeaklyExposed,
         ),
         // The old line leaves the `x`, or the capital.
@@ -45,7 +45,11 @@ fn a_raised_error_both_versions_share_earns_no_credit() -> Result<(), String> {
             ExposureClass::Exposed,
         ),
         // The same set of characters: no host tells the two apart.
-        ("strip(\"][\")", error("", "bar"), ExposureClass::Exposed),
+        (
+            "strip(\"][\")",
+            error(", match=\"not found in\"", "bar"),
+            ExposureClass::Exposed,
+        ),
     ] {
         assert_eq!(class_of(HOST, new, &body)?, class, "{new}\n{body}");
     }

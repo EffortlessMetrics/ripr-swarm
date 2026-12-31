@@ -223,6 +223,8 @@ const UNREAD_EXPRESSIONS: &[&str] = &[
 
 /// Function bodies and the `repr` of what they return, printed by Python 3.13.
 const BODIES: &[(&str, &str)] = &[
+    // A helper called for the error it may raise.
+    ("helper(1)\nreturn 1", "1"),
     (
         "text = \" a \".strip()\nif text:\n    return text + \"!\"\nreturn None",
         "'a!'",
@@ -351,7 +353,7 @@ const UNREAD_BODIES: &[&str] = &[
     "LIMIT = LIMIT + 1\nreturn LIMIT",
     "global LIMIT\nreturn LIMIT",
     "raise ValueError()",
-    "helper(1)\nreturn 1",
+    "print(1)\nreturn 1",
     "a, b = (1, 2, 3)\nreturn a",
     "return helper(1, 2, 3)",
     "return helper(1, value=1)",
