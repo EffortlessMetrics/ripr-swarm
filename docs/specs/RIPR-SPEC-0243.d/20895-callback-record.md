@@ -53,4 +53,5 @@ earlier reading stands.
 
 The reading only withdraws credit. It needs the old line: an added statement
 keeps the earlier reading. Not followed: a module loaded by a loaded module,
-a package import, and a setup file that replaces a method.
+a package import, and a setup file or loaded module that replaces a method
+(`console.debug`, `Array.prototype.push`).
