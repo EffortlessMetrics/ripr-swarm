@@ -451,13 +451,6 @@ fn has_inifile(root: &Path, dir: &Path) -> bool {
     })
 }
 
-/// Whether no runner selects the module of `test` by its name, so the test
-/// says nothing about a change that a collected test also reaches (#20646).
-pub(super) fn named_for_no_runner(test: &PythonTest) -> bool {
-    test.activation_controls
-        .contains(&collection_control(MODULE_NAME, DeclarationSite::Module))
-}
-
 /// Whether a runner selects `file` by its name: pytest's `test_*.py` and
 /// `*_test.py`, for a `unittest_class` also unittest's `test*.py`
 /// (importable names only) and a package's `__init__.py`, or a `python_files`
@@ -1734,6 +1727,13 @@ impl IniRules {
         }
         None
     }
+}
+
+/// Whether no runner selects the module of `test` by its name, so the test
+/// says nothing about a change that a collected test also reaches (#20646).
+pub(super) fn named_for_no_runner(test: &PythonTest) -> bool {
+    test.activation_controls
+        .contains(&collection_control(MODULE_NAME, DeclarationSite::Module))
 }
 
 /// A short option that selects by marker (`-m`) or keyword (`-k`): its
