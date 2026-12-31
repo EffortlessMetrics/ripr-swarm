@@ -780,6 +780,7 @@ fn a_unicode_named_test_called_at_import_keeps_the_whole_module() -> Result<(), 
 fn one_module_is_scanned_once_for_namespace_writers() {
     let quiet = format!("{}LIMIT = 1\n", "# a long module\n".repeat(40));
     let writer = format!("{quiet}globals()[\"LIMIT\"] = 2\n");
+    let (quiet, writer) = (quiet.as_str(), writer.as_str());
     let scans = |questions: &[(&str, bool)]| {
         let before = super::WRITER_SCANS.with(std::cell::Cell::get);
         for (source, expected) in questions {
@@ -787,10 +788,7 @@ fn one_module_is_scanned_once_for_namespace_writers() {
         }
         super::WRITER_SCANS.with(std::cell::Cell::get) - before
     };
-    assert_eq!(scans(&[(&quiet, false); 5]), 1);
+    assert_eq!(scans(&[(quiet, false); 5]), 1);
     // Another text is read on its own, and the first one again after it.
-    assert_eq!(
-        scans(&[(&writer, true), (&writer, true), (&quiet, false)]),
-        2
-    );
+    assert_eq!(scans(&[(writer, true), (writer, true), (quiet, false)]), 2);
 }
