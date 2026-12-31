@@ -82,7 +82,7 @@ fn is_exposed(readings: &[String]) -> bool {
 fn credited(root: &str, import: &str) -> Result<bool, String> {
     let front = package(
         "front",
-        "[features]\ndefault = [\"cap\"]\ncap = [\"dep:meter\"]\n[dependencies]\ngauge = { path = \"../gauge\" }\nmeter = { path = \"../gauge\", package = \"gauge\", optional = true }\nmiddle = { path = \"../middle\" }\nfast = \"1\"\n",
+        "[features]\ndefault = [\"cap\"]\ncap = [\"dep:gauge\"]\n[dependencies]\ngauge = { path = \"../gauge\", optional = true }\nmiddle = { path = \"../middle\" }\nfast = \"1\"\n",
     );
     let middle = package(
         "middle",
