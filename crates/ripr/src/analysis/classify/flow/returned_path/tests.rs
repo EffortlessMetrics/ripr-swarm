@@ -58,6 +58,36 @@ fn a_condition_whose_arms_may_agree_or_do_more_is_not_read() {
 }
 
 #[test]
+fn an_earlier_exit_with_the_same_answer_hides_the_condition() {
+    let owner = |exit: &str| {
+        format!(
+            "pub fn tier(n: u32) -> Tier {{ {exit}\n    if n > 9 {{\n        Tier::Gold\n    }} else {{\n        Tier::Silver\n    }}\n}}"
+        )
+    };
+    let read = Some((3, "Tier::Gold".to_string()));
+    for (exit, want) in [
+        ("for i in 0..n { if i == 9 { return Tier::Gold; } }", None),
+        ("match n { 7 => return Self::Silver, _ => {} }", None),
+        (
+            "if let Some(_) = n.checked_sub(5) { return early(); }",
+            None,
+        ),
+        ("{ if n > 5 { return Tier::Gold; } }", None),
+        ("let _k = if n > 5 { return Tier::Gold } else { 1 };", None),
+        // The arms never give it, so a test that expects one passed it.
+        (
+            "for i in 0..n { if i == 9 { return Tier::Bronze; } }",
+            read.clone(),
+        ),
+        // The readers of the pin follow a guard of the body itself.
+        ("if n > 50 { return Tier::Gold; }", read.clone()),
+        ("let own = || { return Tier::Gold; };", read.clone()),
+    ] {
+        assert_eq!(condition(&owner(exit), "n > 9", 2), want, "{exit}");
+    }
+}
+
+#[test]
 fn a_changed_variant_is_returned_only_from_a_returned_position() {
     let tail = "pub fn tier(n: u32) -> Tier {\n    note(n);\n    Tier::Gold\n}";
     assert_eq!(

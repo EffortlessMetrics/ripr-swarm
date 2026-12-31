@@ -4027,6 +4027,8 @@ impl FoldPlan {
 
 mod arm_value;
 pub(in crate::analysis) use arm_value::ReturnedValueChange;
+mod variant_exit;
+pub(in crate::analysis) use variant_exit::SoleVariantExit;
 mod branch_index;
 mod branch_line;
 mod byte_literal;

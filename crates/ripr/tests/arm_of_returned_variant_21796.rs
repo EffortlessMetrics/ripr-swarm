@@ -432,3 +432,112 @@ fn other_closed_values_are_credited_on_the_changed_line() -> Result<(), String> 
     );
     Ok(())
 }
+
+/// An earlier exit may answer the test before the changed line does. The
+/// variant the test expects then has to be one that no other exit gives.
+#[test]
+fn a_changed_variant_behind_an_earlier_exit_is_credited_only_when_it_answers() -> Result<(), String>
+{
+    let owner = |exit: &str, arm: &str| {
+        format!(
+            "pub fn tier(n: u32) -> Tier {{
+{exit}
+    if n >= 10 {{
+        Tier::{arm}
+    }} else {{
+        Tier::Silver
+    }}
+}}"
+        )
+    };
+    for shape in [
+        "    for i in 0..n { if i == 9 { return @; } }",
+        "    let mut i = 0; while i < n { i += 1; if i == 9 { return @; } }",
+        "    loop { if n > 5 { return @; } break; }",
+        "    match n { 10 => return @, _ => {} }",
+        "    if let Some(_) = n.checked_sub(5) { return @; }",
+        "    let None = n.checked_sub(5) else { return @; };",
+        "    let _k = if n > 5 { return @ } else { 1 };",
+        "    { if n > 5 { return @; } }",
+    ] {
+        for (early, test, credited) in [
+            // The early exit answers `tier(10)`: both versions pass.
+            ("Tier::Gold", "assert_eq!(tier(10), Tier::Gold);", false),
+            ("Tier::Bronze", "assert_eq!(tier(10), Tier::Bronze);", false),
+            // Only the changed line gives `Bronze`.
+            ("Tier::Silver", "assert_eq!(tier(10), Tier::Bronze);", true),
+            (
+                "Tier::Silver",
+                "assert!(matches!(tier(10), Tier::Bronze));",
+                true,
+            ),
+        ] {
+            let exit = shape.replace('@', early);
+            let class = class_of(
+                TIER,
+                &owner(&exit, "Gold"),
+                &owner(&exit, "Bronze"),
+                test,
+                &ProbeFamily::ReturnValue,
+            )?;
+            assert_eq!(
+                class == ExposureClass::Exposed,
+                credited,
+                "{exit}\n{test}: {class:?}"
+            );
+        }
+        // `tier(10)` leaves through the early exit under both conditions.
+        let bound = |early: &str, comparison: &str| {
+            owner(&shape.replace('@', early), "Gold").replace("n >= 10", comparison)
+        };
+        let class = class_of(
+            TIER,
+            &bound("Tier::Gold", "n > 10"),
+            &bound("Tier::Gold", "n >= 10"),
+            "assert_eq!(tier(10), Tier::Gold);",
+            &ProbeFamily::Predicate,
+        )?;
+        assert_ne!(class, ExposureClass::Exposed, "{shape}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_replaces_the_returned_variant_reads_nothing() -> Result<(), String> {
+    let class = |test: &str| {
+        class_of(
+            TIER,
+            &tier(">", "Tier", "Tier::Gold", "Tier::Silver"),
+            &tier(">", "Tier", "Tier::Bronze", "Tier::Silver"),
+            test,
+            &ProbeFamily::ReturnValue,
+        )
+    };
+    assert_eq!(
+        class("let x = tier(500);\n        assert_eq!(x, Tier::Bronze);")?,
+        ExposureClass::Exposed
+    );
+    for test in [
+        "let x = tier(500);\n        let _ = x;\n        let x = Tier::Bronze;\n        assert_eq!(x, Tier::Bronze);",
+        "let mut x = tier(500);\n        assert_ne!(x, Tier::Silver);\n        x = Tier::Bronze;\n        assert_eq!(x, Tier::Bronze);",
+        "let x = tier(500);\n        let x = if x == Tier::Bronze { x } else { Tier::Bronze };\n        assert_eq!(x, Tier::Bronze);",
+        "assert_eq!(match tier(500) { Tier::Silver => Tier::Silver, _ => Tier::Bronze }, Tier::Bronze);",
+    ] {
+        assert_ne!(class(test)?, ExposureClass::Exposed, "{test}");
+    }
+    // A constant may hold the other version's variant.
+    let constant = format!(
+        "{TIER}#[allow(non_upper_case_globals)]\nimpl Tier {{\n    pub const Top: Tier = Tier::Gold;\n}}\n"
+    );
+    assert_ne!(
+        class_of(
+            &constant,
+            &tier(">", "Tier", "Tier::Gold", "Tier::Silver"),
+            &tier(">", "Tier", "Tier::Top", "Tier::Silver"),
+            "assert_eq!(tier(500), Tier::Gold);",
+            &ProbeFamily::ReturnValue,
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}

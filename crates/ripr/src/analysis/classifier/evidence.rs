@@ -2659,8 +2659,36 @@ impl ClassifiedProbeEvidence {
                         )
                 })
         };
+        // #21796: the return sink of a changed variant is known however the
+        // owner gets there. Only a call that came from the changed line, by
+        // the fold above or because no other exit gives the expected variant,
+        // reads it.
+        let changed_variant =
+            crate::analysis::classify::changed_returned_variant(context.probe, context.owner_fn);
+        let sole_variant_exit = changed_variant.as_ref().zip(context.owner_fn).and_then(
+            |((after, self_type), owner)| {
+                crate::analysis::test_grip_evidence::SoleVariantExit::read(
+                    owner,
+                    self_type.as_deref(),
+                    context.probe.location.line,
+                    context.probe.before.as_deref(),
+                    after,
+                    context.index,
+                )
+            },
+        );
+        let returned_variant_unplaced = |test: &TestSummary, assertion: &OracleFact| {
+            changed_variant.is_some()
+                && !returned_value_pinned(test, assertion)
+                && !context
+                    .owner_fn
+                    .zip(sole_variant_exit.as_ref())
+                    .is_some_and(|(owner, exit)| exit.pinned_by(&owner.name, &assertion.text, test))
+        };
         let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
-            returned_value_missed(test, assertion) || agreeing_tuple_token_withhold(test, assertion)
+            returned_value_missed(test, assertion)
+                || returned_variant_unplaced(test, assertion)
+                || agreeing_tuple_token_withhold(test, assertion)
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the

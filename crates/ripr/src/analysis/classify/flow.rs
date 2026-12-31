@@ -160,6 +160,19 @@ pub(in crate::analysis) fn returned_variant_compares_leniently(
     })
 }
 
+/// #21796: the enum variant the changed line of `probe` returns on a line of
+/// its own, and the type a `Self` there stands for.
+pub(in crate::analysis) fn changed_returned_variant(
+    probe: &Probe,
+    owner: Option<&FunctionSummary>,
+) -> Option<(String, Option<String>)> {
+    if !matches!(probe.family, ProbeFamily::ReturnValue) {
+        return None;
+    }
+    let returned = returned_path::changed_variant_returned(probe, owner)?;
+    Some((returned.text, super::impl_self_type_name(&owner?.id.0)))
+}
+
 /// A paired whole-function arm already carries the parser's return location.
 pub(in crate::analysis) fn diff_flow_sinks(
     probe: &Probe,

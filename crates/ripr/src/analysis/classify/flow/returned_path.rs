@@ -64,7 +64,80 @@ pub(super) fn condition_selects_variant(
                 |other| other != variant,
             )
     });
-    decides.then_some(LocalTextFact { line, text: first })
+    let mut answers: Vec<String> = arms
+        .iter()
+        .map(|arm| arm.syntax().text().to_string())
+        .collect();
+    answers.push(first.clone());
+    (decides && !earlier_exit_may_answer(&selected, &answers))
+        .then_some(LocalTextFact { line, text: first })
+}
+
+/// Whether a `return` before the `if` may give one of its `answers`: the test
+/// then learns nothing about the condition. A guard that is a statement of
+/// the owner's body itself is followed by the readers of the pin, so only a
+/// deeper one (in a loop, a `match`, an `if let`) counts here.
+fn earlier_exit_may_answer(selected: &ast::IfExpr, answers: &[String]) -> bool {
+    let Some(function) = selected.syntax().ancestors().find_map(ast::Fn::cast) else {
+        return true;
+    };
+    let body = function
+        .body()
+        .and_then(|body| body.stmt_list())
+        .map(|list| list.syntax().clone());
+    function
+        .syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+        .filter(|returned| {
+            !selected
+                .syntax()
+                .text_range()
+                .contains_range(returned.syntax().text_range())
+                && returned
+                    .syntax()
+                    .ancestors()
+                    .find_map(|node| {
+                        ast::ClosureExpr::can_cast(node.kind())
+                            .then_some(false)
+                            .or_else(|| ast::Fn::can_cast(node.kind()).then_some(true))
+                    })
+                    .unwrap_or(false)
+        })
+        .filter(|returned| !is_top_level_guard(returned, body.as_ref()))
+        .any(|returned| {
+            let Some(value) = returned.expr() else {
+                return true;
+            };
+            let value = value.syntax().text().to_string();
+            variant_name(&value).is_none_or(|early| {
+                answers
+                    .iter()
+                    .any(|answer| variant_name(answer).is_none_or(|variant| variant == early))
+            })
+        })
+}
+
+/// Whether `returned` ends the block of a plain `if` that is a statement of
+/// the owner's `body`.
+fn is_top_level_guard(returned: &ast::ReturnExpr, body: Option<&SyntaxNode>) -> bool {
+    let Some(guard) = returned.syntax().ancestors().find_map(ast::IfExpr::cast) else {
+        return false;
+    };
+    let plain = guard.condition().is_some_and(|condition| {
+        !condition
+            .syntax()
+            .descendants_with_tokens()
+            .any(|part| part.as_token().is_some_and(|token| token.text() == "let"))
+    });
+    plain
+        && guard
+            .syntax()
+            .parent()
+            .and_then(ast::ExprStmt::cast)
+            .and_then(|statement| statement.syntax().parent())
+            .as_ref()
+            == body
 }
 
 /// The changed line when it is one `Enum::Variant` the owner returns: its
