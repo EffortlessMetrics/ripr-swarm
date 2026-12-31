@@ -94,14 +94,16 @@ fn run_test(root: &Path) -> Result<bool, Box<dyn Error>> {
 fn named_scope_matches_full_for_the_mounted_library_only() -> Result<(), Box<dyn Error>> {
     let private = "use scope_d::forged as assert_eq;";
     let imported = format!("{MOUNT}\nuse borrowed::assert_eq;");
+    // The mounted library's own import binds the name for that library alone;
+    // only a test that imports it by name loses the pin (#23470).
     // The leading separator is accepted by the analyzer's attribute parser.
     // rustc rejects that spelling; the execution controls use ordinary #[path].
     for (mount, binding, observer, strength, detects_change) in [
-        (MOUNT, private, "assert_eq", "none", Some(true)),
+        (MOUNT, private, "assert_eq", "strong", Some(true)),
         (OTHER_MOUNT, private, "assert_eq", "strong", Some(true)),
         ("", private, "assert_eq", "strong", None),
-        (RAW_MOUNT, private, "assert_eq", "none", Some(true)),
-        (PARSED_MOUNT, private, "assert_eq", "none", None),
+        (RAW_MOUNT, private, "assert_eq", "strong", Some(true)),
+        (PARSED_MOUNT, private, "assert_eq", "strong", None),
         (
             imported.as_str(),
             REEXPORT,

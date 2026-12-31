@@ -1,6 +1,5 @@
-//! #20595: an `assert_eq!` inside a `tokio::select!` may only stop the reading
-//! of its own crate's assertions where the locked tokio is one whose macro was
-//! not read. Whether each test notices the edit was checked with `cargo test`
+//! #20595, #23459: an `assert_eq!` inside a `tokio::select!` never stops the
+//! reading of the other tests, whichever tokio the lockfile holds. Whether each test notices the edit was checked with `cargo test`
 //! on both versions (tokio 1.47.5). Static evidence only.
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
@@ -67,11 +66,16 @@ fn a_select_of_a_read_tokio_release_leaves_other_assertions_readable() -> Result
 }
 
 #[test]
-fn a_select_of_a_release_nobody_read_keeps_the_crate_unread() -> Result<(), String> {
+fn a_select_of_a_release_nobody_read_leaves_other_tests_readable() -> Result<(), String> {
     let found = classes("unread", "1.99.0", 10)?;
     assert!(
-        !found.is_empty() && found.iter().all(|class| class == "static_unknown"),
+        !found.is_empty() && found.iter().all(|class| class == "exposed"),
         "{found:?}"
+    );
+    let found = classes("unread-blind", "1.99.0", 5)?;
+    assert!(
+        !found.is_empty() && !found.iter().any(|class| class == "exposed"),
+        "blind test: {found:?}"
     );
     Ok(())
 }

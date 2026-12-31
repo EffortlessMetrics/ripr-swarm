@@ -3,7 +3,41 @@
 //! standard-macro credit of those tests and no others. Anything that leaves
 //! the module ancestry unestablished keeps the workspace-wide refusal.
 
+//!
+//! Every crate root here is `#![no_std]`: only there can a glob bring in the
+//! `vec!` these tests call (#23502).
+
 use super::*;
+
+/// [`super::index`] with a `#![no_std]` library root.
+fn index(files: &[(&str, &str)]) -> RustIndex {
+    let files: Vec<(&str, String)> = files
+        .iter()
+        .map(|(path, source)| match *path {
+            LIB => (*path, format!("#![no_std] {source}")),
+            path => (path, (*source).to_string()),
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, source)| (*path, source.as_str()))
+        .collect();
+    super::index(&files)
+}
+
+/// With the standard prelude the same glob brings in no `vec!` (#23502).
+#[test]
+fn a_glob_beside_the_standard_prelude_blocks_no_test() {
+    let own = format!("use rayon::prelude::*;\n{SUITE_BODY}");
+    let public = "pub use rayon::prelude::*;\n";
+    for files in [
+        [(LIB, ROOT_LIB), (GLOBS, PLAIN), (SUITE, own.as_str())],
+        [(LIB, ROOT_LIB), (GLOBS, public), (SUITE, SUITE_BODY)],
+    ] {
+        assert_eq!(refusal_of(&super::index(&files), SUITE), None, "{files:?}");
+        assert!(is_binding(&refusal_of(&index(&files), SUITE)), "{files:?}");
+    }
+}
 
 const GLOBS: &str = "src/globs.rs";
 const SUITE: &str = "src/suite.rs";
@@ -276,9 +310,15 @@ fn sibling_member_reexports_preserve_assertion_admission_with_an_include_limit()
     let lib = "mod model;\nuse model::*;\npub(crate) use model::{A, B};\nmod suite;\npub fn weight(x: u32) -> u32 { x * 3 }\n";
     for (model, admitted) in [
         ("pub struct A; pub struct B;", true),
-        // A local module's real public macro import must still be seen.
+        // #23470: rustc refuses a bare call where a glob of a macro import
+        // meets the prelude's macro (E0659).
         (
             "pub struct A; pub struct B; pub use foreign::assert_eq;",
+            true,
+        ),
+        // A local module's real macro definition must still be seen.
+        (
+            "pub struct A; pub struct B; macro_rules! assert_eq { ($($t:tt)*) => {} }",
             false,
         ),
     ] {
@@ -313,7 +353,8 @@ fn a_withheld_file_keeps_its_glob_workspace_wide() {
         withheld.glob_any_name,
         "a withheld file has no module edges"
     );
-    assert!(withheld.trusted.contains("vec") && !withheld.trusted.contains("assert_eq"));
+    assert!(withheld.expansion.contains_key("vec") && !withheld.trusted.contains("vec"));
+    assert!(withheld.trusted.contains("json") && !withheld.trusted.contains("assert_eq"));
     assert!(withheld.by_root.is_empty());
 }
 
@@ -408,16 +449,15 @@ fn a_glob_of_a_declared_module_named_like_a_standard_crate_does_not_block_the_te
         let local = index(&[(LIB, lib), (SUITE, suite.as_str()), (&member, weight)]);
         assert_eq!(refusal_of(&local, SUITE), None, "declared `{root}`");
     }
-    // The module's own macro import is still reported at its file. The
-    // glob chain (`core::*`, then `super::*`) carries it to the test's call.
+    // A macro the module defines is still reported at its file.
     let suite = format!("mod core;\nuse core::*;\n{tests}");
-    let rebinding = format!("pub use dep::assert_eq;\n{weight}");
+    let rebinding = format!("macro_rules! assert_eq {{ ($($t:tt)*) => {{}} }}\n{weight}");
     let rebound = index(&[
         (LIB, lib),
         (SUITE, suite.as_str()),
         (CORE, rebinding.as_str()),
     ]);
-    assert!(is_binding(&refusal_of(&rebound, SUITE)), "member import");
+    assert!(is_binding(&refusal_of(&rebound, SUITE)), "member macro");
     // An inline module scopes its imports, so its glob stays foreign.
     let inline = format!("mod core {{ {weight} }}\nuse core::*;\n{tests}");
     let inline = index(&[(LIB, lib), (SUITE, inline.as_str())]);

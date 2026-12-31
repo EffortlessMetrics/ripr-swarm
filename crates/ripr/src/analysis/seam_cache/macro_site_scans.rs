@@ -34,7 +34,8 @@ use std::sync::OnceLock;
 /// with every build of different source.
 /// `0.2`: an entry records its package questions, and its name no longer
 /// binds the whole package list (#13738).
-pub(crate) const MACRO_SITE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.2";
+/// `0.3`: a site in a macro call records that call (#23459).
+pub(crate) const MACRO_SITE_SCAN_CACHE_SCHEMA_VERSION: &str = "0.3";
 
 const MACRO_SITE_SCAN_DIGEST_DOMAIN: &str = "ripr-cache:MacroSiteScanEnvelope:v1";
 

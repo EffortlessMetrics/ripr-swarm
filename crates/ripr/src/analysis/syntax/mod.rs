@@ -45,7 +45,6 @@ pub(crate) use module_ancestors::{
 pub(crate) use mut_parameter::mut_parameter_unwritten_at;
 #[cfg(test)]
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
-pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
 pub(crate) use owner_pin::attribute_ignores_test;
 pub(crate) use owner_pin::cfg_if_module_name;
@@ -77,6 +76,7 @@ pub(crate) use owner_pin::{
     supported_entry_item_context, supported_targeted_item_context, trusted_macro_binding_site_sets,
     trusted_macro_binding_sites, trusted_macro_binding_sites_in_context, use_rebinds_crate_name,
 };
+pub(crate) use owner_pin::{CORE_PRELUDE_MACROS, STD_ONLY_PRELUDE_MACROS};
 pub(crate) use owner_pin::{
     ClaimsMacroKind, block_expr_scope_executes, claims_macro_names, claims_payload_variant,
     decimal_u8, is_test_scoped_trusted_macro, literal_check_syntax, literal_owner_syntax,

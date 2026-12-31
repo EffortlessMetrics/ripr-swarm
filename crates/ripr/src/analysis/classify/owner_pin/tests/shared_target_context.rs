@@ -547,8 +547,15 @@ fn shared_drop_in_imports_require_all_manifests_and_match_retained_sites() -> Re
                 Some(Path::new("b/src/lib.rs")),
             ] {
                 assert_eq!(
-                    syntax.workspace_macro_site(name, root, index),
-                    workspace_macro_binding_site(name, root, index, roots, &resolved),
+                    syntax.workspace_macro_site_for(name, root, root.map(|_| shared), index),
+                    workspace_macro_binding_site_for(
+                        name,
+                        root,
+                        root.map(|_| shared),
+                        index,
+                        roots,
+                        &resolved
+                    ),
                     "{name}; {root:?}; {dependency}; {unknown}"
                 );
             }

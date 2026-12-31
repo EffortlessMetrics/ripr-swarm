@@ -1,4 +1,4 @@
-extern crate shim;
+#![cfg_attr(slim, no_std)] extern crate shim;
 
 // Edition 2015: `prusti_contracts::*` below is a crate-relative path, so it
 // globs `shim::prusti_contracts`, whose `vec!` ripr cannot read.
