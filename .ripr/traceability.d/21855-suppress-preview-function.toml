@@ -1,0 +1,7 @@
+# RIPR-SPEC-0007: the function selector reads preview-language owners (#21855).
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = [
+  "crates/ripr/src/output/suppressions_tests.rs::owner_function_of_reads_preview_language_owners",
+  "crates/ripr/tests/suppression_warning_pointer.rs::a_file_and_function_select_a_preview_language_finding",
+]

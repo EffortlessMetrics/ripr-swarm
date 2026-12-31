@@ -138,6 +138,11 @@ line can be counted: a comment, a regular expression, a template, a prefixed
 or triple-quoted string, an unclosed quote, or a line with `{` or `;` that
 leaves a bracket open keeps the first line as it is (#21212).
 
+When the action line of a TypeScript or JavaScript finding says ripr cannot
+tell whether the test at one location covers the change, `Related test` shows
+the row that holds that location, so both lines name one test. A finding that
+shows no related test still shows none (#21212).
+
 When ripr could not confirm that the related test's assertion observes the
 change (`observation_unconfirmed`), the next line says how to settle it: `To
 settle it: run that test, undo only this change and run it again; if only the
@@ -214,7 +219,10 @@ limitation: with no preview-language advisory, or for Rust switched off in
 pointer names languages that are off, one line names each of them
 (`1 changed TypeScript file and 1 changed Python file`), and with more than one
 off language a single `[languages] enabled = [...]` block after all notes
-enables every one of them (#15288). A limitation from an enabled adapter
+enables every one of them (#15288). The list replaces project detection, so it
+also names every language already on for the root, whether or not the diff
+touches it; the `ripr repair` message for a language that is off does the same
+(#22768). A limitation from an enabled adapter
 whose run was unavailable or invalid keeps its own pointer line. `Limitation:` lines that name
 a file print above those that only count items across the project (#20297).
 The static-limited `State:` line reads `ripr cannot tell from reading
