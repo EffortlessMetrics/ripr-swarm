@@ -13,10 +13,10 @@ use crate::analysis::classify::{
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops, classify,
     confidence_score, constructor_starts_empty, contains_as_whole_word,
     current_path_witness_with_operators, diff_flow_sinks, direct_collection_mutation_receiver,
-    error_path_arm_probe, expected_operand_value, fallible_check_receipt, fallible_literal_witness,
-    function_returns_value, getter_plainly_reads, getter_plainly_reads_key,
-    has_same_test_boundary_oracle_pairing, helper_only_reach, helper_pins_owner_call,
-    infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
+    error_path_selector_probe, expected_operand_value, fallible_check_receipt,
+    fallible_literal_witness, function_returns_value, getter_plainly_reads,
+    getter_plainly_reads_key, has_same_test_boundary_oracle_pairing, helper_only_reach,
+    helper_pins_owner_call, infection_evidence_for_owner, is_drop_destructor, method_cannot_store,
     moved_constant_oracle_pairs, observes_returned_element_field, operand_only_pin,
     oracle_crediting_relations, outer_imported_names, owner_record_read_masked_anywhere,
     owner_returns_record, owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere,
@@ -1909,19 +1909,42 @@ impl ClassifiedProbeEvidence {
         // removed can be tied to an input that reaches this arm.
         let selector_probe = match context.probe.family {
             ProbeFamily::MatchArm => Some(context.probe.clone()),
-            ProbeFamily::ErrorPath => context
-                .owner_fn
-                .and_then(|owner| error_path_arm_probe(context.probe, owner)),
+            ProbeFamily::ErrorPath => context.owner_fn.and_then(|owner| {
+                let removed_line = context.owner_file_diff.and_then(|changed| {
+                    changed.replaced_line_counterpart(context.probe.location.line)
+                });
+                error_path_selector_probe(
+                    context.probe,
+                    owner,
+                    removed_line,
+                    context.owner_file_diff,
+                )
+            }),
             _ => None,
         };
         let arm_selector = context
             .owner_fn
             .filter(|owner| {
-                selector_probe.is_some()
-                    && context.workspace_complete
+                if selector_probe.is_none() {
+                    return false;
+                }
+                if matches!(context.probe.family, ProbeFamily::ErrorPath) {
+                    return true;
+                }
+                context.workspace_complete
                     && crate::analysis::classify::owner_is_unique_beside_tests(owner, context.index)
             })
-            .and_then(|owner| ArmSelector::establish(selector_probe.as_ref()?, owner))
+            .and_then(|owner| {
+                ArmSelector::establish_with_diff(
+                    selector_probe.as_ref()?,
+                    owner,
+                    if matches!(context.probe.family, ProbeFamily::ErrorPath) {
+                        context.owner_file_diff
+                    } else {
+                        None
+                    },
+                )
+            })
             .map(|selector| {
                 selector
                     .in_workspace(
@@ -3437,6 +3460,10 @@ impl ClassifiedProbeEvidence {
                 },
             },
             arm_selector.as_ref(),
+            matches!(context.probe.family, ProbeFamily::ErrorPath)
+                && arm_selector
+                    .as_ref()
+                    .is_some_and(ArmSelector::pattern_only_edit_shares_fallback_error),
             context.diff_touched,
             &|test| {
                 test.calls

@@ -599,6 +599,7 @@ fn reveal_evidence_with_expression(
         cross_package_name_defeats,
         return_admission,
         arm_selector,
+        false,
         None,
         &|_| false,
         &|_, _| false,
@@ -658,6 +659,7 @@ pub(in crate::analysis) fn reveal_outcome(
     cross_package_name_defeats: &dyn Fn(&TestSummary, &str) -> bool,
     return_admission: &ReturnOracleAdmission<'_>,
     arm_selector: Option<&ArmSelector>,
+    error_path_pattern_only_shares_fallback: bool,
     diff_touched: Option<&super::DiffTouchedTests>,
     calls_owner_caller: &dyn Fn(&TestSummary) -> bool,
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
@@ -694,6 +696,7 @@ pub(in crate::analysis) fn reveal_outcome(
         cross_package_name_defeats,
         return_admission,
         arm_selector,
+        error_path_pattern_only_shares_fallback,
         fresh_field_projection,
         collection_binding_reaches,
     );
@@ -4833,6 +4836,7 @@ fn analyze_related_assertions(
     cross_package_name_defeats: &dyn Fn(&TestSummary, &str) -> bool,
     return_admission: &ReturnOracleAdmission<'_>,
     arm_selector: Option<&ArmSelector>,
+    error_path_pattern_only_shares_fallback: bool,
     fresh_field_projection: &dyn Fn(&TestSummary, &OracleFact) -> bool,
     collection_binding_reaches: &dyn Fn(&TestSummary, &OracleFact, &str) -> bool,
 ) -> RevealAssertionAnalysis {
@@ -5138,8 +5142,12 @@ fn analyze_related_assertions(
         call_head_tokens: &call_head_tokens,
         owner_result_locals: &[],
         arm_selector: arm_selector.filter(|_| matches!(probe.family, ProbeFamily::MatchArm)),
+        error_path_arm_selector: arm_selector
+            .filter(|_| matches!(probe.family, ProbeFamily::ErrorPath)),
+        error_path_pattern_only_shares_fallback: error_path_pattern_only_shares_fallback
+            && matches!(probe.family, ProbeFamily::ErrorPath),
         arm_result_remapped: arm_selector.is_some_and(ArmSelector::result_remapped)
-            && matches!(probe.family, ProbeFamily::MatchArm),
+            && matches!(probe.family, ProbeFamily::MatchArm | ProbeFamily::ErrorPath),
         arm_float_change: return_admission.arm_float_change,
         arm_float_blind: false,
         arm_inputs_readable: false,
@@ -5557,6 +5565,10 @@ fn analyze_related_assertions(
         let arm_selector = match_context
             .arm_selector
             .filter(|selector| selector.mentioned_by(test));
+        let error_path_arm_selector = match_context
+            .error_path_arm_selector
+            .filter(|selector| selector.mentioned_by(test));
+        let readable_arm_selector = arm_selector.or(error_path_arm_selector);
         // #17829: a name bound by a literal-range `for`, or inside its body,
         // holds a value ripr has not read. The test's own `let ages = ..`
         // there is not the owner's `ages`, so the spelling confirms nothing.
@@ -5587,7 +5599,8 @@ fn analyze_related_assertions(
                 &outside_loop_tokens
             },
             arm_selector,
-            arm_inputs_readable: arm_selector.is_some_and(|selector| {
+            error_path_arm_selector,
+            arm_inputs_readable: readable_arm_selector.is_some_and(|selector| {
                 selector.observed_inputs(test).is_some() && !selector.binds_owner_result(test)
             }),
             owner_shadowed: match_context
@@ -5821,8 +5834,7 @@ fn analyze_related_assertions(
             let assertion_context = RevealMatchContext {
                 probe_tokens,
                 owner_scoped_tokens,
-                arm_pattern_pinned: match_context
-                    .arm_selector
+                arm_pattern_pinned: readable_arm_selector
                     .is_some_and(|selector| selector.pattern_pin_selects(test, assertion)),
                 // A helper-lending test may never name the owner, so the
                 // selector the mention filter dropped still reads its loan;
@@ -7400,6 +7412,13 @@ struct RevealMatchContext<'a> {
     /// selects this arm confirms observation of the arm; once established,
     /// selection is the only confirmation (selection outranks tokens).
     arm_selector: Option<&'a ArmSelector>,
+    /// RIPR-SPEC-0229 / #22314: arm selection for `error_path` probes only.
+    /// Kept separate from `arm_selector` (MatchArm-only) so queue merges with
+    /// #22771 stay mechanical.
+    error_path_arm_selector: Option<&'a ArmSelector>,
+    /// #22314: pattern-only arm extension that still shares a catch-all
+    /// fallback error, derived once from the established selector.
+    error_path_pattern_only_shares_fallback: bool,
     /// RIPR-SPEC-0229: whether the current test's every owner mention is a
     /// direct call the selector reads. A `let reason = |x| ..` closure or
     /// any other local use of the name may shadow the owner.
@@ -8764,6 +8783,8 @@ fn assertion_matches_probe_detail_with_literals(
         call_head_tokens,
         owner_result_locals,
         arm_selector,
+        error_path_arm_selector,
+        error_path_pattern_only_shares_fallback,
         arm_inputs_readable,
         arm_pattern_pinned,
         arm_lent_selected,
@@ -8952,7 +8973,9 @@ fn assertion_matches_probe_detail_with_literals(
         // changed arm and passes on both when it takes another, so neither
         // a selection nor a token of this assertion observes the arm.
         false
-    } else if arm_result_remapped && matches!(family, ProbeFamily::MatchArm) {
+    } else if arm_result_remapped
+        && matches!(family, ProbeFamily::MatchArm | ProbeFamily::ErrorPath)
+    {
         // #12143: a consumer of the match value (`.map_err(..)`, a `let`
         // read later) can make the changed and original arm results equal, so
         // neither a selection nor a variant token observes this arm.
@@ -8968,6 +8991,17 @@ fn assertion_matches_probe_detail_with_literals(
             && !cross_package_defeats_owner
             && !owner_shadowed
             && (arm_selector.is_none() || arm_inputs_readable)
+    } else if error_path_pattern_only_shares_fallback && matches!(family, ProbeFamily::ErrorPath) {
+        // #22314: withhold token credit when a pattern extension still
+        // routes through a catch-all arm with the same `Err(..)`; `.parse()`
+        // and other non-direct owner calls stay here because
+        // `assertion_selects` may be false even though the edit matters.
+        error_path_arm_selector.is_some_and(|selector| {
+            arm_inputs_readable
+                && !import_defeats_owner
+                && !cross_package_defeats_owner
+                && (selector.assertion_selects(&assertion.text) || arm_pattern_pinned)
+        })
     } else if let Some(selector) = arm_selector
         && matches!(family, ProbeFamily::MatchArm)
     {
@@ -9068,7 +9102,11 @@ fn assertion_matches_probe_detail_with_literals(
             contains_as_whole_word(&assertion.text, variant) || removed_variant_selected;
         let variant_confirms = variant_matches && required_pin_observed;
         if matches!(family, ProbeFamily::ErrorPath) {
-            return (variant_matches, variant_confirms);
+            let arm_selection_confirms = !error_path_pattern_only_shares_fallback
+                || error_path_arm_selector.is_some_and(|selector| {
+                    arm_pattern_pinned || selector.assertion_selects(&assertion.text)
+                });
+            return (variant_matches, variant_confirms && arm_selection_confirms);
         }
         // #20036: a removed-variant pin at a swapped exit names no token of
         // the new construction, so it matches the same line's `return_value`
@@ -9170,6 +9208,8 @@ fn assertion_matches_probe_detail(
             call_head_tokens: &[],
             owner_result_locals: &[],
             arm_selector: None,
+            error_path_arm_selector: None,
+            error_path_pattern_only_shares_fallback: false,
             arm_inputs_readable: false,
             arm_pattern_pinned: false,
             arm_lent_selected: false,

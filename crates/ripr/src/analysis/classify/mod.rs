@@ -175,7 +175,7 @@ pub(in crate::analysis) use activation::{
 };
 pub(in crate::analysis) use arm_selection::match_layout::read_layout;
 pub(in crate::analysis) use arm_selection::{
-    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
+    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_selector_probe,
     match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
     oracle_pins_owner_result, removed_exit_guard, shared_result_variants,
     unresolved_parameter_field_selector,
