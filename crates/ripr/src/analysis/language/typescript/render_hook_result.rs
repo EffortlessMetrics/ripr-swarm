@@ -780,7 +780,9 @@ fn value_names_library(text: &str, code: &str, at: usize, follow_names: bool) ->
         let tail = &value_code[(end + 1).min(value_code.len())..];
         let closing_line = tail.lines().next().unwrap_or_default().trim();
         let built_on = tail.trim_start().starts_with('.')
-            || !(closing_line.is_empty() || closing_line.starts_with([',', '}', ']', ')', ';']));
+            || !(closing_line.is_empty()
+                || closing_line.starts_with([',', '}', ']', ')', ';'])
+                || closing_line.starts_with("as const"));
         return literal.contains("testing-library") || opaque_spread || opaque_array || built_on;
     }
     let name_len = value_code
@@ -806,9 +808,9 @@ fn value_names_library(text: &str, code: &str, at: usize, follow_names: bool) ->
 
 /// `true` when `after_name`, the code after a `pathsToModuleNameMapper`
 /// name, calls ts-jest's function on the `paths` of a tsconfig this module
-/// reads as a config of its own: the file names the `ts-jest` package and
-/// declares no function of that name itself, the first argument is
-/// `compilerOptions.paths`, and every tsconfig the file names is
+/// reads as a config of its own: the file binds the name from the `ts-jest`
+/// package and declares no function of that name itself, the first argument
+/// is `compilerOptions.paths`, and `compilerOptions` is bound once, from
 /// `./tsconfig`, `./tsconfig.json` or `./tsconfig.base.json`.
 fn ts_jest_paths_mapper(text: &str, code: &str, after_name: &str) -> bool {
     const NAME: &str = "pathsToModuleNameMapper";
@@ -819,9 +821,12 @@ fn ts_jest_paths_mapper(text: &str, code: &str, after_name: &str) -> bool {
         .and_then(|rest| rest.trim_start().strip_prefix('.'))
         .and_then(|rest| rest.trim_start().strip_prefix("paths"))
         .is_some_and(|rest| rest.trim_start().starts_with([',', ')']));
-    let from_ts_jest = ["'ts-jest'", "\"ts-jest\""]
-        .iter()
-        .any(|package| text.contains(package));
+    let from_ts_jest = bound_from(text, NAME, &["ts-jest"]);
+    let options_from_tsconfig = bound_from(
+        text,
+        "compilerOptions",
+        &["./tsconfig", "./tsconfig.json", "./tsconfig.base.json"],
+    );
     // Every mention is the import binding or a call; none declares it.
     let only_imported = bare_occurrences(code, NAME).iter().all(|&at| {
         let after = code[at + NAME.len()..].trim_start();
@@ -837,16 +842,37 @@ fn ts_jest_paths_mapper(text: &str, code: &str, after_name: &str) -> bool {
         })
         .count()
         == 1;
-    let read_tsconfigs_only = text.match_indices("tsconfig").all(|(at, _)| {
-        let quoted = |name: &str| {
-            ['\'', '"'].iter().any(|quote| {
-                text[..at].ends_with(&format!("{quote}./"))
-                    && text[at..].starts_with(&format!("{name}{quote}"))
-            })
+    first_argument
+        && from_ts_jest
+        && only_imported
+        && options_declared_once
+        && options_from_tsconfig
+}
+
+/// `true` when `text` binds `name` in a destructuring or named import
+/// directly from one of `sources`: `const { name } = require('source')` or
+/// `import { name } from 'source'`, other names in the braces allowed.
+fn bound_from(text: &str, name: &str, sources: &[&str]) -> bool {
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.match_indices(name).any(|(at, _)| {
+        if !compact[..at].ends_with(['{', ',']) {
+            return false;
+        }
+        let rest = &compact[at + name.len()..];
+        let Some(close) = rest.find('}') else {
+            return false;
         };
-        quoted("tsconfig") || quoted("tsconfig.json") || quoted("tsconfig.base.json")
-    });
-    first_argument && from_ts_jest && only_imported && options_declared_once && read_tsconfigs_only
+        if !rest[..close].chars().all(|c| is_ident_char(c) || c == ',') {
+            return false;
+        }
+        let after = &rest[close + 1..];
+        sources.iter().any(|source| {
+            ['\'', '"'].iter().any(|quote| {
+                after.starts_with(&format!("=require({quote}{source}{quote})"))
+                    || after.starts_with(&format!("from{quote}{source}{quote}"))
+            })
+        })
+    })
 }
 
 /// `true` unless `name` is declared once in the file, as a `const` with a

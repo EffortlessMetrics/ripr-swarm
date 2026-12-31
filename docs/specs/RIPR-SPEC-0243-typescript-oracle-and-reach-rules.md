@@ -3443,9 +3443,9 @@ read the call's arguments see them. The test must establish the reading:
   in three more forms only (#23026): a number or keyword, which is no
   mapping; ts-jest's `pathsToModuleNameMapper(compilerOptions.paths, ..)`, alone or
   spread into a literal, whose entries come from the `paths` of a tsconfig
-  that is read as a file of its own (the file must name the `ts-jest`
-  package, declare no function of that name, bind `compilerOptions` once
-  and name no tsconfig but `./tsconfig`, `./tsconfig.json` or
+  that is read as a file of its own (the file must bind the function from the
+  `ts-jest` package and declare none of that name, and bind
+  `compilerOptions` once, from `./tsconfig`, `./tsconfig.json` or
   `./tsconfig.base.json`); and a name (a shorthand property included) that the
   same file declares once as an untyped `const` with such a literal and
   uses nowhere else. Any other value (another call, a value another file

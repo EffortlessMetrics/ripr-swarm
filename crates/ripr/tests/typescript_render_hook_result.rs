@@ -623,6 +623,14 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "const { pathsToModuleNameMapper } = require('ts-jest');\nconst compilerOptions = { paths: { '@testing-library/react': ['./src/test-utils'] } };\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
         ),
         (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./aliases');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('./jest.helpers');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { preset: 'ts-jest', moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
             "vitest.config.ts",
             "import { lib } from './aliases';\nconst aliases = {} && lib;\nexport default { resolve: { alias: aliases } };\n",
         ),
@@ -671,6 +679,14 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         (
             "jest.config.js",
             "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { moduleNameMapper: { '\\\\.css$': '<rootDir>/style.js', ...pathsToModuleNameMapper(compilerOptions.paths) } };\n",
+        ),
+        (
+            "jest.config.ts",
+            "import { pathsToModuleNameMapper } from 'ts-jest';\nimport { compilerOptions } from './tsconfig.json';\n// replace ./tsconfig with the path to your tsconfig file\nexport default { preset: 'ts-jest', moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths, { prefix: '<rootDir>/' }) };\n",
+        ),
+        (
+            "vite.config.ts",
+            "export default { resolve: { alias: { '@': '/src' } as const } };\n",
         ),
         (
             "vite.config.ts",
