@@ -155,6 +155,70 @@ fn a_move_that_does_not_settle_keeps_the_doubt() -> Result<(), String> {
     Ok(())
 }
 
+/// A moved `mod.rs` takes the modules of its folder along (#23212).
+#[test]
+fn a_moved_folder_keeps_its_modules_below_it() -> Result<(), String> {
+    let index = "#[path = \"objects/mod.rs\"]\nmod moved;\n";
+    let files = |library: String, folder: &str, tree: String, extra: &'static str| {
+        vec![
+            ("src/lib.rs", library),
+            ("src/objects/mod.rs", folder.to_string()),
+            ("src/objects/tree.rs", tree),
+            (extra, "pub fn e() {}\n".to_string()),
+        ]
+    };
+    let library = format!("{index}{OWNER}{TESTS}");
+    let helper = "pub fn h() {}\n".to_string();
+    // The rest of the package, and a test inside the folder.
+    for (edited, files) in [
+        (
+            "src/lib.rs",
+            files(
+                library.clone(),
+                "mod tree;\n",
+                helper.clone(),
+                "src/unused.rs",
+            ),
+        ),
+        (
+            "src/objects/tree.rs",
+            files(
+                index.to_string(),
+                "mod tree;\n",
+                format!("{OWNER}{TESTS}"),
+                "src/unused.rs",
+            ),
+        ),
+    ] {
+        assert_eq!(class(edited, &files)?, "exposed", "{edited}");
+    }
+    // A second move inside the folder, and a file at the declared place, do
+    // not settle.
+    for (folder, extra) in [
+        ("#[path = \"tree.rs\"]\nmod other;\n", "src/unused.rs"),
+        ("mod tree;\n", "src/moved/tree.rs"),
+    ] {
+        let files = files(library.clone(), folder, helper.clone(), extra);
+        assert_ne!(class("src/lib.rs", &files)?, "exposed", "{folder} {extra}");
+    }
+    Ok(())
+}
+
+/// A moved file of another name keeps the doubt when it declares modules.
+#[test]
+fn a_moved_file_that_owns_no_folder_keeps_the_doubt() -> Result<(), String> {
+    let files = [
+        (
+            "src/lib.rs",
+            format!("#[path = \"objects/all.rs\"]\nmod moved;\n{OWNER}{TESTS}"),
+        ),
+        ("src/objects/all.rs", "mod tree;\n".to_string()),
+        ("src/objects/tree.rs", "pub fn h() {}\n".to_string()),
+    ];
+    assert_ne!(class("src/lib.rs", &files)?, "exposed");
+    Ok(())
+}
+
 /// Integration tests in directories share a helper of `tests/` (#23178).
 #[test]
 fn a_test_file_that_loads_a_shared_helper_takes_no_credit() -> Result<(), String> {

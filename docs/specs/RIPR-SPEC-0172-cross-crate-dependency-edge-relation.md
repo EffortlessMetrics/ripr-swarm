@@ -273,7 +273,9 @@ from the module path its place spells to the declaring file's path plus
 `name`, and moves nothing else. It settles when the named file is an indexed
 `src/` file of the package that declares no out-of-line module or `#[path]` of
 its own, no other declaration names it, by `#[path]` or by its place, and no
-other file sits at the default place of `name`. The owner's identity is then
+other file sits at the default place of `name`. A named file called `mod.rs`
+may declare out-of-line modules: every `src/` file below its directory then
+moves with it, `objects/tree.rs` to `moved::tree` (#23212). The owner's identity is then
 read with the moved files at their declared paths, so `super::limit(10)` in
 `#[path = "x_tests.rs"] mod tests;` names the module that declares it. A bare
 `limit(10)` behind `use super::*` in such a file does so only while no other

@@ -103,11 +103,13 @@ pub(super) fn moved_module_segments(
             let layout = plain_source_segments(index, target, package)?;
             let key = normalize_path(target);
             let source = sources.get(&key)?;
-            // Its own out-of-line modules would sit beside it.
-            if layout.is_empty()
-                || lexical_file_module_count(source) > 0
-                || has_path_attribute(source)
-            {
+            if layout.is_empty() || has_path_attribute(source) {
+                return None;
+            }
+            // Its own out-of-line modules sit beside it. Beside a `mod.rs`
+            // that is the folder its place owns, which moves whole (#23212).
+            let folder = lexical_file_module_count(source) > 0;
+            if folder && target.file_name().is_none_or(|file| file != "mod.rs") {
                 return None;
             }
             // A file its default parent also declares is two modules.
@@ -120,15 +122,32 @@ pub(super) fn moved_module_segments(
                 });
             let mut segments = parent.clone();
             segments.push(name.clone());
+            let mut moved = vec![(key, segments.clone())];
+            if folder {
+                for (place, paths) in by_place
+                    .range(layout.clone()..)
+                    .take_while(|(place, _)| place.starts_with(&layout))
+                    .filter(|(place, _)| place.len() > layout.len())
+                {
+                    let mut below = segments.clone();
+                    below.extend_from_slice(&place[layout.len()..]);
+                    moved.extend(paths.iter().map(|path| (path.clone(), below.clone())));
+                }
+            }
             // A file at the module's default place is compiled by nothing
             // here, yet its place spells the moved module's path.
             let default_taken = by_place
                 .range(segments.clone()..)
                 .take_while(|(place, _)| place.starts_with(&segments))
                 .flat_map(|(_, paths)| paths)
-                .any(|path| *path != key);
-            if declared_in_place || default_taken || placed.insert(key, segments).is_some() {
+                .any(|path| moved.iter().all(|(own, _)| own != path));
+            if declared_in_place || default_taken {
                 return None;
+            }
+            for (path, segments) in moved {
+                if placed.insert(path, segments).is_some() {
+                    return None;
+                }
             }
         }
     }
