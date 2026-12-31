@@ -27,7 +27,7 @@ use super::module_callees::{own_scope_bindings, own_scope_binds};
 use super::module_constants::{
     assigned_attribute_names, visit_exprs_in_statements, visit_statements, walk_expr,
 };
-use super::result_unread_store::deaf_stand_in::stand_in::names_none_of;
+use super::result_unread_store::deaf_stand_in::stand_in::{names_none_of, visit_every_expr};
 use super::sink_alignment::argument_names;
 use rustpython_parser::ast::{
     Arguments, Constant, Expr, ExprCall, ExprContext, Ranged, Stmt, StmtClassDef,
@@ -254,7 +254,7 @@ fn deaf_methods(
             parameters.extend(["sys".to_string(), "inspect".to_string()]);
             members.get(name.as_str()) == Some(&1)
                 && names_none_of(&parameters, |visit| {
-                    visit_exprs_in_statements(body, &mut |expr| visit(expr));
+                    visit_every_expr(body, visit);
                 })
                 && !replaced(name.as_str())
         })
