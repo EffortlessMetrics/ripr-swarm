@@ -625,7 +625,7 @@ fn hint_for_bare_table_is_a_line_to_set(before: &str) -> Result<(), String> {
 }
 
 /// The paragraph that says why detection left an adapter off (#17738).
-const DETECTION_REASON: &str = "on by itself when the root has";
+const DETECTION_REASON: &str = "on by itself when the root";
 
 /// #17738: with no language list, the note names what detection looked for and
 /// did not find. Adding one of the named files turns the adapter on, so the
@@ -654,7 +654,7 @@ fn an_undetected_preview_language_says_what_detection_looked_for() -> Result<(),
     // and under `src/`, and the sentence says the same.
     require(
         &screen,
-        "ripr turns TypeScript and JavaScript on by itself when the root has `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or `tests/`, or a `package.json` with JavaScript or TypeScript source beside it or under `src/`. It found none of these.",
+        "ripr turns TypeScript and JavaScript on by itself when the root, or a folder up to three down outside test, example and docs folders, has `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc`, or the root has TypeScript source under `src/` or `tests/` or a `package.json` with JavaScript or TypeScript source beside it or under `src/`. It found none of these.",
         true,
     )?;
     repo.write("requirements.txt", "")?;

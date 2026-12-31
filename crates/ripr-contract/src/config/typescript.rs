@@ -485,6 +485,8 @@ pub const TYPESCRIPT_WORKSPACE_CONTAINERS: &[&str] = &["packages", "apps", "libs
 /// npm/yarn/pnpm workspace selects the adapter. Excluded, vendored and
 /// hidden directories never count, so a `node_modules` or `dist` tree cannot
 /// enable the adapter; `package.json` alone stays a non-marker (#10941).
+/// Anywhere else a package counts only by its own project marker
+/// ([`marker_below_product_directories`]).
 #[cfg(any(feature = "lang-typescript", test))]
 fn detect_nested_typescript_package(root: &Path) -> bool {
     child_directories(root).into_iter().any(|child| {
@@ -510,7 +512,70 @@ fn detect_nested_typescript_package(root: &Path) -> bool {
             && child_directories(&child).iter().any(|package| {
                 detect_typescript_package_root(package, true) || detect_javascript_led_root(package)
             })
-    })
+    }) || marker_below_product_directories(root, 0)
+}
+
+/// How many directories below the root a project marker still selects
+/// TypeScript (`bindings/node/tsconfig.json`, `web/packages/x/tsconfig.json`),
+/// as deep as a nested Python package turns Python on.
+#[cfg(any(feature = "lang-typescript", test))]
+const NESTED_PROJECT_MARKER_MAX_DEPTH: usize = 3;
+
+/// Directories that hold sample, test or documentation projects, which say
+/// nothing about the repository's own languages. Read only for a marker more
+/// than one level below the root (#23646).
+#[cfg(any(feature = "lang-typescript", test))]
+const SUPPORT_DIRS: &[&str] = &[
+    "__fixtures__",
+    "__tests__",
+    "bench",
+    "benches",
+    "benchmark",
+    "benchmarks",
+    "doc",
+    "docs",
+    "e2e",
+    "example",
+    "examples",
+    "fixture",
+    "fixtures",
+    "sample",
+    "samples",
+    "template",
+    "templates",
+    "test",
+    "testdata",
+    "tests",
+    "third-party",
+    "third_party",
+    "website",
+];
+
+#[cfg(any(feature = "lang-typescript", test))]
+fn is_support_dir(name: &str) -> bool {
+    SUPPORT_DIRS
+        .iter()
+        .any(|directory| directory.eq_ignore_ascii_case(name))
+}
+
+/// Whether a project marker sits at most [`NESTED_PROJECT_MARKER_MAX_DEPTH`]
+/// directories below the root, and none of them is a support directory.
+/// `depth` counts the directories above `dir`.
+#[cfg(any(feature = "lang-typescript", test))]
+fn marker_below_product_directories(dir: &Path, depth: usize) -> bool {
+    depth < NESTED_PROJECT_MARKER_MAX_DEPTH
+        && child_directories(dir)
+            .iter()
+            .filter(|child| {
+                child
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| !is_support_dir(name))
+            })
+            .any(|child| {
+                has_typescript_project_marker(child)
+                    || marker_below_product_directories(child, depth + 1)
+            })
 }
 
 /// Which nested detection input a path below the root is.
@@ -549,6 +614,15 @@ pub fn nested_typescript_detection_input<S: AsRef<str>>(
     let source_dirs = typescript_source_dir_marker_name(child).is_none();
     if let Some(input) = package_detection_input(below, source_dirs, false) {
         return Some(input);
+    }
+    if let Some((file, directories)) = relative.split_last()
+        && (1..=NESTED_PROJECT_MARKER_MAX_DEPTH).contains(&directories.len())
+        && typescript_project_marker_name(file.as_ref()).is_some()
+        && directories
+            .iter()
+            .all(|name| enters(name.as_ref()) && !is_support_dir(name.as_ref()))
+    {
+        return Some(NestedDetectionInput::ProjectMarker);
     }
     let (package, inside) = below.split_first()?;
     if !TYPESCRIPT_WORKSPACE_CONTAINERS.contains(&child) || !enters(package.as_ref()) {

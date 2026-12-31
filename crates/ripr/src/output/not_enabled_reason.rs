@@ -41,7 +41,7 @@ pub(super) fn not_enabled_reason(
                 .filter(|dir| !beside_crate || *dir == "src")
                 .collect();
             Some(format!(
-                "ripr turns TypeScript and JavaScript on by itself when the root has {}, TypeScript source under {}, or a {} with JavaScript or TypeScript source beside it or under {}. It found none of these.",
+                "ripr turns TypeScript and JavaScript on by itself when the root, or a folder up to three down outside test, example and docs folders, has {}, or the root has TypeScript source under {} or a {} with JavaScript or TypeScript source beside it or under {}. It found none of these.",
                 one_of(TYPESCRIPT_PROJECT_MARKERS, ""),
                 one_of(TYPESCRIPT_SOURCE_DIR_MARKERS, "/"),
                 one_of(JAVASCRIPT_LED_MANIFESTS, ""),
