@@ -9,7 +9,7 @@ use super::budget;
 use super::builtins;
 use super::collections;
 use super::pattern::Pattern;
-use super::values::{BARE, Func, Role, TEXT_LIMIT, Value, builtin, prototype_of, text};
+use super::values::{BARE, Func, Role, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, prototype_of, text};
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 use std::collections::BTreeSet;
@@ -85,7 +85,10 @@ pub(super) struct Run<'a> {
     pub(super) owner_receivers: Vec<usize>,
     /// What a `throw` on the way out carries, from the statement to the
     /// handler or to the end of the call.
-    thrown: Option<Value<'a>>,
+    pub(super) thrown: Option<Value<'a>>,
+    /// An `async` function threw it: the promise is rejected, and only an
+    /// `await` throws it on.
+    rejected: bool,
     /// The changed statement, and whether it ran.
     pub(super) changed: Option<oxc_span::Span>,
     pub(super) changed_ran: bool,
@@ -125,6 +128,7 @@ impl<'a> Run<'a> {
             owner_calls: Vec::new(),
             owner_receivers: Vec::new(),
             thrown: None,
+            rejected: false,
             changed: None,
             changed_ran: false,
             globals: BTreeSet::new(),
@@ -411,6 +415,12 @@ impl<'a> Run<'a> {
             return None;
         }
         self.awaited |= awaited;
+        if result.is_none() {
+            self.rejected |= function.is_async;
+            if self.rejected && outer && !settled {
+                self.thrown = None;
+            }
+        }
         let value = result?;
         Some(
             if function.is_async && !matches!(value, Value::Promise(_)) {
@@ -707,6 +717,7 @@ impl<'a> Run<'a> {
                     other => (String::new(), vec![self.value(other, frame)?]),
                 };
                 self.thrown = Some(Value::Thrown(Rc::new((class, given))));
+                self.rejected = false;
                 return None;
             }
             Statement::BreakStatement(jump) if jump.label.is_none() => return Some(Flow::Break),
@@ -730,8 +741,9 @@ impl<'a> Run<'a> {
             return Some(ended);
         }
         let handler = attempt.handler.as_ref()?;
-        // Without a `throw` the reader met something it cannot follow.
-        self.thrown.take()?;
+        // Without a `throw` the reader met something it cannot follow, and a
+        // rejected promise nothing awaits is not caught here.
+        self.thrown.take().filter(|_| !self.rejected)?;
         let inner = self.frame(Some(frame), false, Vec::new());
         if let Some(error) = &handler.param {
             for name in error.pattern.get_binding_identifiers() {
@@ -901,7 +913,9 @@ impl<'a> Run<'a> {
             }
             Expression::AwaitExpression(awaited) => {
                 self.settle(&awaited.argument);
-                let value = self.value(&awaited.argument, frame)?;
+                let value = self.value(&awaited.argument, frame);
+                self.rejected = false;
+                let value = value?;
                 self.awaited = true;
                 Some(match value {
                     Value::Promise(value) => (*value).clone(),
@@ -1170,7 +1184,7 @@ impl<'a> Run<'a> {
             Value::Obj(_) | Value::Builtin(_) => {
                 if name == "toString"
                     && matches!(&object, Value::Obj(members)
-                        if members.iter().all(|(known, _)| known != name && !known.starts_with("__")))
+                        if members.iter().all(|(known, _)| known != name && !known.starts_with("__") && !known.starts_with(SYMBOL_KEY)))
                 {
                     return text("[object Object]").map(Some);
                 }
@@ -1199,7 +1213,9 @@ impl<'a> Run<'a> {
             Value::Func(_) if name == "apply" => {
                 let given = match args.get(1) {
                     None | Some(Value::Undefined | Value::Null) => Vec::new(),
-                    Some(Value::Arr(items) | Value::Args(items)) => items.to_vec(),
+                    Some(Value::Arr(items) | Value::Args(items)) => {
+                        items.iter().cloned().map(Value::filled).collect()
+                    }
                     Some(_) => return None,
                 };
                 self.call(&object, given)
@@ -1554,8 +1570,8 @@ fn binary_value<'a>(
                 by_text(a, b)
             }
             _ => {
-                let (a, b) = numbers()?;
-                by_number(&a, &b)
+                // Only a comparison takes a `bigint` beside a number.
+                by_number(&left.converted_number()?, &right.converted_number()?)
             }
         }))
     };

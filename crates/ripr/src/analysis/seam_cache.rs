@@ -1601,18 +1601,30 @@ fn inspect_cache_dir_attributed(
     // per-layer/full inspection: every descendant is owned.
     let mut stack = vec![(cache_dir.to_path_buf(), true, true)];
     while let Some((dir, owned, is_top_level)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            partially_readable = true;
-            continue;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                partially_readable = true;
+                continue;
+            }
         };
         for entry in entries {
-            let Ok(entry) = entry else {
-                partially_readable = true;
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    partially_readable = true;
+                    continue;
+                }
             };
-            let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
-                partially_readable = true;
-                continue;
+            let metadata = match std::fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    partially_readable = true;
+                    continue;
+                }
             };
             let file_type = metadata.file_type();
             if file_type.is_symlink() {
@@ -5448,7 +5460,7 @@ fn collect_named_workspace_files_by_name(
     directory: &Path,
     files: &mut [Vec<(PathBuf, Vec<u8>)>; 2],
 ) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
     for entry in entries.flatten() {
@@ -5489,13 +5501,20 @@ const MAX_WORKSPACE_LOCK_BYTES: u64 = 16 * 1024 * 1024;
 /// parse error, one of its lines) into ripr's output. The analysis manifest
 /// reader refuses the same entries (`committed_source::read_cargo_manifest`).
 /// Each kind of refusal reads as its own fixed placeholder, so the identity
-/// still changes when the entry does.
+/// still changes when the entry does. A committed-history run reads what
+/// `HEAD` holds (#21936).
 fn read_workspace_input(path: &Path, lock: bool) -> Vec<u8> {
     let limit = if lock {
         MAX_WORKSPACE_LOCK_BYTES
     } else {
         MAX_WORKSPACE_MANIFEST_BYTES
     };
+    if let Some(committed) = crate::analysis::committed_source::committed_bytes_at(path) {
+        return committed
+            .ok()
+            .filter(|bytes| bytes.len() as u64 <= limit)
+            .unwrap_or_else(|| b"<workspace input unreadable>".to_vec());
+    }
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {
             crate::bounded_input::read_cache_file_with_limit(path, limit)
@@ -5515,7 +5534,7 @@ pub(super) fn collect_named_workspace_files(
     file_name: &str,
     files: &mut Vec<(PathBuf, Vec<u8>)>,
 ) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
     for entry in entries.flatten() {
@@ -5552,7 +5571,7 @@ pub(crate) fn workspace_manifest_dir_prefixes(root: &Path) -> Vec<String> {
 }
 
 fn collect_manifest_dir_prefixes(root: &Path, directory: &Path, prefixes: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
         return;
     };
     for entry in entries.flatten() {

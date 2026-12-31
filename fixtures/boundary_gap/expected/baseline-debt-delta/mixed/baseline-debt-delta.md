@@ -10,7 +10,7 @@ Baseline: fixtures/boundary_gap/expected/baseline-debt-delta/mixed/baseline.json
 | New policy-eligible | 1 |
 | Acknowledged | 1 |
 | Suppressed | 1 |
-| Stale baseline entry | 0 |
+| Baseline entries not confirmed | 0 |
 | Invalid baseline entry | 1 |
 | Missing current input | 0 |
 

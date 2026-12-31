@@ -5,6 +5,7 @@
 use super::budget;
 use super::collections::{Collection, Passing};
 use super::pattern::Pattern;
+use oxc_span::ContentEq;
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -478,11 +479,18 @@ impl<'a> Value<'a> {
     }
 
     /// `Number(value)` of a primitive.
+    pub(super) fn converted_number(&self) -> Option<f64> {
+        match self {
+            Value::Big(number) if number.unsigned_abs() < 1 << 53 => Some(*number as f64),
+            other => other.to_number(),
+        }
+    }
+
+    /// The number arithmetic uses for the value; a `bigint` throws there.
     pub(super) fn to_number(&self) -> Option<f64> {
         Some(match self {
             Value::Undefined => f64::NAN,
             Value::Null => 0.0,
-            Value::Big(number) if number.unsigned_abs() < 1 << 53 => *number as f64,
             Value::Bool(flag) => f64::from(u8::from(*flag)),
             Value::Num(number) => *number,
             Value::Str(text) => {
@@ -578,9 +586,31 @@ impl<'a> Value<'a> {
     /// neither the order of the members nor one that holds `undefined`, and Chai's
     /// `equal` takes `0` and `-0` for the same.
     pub(super) fn always_differs(&self, other: &Self) -> bool {
+        let lists = |a: &[Self], b: &[Self]| {
+            a.len() != b.len() || a.iter().zip(b).any(|(a, b)| a.always_differs(b))
+        };
         match (self, other) {
-            (Value::Arr(a), Value::Arr(b)) => {
-                a.len() != b.len() || a.iter().zip(b.iter()).any(|(a, b)| a.always_differs(b))
+            (Value::Arr(a), Value::Arr(b)) | (Value::Args(a), Value::Args(b)) => lists(a, b),
+            (Value::Iterated(a), Value::Iterated(b)) => lists(&a.items, &b.items),
+            (Value::Thrown(a), Value::Thrown(b)) => a.0 != b.0 || lists(&a.1, &b.1),
+            (Value::Promise(a), Value::Promise(b)) => a.always_differs(b),
+            // Written the same, two functions may still hold other values, and
+            // two objects known by their class may differ or not.
+            (Value::Func(a), Value::Func(b)) => {
+                !a.body.content_eq(b.body) || !a.params.content_eq(b.params)
+            }
+            (Value::Regex(a), Value::Regex(b)) => a != b,
+            (Value::Host(a), Value::Host(b)) => a != b,
+            (Value::Keyed(a), Value::Keyed(b)) if !self.same_content(other) => {
+                let (Some(a_held), Some(b_held)) = (a.entries(), b.entries()) else {
+                    return false;
+                };
+                a.is_map != b.is_map
+                    || a_held.len() != b_held.len()
+                    || a_held
+                        .iter()
+                        .zip(&b_held)
+                        .any(|(a, b)| a.0.always_differs(&b.0) || a.1.always_differs(&b.1))
             }
             (Value::Obj(a), Value::Obj(b)) => {
                 let absent = Value::Undefined;
@@ -599,7 +629,8 @@ impl<'a> Value<'a> {
             (Value::Num(a), Value::Num(b)) if a.partial_cmp(b).is_some_and(Ordering::is_eq) => {
                 false
             }
-            _ => !self.same(other),
+            (Value::Hole, Value::Undefined) | (Value::Undefined, Value::Hole) => false,
+            _ => !self.same_content(other),
         }
     }
 

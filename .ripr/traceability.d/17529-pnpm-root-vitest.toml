@@ -1,0 +1,14 @@
+# Registers the pnpm workspace root runner (#17529) under RIPR-SPEC-0085.
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/tests/typescript_script_dispatch_verify_command.rs::a_pnpm_member_uses_the_root_runner_under_a_root_config",
+  "crates/ripr/tests/typescript_script_dispatch_verify_command.rs::a_pnpm_root_that_may_not_run_the_file_names_no_command",
+  "crates/ripr/tests/typescript_script_dispatch_verify_command.rs::a_pnpm_project_with_its_own_vitest_config_uses_the_root_runner",
+  "crates/ripr/src/analysis/language/typescript/package/pnpm_root_vitest/tests.rs::a_block_list_of_plain_patterns_is_read",
+  "crates/ripr/src/analysis/language/typescript/package/pnpm_root_vitest/tests.rs::only_a_whole_plain_vitest_script_starts_the_run",
+  "crates/ripr/src/analysis/language/typescript/package/pnpm_root_vitest/tests.rs::a_script_with_another_config_or_root_is_seen",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/package/pnpm_root_vitest.rs",
+]

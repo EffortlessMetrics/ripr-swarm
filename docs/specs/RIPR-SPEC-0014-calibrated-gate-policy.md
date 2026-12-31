@@ -155,7 +155,8 @@ and no candidate-feeding input up front instead of accepting it and failing
 later as `config_error` after writing reports (#7741). `--baseline` is a
 comparison input, not a candidate source (#7654). SARIF policy, receipts,
 recommendation calibration, mutation calibration, and baseline artifacts
-refine the decision only when present.
+refine the decision only when present. The gate warns with the count when items
+of a baseline's `entries` array name no gap and so cannot match one (#21195).
 
 ## Gate Modes
 
@@ -265,6 +266,10 @@ A policy-eligible candidate must satisfy all of these conditions:
    module proximity, name similarity, a test edit whose function could not be
    attributed, and the PR-wide `summary.unchanged_tests` flag never keep a
    candidate advisory, and a card without the field gets no waiver (#13893).
+   Nor does an edit that adds no code to the test: a comment, a blank line, or
+   a deleted line (#21177). Code added to the test does keep the candidate
+   advisory, whether or not static evidence credits it, because a right test
+   that `ripr` does not recognise must not block.
 
 Unknown-stage and opaque classes may remain visible as advisory decisions, but
 they must not block in the initial policy.
@@ -399,7 +404,8 @@ Top-level decision values are:
 - `blocked` - at least one policy-eligible candidate blocks under the explicit
   mode, a blocking exception-policy violation is present, or `calibrated-gate` finds in
   `analysis_scope` a changed file that was not read or parsed, or a malformed
-  `parser_declined_files` or `absent_changed_files` list.
+  `parser_declined_files` or `absent_changed_files` list, or finds that the
+  guidance was not shown to be read from the head commit (#21184).
 - `config_error` - required input or policy configuration is invalid.
 
 Per-candidate decision values are:
@@ -668,6 +674,10 @@ Calibrated gates must not:
   when no acknowledgement applies.
 - A configured-off or suppressed seam does not block and is counted as
   suppressed or not applicable.
+- A PR-guidance `static_limitation` row (a withheld changed seam, or a
+  `ripr check` finding with no guidance entry) is a `suppressed` decision and
+  never blocks. Rows carrying a check finding `id` also add a warning naming
+  their count (#20315).
 - A change that adds a boundary gap and switches its class off in `ripr.toml`
   exits 0 with status `advisory`, one suppressed decision for the gap and a
   warning that the range changes `ripr.toml`.

@@ -102,6 +102,56 @@ fn inline_unwrap_err_requires_an_equality_with_a_specific_error() {
     }
 }
 
+// #20742: the call bound first, then read with `.unwrap_err()`.
+#[test]
+fn bound_call_result_unwrap_err_pins_the_same_error() {
+    let read = |body: &str, line: &str| {
+        is_bound_result_error_assertion(line, &super::super::scan::call_result_variables(body))
+    };
+    let line = r#"assert_eq!(actual.unwrap_err(), PairError::Mismatch("x".into(), "y".into()));"#;
+    for binding in [
+        r#"let actual = pair("x", "y");"#,
+        r#"let actual: Result<usize, PairError> = Pair::new("x").join("y");"#,
+        r#"let pair_input = "x"; let actual = pair(pair_input, "y");"#,
+    ] {
+        let expected = !binding.contains("Pair::new");
+        assert_eq!(read(binding, line), expected, "{binding}");
+    }
+    assert!(read(
+        "let r = pair(1);",
+        "assert_eq!(PairError::Bad, r.expect_err(\"bad\"));"
+    ));
+
+    // The test built the error, replaced it, or the name is not one binding.
+    for binding in [
+        r#"let actual: Result<usize, PairError> = Err(PairError::Bad);"#,
+        r#"let actual = Err::<usize, PairError>(PairError::Bad);"#,
+        r#"let actual = keep(Err(PairError::Bad));"#,
+        r#"let actual = pair("x", "y").map_err(|_| PairError::Bad);"#,
+        r#"let actual = pair("x", "y"); let actual = other();"#,
+        r#"let mut actual = pair("x", "y"); actual = other();"#,
+        r#"let actual = pair("x", "y"); let (actual, _) = other();"#,
+        r#"let other = pair("x", "y");"#,
+        "",
+    ] {
+        assert!(
+            !read(binding, "assert_eq!(actual.unwrap_err(), PairError::Bad);"),
+            "{binding}"
+        );
+    }
+    // The assertion itself must still pin a specific error.
+    let body = r#"let actual = pair("x", "y");"#;
+    for line in [
+        "assert_eq!(actual.unwrap_err(), expected);",
+        "assert_ne!(actual.unwrap_err(), PairError::Bad);",
+        "assert_eq!(actual.unwrap(), PairError::Bad);",
+        "assert_eq!(actual.map_err(|_| PairError::Bad).unwrap_err(), PairError::Bad);",
+        "assert_eq!(actual_other.unwrap_err(), PairError::Bad);",
+    ] {
+        assert!(!read(body, line), "{line}");
+    }
+}
+
 // Control 3 (GENERIC): generic assertion without variant token → no upgrade.
 #[test]
 fn is_unwrap_err_bound_error_assertion_rejects_placeholder_only_string_payload()

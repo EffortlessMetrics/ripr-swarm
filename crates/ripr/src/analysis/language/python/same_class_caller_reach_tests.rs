@@ -60,7 +60,7 @@ fn finding_at_in(
 }
 
 fn assert_related_through(finding: &Finding, caller: &str) {
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
     assert!(
         finding
@@ -83,7 +83,11 @@ fn assert_related_through(finding: &Finding, caller: &str) {
         "expected `{prefix}`: {:?}",
         finding.evidence
     );
-    assert_eq!(finding.static_limit_kind, None, "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+        "{finding:?}"
+    );
 }
 
 fn assert_unrelated(finding: &Finding) {
@@ -142,7 +146,7 @@ const CHAIN_TESTS: &str =
 const CALLS_PARSE: &str = "from pkg.parser import Parser\n\n\ndef test_parse():\n    parser = Parser('a')\n    assert parser.parse('x, y') == ['x', 'y']\n";
 
 #[test]
-fn given_test_calls_public_method_when_private_callee_changes_then_weakly_exposed_without_oracle()
+fn given_test_calls_public_method_when_private_callee_changes_then_reached_without_a_gap_without_oracle()
 -> Result<(), String> {
     let finding = finding_at(
         PARSER_PY,
@@ -165,7 +169,7 @@ fn given_two_self_hops_when_innermost_method_changes_then_related_through_the_en
 
     // `parse` -> `_split` -> `_strip`; the test calls `parse`, so the nearest
     // caller the test relates to names the path.
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
     assert!(
         finding
@@ -179,7 +183,7 @@ fn given_two_self_hops_when_innermost_method_changes_then_related_through_the_en
 }
 
 #[test]
-fn given_test_constructs_class_when_helper_called_from_init_changes_then_weakly_exposed()
+fn given_test_constructs_class_when_helper_called_from_init_changes_then_reached_without_a_gap()
 -> Result<(), String> {
     let tests = "from pkg.parser import Parser\n\n\ndef test_width():\n    parser = Parser('ab')\n    assert parser.width == 3\n";
 
@@ -222,6 +226,124 @@ fn given_subclass_in_file_overrides_helper_when_base_helper_changes_then_unrelat
     let finding = finding_at(&source, CALLS_PARSE, "return self._strip(text.split(','))")?;
 
     assert_unrelated(&finding);
+    Ok(())
+}
+
+const STRIP: &str = "return [part.strip() for part in parts]";
+
+/// `PARSER_PY` below `header`, and a class `AsyncParser` with a `_strip` of its
+/// own.
+fn with_twin(header: &str, twin_bases: &str) -> String {
+    format!(
+        "{header}\n{PARSER_PY}\nclass AsyncParser{twin_bases}:\n    def _strip(self, parts):\n        return parts\n"
+    )
+}
+
+#[test]
+fn given_an_unrelated_class_with_the_same_method_when_the_helper_changes_then_reached_without_a_gap()
+-> Result<(), String> {
+    for (header, bases) in [
+        ("", ""),
+        ("import abc", "(abc.ABC)"),
+        (
+            "from pkg.base import Base\nfrom typing import Generic, TypeVar\nT = TypeVar('T')",
+            "(Base, Generic[T])",
+        ),
+        ("class Shared:\n    pass\n", "(Shared)"),
+    ] {
+        let finding = finding_at(&with_twin(header, bases), CALLS_PARSE, STRIP)?;
+        assert_related_through(&finding, "Parser.parse");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_class_that_may_descend_from_the_owners_when_the_helper_changes_then_unrelated()
+-> Result<(), String> {
+    for (bases, footer) in [
+        ("(Parser)", ""),
+        ("(Middle)", "class Middle(Parser):\n    pass\n"),
+        ("(Alias)", "Alias = Parser\n"),
+        ("(choose())", ""),
+        ("(*BASES)", ""),
+    ] {
+        let source = with_twin("", bases) + footer;
+        let finding = finding_at(&source, CALLS_PARSE, STRIP)?;
+        assert!(finding.related_tests.is_empty(), "{bases}: {finding:?}");
+    }
+    Ok(())
+}
+
+const PARAMETER_PY: &str = "class Parameter:
+    def __init__(self, decls):
+        self.name = self._parse(decls)
+
+    def _parse(self, decls):
+        raise NotImplementedError
+
+    def label(self):
+        return self._hint()
+
+
+class Option(Parameter):
+    def __init__(self, decls, prompt=None):
+        super().__init__(decls)
+        self.prompt = prompt
+
+    def _parse(self, decls):
+        return decls[0].lstrip('-')
+
+    def _hint(self):
+        return 'option ' + self.name
+";
+
+#[test]
+fn given_a_base_class_calls_the_method_when_it_changes_then_the_subclass_test_relates()
+-> Result<(), String> {
+    let builds = "from pkg.parser import Option\n\n\ndef test_name():\n    assert Option(['--shout']).name == 'shout'\n";
+    let finding = finding_at(PARAMETER_PY, builds, "return decls[0].lstrip('-')")?;
+    assert_related_through(&finding, "Option.__init__");
+
+    let calls = "from pkg.parser import Option\n\n\ndef test_label():\n    option = Option(['--shout'])\n    assert option.label() == 'option shout'\n";
+    let finding = finding_at(PARAMETER_PY, calls, "return 'option ' + self.name")?;
+    assert_related_through(&finding, "Option.label");
+    Ok(())
+}
+
+#[test]
+fn given_the_subclass_does_not_run_the_base_method_when_its_method_changes_then_unrelated()
+-> Result<(), String> {
+    let calls = "from pkg.parser import Option\n\n\ndef test_label():\n    option = Option(['--shout'])\n    assert option.label() == 'shout'\n";
+    let hint = "return 'option ' + self.name";
+    for (label, source) in [
+        (
+            "overridden without super",
+            format!("{PARAMETER_PY}\n    def label(self):\n        return self.name\n"),
+        ),
+        (
+            "two bases define the caller",
+            PARAMETER_PY.replace(
+                "class Option(Parameter):",
+                "class Labelled:\n    def label(self):\n        return 'x'\n\n\nclass Option(Labelled, Parameter):",
+            ),
+        ),
+        (
+            "a base that cannot be read",
+            PARAMETER_PY.replace("class Option(Parameter):", "class Option(Parameter, mixin()):"),
+        ),
+        (
+            "a subclass may override the method",
+            format!(
+                "{PARAMETER_PY}\n\nclass Flag(Option):\n    def _hint(self):\n        return 'flag'\n"
+            ),
+        ),
+    ] {
+        let finding = finding_at(&source, calls, hint)?;
+        assert!(finding.related_tests.is_empty(), "{label}: {finding:?}");
+    }
+    let other = "from pkg.parser import Parameter\n\n\ndef test_label():\n    assert Parameter(['--shout']).label() == 'shout'\n";
+    let finding = finding_at(PARAMETER_PY, other, hint)?;
+    assert!(finding.related_tests.is_empty(), "base only: {finding:?}");
     Ok(())
 }
 
@@ -275,8 +397,8 @@ fn given_nine_self_hops_when_innermost_method_changes_then_unrelated() -> Result
 }
 
 #[test]
-fn given_six_seven_and_eight_self_hops_when_owner_changes_then_weakly_exposed() -> Result<(), String>
-{
+fn given_six_seven_and_eight_self_hops_when_owner_changes_then_reached_without_a_gap()
+-> Result<(), String> {
     for hops in [6usize, 7, 8] {
         let source = self_hop_chain_source(hops);
         let finding = finding_at(&source, CHAIN_TESTS, "return 42")?;
@@ -286,7 +408,8 @@ fn given_six_seven_and_eight_self_hops_when_owner_changes_then_weakly_exposed() 
 }
 
 #[test]
-fn given_mutual_same_class_calls_when_leaf_changes_then_weakly_exposed() -> Result<(), String> {
+fn given_mutual_same_class_calls_when_leaf_changes_then_reached_without_a_gap() -> Result<(), String>
+{
     let source = "class Loop:
     def run(self):
         return self.a()
@@ -929,6 +1052,93 @@ fn given_getattr_that_does_not_name_a_called_prefixed_method_then_unrelated() ->
         "        def getattr(obj, name):\n            return str\n        return getattr(self, '_led_%s' % text)(text)\n",
         "        for getattr in text:\n            pass\n        return getattr(self, '_led_%s' % text)(text)\n",
         "        return (getattr := str) and getattr(self, '_led_%s' % text)(text)\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{body}: {finding:?}"
+        );
+        assert!(finding.related_tests.is_empty(), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+/// #21643: the dispatch forms visitor and command classes write. The name
+/// sits in a local bound once, or the lookup has a fallback to another method
+/// of the same receiver.
+#[test]
+fn given_name_local_or_same_receiver_fallback_when_the_method_changes_then_related()
+-> Result<(), String> {
+    for body in [
+        "        name = '_led_' + text\n        return getattr(self, name)(text)\n",
+        "        name = '_led_%s' % text\n        led = getattr(self, name, self.generic)\n        return led(text)\n",
+        "        name = f'_led_{text}'\n        if hasattr(self, name):\n            return getattr(self, name)(text)\n        return None\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if not led:\n            led = self.generic\n        return led(text)\n",
+        "        try:\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None) or self.generic\n        return led(text)\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_related_through(&finding, "Parser.parse");
+    }
+    // The standard two-letter handler prefixes.
+    let source = dispatch_source("        return getattr(self, 'do_' + text)(text)\n")
+        .replace("def _led_dot(", "def do_dot(");
+    assert_related_through(&dispatched_finding(&source)?, "Parser.parse");
+    Ok(())
+}
+
+/// #21643: a name local or a lookup local that may hold something else when
+/// the lookup or the call runs stays unread.
+#[test]
+fn given_name_local_or_fallback_outside_the_read_shapes_then_unrelated() -> Result<(), String> {
+    for body in [
+        // The name local is bound twice, after the lookup, by a loop, is a
+        // parameter, or is rebound by a walrus.
+        "        name = '_led_' + text\n        name = 'upper'\n        return getattr(self, name)(text)\n",
+        "        if text:\n            name = '_led_' + text\n        else:\n            name = 'other'\n        return getattr(self, name)(text)\n",
+        "        out = getattr(self, name)(text) if text else None\n        name = '_led_' + text\n        return out\n",
+        "        name = '_led_' + text\n        for name in ['other']:\n            pass\n        return getattr(self, name)(text)\n",
+        "        text = '_led_' + text\n        return getattr(self, text)(text)\n",
+        "        name = '_led_' + text\n        return (name := 'other') and getattr(self, name)(text)\n",
+        // The name local holds no one-slot name.
+        "        name = text\n        return getattr(self, name)(text)\n",
+        "        name = '_led_' + 'other'\n        return getattr(self, name)(text)\n",
+        // The second binding is not a fallback under `is None` / `not`.
+        "        led = getattr(self, '_led_' + text, None)\n        led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if text:\n            led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = str.upper\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = self.generic\n        led = str.upper\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = self.generic\n        for led in [str.upper]:\n            pass\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None)\n        if led is not None:\n            led = self.generic\n        return led(text)\n",
+        "        if led is None:\n            led = self.generic\n        led = getattr(self, '_led_' + text, None)\n        return text\n",
+        // A handler that binds something else, or a lookup bound twice.
+        "        try:\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = str.upper\n        return led(text)\n",
+        "        try:\n            led = getattr(self, '_led_' + text)\n            led = str.upper\n        except AttributeError:\n            led = self.generic\n        return led(text)\n",
+        "        try:\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = self.generic\n        finally:\n            led = str.upper\n        return led(text)\n",
+        // The `or` operand is never called.
+        "        led = getattr(self, '_led_' + text, None) or self.generic\n        return led\n",
+        "        led = self.generic or getattr(self, '_led_' + text)\n        return led(text)\n",
+        "        led = str.upper or getattr(self, '_led_' + text, None)\n        return led(text)\n",
+        "        led = getattr(self, 'gen' + text) or getattr(self, '_led_' + text)\n        return led(text)\n",
+        "        led = getattr(self, 'gen' + text, self.generic) or getattr(self, '_led_' + text)\n        return led(text)\n",
+        "        led = getattr(self, 'gen' + text, lambda value: value) or getattr(self, '_led_' + text)\n        return led(text)\n",
+        "        led = getattr(self, '_led_' + text, None) and self.generic\n        return led(text)\n",
+        // The one-slot name belongs to a nested scope or a comprehension target
+        // shadows the local.
+        "        def label():\n            name = '_led_' + text\n            return name\n        name = 'generic'\n        return getattr(self, name)(text)\n",
+        "        class Meta:\n            name = '_led_' + text\n        name = 'generic'\n        return getattr(self, name)(text)\n",
+        "        name = '_led_' + text\n        return [getattr(self, name)(text) for name in ('generic',)][0]\n",
+        // Two lookups bind the local, or the fallback is not at the top level.
+        "        led = getattr(self, '_led_' + text, None)\n        led = getattr(self, 'gen' + text, None)\n        if led is None:\n            led = self.generic\n        return led(text)\n",
+        "        try:\n            led = getattr(self, 'gen' + text)\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = self.generic\n        return led(text)\n",
+        "        led = getattr(self, 'gen' + text, None)\n        try:\n            led = getattr(self, '_led_' + text)\n        except AttributeError:\n            led = self.generic\n        return led(text)\n",
+        "        if led is None:\n            led = self.generic\n        led = getattr(self, '_led_' + text, None)\n        return led(text)\n",
+        // A `match` may bind the local: its bindings are not counted.
+        "        led = getattr(self, '_led_' + text, None)\n        if led is None:\n            led = self.generic\n        match text:\n            case led:\n                pass\n        return led(text)\n",
+        // One literal character is still too little.
+        "        return getattr(self, '_l' + text)(text)\n",
     ] {
         let finding = dispatched_finding(&dispatch_source(body))?;
         assert_eq!(
