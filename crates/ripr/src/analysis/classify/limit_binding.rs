@@ -99,7 +99,7 @@ pub(in crate::analysis) fn limit_call(probe: &Probe, owner: &FunctionSummary) ->
         (reserving_statement(&block, at)?, true)
     };
     let mut without = body.to_string();
-    without.replace_range(usize::from(taken.start())..usize::from(taken.end()), "");
+    without.replace_range(std::ops::Range::<usize>::from(taken), "");
     Some(LimitCall { without, room_only })
 }
 
@@ -118,7 +118,7 @@ pub(in crate::analysis) fn without_value_link(
     let parse = parse_clean_source_file_memoized(body)?;
     let taken = link_text(&value_link(parse.tree().syntax(), at)?)?;
     let mut without = body.to_string();
-    without.replace_range(usize::from(taken.start())..usize::from(taken.end()), "");
+    without.replace_range(std::ops::Range::<usize>::from(taken), "");
     Some(without)
 }
 
@@ -433,7 +433,7 @@ fn without_capacities(text: &str) -> Option<String> {
     taken.sort_by_key(|range| range.start());
     let mut rest = text.to_string();
     for range in taken.iter().rev() {
-        rest.replace_range(usize::from(range.start())..usize::from(range.end()), "");
+        rest.replace_range(std::ops::Range::<usize>::from(*range), "");
     }
     (!taken.is_empty()).then_some(rest)
 }
