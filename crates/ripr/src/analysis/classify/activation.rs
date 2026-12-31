@@ -2886,7 +2886,7 @@ fn row_expected_operands(
                 _ => return None,
             };
             let name = crate::analysis::syntax::dereferenced_identifier(&expected);
-            if is_plain_identifier(name)
+            if crate::analysis::syntax::is_row_access(name)
                 && in_site >= 2
                 && let Some(column) =
                     crate::analysis::syntax::constant_table_column(&test.body, name)
@@ -15091,7 +15091,7 @@ fn owner_argument_values_in(test: &TestSummary, argument: &str, text_cells: bool
         return vec![argument.trim().to_string()];
     }
     let name = crate::analysis::syntax::dereferenced_identifier(argument);
-    if !is_plain_identifier(name) {
+    if !crate::analysis::syntax::is_row_access(name) {
         return Vec::new();
     }
     let let_bound: Vec<String> =

@@ -1,0 +1,10 @@
+# Registers the parts of a row and the early stops (#23002) under RIPR-SPEC-0186.
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/array_row_argument_step.rs::rows_read_by_field_or_taken_apart_are_judged_one_by_one",
+  "crates/ripr/tests/array_row_argument_step.rs::a_loop_that_ends_early_runs_only_its_first_rows",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin/row_path.rs",
+]
