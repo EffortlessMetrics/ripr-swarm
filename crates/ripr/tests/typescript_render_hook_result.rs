@@ -291,6 +291,10 @@ fn a_value_the_test_can_change_after_the_render_keeps_its_reading() -> Result<()
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1) && useOther();\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBeDefined(new useOther);\n  expect(result.current.label).toBe('yes');",
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBeDefined(useOther`x`);\n  expect(result.current.label).toBe('yes');",
+        // `toThrow` calls what `expect` was handed, and `<<=` assigns.
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.reset).not.toThrow();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(useOther).not.toThrow();\n  expect(result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(useOther().count <<= 1).toBe(2);\n  expect(result.current.label).toBe('yes');",
         // No asserted read of the value at all.
         "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1);",
     ] {
@@ -535,6 +539,22 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         (
             "vitest.config.ts",
             "import { more } from './aliases';\nexport default { resolve: { alias: [].concat(more) } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nexport default { resolve: { alias: [{ find: '@', replacement: '/src' }, lib] } };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  resolve: {\n    // shared\n    alias,\n  },\n};\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  resolve: {\n    dedupe: [], // shared\n    alias,\n  },\n};\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nconst config = { resolve: { alias: [] as unknown[] } };\nconfig.resolve.alias.push(lib);\nexport default config;\n",
         ),
         (
             "jest.config.js",

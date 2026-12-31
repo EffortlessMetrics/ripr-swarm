@@ -93,12 +93,12 @@ fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
             .is_none_or(|at| line[at + 1..].trim().is_empty());
         let bytes = line.as_bytes();
         let assigns = bytes.iter().enumerate().any(|(at, byte)| {
+            let before = |back: usize| at.checked_sub(back).and_then(|at| bytes.get(at));
+            // `<<=` and `>>=` assign; `<=` and `>=` compare.
+            let shift_assign = matches!(before(1), Some(b'<' | b'>')) && before(2) == before(1);
             *byte == b'='
                 && !matches!(bytes.get(at + 1), Some(b'=' | b'>'))
-                && !matches!(
-                    at.checked_sub(1).and_then(|before| bytes.get(before)),
-                    Some(b'=' | b'!' | b'<' | b'>')
-                )
+                && (shift_assign || !matches!(before(1), Some(b'=' | b'!' | b'<' | b'>')))
         });
         one_statement
             && !assigns
@@ -375,8 +375,10 @@ fn reading(body: &str) -> Option<Reading<'_>> {
         return None;
     }
     let (binding, pattern_at) = binding_before(masked, call_at)?;
-    // A matcher that runs the test's own function on the value can write it.
-    if masked.contains(".toSatisfy(") {
+    // A matcher that runs the test's own function on the value can write
+    // it, and `toThrow` calls the function `expect` was handed
+    // (`expect(result.current.reset).not.toThrow()`).
+    if masked.contains(".toSatisfy(") || masked.contains(".toThrow") {
         return None;
     }
     let raw_at = call_at;
@@ -701,6 +703,24 @@ fn runner_config_maps_library(
     false
 }
 
+/// `text` without the comments and blanks at its end.
+fn before_comments(text: &str) -> &str {
+    let mut text = text.trim_end();
+    loop {
+        if text.ends_with("*/")
+            && let Some(open) = text.rfind("/*")
+        {
+            text = text[..open].trim_end();
+            continue;
+        }
+        let line_at = text.rfind('\n').map_or(0, |at| at + 1);
+        match text[line_at..].find("//") {
+            Some(comment) => text = text[..line_at + comment].trim_end(),
+            None => return text,
+        }
+    }
+}
+
 /// `true` when the bracketed value after a mapping key of `text` mentions
 /// Testing Library.
 fn mapping_names_library(text: &str) -> bool {
@@ -718,8 +738,16 @@ fn mapping_names_library(text: &str) -> bool {
             // `config.alias = more`) is a mapping this text cannot read.
             let member = text[..at].ends_with('.')
                 && text[..at].trim_end_matches('.').ends_with(is_ident_char);
+            // `config.alias.push(more)`: a method called on the member.
+            let method_call = after_key.strip_prefix('.').is_some_and(|method| {
+                method
+                    .trim_start_matches(is_ident_char)
+                    .trim_start()
+                    .starts_with('(')
+            });
             if (member || starts_word) && after_key.starts_with('[')
                 || member && after_key.starts_with('=') && !after_key.starts_with("==")
+                || member && method_call
             {
                 return true;
             }
@@ -728,8 +756,8 @@ fn mapping_names_library(text: &str) -> bool {
             }
             // A shorthand property (`{ alias }`, `{ alias, plugins }`), not
             // the word in a sentence.
-            let shorthand =
-                after_key.starts_with([',', '}']) && text[..at].trim_end().ends_with(['{', ',']);
+            let shorthand = after_key.starts_with([',', '}'])
+                && before_comments(&text[..at]).ends_with(['{', ',']);
             if !shorthand && !after_key.starts_with([':', '=']) {
                 return false;
             }
@@ -764,9 +792,20 @@ fn mapping_names_library(text: &str) -> bool {
             // An array of anything but object or string entries (`[lib]`)
             // and a value built on from the literal (`[].concat(more)`)
             // hold entries this text does not show; so does a spread.
-            let opaque_array = literal.starts_with('[')
-                && !literal[1..].trim_start().starts_with(['{', '"', '\''])
-                && !literal[1..].trim().is_empty();
+            let opaque_array = literal.strip_prefix('[').is_some_and(|entries| {
+                let mut depth = 0usize;
+                entries
+                    .split(|c: char| {
+                        match c {
+                            '{' | '[' | '(' => depth += 1,
+                            '}' | ']' | ')' => depth = depth.saturating_sub(1),
+                            _ => {}
+                        }
+                        c == ',' && depth == 0
+                    })
+                    .map(str::trim)
+                    .any(|entry| !entry.is_empty() && !entry.starts_with(['{', '"', '\'']))
+            });
             let built_on = rest[(end + 1).min(rest.len())..]
                 .trim_start()
                 .starts_with('.');

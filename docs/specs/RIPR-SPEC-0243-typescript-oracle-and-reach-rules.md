@@ -3441,9 +3441,10 @@ read the call's arguments see them. The test must establish the reading:
   or `paths` key (a whole key; a package name such as `tsconfig-paths` is
   not one). A mapping value that is not a literal object or array there (a
   variable, a call, a value another file exports, a shorthand property),
-  a literal with a spread in it, an array whose entries are not objects or
-  strings (`[lib]`), a literal that is built on (`[].concat(more)`) and a
-  member written through the key (`config.alias[..] = ..`) cannot be read
+  a literal with a spread in it, an array with an entry that is not an object
+  or a string (`[lib]`), a literal that is built on (`[].concat(more)`) and
+  a member written or called through the key (`config.alias[..] = ..`,
+  `config.alias.push(..)`) cannot be read
   and refuse (#23026). This is a text read of those names only: a pattern that matches the
   package without spelling it, or a config under another name, is not seen.
 - Only assertions follow the render: the declaration binds the result alone
@@ -3468,8 +3469,9 @@ read the call's arguments see them. The test must establish the reading:
   binding included), a write through `current` in any spelling (inside an
   `expect` argument too), an alias or destructure of `current`, a result or
   `current` handed to a call, an asserted expression with a call or an
-  operator in it, and a `toSatisfy` matcher, which runs the test's own
-  function on the value. Another object's `result` member and a member named
+  operator in it, a `toSatisfy` matcher, which runs the test's own
+  function on the value, and a `toThrow` matcher anywhere in the test,
+  which calls the function `expect` was handed. Another object's `result` member and a member named
   `expect` are not the bound name or the assertion entry.
 - The callback holds the test's only call of the hook, and every assertion
   that reads the value compares it with a literal. A second call or a
