@@ -18,6 +18,10 @@ mod sarif_uri_identity;
 mod scanner_path_states;
 #[path = "scoped_drill_in.rs"]
 mod scoped_drill_in;
+#[path = "sealed_assertion_21140.rs"]
+mod sealed_assertion_21140;
+#[path = "selector_miss_editor_fixture.rs"]
+mod selector_miss_editor_fixture;
 #[path = "self_type_respelling.rs"]
 mod self_type_respelling;
 #[path = "setter_field_read_21911.rs"]
@@ -34,6 +38,10 @@ mod should_panic_limit;
 mod sibling_effect_oracle;
 #[path = "sibling_module_forward_credit.rs"]
 mod sibling_module_forward_credit;
+#[path = "sibling_module_import.rs"]
+mod sibling_module_import;
+#[path = "single_exit_unwrap_pin.rs"]
+mod single_exit_unwrap_pin;
 #[path = "slice_boundary.rs"]
 mod slice_boundary;
 #[path = "slice_counter_oracle_independence.rs"]
@@ -62,12 +70,18 @@ mod standard_wrapper_disclosure;
 mod starter_examples;
 #[path = "string_continuation_text_probe_family.rs"]
 mod string_continuation_text_probe_family;
+#[path = "string_exit_other_input_20831.rs"]
+mod string_exit_other_input_20831;
 #[path = "struct_argument_same_value_21261.rs"]
 mod struct_argument_same_value_21261;
 #[path = "struct_field_same_value_20934.rs"]
 mod struct_field_same_value_20934;
 #[path = "subdirectory_root_repair_route.rs"]
 mod subdirectory_root_repair_route;
+#[path = "summary_comment_ledger_row.rs"]
+mod summary_comment_ledger_row;
+#[path = "suppression_warning_pointer.rs"]
+mod suppression_warning_pointer;
 #[path = "tail_witness_cfg_twin.rs"]
 mod tail_witness_cfg_twin;
 #[path = "task_first_facade.rs"]
@@ -82,8 +96,6 @@ mod test_file_macro_crate_path;
 mod test_file_type_call_identity;
 #[path = "tested_private_helper_reach_21668.rs"]
 mod tested_private_helper_reach_21668;
-#[path = "text_exit_other_input_20831.rs"]
-mod text_exit_other_input_20831;
 #[path = "text_format_21438.rs"]
 mod text_format_21438;
 #[path = "tier_value_flow_13037.rs"]
@@ -120,6 +132,10 @@ mod unindexed_guidance;
 mod unindexed_member_own_path;
 #[path = "unit_struct_super_import.rs"]
 mod unit_struct_super_import;
+#[path = "unmoved_argument_20444.rs"]
+mod unmoved_argument_20444;
+#[path = "unobserved_change.rs"]
+mod unobserved_change;
 #[path = "unowned_literal_edit.rs"]
 mod unowned_literal_edit;
 #[path = "unpolled_future_limit.rs"]
@@ -134,6 +150,12 @@ mod unread_boundary_input;
 mod unread_owner_result_field_repair_start;
 #[path = "unsafe_context.rs"]
 mod unsafe_context;
+#[path = "untaken_field_default.rs"]
+mod untaken_field_default;
+#[path = "untouched_part_read_22068.rs"]
+mod untouched_part_read_22068;
+#[path = "untracked_module_closing_line.rs"]
+mod untracked_module_closing_line;
 #[path = "unwritten_array_element.rs"]
 mod unwritten_array_element;
 #[path = "user_journeys.rs"]
@@ -166,6 +188,10 @@ mod workflow_publish_interruption;
 mod workspace_feature_unification;
 #[path = "wrapped_call_arguments_helper_chain.rs"]
 mod wrapped_call_arguments_helper_chain;
+#[path = "wrapper_fixed_argument.rs"]
+mod wrapper_fixed_argument;
+#[path = "wrapping_helper_20329.rs"]
+mod wrapping_helper_20329;
 #[path = "written_same_value_20986.rs"]
 mod written_same_value_20986;
 #[path = "zero_factor_product_19699.rs"]
