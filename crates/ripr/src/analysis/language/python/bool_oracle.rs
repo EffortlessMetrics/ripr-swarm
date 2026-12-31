@@ -63,10 +63,10 @@ pub(super) use method::{
 };
 
 use super::import_source_module_matches_owner;
-use super::parametrized_singleton_identity::singleton_identity_equality_gate;
 use super::module_constants::walk_expr;
 use super::module_value::assertion_expression;
 use super::parametrize::PythonParametrizeCases;
+use super::parametrized_singleton_identity::singleton_identity_equality_gate;
 use super::related_tests::related_test_relation;
 use super::sink_alignment::{binds_by_walrus, pattern_binds_name};
 use super::source_facts::parse_module_result;
@@ -184,9 +184,7 @@ pub(super) fn settle_parametrized_names(
         {
             let pinned = takes_value(&expected)
                 && !may_walrus_bind(function_text, &expected)
-                && unbound().is_some_and(|unbound| {
-                    binds_bool_none_singletons(&unbound, &expected)
-                });
+                && unbound().is_some_and(|unbound| binds_bool_none_singletons(&unbound, &expected));
             if pinned {
                 pin_parametrized_bool_identity(assertion);
             }
