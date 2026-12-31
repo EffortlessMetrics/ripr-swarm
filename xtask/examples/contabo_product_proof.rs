@@ -89,7 +89,9 @@ fn portfolio(source: &str, build_jobs: NonZeroUsize) -> Result<Vec<Step>, String
             // The importer rehearses the unpartitioned form: `test-shards` defaults
             // to 1 on the self-hosted routes it models, so this one condition (#10507)
             // is true there. Any other condition, or this one elsewhere, refuses.
-            if *name == "Required Rust tests" && field == "if: inputs.test-shards == 1" {
+            if matches!(*name, "Required Rust tests" | "Required Rust doctests")
+                && field == "if: inputs.test-shards == 1"
+            {
                 continue;
             }
             return Err(format!(

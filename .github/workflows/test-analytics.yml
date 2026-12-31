@@ -150,7 +150,7 @@ jobs:
 
       # Doctests are preserved exactly once: shard 1 runs the same command the
       # unsharded job ran. They remain a duplicate receipt; the blocking
-      # doctest owner is still `Required Rust doctests` in rust-gates.yml.
+      # doctest owner is still `Required Rust doctests` in rust-test-shards.yml.
       - name: Run doc tests (shard 1 only)
         if: matrix.shard == 1
         run: |

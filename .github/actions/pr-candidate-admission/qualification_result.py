@@ -28,7 +28,7 @@ STEPS = {
     "rust.all_features_check": (GATES, "Strict all-features ripr Clippy"),
     "rust.clippy": (GATES, "Strict workspace Clippy"),
     "rust.workspace_tests": (VERIFY, "Check the shards are a complete, disjoint, green cover"),
-    "rust.workspace_doc_tests": (GATES, "Required Rust doctests"),
+    "rust.workspace_doc_tests": (PACKED, "Required Rust doctests"),
     "repository.precommit": (GATES, "Repository policy preflight"),
     "evidence.promotion_honesty": (GATES, "Evidence promotion honesty"),
     "repository.agent_skills": (GATES, "Agent skill contracts"),

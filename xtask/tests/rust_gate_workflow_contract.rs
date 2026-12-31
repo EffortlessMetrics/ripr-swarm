@@ -3128,14 +3128,47 @@ exit "$status"
 /// conditioned so exactly one of them runs for each `test-shards` route.
 const RUST_ONLY_CLIPPY_COMMAND: &str =
     "cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings";
-const RUST_ONLY_CLIPPY_GATES_CONDITION: &str = "if: inputs.test-shards == 1";
+const UNSHARDED_ROUTE_CONDITION: &str = "if: inputs.test-shards == 1";
 const RUST_ONLY_CLIPPY_SHARD_CONDITION: &str = "if: ${{ matrix.shard == 2 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}";
 
 fn rust_only_clippy_violations(workflow: &str, shards: &str) -> Vec<String> {
+    handed_over_step_violations(
+        "Rust-only library Clippy",
+        RUST_ONLY_CLIPPY_COMMAND,
+        RUST_ONLY_CLIPPY_SHARD_CONDITION,
+        workflow,
+        shards,
+    )
+}
+
+/// The doctests (#20418): the gates job on the unsharded route, else shard 1,
+/// which already built the libraries they link.
+const DOCTEST_COMMAND: &str = "cargo test --workspace --doc";
+const DOCTEST_SHARD_CONDITION: &str = "if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' }}";
+
+fn doctest_violations(workflow: &str, shards: &str) -> Vec<String> {
+    handed_over_step_violations(
+        "doctest",
+        DOCTEST_COMMAND,
+        DOCTEST_SHARD_CONDITION,
+        workflow,
+        shards,
+    )
+}
+
+/// Each workflow has exactly one step whose whole script is `command`, under
+/// the condition that lets one of the two run for each `test-shards` route.
+fn handed_over_step_violations(
+    name: &str,
+    command: &str,
+    shard_condition: &str,
+    workflow: &str,
+    shards: &str,
+) -> Vec<String> {
     let mut findings = Vec::new();
     for (label, text, condition) in [
-        ("rust-gates", workflow, RUST_ONLY_CLIPPY_GATES_CONDITION),
-        ("shards", shards, RUST_ONLY_CLIPPY_SHARD_CONDITION),
+        ("rust-gates", workflow, UNSHARDED_ROUTE_CONDITION),
+        ("shards", shards, shard_condition),
     ] {
         // A step ends at the next step or at the next job/top-level key.
         let steps: Vec<Vec<&str>> = text
@@ -3148,12 +3181,12 @@ fn rust_only_clippy_violations(workflow: &str, shards: &str) -> Vec<String> {
             })
             .filter(|step: &Vec<&str>| {
                 step.iter()
-                    .any(|line| line.trim() == format!("run: {RUST_ONLY_CLIPPY_COMMAND}"))
+                    .any(|line| line.trim() == format!("run: {command}"))
             })
             .collect();
         let [step] = steps.as_slice() else {
             findings.push(format!(
-                "{label}: expected exactly one Rust-only library Clippy step, found {}",
+                "{label}: expected exactly one {name} step, found {}",
                 steps.len()
             ));
             continue;
@@ -3165,16 +3198,72 @@ fn rust_only_clippy_violations(workflow: &str, shards: &str) -> Vec<String> {
             .collect();
         if conditions != [condition] {
             findings.push(format!(
-                "{label}: the Rust-only library Clippy step must carry only `{condition}`, found {conditions:?}"
+                "{label}: the {name} step must carry only `{condition}`, found {conditions:?}"
             ));
         }
         if step.iter().any(|line| line.contains("continue-on-error")) {
             findings.push(format!(
-                "{label}: the Rust-only library Clippy step must not continue on error"
+                "{label}: the {name} step must not continue on error"
             ));
         }
     }
     findings
+}
+
+#[test]
+fn doctests_run_once_on_each_test_route() {
+    let findings = doctest_violations(WORKFLOW, SHARDS);
+    assert!(findings.is_empty(), "{findings:?}");
+}
+
+#[test]
+fn doctests_reject_removal_weakening_and_condition_drift() {
+    let run_line = format!("run: {DOCTEST_COMMAND}");
+    for (label, workflow, shards, expected) in [
+        (
+            "removed from the shards",
+            WORKFLOW.to_owned(),
+            SHARDS.replace(&run_line, "run: true"),
+            "shards: expected exactly one doctest step, found 0",
+        ),
+        (
+            "failure swallowed in the shards",
+            WORKFLOW.to_owned(),
+            SHARDS.replace(&run_line, &format!("{run_line} || true")),
+            "shards: expected exactly one doctest step, found 0",
+        ),
+        (
+            "removed from rust-gates",
+            WORKFLOW.replace(&run_line, "run: true"),
+            SHARDS.to_owned(),
+            "rust-gates: expected exactly one doctest step, found 0",
+        ),
+        (
+            "no shard runs it",
+            WORKFLOW.to_owned(),
+            SHARDS.replace(DOCTEST_SHARD_CONDITION, "if: ${{ matrix.shard == 3 }}"),
+            "shards: the doctest step must carry only `if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' }}`, found [\"if: ${{ matrix.shard == 3 }}\"]",
+        ),
+        (
+            "shard step made advisory",
+            WORKFLOW.to_owned(),
+            SHARDS.replace(
+                &format!("{DOCTEST_SHARD_CONDITION}\n"),
+                &format!("{DOCTEST_SHARD_CONDITION}\n        continue-on-error: true\n"),
+            ),
+            "shards: the doctest step must not continue on error",
+        ),
+    ] {
+        assert!(
+            workflow != WORKFLOW || shards != SHARDS,
+            "{label}: the mutation did not change either workflow"
+        );
+        let findings = doctest_violations(&workflow, &shards);
+        assert!(
+            findings.iter().any(|finding| finding == expected),
+            "{label}: expected {expected:?}, got {findings:?}"
+        );
+    }
 }
 
 #[test]
@@ -3203,9 +3292,7 @@ fn rust_only_library_lint_rejects_removal_weakening_and_condition_drift() {
         (
             "rust-gates runs it on every route",
             WORKFLOW.replace(
-                &format!(
-                    "{RUST_ONLY_CLIPPY_GATES_CONDITION}\n        run: cargo clippy -p ripr --lib"
-                ),
+                &format!("{UNSHARDED_ROUTE_CONDITION}\n        run: cargo clippy -p ripr --lib"),
                 "run: cargo clippy -p ripr --lib",
             ),
             SHARDS.to_owned(),

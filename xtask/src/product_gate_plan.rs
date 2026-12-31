@@ -113,8 +113,9 @@ mod tests {
 
     /// The one condition a declared runner step may carry (#10507): the hosted caller
     /// passes `test-shards: 2` and `rust-test-shards.yml` runs the same selection as
-    /// two partitions. Only the nextest row may carry it, spelled exactly, so the
-    /// doctest row and every other `if:` spelling stay rejected.
+    /// two partitions and the doctests in shard 1 (#20418). Only those two rows may
+    /// carry it, spelled exactly, so every other `if:` spelling stays rejected.
+    /// `rust_gate_workflow_contract` requires the shard's doctest step.
     const SANCTIONED_SHARD_CONDITION: &str = "        if: inputs.test-shards == 1";
 
     fn is_sanctioned_shard_condition(step: &[&str]) -> bool {
@@ -122,14 +123,17 @@ mod tests {
             .iter()
             .filter(|line| step_has_key(&[**line], "if"))
             .collect();
-        let nextest_row = product_gate_definitions()
-            .into_iter()
-            .find(|gate| gate.id == ProductGateId::WorkspaceTests)
-            .map(|gate| gate.command)
-            .unwrap_or_default();
         conditions.len() == 1
             && *conditions[0] == SANCTIONED_SHARD_CONDITION
-            && step.iter().any(|line| line.trim().ends_with(nextest_row))
+            && product_gate_definitions()
+                .into_iter()
+                .filter(|gate| {
+                    matches!(
+                        gate.id,
+                        ProductGateId::WorkspaceTests | ProductGateId::WorkspaceDocTests
+                    )
+                })
+                .any(|gate| step.iter().any(|line| line.trim().ends_with(gate.command)))
     }
 
     /// Workflow lines with shell `\` continuations joined, so a runner split
@@ -519,10 +523,14 @@ mod tests {
                 sanctioned_step,
                 "        id: rust-tests\n        if: inputs.test-shards == 1\n        continue-on-error: true\n",
             ),
-            // The same condition on the doctest row.
+            // Any other condition on the doctest row, or a second one.
             (
                 "      - name: Required Rust doctests\n",
+                "      - name: Required Rust doctests\n        if: always()\n",
+            ),
+            (
                 "      - name: Required Rust doctests\n        if: inputs.test-shards == 1\n",
+                "      - name: Required Rust doctests\n        if: inputs.test-shards == 2\n",
             ),
         ] {
             let edited = REQUIRED_WORKFLOW.replacen(from, to, 1);

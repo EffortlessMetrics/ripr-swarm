@@ -108,7 +108,7 @@ intentionally dual:
 | Subject | Required owner | Features | Evidence retained |
 | --- | --- | --- | --- |
 | lib, bin, integration, and example test binaries | `cargo nextest run --workspace --profile ci` | default | fresh `junit.xml` naming at least one test, plus `run-context.txt` with checkout SHA, tool versions, and blob identities of `Cargo.lock`, `.config/nextest.toml`, and `rust-gates.yml` |
-| Rust doctests | `cargo test --workspace --doc` | default | job log only |
+| Rust doctests | `cargo test --workspace --doc` | default | job log only (hosted: log of test shard 1) |
 | Perl adapter library tests | `cargo test -p ripr --lib --locked --features lang-perl -- perl` | default plus lang-perl | log of the PR evidence job |
 | Feature-specific lint | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` and `cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings` | all / Rust-only | required job logs |
 
@@ -134,11 +134,12 @@ Hosted sharded form (#10507, #12777, #20418). On the GitHub-hosted route the sam
 two `cargo nextest run --workspace --profile ci` jobs in `rust-test-shards.yml`,
 shard 1 with the library, program and example unit tests and the `xtask`
 integration tests, shard 2 with the other integration tests. They are started by `routed-rust.yml` in parallel with the hosted
-`rust-gates.yml` jobs: `Rust gates` (every other gate and doctests) and
+`rust-gates.yml` jobs: `Rust gates` (every other gate) and
 `PR evidence` (#20606). The gates
-job is called with `test-shards: 2`, so its own `rust-tests` step is skipped, the
-single `if: inputs.test-shards == 1` condition `xtask/src/product_gate_plan.rs` allows on
-that row. The self-hosted routes keep the unpartitioned step in their gates job.
+job is called with `test-shards: 2`, so its own `rust-tests` and doctest steps are
+skipped, by the single `if: inputs.test-shards == 1` condition
+`xtask/src/product_gate_plan.rs` allows on those two rows. Shard 1 runs the doctests
+with the same command, because it has already built the libraries they link. The self-hosted routes keep the unpartitioned step in their gates job.
 The two jobs run exactly the tests of the unsharded command because
 `rust-test-shards-verify` runs `xtask verify-test-shards` (the binary shard 1 built), which fails the
 hosted result unless each shard retained status 0, a run context naming this
@@ -159,7 +160,7 @@ the combined `junit.xml` and `run-context.txt` plus `shards-summary.txt` under
 the unsharded `<artifact>-nextest-<attempt>` name, so consumers of that
 evidence, including the Contabo product contract, read the same files. The
 Contabo importer accepts the one `if: inputs.test-shards == 1` condition on the
-nextest row (it rehearses the unpartitioned form) and refuses any other. The
+nextest and doctest rows (it rehearses the unpartitioned form) and refuses any other. The
 required Result waits for both the gates and the verified shards; neither
 parallel producer can substitute for the other.
 

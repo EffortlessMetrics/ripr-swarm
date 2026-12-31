@@ -879,7 +879,12 @@ jobs:
           retention-days: 5
 
       # Nextest does not execute Rust doctests; Cargo/rustdoc owns them (#3825).
+      # With `test-shards: 2`, shard 1 of rust-test-shards.yml runs the same
+      # command beside its own build. This job has no build with the test
+      # dependencies' features, so it compiled `ripr` again for four minutes to
+      # run three doctests (#20418).
       - name: Required Rust doctests
+        if: inputs.test-shards == 1
         run: cargo test --workspace --doc
 
       # Published schema vs real producer bytes on the candidate (#9505, #3920).
