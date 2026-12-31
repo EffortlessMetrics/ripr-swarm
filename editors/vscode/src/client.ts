@@ -26,16 +26,17 @@ import {
   windowsBatchShimCommandLine
 } from './serverResolver';
 import { PROBE_STDERR_LIMIT, windowsShellArguments } from './lspCompatibility';
-import { setupFilePath, hasUnsafeShellMetacharacter, redirectTargetMatches, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
+import { setupFilePath, hasUnsafeShellMetacharacter, redirectStaysInWorkspace, serverShellArg, isWindowsHost, normalizePath, sameWorkspaceRoot, rootMatchesWorkspace, objectField, stringField, boundedStringField, arrayLength, numberFieldValue, TEST_RUNNER_VERIFY_COMMAND_PREFIXES, testRunnerCommandLeavesScope } from './packetJson';
 import { riprDocumentSelectorsForWorkspace, integerSetting, extensionVersion, traceFromConfig, currentWorkspaceRootState, workspaceRootStateNoWorkspace, workspaceRootStateLabel, workspaceRootStateDetail, workspaceRootPickItems, ANALYZABLE_PROJECT_MARKERS, NESTED_PROJECT_MARKER_MAX_DEPTH } from './workspaceHelpers';
 import type { WorkspaceRootPickItem } from './workspaceHelpers';
 import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
 import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
 import { RiprStatusBarController } from './statusBar';
 import {
-  REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
   noSnapshotWorkspaceStatusLine,
+  routeQualityLine,
+  workspaceRunStatusLine,
   repairCockpitLeadsStatus,
   topLimitationHeadline,
   topLimitationNextStep,
@@ -49,6 +50,7 @@ import {
   firstPrRegenerationGuidance,
   firstPrTopRepairableGapLines,
   firstPrBlockedPacketLines,
+  firstPrManualReviewLines,
   firstPrSuppressedMessage,
   firstPrHasRepairPacket,
   firstPrPacketAllowsSummary,
@@ -292,6 +294,7 @@ const RIPR_CLIENT_COMMANDS: readonly string[] = [
   'ripr.copyAgentReceiptCommand',
   'ripr.copyAgentRepairCommand',
   'ripr.copyAgentVerifyCommand',
+  'ripr.copyBeforeSnapshotCommand',
   'ripr.copyContext',
   'ripr.copyCurrentRepairPacket',
   'ripr.copyFirstPrReceiptCommand',
@@ -663,6 +666,8 @@ export class RiprClientController {
    * review feedback.)
    */
   private startingPromise: Promise<void> | undefined;
+  /** Activation found no project here and nothing has started a server since. */
+  private noProjectIdle = false;
   /** In-flight start-failure toast; coalesced while `start()` awaits `startOnce`. (#5315) */
   private startFailureNotification: Promise<void> | undefined;
   /** Stale-server warnings already shown this session, so restarts do not repeat them (#13638). */
@@ -815,6 +820,7 @@ export class RiprClientController {
     if (state.roots.length === 0) {
       return;
     }
+    this.noProjectIdle = true;
     if (!this.runtime.getConfig(state.root ? vscode.Uri.file(state.root) : undefined).enabled) {
       this.updateStatus(disabledStatus());
       return;
@@ -827,6 +833,11 @@ export class RiprClientController {
       nextStep: 'Open the project root folder, or run ripr: Restart Server to start analysis here anyway (clicking the ripr status bar item does the same).'
     });
     await this.refreshSetupStatusFiles();
+  }
+
+  /** Whether the window is idle because it holds no recognized project. */
+  idleWithoutProject(): boolean {
+    return this.noProjectIdle;
   }
 
   /**
@@ -853,6 +864,7 @@ export class RiprClientController {
       return;
     }
 
+    this.noProjectIdle = false;
     this.workspaceRootState = this.resolveWorkspaceRootState();
     this.workspaceRoot = this.workspaceRootState.root;
     const config = this.runtime.getConfig(
@@ -2799,7 +2811,7 @@ export class RiprClientController {
               || this.status.kind === 'starting';
             liveLines.push(noSnapshotWorkspaceStatusLine(inProgress, REFRESH_DIAGNOSTICS_COMMAND_TITLE));
           } else if (runStatus) {
-            liveLines.push(`ripr workspace status: ${runStatus}`);
+            liveLines.push(workspaceRunStatusLine(runStatus));
           }
           // Summarise top actionable packet if present.
           const packet = s['top_actionable_packet'];
@@ -3262,15 +3274,11 @@ export class RiprClientController {
       this.showCockpitUnavailable(response, 'No route quality available — server not responding.');
       return;
     }
-    const routeQualitySummary = formatRouteQualitySummary(response.value['route_quality_summary']) ?? 'not_available';
+    const line = routeQualityLine(formatRouteQualitySummary(response.value['route_quality_summary']));
 
-    this.output.appendLine(`ripr route quality: ${routeQualitySummary}`);
+    this.output.appendLine(line);
     this.output.show();
-
-    const summary = routeQualitySummary !== 'not_available'
-      ? `ripr route quality: ${routeQualitySummary}`
-      : 'ripr route quality: not_available — no route quality report found.';
-    this.runtime.showInformationMessage(summary);
+    this.runtime.showInformationMessage(line);
   }
 
   private async diagnoseSetupAsync(): Promise<void> {
@@ -3543,8 +3551,8 @@ function statusTooltip(
   const lines = [status.summary];
   // #17414: the cockpit leads only when it carries something the user must
   // see (a saved queue, a fail-closed reason, or a setup blocker). On a normal
-  // first run with no saved gap report it moves to a labelled details section
-  // at the end, and one plain line takes its place here.
+  // first run with no saved gap report one plain line takes its place: every
+  // cockpit field would only repeat that there is no report (#21100).
   // With no project there is no evidence to report: the reason, the next
   // step and the setup context are the whole story.
   if (status.kind === 'noProject') {
@@ -3591,9 +3599,6 @@ function statusTooltip(
     const firstPrLines = firstPrPacketStatusLines(status, context);
     if (firstPrLines.length > 0) {
       lines.push('', ...firstPrLines);
-    }
-    if (!cockpitLeads) {
-      lines.push('', REPAIR_COCKPIT_DETAILS_HEADER, ...cockpitLines.slice(1));
     }
   }
   return lines.join('\n');
@@ -3940,27 +3945,24 @@ function repairFirstStatusLines(
   context: RiprStatusContext
 ): string[] {
   const queue = context.setupStatus.actionableQueue;
-  const lines = ['Editor repair cockpit:'];
-  lines.push(`Workspace actionable state: ${workspaceActionableState(queue)}`);
-  lines.push(`Current-file actionable state: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
+  const lines = ['Repair:'];
+  lines.push(`Saved gap report: ${workspaceActionableState(queue)}`);
+  lines.push(`This file: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
   if (queue.state === 'topActionableGap') {
-    lines.push(`Top repair item: ${queue.topRepair ?? 'not_available'}`);
+    lines.push(`Repair first: ${queue.topRepair ?? 'not reported'}`);
     const identity = queue.canonicalGapId ?? queue.seamId ?? queue.findingId;
     if (identity) {
       lines.push(`Top repair gap: ${identity}`);
     }
-    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not_available'}`);
-    lines.push(`Verify command: ${queue.verifyCommand ?? 'not_available'}`);
+    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not reported'}`);
+    lines.push(`Verify command: ${queue.verifyCommand ?? 'not reported'}`);
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
     lines.push('Next safe command: run ripr: Start or Continue Repair.');
   } else {
-    lines.push('Top repair item: not_available');
-    lines.push('Related test or target: not_available');
-    lines.push('Verify command: not_available');
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
     lines.push(`Next safe command: ${repairFirstFailClosedCommand(status, queue, context)}`);
   }
-  lines.push('Boundary: advisory static projection only; no source edits, generated tests, provider calls, mutation execution, gate decision, or merge approval.');
+  lines.push('This is advice from reading the code. ripr edits no files and runs no tests here, and this approves nothing.');
   return lines;
 }
 
@@ -4075,6 +4077,8 @@ function firstPrPacketStatusLines(
       ];
     case 'blocked':
       return firstPrBlockedPacketLines(packet);
+    case 'manualReview':
+      return firstPrManualReviewLines(packet);
     case 'found':
       return [
         `First PR packet: found; ${packet.relativePath} is advisory.`,
@@ -4274,8 +4278,6 @@ interface AnalysisStatusLimitation {
 }
 
 interface RiprAnalysisStatusPayload {
-  /** The run's typed outcome: its `kind` and its limitations are read here. */
-  analysis_outcome?: { kind?: string; limitations?: AnalysisStatusLimitation[] } | null;
   schema_version: string;
   kind: string;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'superseded' | 'stopped';
@@ -4310,6 +4312,8 @@ interface RiprAnalysisStatusPayload {
   unavailable_languages?: AnalysisStatusUnavailableLanguage[];
   /** #13636: gaps the committed snapshot now finds exposed; the server's rows. */
   resolved_findings?: AnalysisStatusResolvedFindings | null;
+  /** The run's typed outcome; only its `kind` and limitations are read here. */
+  analysis_outcome?: { kind?: string; limitations?: AnalysisStatusLimitation[] } | null;
   /** Profile-withheld findings from the committed snapshot (#5276): present
    * with a zero count when nothing is withheld, null without a snapshot. */
   withheld_findings?: {
@@ -4577,7 +4581,7 @@ export function statusForRunStatus(
     startHere?: AnalysisStatusStartHere;
   } = {}
 ): RiprStatusState {
-  const status = withStartHere(presentRunStatus(runStatus, input), input.startHere);
+  const status = withStartHere(runStatus, presentRunStatus(runStatus, input), input.startHere);
   // #2962: the validated unavailable-language rows ride on every status, not
   // only the `languageNotEnabled` presentation, so Diagnose Setup still prints
   // their availability state and remediation when a stale, deferred, cache,
@@ -4594,14 +4598,19 @@ export function statusForRunStatus(
 /**
  * #21212: the Problems list is sorted by severity and line, so the topmost row
  * is often one ripr could not classify. Name the finding `ripr check` leads
- * with in front of the next step. A stale, incomplete or otherwise degraded run
- * keeps its recovery as the only step.
+ * with in front of the next step. A run that covered only part of a large
+ * change names it too, as `ripr check` does: its findings hold, and many files
+ * have one. A stale or otherwise degraded run keeps its recovery as the only
+ * step.
  */
 function withStartHere(
+  runStatus: string | undefined,
   status: RiprStatusState,
   startHere: AnalysisStatusStartHere | undefined
 ): RiprStatusState {
-  const trusted = status.kind === 'analysisReady'
+  const partial = status.kind === 'analysisLimited' && runStatus === 'limited_partial_scope';
+  const trusted = partial
+    || status.kind === 'analysisReady'
     || status.kind === 'analysisDeferred'
     || status.kind === 'analysisFiltered'
     || status.kind === 'analysisStaticLimit';
@@ -4613,7 +4622,7 @@ function withStartHere(
   ) {
     return status;
   }
-  const place = `Look at ${startHere.file}:${startHere.line} first.`;
+  const place = `Look at ${startHere.file}:${startHere.line} first${partial ? ', of the part ripr analyzed' : ''}.`;
   return { ...status, nextStep: status.nextStep ? `${place} ${status.nextStep}` : place };
 }
 
@@ -4654,10 +4663,15 @@ function presentRunStatus(
   }
   // A clean checkout, or a diff with no changed behavior: "changes checked"
   // would claim work the run did not do. An unavailable language explains the
-  // empty scope better, and names what to do about it.
+  // empty scope better, and names what to do about it. A run that completed the
+  // spot inventory checked the whole workspace, and may list gaps beside an
+  // empty diff.
   if (
     (runStatus === 'seams_deferred' || runStatus === 'full')
     && EMPTY_SCOPE_OUTCOME_KINDS.has(input.outcomeKind ?? '')
+    && !(runStatus === 'full' && Array.isArray(input.components) && input.components.some(
+      (component) => component?.component === 'seam_inventory' && component.state === 'complete'
+    ))
     && validUnavailableLanguages(input.unavailableLanguages).length === 0
   ) {
     return {

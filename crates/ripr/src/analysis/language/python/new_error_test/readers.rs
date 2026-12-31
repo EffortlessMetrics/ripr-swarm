@@ -123,7 +123,7 @@ pub(super) fn exception_check_may_exist(
     // Pytest may still run what the analysis left out, so it may not name the
     // function.
     unread.iter().any(|file| {
-        std::fs::read(file).map_or(true, |bytes| {
+        crate::bounded_input::read_repository_file_bytes(file).map_or(true, |bytes| {
             mentions_identifier(&String::from_utf8_lossy(&bytes), owner.name)
         })
     })
@@ -539,7 +539,7 @@ fn other_texts(root: &Path) -> Option<Vec<String>> {
                 return None;
             }
             left = left.checked_sub(std::fs::metadata(&path).ok()?.len())?;
-            let bytes = std::fs::read(&path).ok()?;
+            let bytes = crate::bounded_input::read_repository_file_bytes(&path).ok()?;
             let text = String::from_utf8_lossy(&bytes);
             if (!prose || holds_code(&text)) && !text.contains("\"canonical_gap_id\"") {
                 if let Some(unescaped) = unescaped(&text) {
@@ -614,7 +614,7 @@ fn links_to_a_file_in(root: &Path, link: &Path) -> bool {
 fn starts_python(path: &Path) -> bool {
     use std::io::Read;
     let mut start = Vec::new();
-    std::fs::File::open(path)
+    crate::bounded_input::open_repository_file(path)
         .and_then(|file| file.take(80).read_to_end(&mut start))
         .map_or(true, |_| {
             let line = String::from_utf8_lossy(&start);
