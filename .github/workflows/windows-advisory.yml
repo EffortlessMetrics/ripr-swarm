@@ -414,7 +414,7 @@ jobs:
         timeout-minutes: 45
         shell: bash
         run: |
-          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 40 --log target/windows-build.log --status target/windows-build.status -- cargo test --workspace --no-run || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
+          mkdir -p target; target/advisory-run/xtask.exe windows-advisory-run --timeout-minutes 12 --log target/windows-build.log --status target/windows-build.status -- cargo test --workspace --no-run || echo "windows-advisory-run failed ($?); run 1 rebuilds and reports what is missing"; exit 0
 
       # #20633: on hosted Windows the build above can fail two ways: rustc runs
       # out of commit memory ("failed to mmap ... The paging file is too small
