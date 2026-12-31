@@ -419,6 +419,7 @@ mod returned_function;
 mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
+mod typing_marker_reexport;
 mod uncredited_bool_boundary;
 mod unevaluated_expression;
 mod verify_interpreter;

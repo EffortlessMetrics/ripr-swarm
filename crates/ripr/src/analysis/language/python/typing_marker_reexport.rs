@@ -1,0 +1,119 @@
+//! A typing marker that a module of the workspace hands on (#21883).
+//!
+//! `from ._compat import override` takes the name from a module that reads
+//! `if sys.version_info >= (3, 12): from typing import override` /
+//! `else: from typing_extensions import override`, or that falls back to
+//! `def override(method): return method`. Either way the decorated method is
+//! handed back, so a call of it runs the body as written.
+//!
+//! The recognizer is closed. Every binding of the name in that module, in any
+//! scope, is a `final` / `override` import from `typing` or
+//! `typing_extensions`, or an undecorated function that only returns its one
+//! argument, and each stands at the top level or under an `if` / `try` there.
+//! At least one is the import. Nothing in the module may rebind the name
+//! behind the walk (a `global`, a walrus, a star import, a namespace write),
+//! and the workspace holds no top-level `typing` module of its own.
+
+use super::module_constants::ModuleBindingFacts;
+use rustpython_parser::ast::{self, Expr, Stmt};
+use std::path::PathBuf;
+
+const TYPING_MODULES: [&str; 2] = ["typing", "typing_extensions"];
+const MARKERS: [&str; 2] = ["final", "override"];
+
+/// Whether `name` in the module `statements` (read from `source`) is only
+/// ever a typing marker or a function that returns its argument. `bindings`
+/// is how often any scope of the module binds the name.
+pub(super) fn hands_on_typing_marker<'a>(
+    name: &str,
+    source: &str,
+    statements: &[Stmt],
+    bindings: usize,
+    workspace: impl IntoIterator<Item = &'a PathBuf>,
+) -> bool {
+    let mut forms = Forms::default();
+    count_forms(statements, name, &mut forms);
+    if forms.imports == 0 || forms.imports + forms.identities != bindings {
+        return false;
+    }
+    let facts = ModuleBindingFacts::of(source, statements);
+    !facts.may_rebind(name)
+        && !facts.may_assign_attribute(name)
+        && !super::type_checking_block::workspace_may_shadow_typing(workspace)
+}
+
+#[derive(Default)]
+struct Forms {
+    imports: usize,
+    identities: usize,
+}
+
+/// Counts the accepted bindings of `name` at the top level and under the
+/// `if` and `try` statements there. A binding anywhere else is left to the
+/// caller's count of all bindings, which then disagrees.
+fn count_forms(statements: &[Stmt], name: &str, forms: &mut Forms) {
+    for statement in statements {
+        match statement {
+            Stmt::ImportFrom(import)
+                if import.level.is_none_or(|level| level.to_usize() == 0)
+                    && import
+                        .module
+                        .as_ref()
+                        .is_some_and(|module| TYPING_MODULES.contains(&module.as_str())) =>
+            {
+                forms.imports += import
+                    .names
+                    .iter()
+                    .filter(|alias| {
+                        alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name
+                            && MARKERS.contains(&alias.name.as_str())
+                    })
+                    .count();
+            }
+            Stmt::FunctionDef(function)
+                if function.name.as_str() == name && only_returns_its_argument(function) =>
+            {
+                forms.identities += 1;
+            }
+            Stmt::If(branch) => {
+                count_forms(&branch.body, name, forms);
+                count_forms(&branch.orelse, name, forms);
+            }
+            Stmt::Try(attempt) => {
+                count_forms(&attempt.body, name, forms);
+                for ast::ExceptHandler::ExceptHandler(handler) in &attempt.handlers {
+                    count_forms(&handler.body, name, forms);
+                }
+                count_forms(&attempt.orelse, name, forms);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// `def override(method): ["""Doc."""] return method`, with no decorator, no
+/// default and no other parameter.
+fn only_returns_its_argument(definition: &ast::StmtFunctionDef) -> bool {
+    let arguments = &definition.args;
+    let parameter = match (arguments.posonlyargs.as_slice(), arguments.args.as_slice()) {
+        ([parameter], []) | ([], [parameter]) => parameter,
+        _ => return false,
+    };
+    if !definition.decorator_list.is_empty()
+        || !arguments.kwonlyargs.is_empty()
+        || arguments.vararg.is_some()
+        || arguments.kwarg.is_some()
+        || parameter.default.is_some()
+    {
+        return false;
+    }
+    let Some((Stmt::Return(returned), before)) = definition.body.split_last() else {
+        return false;
+    };
+    matches!(returned.value.as_deref(), Some(Expr::Name(value))
+        if value.id.as_str() == parameter.def.arg.as_str())
+        && before.iter().all(|statement| {
+            matches!(statement, Stmt::Expr(expression)
+                if matches!(expression.value.as_ref(), Expr::Constant(_)))
+        })
+}
