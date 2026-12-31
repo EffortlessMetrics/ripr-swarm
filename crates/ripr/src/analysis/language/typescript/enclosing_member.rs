@@ -90,9 +90,7 @@ pub(super) fn is_named_function_call(body: &str, code: &str, at: usize, name: &s
         return true;
     };
     let before = code[..dot_at].trim_end();
-    let ident_start = before
-        .trim_end_matches(is_javascript_identifier_char)
-        .len();
+    let ident_start = before.trim_end_matches(is_javascript_identifier_char).len();
     if ident_start > 0 && before.as_bytes().get(ident_start - 1) == Some(&b'.') {
         return true;
     }
