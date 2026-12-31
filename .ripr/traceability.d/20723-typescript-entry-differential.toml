@@ -1,6 +1,5 @@
 # Differential evaluation through a same-module caller (#20723).
-[[extend]  "crates/ripr/tests/typescript_entry_differential.rs::a_file_with_anything_outside_the_whitelist_earns_nothing",
-]
+[[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_entry_differential.rs::an_added_arm_is_credited_by_exact_assertions_on_the_exported_caller",
@@ -21,4 +20,5 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::a_value_is_shown_as_javascript_spells_it_on_one_bounded_line",
   "crates/ripr/src/analysis/language/typescript/classifier/entry_differential/tests.rs::the_old_module_takes_every_changed_line_back",
   "crates/ripr/tests/typescript_entry_differential.rs::a_runner_setting_that_may_stop_the_test_earns_nothing",
+  "crates/ripr/tests/typescript_entry_differential.rs::a_file_with_anything_outside_the_whitelist_earns_nothing",
 ]
