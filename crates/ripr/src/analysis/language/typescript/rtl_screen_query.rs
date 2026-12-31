@@ -577,7 +577,7 @@ fn string_literal_prefix(text: &str) -> Option<(String, &str)> {
 }
 
 fn is_ident(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
+    crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'
 }
 
 fn collapse_whitespace(text: &str) -> String {
@@ -838,17 +838,19 @@ pub(crate) fn renders_outside_test_bodies(source: &str, tests: &[TypeScriptTest]
 fn renders_other_component(source: &str, owner: &str) -> bool {
     source.match_indices('<').any(|(idx, _)| {
         let before = source[..idx].chars().next_back();
-        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$')) {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$')) {
             return false;
         }
         let rest = &source[idx + 1..];
         let end = rest
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '.')))
+            .find(|ch: char| {
+                !(crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$' | '.'))
+            })
             .unwrap_or(rest.len());
         let name = &rest[..end];
         name != owner
-            && (name.starts_with(|ch: char| ch.is_ascii_uppercase())
-                || (name.contains('.') && name.starts_with(|ch: char| ch.is_ascii_alphabetic())))
+            && (name.starts_with(char::is_uppercase)
+                || (name.contains('.') && name.starts_with(char::is_alphabetic)))
     })
 }
 
@@ -931,7 +933,8 @@ fn owner_only_tag<'a>(
     owner: &str,
     props: &mut Vec<arm::Props>,
 ) -> Option<&'a str> {
-    let is_name = |ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '-' | '.');
+    let is_name =
+        |ch: char| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$' | '-' | '.');
     if let Some(rest) = after_lt.strip_prefix('>') {
         return Some(rest);
     }
