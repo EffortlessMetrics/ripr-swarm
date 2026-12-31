@@ -1816,9 +1816,11 @@ names the changed class, a subclass of it or such a function, or gives the
 other class anything but literals and results of such classes: a fixture's value
 may be an object of the changed class, which `str(self.inner)` then runs. The
 same holds for what the test hands such an object later, by a write to it or to
-its class, or in a call (`other.add(inner)`, `other.kids.append(inner)`), and for
-an object, or a part of it, that the test gives to a function that may change it
-(`fill(other)`) or a second name (`kids = other.kids`). The credit
+its class, or in a call (`other.add(inner)`, `other.kids.append(inner)`), for an
+object or class, or a part of it, that the test gives to a function that may
+change it (`fill(other)`), puts in a container or names again
+(`kids = other.kids`), and for a write to an attribute of anything but `self`
+(`lib.part = make`). The credit
 stays too when the class reads a name that the file hands the changed class to:
 `REGISTRY["c"] = NoOption("q")`, `REGISTRY.append(NoOption)`, or a decorator,
 `__init_subclass__` or constructor that writes to `REGISTRY`. A module name bound

@@ -317,6 +317,17 @@ fn a_value_handed_to_the_object_later_keeps_its_credit() -> Result<(), String> {
         "add = error.add",
         "FileError.kids.append(inner)",
         "FileError.kids = [inner]",
+        "fill(FileError)",
+        "pair = (error, 1)",
+        "(kids := error.kids).append(inner)",
+        "for error.kids in [[inner]]: pass",
+        "(error.kids,) = ([inner],)",
+        "for kid in error.kids: kid.add(inner)",
+        "[error.add(kid) for kid in inner]",
+        "list(map(error.add, inner))",
+        "vars(error)['kids'] = [inner]",
+        "error.__dict__['kids'] = [inner]",
+        "m.part = make",
     ] {
         assert_eq!(class_of_later(handed)?, ExposureClass::Exposed, "{handed}");
     }
@@ -329,6 +340,9 @@ fn a_value_handed_to_the_object_later_keeps_its_credit() -> Result<(), String> {
         "assert len(error.kids) == 0",
         "print(error)",
         "fill(inner)",
+        "self.kept = inner",
+        "with pytest.raises(FileError): fill(inner)",
+        "assert not error.kids and error.kids != [1]",
     ] {
         assert_eq!(
             class_of_later(handed)?,
