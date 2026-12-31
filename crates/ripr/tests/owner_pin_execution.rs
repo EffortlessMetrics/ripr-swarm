@@ -1547,7 +1547,7 @@ fn wrapper_argument_admission_matches_runtime() -> Result<(), String> {
             "pass_through",
             format!("{wrap}\nfn _uses() {{ wrap!(assert_eq!(1, 1)); }}\n{inline_tests}"),
             None,
-            false,
+            true,
             true,
             1,
         ),
