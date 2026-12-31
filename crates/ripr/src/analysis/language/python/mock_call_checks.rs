@@ -79,7 +79,8 @@ impl OwnerCall {
             .map(|(_, body)| {
                 let mut outer = Names::new();
                 for (name, value) in bound_once(&body, &stores(&body)) {
-                    keep(&mut outer, name, value_of(&value, &outer));
+                    let value = value_of(&value, &outer);
+                    keep(&mut outer, name, value);
                 }
                 outer
             })
@@ -97,7 +98,8 @@ impl OwnerCall {
             keep(&mut names, parameter.name.clone(), value);
         }
         for (name, value) in &self.locals {
-            keep(&mut names, name.clone(), value_of(value, &names));
+            let value = value_of(value, &names);
+            keep(&mut names, name.clone(), value);
         }
         names
     }
@@ -265,6 +267,7 @@ fn values_differ(old: &str, new: &str, names: &Names) -> bool {
 }
 
 /// What one test reads of the changed call.
+#[derive(Debug)]
 pub(super) struct MockCallChecks {
     changed: Changed,
     /// The mock and the method the owner calls on it (empty for `mock(..)`).
