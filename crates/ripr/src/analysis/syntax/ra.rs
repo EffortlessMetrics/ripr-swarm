@@ -2169,6 +2169,37 @@ pub(crate) fn module_path_targets(source: &str) -> Option<Vec<ModulePathTarget>>
     )
 }
 
+/// The `#[path]` literals of the `mod name;` items that sit in inline modules
+/// (`mod store { #[path = "h.rs"] mod handle; }`), each with those modules,
+/// outermost first. rustc resolves the literal below the directory they own.
+/// `None` when the source is not parser-valid, a target is not one literal, or
+/// an enclosing module moves that directory by a `#[path]` of its own.
+pub(crate) fn nested_module_path_literals(source: &str) -> Option<Vec<(Vec<String>, String)>> {
+    let parse = parse_clean_source_file(source)?;
+    let mut literals = Vec::new();
+    for module in parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .filter(|module| module.item_list().is_none())
+        .filter(|module| enclosing_inline_modules(module).is_some_and(|inline| !inline.is_empty()))
+    {
+        let attributes = module
+            .attrs()
+            .map(|attr| attr.syntax().text().to_string())
+            .collect::<Vec<_>>();
+        match path_target_from_attributes(&attributes) {
+            ModulePathTarget::Default => {}
+            ModulePathTarget::Literal(literal) => {
+                literals.push((block_inline_modules(&module)?, literal));
+            }
+            ModulePathTarget::Unknown => return None,
+        }
+    }
+    Some(literals)
+}
+
 /// The block-level out-of-line `mod name;` declarations of `source`, through
 /// the producer the index uses: an `include!`d fragment that is not an indexed
 /// Rust file still pastes them into its including unit (#20044). `None` when
