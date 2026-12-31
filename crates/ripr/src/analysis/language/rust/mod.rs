@@ -23,6 +23,7 @@ pub(crate) mod oracles;
 mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
+mod probe_tasks;
 pub(crate) mod probes;
 mod program_tests;
 mod proof_harness;
@@ -1007,7 +1008,9 @@ fn outer_attributes_before(code: &[u8], at: usize) -> Vec<String> {
             }
         }
     } else if code[..end].ends_with(b"pub")
-        && (end == 3 || !(code[end - 4].is_ascii_alphanumeric() || code[end - 4] == b'_'))
+        && (end == 3
+            || !((code[end - 4].is_ascii_alphanumeric() || !code[end - 4].is_ascii())
+                || code[end - 4] == b'_'))
     {
         end = skip_space(end - 3);
     }
@@ -4134,7 +4137,8 @@ impl RustAdapter {
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
             &analyzable_changed_files,
             index.tests().iter(),
-        );
+        )
+        .with_helpers(&analyzable_changed_files, index.functions().iter());
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
         // #20854: what else the diff changes may be what a test expects.
         let moved_expectations = classify::MovedExpectations::new(
@@ -4731,7 +4735,7 @@ impl RustAdapter {
                             .map(|_| ClassifiedProbe::Panicked)
                             .collect()
                     } else {
-                        seeded_probes.par_iter().map(classify_one).collect()
+                        probe_tasks::classify_each(&seeded_probes, classify_one)
                     }
                 })
             });

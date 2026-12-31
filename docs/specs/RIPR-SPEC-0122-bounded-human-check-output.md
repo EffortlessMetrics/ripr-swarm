@@ -138,6 +138,11 @@ line can be counted: a comment, a regular expression, a template, a prefixed
 or triple-quoted string, an unclosed quote, or a line with `{` or `;` that
 leaves a bracket open keeps the first line as it is (#21212).
 
+When the action line of a TypeScript or JavaScript finding says ripr cannot
+tell whether the test at one location covers the change, `Related test` shows
+the row that holds that location, so both lines name one test. A finding that
+shows no related test still shows none (#21212).
+
 When ripr could not confirm that the related test's assertion observes the
 change (`observation_unconfirmed`), the next line says how to settle it: `To
 settle it: run that test, undo only this change and run it again; if only the
@@ -214,7 +219,10 @@ limitation: with no preview-language advisory, or for Rust switched off in
 pointer names languages that are off, one line names each of them
 (`1 changed TypeScript file and 1 changed Python file`), and with more than one
 off language a single `[languages] enabled = [...]` block after all notes
-enables every one of them (#15288). A limitation from an enabled adapter
+enables every one of them (#15288). The list replaces project detection, so it
+also names every language already on for the root, whether or not the diff
+touches it; the `ripr repair` message for a language that is off does the same
+(#22768). A limitation from an enabled adapter
 whose run was unavailable or invalid keeps its own pointer line. `Limitation:` lines that name
 a file print above those that only count items across the project (#20297).
 The static-limited `State:` line reads `ripr cannot tell from reading
@@ -580,6 +588,12 @@ after it: they stand above the code they introduce, so they used to win the tie
 and `Start here` named `class Conf(Base):` or an import. The order between
 classes does not change, and a declaration that is the only finding of its class
 still leads.
+A parameter on a line of its own (#22653, `cert: CertTypes | None = None,`) comes after
+the body too: a call argument below it is where the value is used. It is known
+by its annotation and a comma outside brackets and strings; a parameter
+without an annotation keeps its place.
+The first and the last line of an annotation that spans lines (`pre_load: (` and
+`) = None,`) come after the body in the same way.
 A line that also holds code keeps its place (#21952): a header with
 its body on the same line (`def add(x): return x + 1`), a closing line that goes
 on with the value (`) + 2`, `][:11]`), and a line that starts with `from ` and
@@ -1247,7 +1261,9 @@ goes into the one naming the owner, else the nearest after it, else the
 nearest before; modules gated by more than `cfg(test)` are never chosen. Impls
 with type or const generics, impls local to a block, owners behind a cfg in
 their own file that a plain `cargo test` build may not enable, and fields of a
-literal the owner does not return are refused by name.
+literal the owner does not return are refused by name. A cfg on the parent's
+`mod` declaration refuses too, unless the package's default features switch it
+on (#22726): `cargo test` compiles that file.
 
 ### Triage states
 

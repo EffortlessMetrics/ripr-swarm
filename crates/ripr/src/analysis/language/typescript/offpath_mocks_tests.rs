@@ -22,6 +22,20 @@ const e = require.resolve("@/e");
 }
 
 #[test]
+fn import_specifiers_keeps_a_relative_path_with_a_space() {
+    let source = r#"import Panel from '../src/My Panel.vue';
+const x = await import("./My Panel.vue");
+"#;
+    let specifiers = import_specifiers(source);
+    for expected in ["../src/My Panel.vue", "./My Panel.vue"] {
+        assert!(
+            specifiers.iter().any(|s| s == expected),
+            "{expected} missing from {specifiers:?}"
+        );
+    }
+}
+
+#[test]
 fn import_specifiers_survives_a_quote_in_a_comment() {
     let source = "// don't drop the next import\nimport { a } from './a';\n";
     assert!(import_specifiers(source).iter().any(|s| s == "./a"));

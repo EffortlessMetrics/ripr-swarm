@@ -819,6 +819,7 @@ impl ClassifiedProbeEvidence {
                             owner,
                             context.probe.before.as_deref(),
                             context.probe.after.as_deref(),
+                            context.baseline_owner(),
                             context.index,
                             |assertion| {
                                 pin_syntax
@@ -1075,6 +1076,7 @@ impl ClassifiedProbeEvidence {
                 receiver_constructors: receiver_constructors.as_ref(),
                 moved_constant: context.moved_constant.as_ref(),
                 index: context.index,
+                old_owner: context.whole_old_owner(),
             },
             owner_has_other_callers,
             assertion_rebinding,
@@ -1754,7 +1756,10 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
-                    context.owner_old_body.as_deref(),
+                    crate::analysis::classify::OldOwner {
+                        up_to_the_change: context.owner_old_body.as_deref(),
+                        whole: context.whole_old_owner(),
+                    },
                 )?;
                 let pin = if rests_on_both_versions {
                     pin.running_both_versions(owner, context.probe, context.index)?
@@ -1780,6 +1785,17 @@ impl ClassifiedProbeEvidence {
                         .filter(|_| context.changed_line_counts.is_some()),
                 )
             })
+            // #21004: a test this diff edits keeps its pin on a constant body.
+            .map(|pin| {
+                let Some((touched, owner)) = context.diff_touched.zip(context.owner_fn) else {
+                    return pin;
+                };
+                pin.keeping_edited_tests(
+                    context.related_tests.iter().map(|(test, _)| *test),
+                    &|test| touched.touches_test_or_helper(test, &owner.name),
+                )
+            })
+            .map(|pin| pin.of_added_owner(context.owner_is_added))
             // #19190: a whole-value field pin's old reading takes the owner's
             // earlier statements from the old owner, not the new one.
             .map(|pin| {
@@ -1958,6 +1974,31 @@ impl ClassifiedProbeEvidence {
         // (#6778). Keep this owner walk local to the probe; unused proximity
         // gates still do not build the graph.
         let owner_reach = std::cell::OnceCell::new();
+        // #17875: an assertion whose every owner-named call runs another
+        // type's own method. #21039: it also cannot pair a boundary input
+        // with the oracle, so it is refused by the same-test pairing too.
+        let reads_other_receiver_method = |test: &TestSummary, assertion: &OracleFact| {
+            context.owner_fn.is_some_and(|owner| {
+                let text = assertion_text_with_local_initializers(
+                    context.index,
+                    test,
+                    &assertion.text,
+                    owner,
+                );
+                owner_reach
+                    .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                    .assertion_reads_other_receiver_method(owner, test, assertion, &text)
+            })
+        };
+        // Such an assertion still pairs when it may compare that method's result
+        // with the owner's.
+        let compares_owner_result = |test: &TestSummary, assertion: &OracleFact| {
+            context.owner_fn.is_none_or(|owner| {
+                owner_reach
+                    .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                    .owner_result_may_reach_assertion(owner, test, assertion)
+            })
+        };
         let pushed_path = std::cell::OnceCell::<Option<String>>::new();
         let assigned_path = std::cell::OnceCell::<Option<String>>::new();
         let written_field = std::cell::OnceCell::new();
@@ -2605,6 +2646,15 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #21004: beside a body that became one constant, only the pin tells
+        // whether the test noticed.
+        let map_callback_pin_required = map_callback_pin_required
+            || owner_return_pin
+                .as_ref()
+                .is_some_and(OwnerReturnPin::constant_body_needs_the_pin)
+            || context.owner_fn.is_some_and(|owner| {
+                crate::analysis::classify::returned_call_became_a_constant(context.probe, owner)
+            });
         // #5334: tests that only a helper-built value connects to the change.
         let is_helper_value_only = |test: &TestSummary| {
             context
@@ -2854,17 +2904,7 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 assertion_reads_other_receiver_method: &|test, assertion| {
-                    context.owner_fn.is_some_and(|owner| {
-                        let text = assertion_text_with_local_initializers(
-                            context.index,
-                            test,
-                            &assertion.text,
-                            owner,
-                        );
-                        owner_reach
-                            .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                            .assertion_reads_other_receiver_method(owner, test, assertion, &text)
-                    })
+                    reads_other_receiver_method(test, assertion)
                 },
                 closed_constant_call: &|test, assertion, path| {
                     context.owner_fn.is_some_and(|owner| {
@@ -3634,6 +3674,8 @@ impl ClassifiedProbeEvidence {
                 // reads the field only from a call on another input.
                 &|test, assertion| {
                     assertion_admitted(test, assertion)
+                        && (!reads_other_receiver_method(test, assertion)
+                            || compares_owner_result(test, assertion))
                         && !pairing_bool_field.zip(context.owner_fn).is_some_and(
                             |(field, owner)| {
                                 owner_record_read_masked_anywhere(
