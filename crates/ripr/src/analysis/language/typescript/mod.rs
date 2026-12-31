@@ -162,9 +162,9 @@ mod fast_check;
 #[cfg(test)]
 mod fast_check_tests;
 mod named_object_calls;
-mod observed_local_call;
 mod one_value_check;
 mod parameter_stored_field_witness;
+mod observed_local_call;
 mod passed_closure_guard;
 mod pending_promise_guard;
 mod push_argument_guard;
