@@ -38857,7 +38857,7 @@ fn incomplete_marker_limitations_match_the_human_check_output() -> Result<(), St
             .split(" Limitation: ")
             .find(|part| part.starts_with(kind.plain_label()))
             .ok_or_else(|| format!("marker must name {kind:?}: {sentence}"))?;
-        let step_marked = marked.contains(&format!(" — {step}."));
+        let step_marked = marked.contains(&format!(" — {step}"));
         let sized = *kind == L::DiffScopeOversized;
         let place_agrees = cause.contains("; file: src/lib.rs (7 affected)") == sized
             && marked.contains("; file: src/lib.rs; affected items: 7;") == sized;

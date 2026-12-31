@@ -34,7 +34,7 @@ fn a_counted_cause_replaces_the_label_and_the_restated_opening() -> Result<(), S
     )?);
     assert_eq!(
         line,
-        "  Limitation: 12 test file(s) register tests the extractor does not index; e.g. a at b.js:1 (+9 more)\n  What to do: Check whether they exercise the changed code\n"
+        "  Limitation: 12 test file(s) register tests the extractor does not index; e.g. a at b.js:1 (+9 more)\n  What to do: Check whether they exercise the changed code.\n"
     );
     Ok(())
 }
@@ -55,7 +55,7 @@ fn one_file_keeps_the_label_and_the_explanation() -> Result<(), String> {
     );
     assert_eq!(
         line,
-        "  Limitation: some files were not fully analyzed; file: a.test.ts; template-literal title at a.test.ts:4\n  What to do: Some test files (affected items) register tests in shapes the TypeScript extractor does not index. Check whether they exercise the changed code\n"
+        "  Limitation: some files were not fully analyzed; file: a.test.ts; template-literal title at a.test.ts:4\n  What to do: Some test files (affected items) register tests in shapes the TypeScript extractor does not index. Check whether they exercise the changed code.\n"
     );
     Ok(())
 }
@@ -73,7 +73,7 @@ fn an_uncounted_cause_keeps_the_count_and_a_label_with_its_own_fact_stays() -> R
     )?);
     assert_eq!(
         line,
-        "  Limitation: some files were not fully analyzed; the reader stopped early (3 affected)\n  What to do: Retry it\n"
+        "  Limitation: some files were not fully analyzed; the reader stopped early (3 affected)\n  What to do: Retry it.\n"
     );
     let line = plain(&limitation(
         AnalysisLimitationKind::VerificationOnlyChange,

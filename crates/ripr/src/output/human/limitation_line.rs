@@ -53,7 +53,7 @@ pub(super) fn plain(limitation: &AnalysisLimitation) -> String {
         Some((opening, step)) if detail.is_some() => format!("{opening}. {step}"),
         _ => recovery.to_string(),
     };
-    format!("{line}\n  What to do: {}\n", prose_path_text(&step))
+    format!("{line}\n  What to do: {}.\n", prose_path_text(&step))
 }
 
 fn cause_covers_label(kind: AnalysisLimitationKind) -> bool {

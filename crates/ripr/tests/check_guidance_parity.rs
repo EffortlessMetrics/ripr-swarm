@@ -1106,7 +1106,7 @@ fn uncompiled_module_recovery_names_the_edit_not_a_failure() -> Result<(), Strin
         .as_str()
         .ok_or("no recovery detail")?;
     assert!(
-        human.contains(&format!("  What to do: {}\n", step.trim_end_matches('.'))),
+        human.contains(&format!("  What to do: {}.\n", step.trim_end_matches('.'))),
         "{human}"
     );
     assert!(!human.contains("inspect the failure"), "{human}");

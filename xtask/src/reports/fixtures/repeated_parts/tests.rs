@@ -40,15 +40,15 @@ fn why_capped_drops_only_a_reason_the_next_line_gives() {
 fn a_limitation_splits_into_cause_and_step() {
     both(
         "  Limitation: some files were not fully analyzed during language analysis; affected items: 2; 2 test file(s) register tests the extractor does not index; e.g. a at <location>; recovery: check the tests ripr could not index — Some test files (affected items) do so; the JSON limitation detail names samples. Check them.",
-        "  Limitation: 2 test file(s) register tests the extractor does not index; e.g. a at <location>\n  What to do: Check them",
+        "  Limitation: 2 test file(s) register tests the extractor does not index; e.g. a at <location>\n  What to do: Check them.",
     );
     both(
         "  Limitation: some files were not fully analyzed during language analysis; file: a.ts; affected items: 1; b at a.ts:1; recovery: check the tests ripr could not index — Some test files (affected items) do so; the JSON limitation detail names samples. Check them.",
-        "  Limitation: some files were not fully analyzed; file: a.ts; b at a.ts:1\n  What to do: Some test files (affected items) do so. Check them",
+        "  Limitation: some files were not fully analyzed; file: a.ts; b at a.ts:1\n  What to do: Some test files (affected items) do so. Check them.",
     );
     both(
         "  Limitation: part of the analysis failed during language analysis; affected items: 3; recovery: retry — Run it again.",
-        "  Limitation: part of the analysis failed (3 affected)\n  What to do: Run it again",
+        "  Limitation: part of the analysis failed (3 affected)\n  What to do: Run it again.",
     );
 }
 

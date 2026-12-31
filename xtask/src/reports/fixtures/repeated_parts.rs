@@ -158,7 +158,7 @@ fn limitation(line: &str) -> Option<String> {
         _ => step.to_string(),
     };
     Some(format!(
-        "  Limitation: {}{affected}\n  What to do: {step}",
+        "  Limitation: {}{affected}\n  What to do: {step}.",
         parts.join("; ")
     ))
 }
