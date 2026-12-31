@@ -37,8 +37,7 @@ Evidence
   - observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect
   - discriminator no: Related tests contain assertions, but none is established as observing the changed behavior
   - local flow reaches returned value: 2 (line 4)
-  - related test tests/t.rs:2 rng_digit uses strong exact value oracle: assert_eq!(rng.digit(10), 2); misses: no established call path to the changed code; linked by name only
-  - related test tests/t.rs:2 rng_digit uses strong exact value oracle: assert_eq!(rng.digit(9), 1); misses
+  - related test tests/t.rs:2 rng_digit misses: asserts, but not on the changed value; checked `assert_eq!(rng.digit(10), 2)`
   - source assertion argument value 2 at line 4
   - source function argument value base = 10 at line 4
   - source function argument value base == 10 at line 4
