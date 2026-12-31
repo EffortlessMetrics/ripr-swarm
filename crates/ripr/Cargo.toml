@@ -358,6 +358,7 @@ test = [
   { name = "let_bound_literal_rebound", path = "tests/let_bound_literal_rebound.rs", test = false },
   { name = "let_bound_lone_equality_pin", path = "tests/let_bound_lone_equality_pin.rs", test = false },
   { name = "let_named_like_owner", path = "tests/let_named_like_owner.rs", test = false },
+  { name = "let_read_on_changed_lines", path = "tests/let_read_on_changed_lines.rs", test = false },
   { name = "lib_root_outside_src_module_identity", path = "tests/lib_root_outside_src_module_identity.rs", test = false },
   { name = "lib_root_outside_src_repair_start", path = "tests/lib_root_outside_src_repair_start.rs", test = false },
   { name = "lib_test_false_credit", path = "tests/lib_test_false_credit.rs", test = false },
