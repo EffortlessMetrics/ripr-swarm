@@ -99,6 +99,10 @@ fn an_exit_that_may_skip_the_comparison_gives_no_credit() -> Result<(), String> 
         "    each(|n| { let f = || { if n < 9 { return; } assert_eq!(weight(4), 12); }; f(); Ok(()) })?;",
         // The test itself leaves first.
         "    each(|n| { if n > 1 { return Err(String::new()); } Ok(()) }).ok();\n    if true { return Ok(()); }\n    assert_eq!(weight(4), 12);",
+        // The closure ends the whole program.
+        "    let stop = || -> u32 { if true { std::process::exit(0); } return 1; };\n    stop();\n    assert_eq!(weight(4), 12);",
+        "    use std::process::abort as halt;\n    let stop = |n: u32| { if n > 3 { return; } halt(); };\n    stop(1);\n    assert_eq!(weight(4), 12);",
+        "    fn quit() { std::process::exit(0) }\n    let stop = |n: u32| { if n > 3 { return; } quit(); };\n    stop(1);\n    assert_eq!(weight(4), 12);",
         // The closure leaves before it asks the owner.
         "    let ask = |n: u32| { if n > 3 { return 12; } weight(n) };\n    assert_eq!(ask(4), 12);",
         "    let ask = |n: u32| { if n > 3 { return 12; } weight(n) };\n    let got = ask(4);\n    assert_eq!(got, 12);",

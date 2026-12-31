@@ -5534,13 +5534,18 @@ fn owner_pin_assertions_with_matches(
         // #20164, #23518: a `return` or `?` inside a closure that does not
         // hold the assertion cannot skip it, so that one refusal is read past
         // here, with every later gate applied again. [`eager_path`] refuses
-        // the assertions such a closure holds.
+        // the assertions such a closure holds. A process exit in the closure
+        // leaves the test too, so a test that calls one keeps the refusal.
         let refusal = refusal.filter(|refusal| {
             !(matches!(refusal, AssertionContextRefusal::ClosureExit)
                 && is_test_function(&function)
                 && !is_test_case_function(&function)
                 && ladder_reading(trusted, true).is_none()
-                && always_failing::always_failing_statement(&body, &[]).is_none())
+                && always_failing::always_failing_statement(&body, &[]).is_none()
+                && !process_names.calls_an_exit(
+                    &function,
+                    &exiting_helpers_of(process_names.exiting_functions(), function.syntax()),
+                ))
         });
         let branch_held =
             (is_test_function(&function) && !is_test_case_function(&function) && refusal.is_none())
