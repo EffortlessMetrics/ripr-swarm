@@ -10807,6 +10807,9 @@ impl OwnerReturnPin {
                 && call_text
                     .map(str::to_string)
                     .or_else(|| owner_call_in(&assertion.text, &self.name, false))
+                    // #23479: the gates of every pin settle which function a
+                    // path names; the runs only need the arguments.
+                    .map(|call| strip_module_path(call.trim(), &self.name).to_string())
                     .is_some_and(|call| match &tolerance_reading {
                         // RIPR-SPEC-0197 (#19534): the macro's check fails on
                         // exactly one version's returned float.

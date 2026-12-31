@@ -4135,8 +4135,8 @@ takes stays the per-call question above: `assert_eq!(capped(4), 11)` beside
 the tail `n` is `exposed`, and `assert_eq!(capped(2), 2)`, which takes the
 tail on both versions, stays `weakly_exposed`
 (`fixtures/guard_return_literal_parameter_tail_input_control`). The pin
-reads a bare owner call only; a crate-qualified call (`pkg::capped(4)`)
-keeps its earlier reading.
+reads a bare owner call and a call through a module path
+(`pkg::capped(4)`, #23479).
 
 A literal that takes an earlier guard or the tail, a pinned value that
 neither version returns, a non-literal argument, an `Err(..)` result whose
@@ -7791,6 +7791,7 @@ The closed integer reading (#14387) does not cover it, because the owner takes
 a text and returns one. ripr runs such an owner itself: the old and the new
 version, on the literal arguments of the pinned call. The pin is credited only
 when both results are known, they differ, and the pinned value is one of them.
+The call may be spelled with its path (`mycrate::label(101, "ab")`, #23479).
 
 The owner must be a plain free function whose parameters are integers of one
 type, `bool` or `&str`, and which returns an integer, `bool`, `&str` or
