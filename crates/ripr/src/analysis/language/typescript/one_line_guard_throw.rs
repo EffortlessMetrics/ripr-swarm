@@ -222,7 +222,7 @@ pub(crate) fn entry_is_witnessed(
         };
         let receivers =
             unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
-        // Jest is proven only by its own `expect` import.
+        // Only its own `expect` import shows a file runs Jest.
         let jest = test.imports_in_file.iter().any(|import| {
             import.source == "@jest/globals"
                 && !import.namespace
@@ -815,7 +815,6 @@ fn assertion_runs(
         let mut earlier = Vec::new();
         let mut names = Vec::new();
         for statement in &body.statements {
-            let span = statement.span();
             if let Some(call) = statement_call(statement) {
                 let expected = expect_root(call);
                 let asserting = expected.unwrap_or(call);

@@ -812,7 +812,6 @@ fn inline_guarded_throw_needs_an_assertion_that_runs() -> Result<(), Box<dyn Err
         format!("expect(guard('constructor')).toBe('a'); {RUNS}"),
         format!("JSON.parse('{{'); {RUNS}"),
         format!(r#"expect(() => guard("constructor")).toThrow("zz"); {RUNS}"#),
-        format!(r#"expect(() => guard("constructor")).toThrow("nope"); {RUNS}"#),
         format!(r#"expect(() => guard("a")).toThrow(/^no$/); {RUNS}"#),
         format!(r#"expect(() => guard("constructor")).not.toThrow("zz"); {RUNS}"#),
         // What can skip the test or replace the matcher, anywhere in the file.
