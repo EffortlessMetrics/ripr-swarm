@@ -233,6 +233,9 @@ pub(in crate::analysis) use flow::{
     propagation_evidence_with_witness, returned_tuple_holding_predicate,
     returned_variant_compares_leniently, returns_bare_name_tail, same_line_arm_result_in,
 };
+
+pub(in crate::analysis) use owner_pin::declared_variants_compare_by_value;
+
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
 };
@@ -294,6 +297,9 @@ pub(in crate::analysis) use owner_baseline::{
 #[cfg(test)]
 pub(in crate::analysis) use owner_pin::SCAN_LOG;
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
+pub(in crate::analysis) use owner_pin::float_tail::{
+    FloatWidth, float_literal_value as float_literal,
+};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
@@ -439,11 +445,6 @@ pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
 
 pub(in crate::analysis) use related_tests::assertion_misses_parse_result;
-
-pub(in crate::analysis) use owner_pin::declared_variants_compare_by_value;
-pub(in crate::analysis) use owner_pin::float_tail::{
-    FloatWidth, float_literal_value as float_literal,
-};
 
 pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
 pub(in crate::analysis) use related_tests::call_text_only_calls_free_function;
