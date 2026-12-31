@@ -14,9 +14,11 @@
 //! when it has read every one of them: a call it cannot run, an argument it
 //! cannot read, or one call with two answers leaves the credit as it is.
 //!
-//! It also needs an input that does tell the versions apart. `a * b` made
-//! `b * a` has none: there is nothing for a test to notice, and an exact
-//! assertion on the result keeps its credit.
+//! It also needs an input that does tell the versions apart, or that no call
+//! came to the changed line. `a * b` made `b * a` has none: there is nothing
+//! for a test to notice, and an exact assertion on the result keeps its credit.
+
+use super::super::constant_arithmetic::method_paths_enumerated;
 
 use super::super::boundary::integer_equivalent_rewrite;
 use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
@@ -27,9 +29,10 @@ use super::super::owner_result_field::dedent;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::term_activation::PythonTermEvidence;
 use super::super::{PythonOwner, PythonTest};
-use super::telling_input::{Arguments, telling_input};
-use super::witness::{Spellings, Subject, may_replace, rows, spellings, with_versions};
-use super::{Answer, BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
+use super::methods::{Arguments, Given, Subject};
+use super::telling_input::telling_input;
+use super::witness::{Spellings, may_replace, rows, spellings, with_versions};
+use super::{Answer, BTreeMap, BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
@@ -40,8 +43,7 @@ const MAX_CALLS: usize = 256;
 /// The longest value a message shows.
 const SHOWN: usize = 60;
 
-/// The evidence that no related call tells the old line from the new one, and
-/// that another input would.
+/// The evidence that no related call tells the old line from the new one.
 pub(in super::super) fn equal_answers(
     owner: &PythonOwner,
     site: WitnessSite<'_>,
@@ -62,18 +64,41 @@ pub(in super::super) fn equal_answers(
     if integer_equivalent_rewrite(new_line, site.old_line_text) {
         return None;
     }
-    let (seen, raises, telling) = with_versions(owner, site, |old, new| {
+    let (seen, raises, telling, idle) = with_versions(owner, site, |old, new| {
         let calls = tests.iter().map(|test| (*test, owner));
         let Alike {
             seen,
             given,
             raises,
         } = answers_alike(owner, (old, new), calls, owners)?;
-        let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line])?;
-        Some((seen, raises, telling))
+        // The line of a parameter's default stands in no statement.
+        let in_body = |module: &Module<'_>| {
+            module.changed(owner).is_some_and(|function| {
+                function.body.first().is_some_and(|first| {
+                    usize::from(first.range().start()) <= module.changed_line.start
+                })
+            })
+        };
+        let idle = [old, new]
+            .iter()
+            .all(|module| in_body(module) && !module.ran_change.get());
+        let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line]);
+        // Without an input that tells the versions apart, the edit may change
+        // no result, unless no call came to it.
+        let shown = match telling {
+            Some(telling) => telling.shown,
+            None if idle => None,
+            None => return None,
+        };
+        Some((seen, raises, shown, idle))
     })?;
     // The calls read are all there are.
-    if !owner_paths_enumerated(owner, Some(site.source), candidates, run) {
+    let enumerated = if owner.class_path.is_empty() {
+        owner_paths_enumerated(owner, Some(site.source), candidates, run)
+    } else {
+        method_paths_enumerated(owner, Some(site.source), candidates, run)
+    };
+    if !enumerated {
         return None;
     }
     let shown = seen
@@ -89,16 +114,28 @@ pub(in super::super) fn equal_answers(
     let mut observed_values = seen;
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     observed_values.dedup();
+    let (discriminator, next) = match telling {
+        Some((input, results)) => (Some(input), format!("; {results}")),
+        None => (None, String::new()),
+    };
+    let (reason, infection) = if idle {
+        (
+            format!(
+                "no related call runs the changed line, so each {same} with the old line and with the new one"
+            ),
+            "Related tests call the changed function, but no call runs the changed line."
+                .to_string(),
+        )
+    } else {
+        let alike = format!("every related call {same} with the old line and with the new one");
+        let infection = format!("Related tests reach the changed line, but {alike}.");
+        (alike, infection)
+    };
     Some(PythonTermEvidence {
-        discriminator: telling.input,
+        discriminator,
         observed_values,
-        reason: format!(
-            "every related call {same} with the old line and with the new one{shown}; {}",
-            telling.results
-        ),
-        infection: format!(
-            "Related tests reach the changed line, but every related call {same} with the old line and with the new one."
-        ),
+        reason: format!("{reason}{shown}{next}"),
+        infection,
     })
 }
 
@@ -165,7 +202,7 @@ fn answers_alike<'t>(
 struct Alike {
     seen: Vec<ValueFact>,
     /// The arguments of each call.
-    given: Vec<Arguments>,
+    given: Vec<Given>,
     /// Whether one of them raises.
     raises: bool,
 }
@@ -181,7 +218,7 @@ struct Reader<'r, 'a> {
     read: BTreeSet<String>,
     seen: Vec<ValueFact>,
     /// The arguments of each call.
-    given: Vec<Arguments>,
+    given: Vec<Given>,
     raises: bool,
 }
 
@@ -194,6 +231,8 @@ struct Body<'b> {
     only_compares: bool,
     /// Where the calls start that stand alone on one side of `==`.
     compared: BTreeSet<usize>,
+    /// The constructions behind the locals that hold a method's object.
+    objects: BTreeMap<String, ast::ExprCall>,
     /// The owner calls read so far.
     calls: usize,
 }
@@ -218,23 +257,26 @@ impl Reader<'_, '_> {
         let Mod::Module(module) = parsed.as_ref() else {
             return None;
         };
-        let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
-            return None;
+        let statements = match module.body.as_slice() {
+            [Stmt::FunctionDef(function)] => &function.body,
+            [Stmt::AsyncFunctionDef(function)] => &function.body,
+            _ => return None,
         };
-        let bound = body_bound_names(&function.body)?;
+        let bound = body_bound_names(statements)?;
         if bound
             .iter()
             .any(|name| spelled.names.contains(name) || spelled.modules.contains(name))
         {
             return None;
         }
-        let expected = self.calls_in(&function.body, &spelled)?;
+        let expected = self.calls_in(statements, &spelled)?;
         let mut body = Body {
             test,
             text: &text,
             spelled: &spelled,
-            only_compares: only_compares(&function.body, self.called, &spelled),
-            compared: compared(&function.body),
+            only_compares: only_compares(statements, self.called, &spelled),
+            compared: compared(statements),
+            objects: self.objects(statements, &bound, &spelled)?,
             calls: 0,
         };
         let mut rows = rows(test, MAX_CALLS + 1);
@@ -245,7 +287,7 @@ impl Reader<'_, '_> {
             rows.iter_mut()
                 .for_each(|row| row.retain(|_, value| !value.holds_container()));
         }
-        self.block(&function.body, &mut body, &mut rows)?;
+        self.block(statements, &mut body, &mut rows)?;
         (body.calls == expected).then_some(())
     }
 
@@ -295,7 +337,8 @@ impl Reader<'_, '_> {
         match call.func.as_ref() {
             Expr::Name(name) => {
                 name.id.as_str() == self.called.name
-                    || spelled.names.iter().any(|known| known == name.id.as_str())
+                    || self.owner.class_path.is_empty()
+                        && spelled.names.iter().any(|known| known == name.id.as_str())
             }
             Expr::Attribute(method) => method.attr.as_str() == self.called.name,
             _ => false,
@@ -420,19 +463,8 @@ impl Reader<'_, '_> {
         Some(())
     }
 
-    /// `None` when the call has two answers or none that is read.
-    fn call(&mut self, call: &ast::ExprCall, within: &Body<'_>, row: &Names) -> Option<()> {
-        let (old, new) = (
-            within.spelled.subject(self.owner, self.old),
-            within.spelled.subject(self.owner, self.new),
-        );
-        if !within
-            .spelled
-            .subject(self.called, self.old)
-            .is_called(call, row)
-        {
-            return None;
-        }
+    /// The arguments of one call, in the names of `row`.
+    fn arguments(&mut self, call: &ast::ExprCall, row: &Names) -> Option<Arguments> {
         let mut positional = Vec::new();
         for argument in &call.args {
             // `f(*args)` with a table's row passes the values of the row.
@@ -462,6 +494,107 @@ impl Reader<'_, '_> {
                 keywords.push((name, value));
             }
         }
+        Some((positional, keywords))
+    }
+
+    /// The locals `cart = Cart(1000)` that are bound once and used for nothing
+    /// but calls of the changed method, whose arguments no later statement
+    /// changes. `None` when the object may be reached another way.
+    fn objects(
+        &self,
+        body: &[Stmt],
+        bound: &[String],
+        spelled: &Spellings,
+    ) -> Option<BTreeMap<String, ast::ExprCall>> {
+        let mut objects = BTreeMap::new();
+        if self.owner.class_path.is_empty() {
+            return Some(objects);
+        }
+        let times = |name: &str| bound.iter().filter(|known| *known == name).count();
+        let subject = spelled.subject(self.called);
+        let mut settled: BTreeSet<&str> = BTreeSet::new();
+        for statement in body {
+            let Stmt::Assign(assign) = statement else {
+                continue;
+            };
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                continue;
+            };
+            let target = target.id.as_str();
+            if let Expr::Call(built) = assign.value.as_ref()
+                && subject.is_called(built, &Names::new())
+            {
+                let mut fixed = times(target) == 1;
+                walk_expr(&assign.value, &mut |part| {
+                    if let Expr::Name(name) = part {
+                        let name = name.id.as_str();
+                        fixed &= times(name) == 0 || times(name) == 1 && settled.contains(name);
+                    }
+                });
+                if fixed {
+                    objects.insert(target.to_string(), built.clone());
+                }
+            }
+            settled.insert(target);
+        }
+        let mut mentions: BTreeMap<String, usize> = BTreeMap::new();
+        let mut calls: BTreeMap<String, usize> = BTreeMap::new();
+        visit_exprs_in_statements(body, &mut |part| {
+            let count = |of: &Expr, counts: &mut BTreeMap<String, usize>| {
+                if let Expr::Name(name) = of
+                    && objects.contains_key(name.id.as_str())
+                {
+                    *counts.entry(name.id.to_string()).or_default() += 1;
+                }
+            };
+            count(part, &mut mentions);
+            if let Expr::Call(call) = part
+                && let Expr::Attribute(method) = call.func.as_ref()
+                && method.attr.as_str() == self.owner.name
+            {
+                count(&method.value, &mut calls);
+            }
+        });
+        // One mention is the assignment.
+        let only_calls = mentions
+            .iter()
+            .all(|(name, times)| *times == calls.get(name).copied().unwrap_or(0) + 1);
+        only_calls.then_some(objects)
+    }
+
+    /// `None` when the call has two answers or none that is read.
+    fn call(&mut self, call: &ast::ExprCall, within: &Body<'_>, row: &Names) -> Option<()> {
+        let object = if self.owner.class_path.is_empty() {
+            None
+        } else {
+            let Expr::Attribute(method) = call.func.as_ref() else {
+                return None;
+            };
+            let built = match method.value.as_ref() {
+                Expr::Call(built) => built,
+                Expr::Name(object) if !row.contains_key(object.id.as_str()) => {
+                    within.objects.get(object.id.as_str())?
+                }
+                _ => return None,
+            };
+            Some(built)
+        };
+        // A method's class, or the function.
+        let subject = within.spelled.subject(self.called);
+        if !subject.is_called(object.unwrap_or(call), row) {
+            return None;
+        }
+        let object = match object {
+            Some(object) => Some(self.arguments(object, row)?),
+            None => None,
+        };
+        let subject = |module| Subject {
+            module,
+            owner: self.owner,
+            object: object.as_ref(),
+        };
+        let (old, new) = (subject(self.old), subject(self.new));
+        let (positional, mut keywords) = self.arguments(call, row)?;
         // A forwarder may name the parameters it hands on otherwise.
         for (name, _) in &mut keywords {
             let at = |parameter: &super::super::PythonParameter| parameter.name == *name;
@@ -500,29 +633,21 @@ impl Reader<'_, '_> {
         let line = within.text.get(..at)?.matches('\n').count() + within.test.line;
         let written = within.text.get(at..usize::from(call.range().end()))?;
         let text = written.split_whitespace().collect::<Vec<_>>().join(" ");
-        let given = positional
-            .iter()
-            .map(Value::repr)
-            .chain(
-                keywords
-                    .iter()
-                    .map(|(name, value)| value.repr().map(|value| format!("{name}={value}"))),
-            )
-            .collect::<Option<Vec<_>>>()
-            .map_or_else(
-                || text.clone(),
-                |given| format!("{}({})", self.owner.name, given.join(", ")),
-            );
-        self.given.push((positional, keywords));
+        let given = Given {
+            object,
+            call: (positional, keywords),
+        };
+        let shown = given.text(self.owner).unwrap_or_else(|| text.clone());
+        self.given.push(given);
         self.raises |= matches!(new, Answer::Raised(_));
         self.seen.push(ValueFact {
             file: Some(within.test.file.clone()),
             line,
             text,
             value: match (&new, new.repr()) {
-                (Answer::Returned(_), Some(value)) => format!("{given} == {value}"),
-                (Answer::Raised(_), Some(raised)) => format!("{given} raises {raised}"),
-                (_, None) => given,
+                (Answer::Returned(_), Some(value)) => format!("{shown} == {value}"),
+                (Answer::Raised(_), Some(raised)) => format!("{shown} raises {raised}"),
+                (_, None) => shown,
             },
             context: ValueContext::FunctionArgument,
         });
@@ -667,4 +792,4 @@ fn forget_target(target: &Expr, rows: &mut [Names]) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
