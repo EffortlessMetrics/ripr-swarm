@@ -2822,6 +2822,8 @@ fn known_static_limit_kind(kind: &str) -> bool {
         kind,
         crate::output::gap_decision_ledger::PYTHON_PREVIEW_STATIC_LIMIT_KIND
             | crate::output::gap_decision_ledger::PYTHON_REPAIR_CARD_UNAVAILABLE_STATIC_LIMIT_KIND
+            | crate::output::gap_decision_ledger::TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND
+            | crate::output::gap_decision_ledger::TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND
     ) {
         return true;
     }
