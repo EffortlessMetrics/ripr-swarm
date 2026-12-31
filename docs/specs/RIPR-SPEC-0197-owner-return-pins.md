@@ -1327,7 +1327,10 @@ wrong credits.
      `use super::*;` in an inline module is followed to the module around it.
      A module of that name in the test's module refuses, and so does
      `T::new(..)` in an integration test when the inherent `new` is not `pub`:
-     the call can only be a trait's.
+     the call can only be a trait's. A file under `tests/` that one target
+     compiles together with the type's file (through `#[path]`) is no such
+     test. Known limit: a facade outside the workspace that re-exports the
+     workspace type is not indexed, so a glob of it withholds the credit.
      The test's file must not import it from outside the workspace,
      rename another item to it, or declare a `type` alias of it. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a

@@ -62,6 +62,38 @@ fn mounts<'s>(index: &RustIndex, syntax: &'s OwnerPinSyntax) -> &'s Mounts {
     })
 }
 
+/// The crate roots `file` is compiled under: the files above it that nothing
+/// mounts, or the file itself.
+fn crate_roots(index: &RustIndex, syntax: &OwnerPinSyntax, file: &Path) -> Vec<PathBuf> {
+    let pairs = ancestry(index, syntax, file);
+    let children: std::collections::BTreeSet<&PathBuf> =
+        pairs.iter().map(|(_, child)| child).collect();
+    let roots: Vec<PathBuf> = pairs
+        .iter()
+        .map(|(parent, _)| parent)
+        .filter(|parent| !children.contains(parent))
+        .cloned()
+        .collect();
+    if roots.is_empty() {
+        vec![file.to_path_buf()]
+    } else {
+        roots
+    }
+}
+
+/// Whether some target compiles both files.
+pub(super) fn share_a_crate_root(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    one: &Path,
+    other: &Path,
+) -> bool {
+    let roots = crate_roots(index, syntax, one);
+    crate_roots(index, syntax, other)
+        .iter()
+        .any(|root| roots.contains(root))
+}
+
 /// What a scope makes of a library name, per file of the owner. The
 /// third part is the name alone for the module scope, and `body`, the
 /// name and the imports for the block of a test body, which is another
@@ -773,29 +805,9 @@ impl<'a> Walk<'a> {
         viewer.is_none_or(|viewer| self.share_a_root(target.0, viewer.0))
     }
 
-    /// The crate roots `file` is compiled under: the files above it that
-    /// nothing mounts, or the file itself.
-    fn roots(&self, file: &Path) -> Vec<PathBuf> {
-        let pairs = ancestry(self.index, self.syntax, file);
-        let children: std::collections::BTreeSet<&PathBuf> =
-            pairs.iter().map(|(_, child)| child).collect();
-        let roots: Vec<PathBuf> = pairs
-            .iter()
-            .map(|(parent, _)| parent)
-            .filter(|parent| !children.contains(parent))
-            .cloned()
-            .collect();
-        if roots.is_empty() {
-            vec![file.to_path_buf()]
-        } else {
-            roots
-        }
-    }
-
     /// Whether some target compiles both files.
     fn share_a_root(&self, one: &Path, other: &Path) -> bool {
-        let roots = self.roots(one);
-        self.roots(other).iter().any(|root| roots.contains(root))
+        share_a_crate_root(self.index, self.syntax, one, other)
     }
 
     fn step(&self) -> bool {

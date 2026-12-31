@@ -10,7 +10,10 @@
 //! module written here, or of a workspace library whose source is indexed.
 //!
 //! A private `Meter::new` has the same effect in an integration test: the call
-//! can only be a trait's `new`, which may return anything.
+//! can only be a trait's `new`, which may return anything. A file under
+//! `tests/` that shares a crate root with the type's file (a unit test the
+//! library mounts with `#[path]`, or a test that mounts the source) is no such
+//! test.
 
 use std::path::Path;
 
@@ -19,7 +22,7 @@ use ra_ap_syntax::ast::{self, HasName, HasVisibility};
 
 use super::super::call_identity::under_tests_dir;
 use super::super::transitive_reach::indexed_declaration;
-use super::unseen_rebinding::module_items;
+use super::unseen_rebinding::{module_items, share_a_crate_root};
 use super::{
     FunctionContainer, RustIndex, TestSummary, contains_as_whole_word, flattened_use_paths,
     mask_comments_and_strings, path_base_name, strip_raw,
@@ -62,7 +65,8 @@ pub(super) fn test_names_another_type(test: &TestSummary, name: &str, index: &Ru
 }
 
 /// Whether the inherent `type_name::constructor` is not `pub` and `test` is an
-/// integration test, which compiles as a crate of its own.
+/// integration test, which compiles as a crate of its own, without the file
+/// that declares it.
 pub(super) fn constructor_is_out_of_reach(
     type_name: &str,
     constructor: &str,
@@ -73,6 +77,7 @@ pub(super) fn constructor_is_out_of_reach(
         return false;
     }
     let functions = index.functions();
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
     index
         .call_identity_memos
         .function_positions_named(index, constructor)
@@ -89,7 +94,7 @@ pub(super) fn constructor_is_out_of_reach(
                 declaration
                     .visibility()
                     .is_none_or(|visibility| visibility.syntax().text() != "pub")
-            })
+            }) && !share_a_crate_root(index, syntax, &test.file, &function.file)
         })
 }
 

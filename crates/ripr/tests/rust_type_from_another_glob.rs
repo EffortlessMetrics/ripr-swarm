@@ -29,18 +29,34 @@ fn library(constructor: &str, rest: &str) -> String {
 /// The class of the edit to `Meter::doubled` in package `meters`, whose
 /// dependency `dep` is a workspace member that the diff does not touch.
 fn class(library: &str, test: &str, dep: &str) -> Result<String, String> {
+    class_in(
+        "src/lib.rs",
+        &[
+            ("dep/src/lib.rs", dep),
+            ("src/lib.rs", library),
+            ("tests/meter.rs", test),
+        ],
+    )
+}
+
+/// The same for a `Meter` that `edited` declares among `sources`.
+fn class_in(edited: &str, sources: &[(&str, &str)]) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-another-glob-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     )));
-    let line = library
-        .lines()
-        .position(|line| line.contains("self.n * 3"))
-        .ok_or("the library holds the edit")?
+    let line = sources
+        .iter()
+        .find(|(name, _)| *name == edited)
+        .and_then(|(_, text)| text.lines().position(|line| line.contains("self.n * 3")))
+        .ok_or("the edited file holds the edit")?
         + 1;
-    for (name, text) in [
+    let diff = format!(
+        "--- a/{edited}\n+++ b/{edited}\n@@ -{line} +{line} @@\n-        self.n * 2\n+        self.n * 3\n"
+    );
+    let shared = [
         (
             "Cargo.toml",
             "[package]\nname = \"meters\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\nmembers = [\"dep\"]\n[dependencies]\ndep = { path = \"dep\" }\n",
@@ -49,16 +65,9 @@ fn class(library: &str, test: &str, dep: &str) -> Result<String, String> {
             "dep/Cargo.toml",
             "[package]\nname = \"dep\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
         ),
-        ("dep/src/lib.rs", dep),
-        ("src/lib.rs", library),
-        ("tests/meter.rs", test),
-        (
-            "change.diff",
-            &format!(
-                "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line} +{line} @@\n-        self.n * 2\n+        self.n * 3\n"
-            ),
-        ),
-    ] {
+        ("change.diff", diff.as_str()),
+    ];
+    for (name, text) in shared.iter().chain(sources) {
         let target = scratch.0.join(name);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -201,5 +210,44 @@ fn the_workspace_type_keeps_its_credit_beside_another_glob() -> Result<(), Strin
         }
     }
     assert!(lost.is_empty(), "{lost:#?}");
+    Ok(())
+}
+
+#[test]
+fn a_file_under_tests_that_is_compiled_with_the_type_may_call_its_private_constructor()
+-> Result<(), String> {
+    let mounted = library(
+        "fn",
+        "#[cfg(test)]\n#[path = \"../tests/unit/meter.rs\"]\nmod tests;\n",
+    );
+    let shared = library("pub(crate) fn", "");
+    let unit = format!("use super::*;\n{TEST}");
+    let takes_source = format!("#[path = \"../src/meter.rs\"]\nmod meter;\nuse meter::*;\n{TEST}");
+    let dep = ("dep/src/lib.rs", "pub struct Other;\n");
+    assert_eq!(
+        class_in(
+            "src/lib.rs",
+            &[
+                dep,
+                ("src/lib.rs", &mounted),
+                ("tests/unit/meter.rs", &unit)
+            ]
+        )?,
+        "exposed",
+        "a unit test stored under tests/"
+    );
+    assert_eq!(
+        class_in(
+            "src/meter.rs",
+            &[
+                dep,
+                ("src/main.rs", "mod meter;\nfn main() {}\n"),
+                ("src/meter.rs", &shared),
+                ("tests/meter.rs", &takes_source)
+            ]
+        )?,
+        "exposed",
+        "an integration test that mounts the source"
+    );
     Ok(())
 }
