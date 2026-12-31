@@ -14,8 +14,9 @@
 //! that nothing reads. An assertion counts as blind only when it is run with
 //! both answers and holds with each.
 
-use super::super::super::PythonOwner;
+use super::super::super::related_tests::builtin_is_shadowed;
 use super::super::super::term_activation::PythonTermEvidence;
+use super::super::super::{PythonOwner, PythonTest};
 use super::super::Value;
 use super::SHOWN;
 use crate::value_origins::LocatedValueFact as ValueFact;
@@ -28,8 +29,9 @@ pub(super) fn result_name(at: usize) -> String {
 }
 
 /// Whether the call only prints, in a test that does not look at the output.
-pub(super) fn prints(call: &ast::ExprCall, text: &str) -> bool {
+pub(super) fn prints(call: &ast::ExprCall, test: &PythonTest, text: &str) -> bool {
     matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "print")
+        && !builtin_is_shadowed(test, "print")
         && !["capsys", "capfd", "stdout"]
             .iter()
             .any(|word| text.contains(word))

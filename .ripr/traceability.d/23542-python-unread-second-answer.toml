@@ -2,6 +2,7 @@
 id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::two_answers_that_no_check_tells_apart_earn_no_credit",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_print_of_the_test_file_keeps_the_credit",
   "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_unittest_check_that_holds_with_both_answers_earns_no_credit",
 ]
 code = ["crates/ripr/src/analysis/language/python/version_run/equal_answers/unread.rs"]

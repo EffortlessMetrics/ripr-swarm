@@ -454,7 +454,9 @@ impl Reader<'_, '_> {
                 Stmt::Expr(expression) => {
                     let reads = match expression.value.as_ref() {
                         Expr::Call(call) if asserts(call) => Reads::Assertion(call),
-                        Expr::Call(call) if unread::prints(call, within.text) => Reads::Unread,
+                        Expr::Call(call) if unread::prints(call, within.test, within.text) => {
+                            Reads::Unread
+                        }
                         value => Reads::Nothing(value),
                     };
                     self.calls(&expression.value, reads, within, rows)?;

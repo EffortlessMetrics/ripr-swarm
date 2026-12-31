@@ -309,6 +309,30 @@ fn two_answers_that_no_check_tells_apart_earn_no_credit() -> Result<(), String> 
     Ok(())
 }
 
+/// The test's own `print` may check what it gets.
+#[test]
+fn a_print_of_the_test_file_keeps_the_credit() -> Result<(), String> {
+    let source = "def f(n):\n    if n > 3:\n        return EDIT\n    return 0\n";
+    for (own, wanted) in [
+        ("", ExposureClass::WeaklyExposed),
+        (
+            "def print(x):\n    assert x == 15\n\n\n",
+            ExposureClass::Exposed,
+        ),
+        ("from rich import print\n\n\n", ExposureClass::Exposed),
+    ] {
+        let tests = format!(
+            "from src.m import f\n{own}def test_f():\n    print(f(5))\n    assert f(0) == 0\n"
+        );
+        assert_eq!(
+            finding(source, "n * 2", "n * 3", &tests)?.class,
+            wanted,
+            "{own}"
+        );
+    }
+    Ok(())
+}
+
 /// The `unittest` checks are run the same way.
 #[test]
 fn a_unittest_check_that_holds_with_both_answers_earns_no_credit() -> Result<(), String> {
