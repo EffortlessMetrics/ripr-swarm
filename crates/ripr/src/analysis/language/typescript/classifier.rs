@@ -11290,7 +11290,12 @@ fn expected_side_is_live_at_source(
     if matching.next().is_some() {
         return None;
     }
-    // A one-line or nested changed `if` has no branch pair this scan can read.
+    // #23388: `if (c) { return 1; }` is read as the same text over three lines.
+    let lines = match super::one_line_if_body::laid_out(lines[start]) {
+        Some(laid_out) => [&lines[..start], &laid_out, &lines[start + 1..]].concat(),
+        None => lines,
+    };
+    // A nested changed `if` has no branch pair this scan can read.
     // The witness above already credited the pin, and a pair that cannot be
     // read cannot show the pin is live, so withhold rather than let a dead pin
     // stand (#10776). Only a plain `if` statement that opens a brace is held to
