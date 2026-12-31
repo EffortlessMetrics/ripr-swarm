@@ -1738,15 +1738,20 @@ function does, so its lines belong to that function and a test of the function
 reaches them (#23276): with `class Row: size = n + 1` in `describe`,
 `assert describe(1) == 2` is related, where the class used to be an owner of
 its own that no test names (`no_static_path`). Reach is all this establishes.
-Whether the result carries what the line puts in the class depends on what
-the function then does with the class (`return Row.size`, `return Row().other`,
-`return n`), which ripr does not follow, so no branch that reads the call's
-result credits such a line: the finding is `weakly_exposed`, and its
-missing-check text says that ripr does not follow what the function does with
-the class, not that the assertion is weak. A class under a block of the
-function (`if`, `for`, `with`, `try`) was never an owner of its own and keeps
-the reading it had. A method of the class keeps an owner of its own, and so
-does a class written inside that class.
+Whether a test sees what the line does depends on what the function then does
+with the class (`return Row.size`, `return Row().other`, `return n`) and on
+whether the class statement runs at all, which ripr does not follow. So no
+crediting branch applies to such a line, the result, output, mock, log and
+environment readings included: with a strong assertion on the function the
+finding is `weakly_exposed`, and its missing-check text says that ripr does
+not follow what the function does with the class, not that the assertion is
+weak. Other limits keep their own class (a property owner stays
+`static_unknown`). The line that opens the class, with its bases, reads the
+same way, and a removed line is read in the old file. A class under a block
+of the function (`if`, `for`, `with`, `try`) was never an owner of its own and
+keeps the reading it had, and so does a changed decorator line. A method of
+the class keeps an owner of its own, and so does a class written inside that
+class.
 
 A changed store
 into an item or attribute of a parameter (`d["a"] = n` to `d["a"] = n + 1`), a

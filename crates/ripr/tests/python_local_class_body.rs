@@ -111,13 +111,21 @@ fn given_a_class_written_in_a_function_then_the_test_is_related_without_credit()
             "an annotated line of a decorated class",
             "def keep(made):\n    return made\n\n\ndef describe(n):\n    @keep\n    class Row:\n        size: int = n + int(\"NEW\" == \"NEW\")\n\n    return Row.size\n",
         ),
+        (
+            "on the line that opens the class",
+            "def base(n):\n    return object\n\n\ndef describe(n):\n    class Row(base(n + int(\"NEW\" == \"NEW\"))):\n        size = 2\n\n    return Row.size\n",
+        ),
+        (
+            "a class after the function has returned",
+            "def describe(n):\n    return 2\n\n    class Row:\n        size = n + int(\"NEW\" == \"NEW\")\n",
+        ),
     ];
     for (name, source) in cases {
         let (class, missing, related) =
             finding(&[("rows.py", source), ("tests/test_rows.py", TEST)])?;
         assert_eq!(class, ExposureClass::WeaklyExposed, "{name}: {missing}");
         assert!(
-            missing.contains("in the body of its class `Row`")
+            missing.contains("part of the class `Row` written inside it")
                 && missing.contains("ripr does not follow"),
             "{name}: {missing}"
         );
@@ -135,8 +143,36 @@ fn given_a_class_written_in_a_function_then_the_test_is_related_without_credit()
         ),
     ])?;
     assert_eq!(class, ExposureClass::WeaklyExposed, "{missing}");
-    assert!(missing.contains("its class `Row`"), "{missing}");
+    assert!(
+        missing.contains("the class `Row` written inside"),
+        "{missing}"
+    );
     assert_eq!(related, 1, "{missing}");
+    Ok(())
+}
+
+#[test]
+fn given_a_class_body_line_with_an_effect_then_no_credit_is_given() -> Result<(), String> {
+    // A plain statement of the function that prints earns credit from a test
+    // that reads the output; the same line in a class body does not, whether
+    // the class runs or stands after a `return`.
+    let test = "from rows import describe\n\n\ndef test_describe(capsys):\n    describe(1)\n    assert capsys.readouterr().out == \"2\\n\"\n";
+    let plain = "def describe(n):\n    print(n + int(\"NEW\" == \"NEW\"))\n    return 2\n";
+    let (class, missing, _) = finding(&[("rows.py", plain), ("tests/test_rows.py", test)])?;
+    assert_eq!(class, ExposureClass::Exposed, "{missing}");
+    for source in [
+        "def describe(n):\n    class Row:\n        print(n + int(\"NEW\" == \"NEW\"))\n\n    return 2\n",
+        "def describe(n):\n    print(2)\n    return 2\n\n    class Row:\n        print(n + int(\"NEW\" == \"NEW\"))\n",
+    ] {
+        let (class, missing, related) =
+            finding(&[("rows.py", source), ("tests/test_rows.py", test)])?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{source}: {missing}");
+        assert!(
+            missing.contains("the class `Row` written inside"),
+            "{source}: {missing}"
+        );
+        assert_eq!(related, 1, "{source}: {missing}");
+    }
     Ok(())
 }
 
@@ -161,7 +197,10 @@ fn given_a_class_under_a_block_then_the_reading_is_unchanged() -> Result<(), Str
     ] {
         let (class, missing, _) = finding(&[("rows.py", source), ("tests/test_rows.py", TEST)])?;
         assert_eq!(class, ExposureClass::NoStaticPath, "{source}: {missing}");
-        assert!(!missing.contains("its class `Row`"), "{source}: {missing}");
+        assert!(
+            !missing.contains("the class `Row` written inside"),
+            "{source}: {missing}"
+        );
     }
     Ok(())
 }

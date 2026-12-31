@@ -12,12 +12,15 @@
 //!     return Row.size
 //! ```
 //!
-//! Reach is all this reading establishes. Whether the function's result
-//! carries what the line puts in the class depends on how the function uses
-//! the class afterwards (`return Row.size`, `return Row().other`, `return n`),
-//! which nothing here follows. So [`class_holding`] names the class, and the
-//! classifier gives no result credit for the line: the test is related, and
-//! the finding says ripr cannot tell whether its assertion sees the change.
+//! Reach is all this reading establishes. Whether a test sees what the line
+//! does depends on how the function uses the class afterwards
+//! (`return Row.size`, `return Row().other`, `return n`), and on whether the
+//! class statement runs at all, which nothing here follows. So
+//! [`class_holding`] names the class, and the classifier gives no credit for
+//! the line through any channel: the test is related, and the finding says
+//! ripr cannot tell whether its assertion sees the change. The line that
+//! opens the class, with its bases and decorators, reads the same way. A
+//! removed line is read in the old file.
 //!
 //! A class under a block of the function (`if`, `for`, `with`, `try`) was
 //! never an owner of its own and keeps the reading it had. A method of the
@@ -27,8 +30,8 @@ use super::PythonOwner;
 use super::module_parse::parse_module_shared;
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 
-/// The class written directly in the body of `owner` whose own body holds
-/// the changed `line` (1-based).
+/// The class written directly in the body of `owner` that holds the changed
+/// `line` (1-based).
 pub(super) fn class_holding(source: &str, owner: &PythonOwner, line: usize) -> Option<String> {
     let at = code_offset(source, line)?;
     let parsed = parse_module_shared(&owner.file, source).ok()?;

@@ -1469,8 +1469,14 @@ fn classify_change_for_owner_inner<'a>(
         owner_source.and_then(|source| FieldsApart::of(source, owner, line, old_line_text));
     // A class written directly in the owner's body: its lines are reached
     // with the owner, and nothing follows them to the result (#23276).
-    let local_class =
-        owner_source.and_then(|source| super::local_class_body::class_holding(source, owner, line));
+    // A removed line is read in the old file, where it still stands.
+    let local_class = owner_source
+        .and_then(|source| super::local_class_body::class_holding(source, owner, line))
+        .or_else(|| {
+            deleted_membership.and_then(|view| {
+                super::local_class_body::class_holding(view.old_source, owner, view.old_line)
+            })
+        });
     let changed_local_unread = local_class.is_some()
         || owner_source.is_some_and(|source| {
             super::dead_local_store::changed_local_rebound_unread(
@@ -3514,7 +3520,7 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Weak,
             vec![missing],
         )
-    } else if let Some(reading) = &environment {
+    } else if let Some(reading) = environment.as_ref().filter(|_| local_class.is_none()) {
         if reading.distinguishes {
             (
                 ExposureClass::Exposed,
@@ -3538,6 +3544,7 @@ fn classify_change_for_owner_inner<'a>(
     } else if let Some(credit) = log_evidence
         .as_ref()
         .filter(|evidence| evidence.verdict == PythonLogVerdict::Rejects)
+        .filter(|_| local_class.is_none())
     {
         // The test reads the formatted message of the changed logging call
         // (`<text> in caplog.text`), and static evaluation shows the edit
@@ -3579,6 +3586,7 @@ fn classify_change_for_owner_inner<'a>(
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
+        && local_class.is_none()
         && changed_default_not_overridden
         && default_keyword.is_none()
         && sole_element.is_none()
@@ -4088,8 +4096,8 @@ fn classify_change_for_owner_inner<'a>(
                 )
             } else if let Some(class) = &local_class {
                 format!(
-                    "A strong Python oracle reaches `{}`, and the changed line is in the body of its class `{class}`, which runs with it. ripr does not follow what `{}` does with that class, so static evidence cannot establish that the assertion on its output sees this change.",
-                    owner.name, owner.name
+                    "A strong Python oracle reaches `{}`, and the changed line is part of the class `{class}` written inside it. ripr does not follow what `{}` does with that class, so static evidence cannot establish that an assertion on `{}` sees this change.",
+                    owner.name, owner.name, owner.name
                 )
             } else if changed_local_unread {
                 // The changed store is replaced before anything reads it

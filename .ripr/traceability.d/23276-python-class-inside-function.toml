@@ -6,6 +6,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/local_class_body/tests.rs::given_a_line_outside_such_a_class_body_then_no_class_is_named",
   "crates/ripr/tests/python_local_class_body.rs::given_a_class_written_in_a_function_then_the_test_is_related_without_credit",
   "crates/ripr/tests/python_local_class_body.rs::given_a_class_under_a_block_then_the_reading_is_unchanged",
+  "crates/ripr/tests/python_local_class_body.rs::given_a_class_body_line_with_an_effect_then_no_credit_is_given",
+  "crates/ripr/src/analysis/language/python/local_class_body/tests.rs::given_an_owner_that_is_not_the_innermost_function_then_no_class_is_named",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/local_class_body.rs",

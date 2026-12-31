@@ -102,3 +102,33 @@ fn given_a_line_outside_such_a_class_body_then_no_class_is_named() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn given_an_owner_that_is_not_the_innermost_function_then_no_class_is_named() -> Result<(), String>
+{
+    // The class stands in `describe`, written inside `outer`: asked about
+    // `outer`, the reading names nothing.
+    let source = "def outer(n):\n    def describe():\n        class Row:\n            size = n + 1\n\n        return Row.size\n\n    return describe()\n";
+    let owners = extract_owners(Path::new("app/rows.py"), source);
+    let outer = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "outer")
+        .ok_or("fixture must parse `outer`")?;
+    let inner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "outer.describe")
+        .ok_or("fixture must parse `outer.describe`")?;
+    assert_eq!(class_holding(source, outer, 4), None);
+    assert_eq!(class_holding(source, inner, 4).as_deref(), Some("Row"));
+    // The line that opens the class and its decorator are part of it; a
+    // blank line and a line past the end name nothing.
+    let source =
+        "def describe(n):\n    @keep\n    class Row(Base):\n        size = 2\n\n    return Row\n";
+    let owner = &extract_owners(Path::new("app/rows.py"), source)[0];
+    assert_eq!(owner.qualified_name, "describe");
+    assert_eq!(class_holding(source, owner, 3).as_deref(), Some("Row"));
+    assert_eq!(class_holding(source, owner, 5), None);
+    assert_eq!(class_holding(source, owner, 6), None);
+    assert_eq!(class_holding(source, owner, 60), None);
+    Ok(())
+}
