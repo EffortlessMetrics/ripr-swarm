@@ -1650,6 +1650,74 @@ fn line_is_assignment(line: &str) -> bool {
     false
 }
 
+/// Whether the name at byte `at` of an assignment `line` can stand in a
+/// target list: an assignment `=` follows it outside the brackets that hold
+/// the name. In `value = lookup(word, table)` the only `=` comes before
+/// `word`, and in `value = lookup(word, key=1)` the later one is a keyword
+/// inside the same call, so neither binds `word` (#23254). A line the scan
+/// cannot follow to its end (an open string) counts as a target, which keeps
+/// the fail-open refusal.
+fn target_precedes_assignment(line: &str, at: usize) -> bool {
+    let bytes = line.as_bytes();
+    let mut depth = 0i32;
+    let mut held = None;
+    let mut quote: Option<u8> = None;
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if index == at {
+            held = Some(depth);
+        }
+        if let Some(open) = quote {
+            if byte == b'\\' {
+                index += 1;
+            } else if byte == open {
+                quote = None;
+            }
+            index += 1;
+            continue;
+        }
+        match byte {
+            b'"' | b'\'' => quote = Some(byte),
+            b'#' => break,
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'=' => {
+                if bytes.get(index + 1) == Some(&b'=') {
+                    index += 2;
+                    continue;
+                }
+                let plain = index == 0
+                    || !matches!(
+                        bytes[index - 1],
+                        b'=' | b'!'
+                            | b'<'
+                            | b'>'
+                            | b':'
+                            | b'+'
+                            | b'-'
+                            | b'*'
+                            | b'/'
+                            | b'%'
+                            | b'|'
+                            | b'&'
+                            | b'^'
+                            | b'@'
+                    );
+                if plain
+                    && let Some(held) = held
+                    && (depth < held || (held <= 0 && depth <= 0))
+                {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    quote.is_some() || held.is_none()
+}
+
 /// True when `line` names `name` as an assignment target anywhere on the
 /// line: plain, annotated, augmented, destructuring, chained, or walrus
 /// binding. Conservative (refuses on ambiguous shapes like a subscript
@@ -1705,22 +1773,28 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         // Destructuring targets later in the target list: `(total, other) =
         // ..`, `[total, other] = ..`, `total, other = ..`. Refuse when the
         // line is an assignment.
-        if rest.starts_with(',') && line_is_assignment(line) {
+        if rest.starts_with(',')
+            && line_is_assignment(line)
+            && target_precedes_assignment(line, start)
+        {
             return true;
         }
         // The last target of a bracketed list is followed by its closer
         // before the operator or the next target: `(other, total) = ..`,
         // `[other, total] = ..`, `(a, (b, total)), c = ..`. A subscript
-        // store (`seen[total] = ..`) and a call argument on an assignment
-        // line (`x = f(g(total), 1)`) over-refuse, which is the safe
-        // fail-open direction.
+        // store (`seen[total] = ..`) over-refuses, which is the safe
+        // fail-open direction; a call argument on an assignment line
+        // (`x = f(g(total), 1)`) has no assignment after it and binds
+        // nothing.
         let closed =
             rest.trim_start_matches(|ch: char| matches!(ch, ')' | ']') || ch.is_whitespace());
         if closed.len() != rest.len()
             && (closed
                 .strip_prefix('=')
                 .is_some_and(|after| !after.starts_with('='))
-                || (closed.starts_with(',') && line_is_assignment(line)))
+                || (closed.starts_with(',')
+                    && line_is_assignment(line)
+                    && target_precedes_assignment(line, start)))
         {
             return true;
         }

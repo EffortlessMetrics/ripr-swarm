@@ -827,6 +827,35 @@ fn rebinding_scan_finds_parameter_later_on_the_line() {
     }
 }
 
+/// #23254: a call argument followed by a comma on an assignment line is no
+/// target. A target list always has its `=` after the name and outside the
+/// brackets that hold it.
+#[test]
+fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
+    for (line, binds) in [
+        ("value = lookup(total, {})", false),
+        ("value = lookup(total, key=1)", false),
+        ("value = lookup(g(total), 1)", false),
+        ("value = [total, 1]", false),
+        ("value = 'a=b' if lookup(total, 1) else 0", false),
+        ("total, other = 1, 2", true),
+        ("(total, other) = (1, 2)", true),
+        ("value = (other, total), rest = pair()", true),
+        ("[(total, other), rest] = pair()", true),
+        ("first = total, other = 1, 2", true),
+        ("value = lookup(total, 'open", true),
+    ] {
+        assert_eq!(line_rebinds_parameter(line, "total"), binds, "{line}");
+    }
+    // The guard stays readable below such a call.
+    let row = test_row(&[("total", "100.0")]);
+    let source = "def quote(total):\n    value = lookup(total, {})\n    if total > 1000:\n        return 42\n";
+    assert_eq!(
+        eval_comparison("total > 1000", 2, &row, &[], source, 0),
+        Some(false)
+    );
+}
+
 #[test]
 fn rebinding_after_guard_inside_loop_fails_open() {
     // A rebinding later in the loop body changes what the guard reads
