@@ -844,6 +844,16 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
         ("[(total, other), rest] = pair()", true),
         ("first = total, other = 1, 2", true),
         ("value = lookup(total, 'open", true),
+        // A statement that goes on below, or whose `=` is not in code.
+        ("(total,  # a = b", true),
+        (" total,  # n=1", true),
+        ("total, d[\"a=b\"], \\", true),
+        ("total, d[g(k=1)[1]], \\", true),
+        ("value = lookup(total,  # a = b", false),
+        ("value = lookup(total, 1) + \\", false),
+        // Loop and context headers bind without an `=`.
+        ("for total, other in zip(rows, strict=True):", true),
+        ("with open_pair(mode=1) as (total, other):", true),
     ] {
         assert_eq!(line_rebinds_parameter(line, "total"), binds, "{line}");
     }

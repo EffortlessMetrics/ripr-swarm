@@ -1654,13 +1654,32 @@ fn line_is_assignment(line: &str) -> bool {
 /// target list: an assignment `=` follows it outside the brackets that hold
 /// the name. In `value = lookup(word, table)` the only `=` comes before
 /// `word`, and in `value = lookup(word, key=1)` the later one is a keyword
-/// inside the same call, so neither binds `word` (#23254). A line the scan
-/// cannot follow to its end (an open string) counts as a target, which keeps
-/// the fail-open refusal.
+/// inside the same call, so neither binds `word` (#23254).
+///
+/// One line cannot always tell. It counts as a target, which keeps the
+/// fail-open refusal, when: the scan cannot follow the line to its end (an
+/// open string); the line is a `for` or `with` header, whose targets have no
+/// `=`; no `=` stands in code at all (the caller saw one in a comment or a
+/// string); or the statement goes on below (the name's bracket is still open,
+/// or the line ends in a backslash) and no `=` before the name puts it on the
+/// value side.
 fn target_precedes_assignment(line: &str, at: usize) -> bool {
+    let header = line.trim_start();
+    if ["for ", "async for ", "with ", "async with "]
+        .iter()
+        .any(|keyword| header.starts_with(keyword))
+    {
+        return true;
+    }
     let bytes = line.as_bytes();
     let mut depth = 0i32;
     let mut held = None;
+    // The shallowest bracket depth of an `=` before the name, and whether
+    // the name's own bracket closes after it.
+    let mut assigned_before: Option<i32> = None;
+    let mut closed = false;
+    let mut any_assignment = false;
+    let mut last_code = b' ';
     let mut quote: Option<u8> = None;
     let mut index = 0;
     while index < bytes.len() {
@@ -1677,11 +1696,19 @@ fn target_precedes_assignment(line: &str, at: usize) -> bool {
             index += 1;
             continue;
         }
+        if byte == b'#' {
+            break;
+        }
+        if !byte.is_ascii_whitespace() {
+            last_code = byte;
+        }
         match byte {
             b'"' | b'\'' => quote = Some(byte),
-            b'#' => break,
             b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
+            b')' | b']' | b'}' => {
+                depth -= 1;
+                closed |= held.is_some_and(|held| depth < held);
+            }
             b'=' => {
                 if bytes.get(index + 1) == Some(&b'=') {
                     index += 2;
@@ -1704,18 +1731,30 @@ fn target_precedes_assignment(line: &str, at: usize) -> bool {
                             | b'^'
                             | b'@'
                     );
-                if plain
-                    && let Some(held) = held
-                    && (depth < held || (held <= 0 && depth <= 0))
-                {
-                    return true;
+                if plain {
+                    any_assignment = true;
+                    match held {
+                        Some(held) if depth < held || (held <= 0 && depth <= 0) => return true,
+                        Some(_) => {}
+                        None => {
+                            assigned_before =
+                                Some(assigned_before.map_or(depth, |seen| seen.min(depth)));
+                        }
+                    }
                 }
             }
             _ => {}
         }
         index += 1;
     }
-    quote.is_some() || held.is_none()
+    let Some(held) = held else {
+        return true;
+    };
+    if quote.is_some() || !any_assignment {
+        return true;
+    }
+    let goes_on = last_code == b'\\' || (held >= 1 && !closed);
+    goes_on && !assigned_before.is_some_and(|seen| seen <= held)
 }
 
 /// True when `line` names `name` as an assignment target anywhere on the
