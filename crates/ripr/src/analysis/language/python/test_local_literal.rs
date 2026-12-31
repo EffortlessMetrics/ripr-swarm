@@ -253,6 +253,14 @@ pub(super) fn test_module_constant(test: &PythonTest, name: &str) -> Option<Stri
         .module_constants
         .iter()
         .find(|constant| constant.name == name)?;
+    if super::boundary::empty_collection_length(&constant.value) == Some(0)
+        && !rebinding
+            .stable_empty_module_literals
+            .iter()
+            .any(|stable| stable == name)
+    {
+        return None;
+    }
     if rebinding.implicit_reach {
         let Some(0) = super::boundary::empty_collection_length(&constant.value) else {
             return None;

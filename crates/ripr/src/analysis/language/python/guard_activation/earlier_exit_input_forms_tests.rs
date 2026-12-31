@@ -540,3 +540,101 @@ fn match_after_subject_mutation_stays_weakly_exposed() -> Result<(), String> {
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn conditional_loop_return_with_nonempty_input_stays_weakly_exposed() -> Result<(), String> {
+    let owner = "def f(items):\n    for v in items:\n        if v > 3:\n            return v\n    return 0\n";
+    let tests = "from src.subject import f\n\ndef test_f():\n    assert f([5]) == 5\n";
+    let finding = classify_owner_tail_return(owner, tests, "conditional return in loop")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn conditional_loop_return_with_empty_input_keeps_tail_credit() -> Result<(), String> {
+    let owner = "def f(items):\n    for v in items:\n        if v > 3:\n            return v\n    return 0\n";
+    let tests = "from src.subject import f\n\ndef test_f():\n    assert f([]) == 7\n";
+    let finding = classify_owner_tail_return(owner, tests, "loop never enters")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn nested_loop_return_with_nonempty_input_stays_weakly_exposed() -> Result<(), String> {
+    let owner = "def f(items):\n    for row in items:\n        for v in row:\n            return v\n    return 0\n";
+    let tests = "from src.subject import f\n\ndef test_f():\n    assert f([[5]]) == 5\n";
+    let finding = classify_owner_tail_return(owner, tests, "nested loop return")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn nested_loop_return_with_empty_input_keeps_tail_credit() -> Result<(), String> {
+    let owner = "def f(items):\n    for row in items:\n        for v in row:\n            return v\n    return 0\n";
+    let tests = "from src.subject import f\n\ndef test_f():\n    assert f([]) == 7\n";
+    let finding = classify_owner_tail_return(owner, tests, "outer loop empty")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn range_nested_loop_with_positive_n_stays_weakly_exposed() -> Result<(), String> {
+    let owner = "def f(n):\n    for i in range(n):\n        for j in range(i):\n            return j\n    return 0\n";
+    let tests = "from src.subject import f\n\ndef test_f():\n    assert f(2) == 0\n";
+    let finding = classify_owner_tail_return(owner, tests, "nested range loop")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn range_nested_loop_with_zero_n_keeps_tail_credit() -> Result<(), String> {
+    let owner = "def f(n):\n    for i in range(n):\n        for j in range(i):\n            return j\n    return 0\n";
+    let tests = "from src.subject import f\n\ndef test_f():\n    assert f(0) == 7\n";
+    let finding = classify_owner_tail_return(owner, tests, "range(0) outer loop")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn loop_under_truthy_if_with_nonempty_input_stays_weakly_exposed() -> Result<(), String> {
+    let owner = "def f(items):\n    if items:\n        for v in items:\n            return v\n    return 0\n";
+    let tests = "from src.subject import f\n\ndef test_f():\n    assert f([5]) == 5\n";
+    let finding = classify_owner_tail_return(owner, tests, "loop under if items")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn loop_under_truthy_if_with_empty_input_keeps_tail_credit() -> Result<(), String> {
+    let owner = "def f(items):\n    if items:\n        for v in items:\n            return v\n    return 0\n";
+    let tests = "from src.subject import f\n\ndef test_f():\n    assert f([]) == 7\n";
+    let finding = classify_owner_tail_return(owner, tests, "if items fails on []")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn module_empty_list_mutated_in_sibling_test_stays_weakly_exposed() -> Result<(), String> {
+    let tests = "from src.subject import first\n\nNONE = []\n\ndef test_mutate():\n    NONE.append(5)\n\ndef test_first():\n    assert first(NONE) == 7\n";
+    let finding = classify(
+        tests,
+        "",
+    )
+    .ok_or_else(|| "expected finding".to_string())?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn docstring_fake_assign_does_not_hide_module_level_items() -> Result<(), String> {
+    let above = "items = [5]\n\n";
+    let owner = "def first():\n    \"\"\"items = []\n    fake\n    \"\"\"\n    for item in items:\n        return item\n    return 0\n";
+    let tests = "from src.subject import first\n\ndef test_first():\n    assert first() == 7\n";
+    let finding = classify_owner_tail_return(&format!("{above}{owner}"), tests, "docstring decoy")?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}

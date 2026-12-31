@@ -6,7 +6,8 @@ use super::super::arm_activation::builtin_names_intact;
 use super::super::boundary::{CallRow, empty_collection_length, resolve_operand};
 use super::super::module_constants::{PythonModuleConstant, mentions_identifier};
 use rustpython_parser::Parse;
-use rustpython_parser::ast::{self, Expr, Ranged};
+use rustpython_parser::ast::{self, Expr, ExprContext, Ranged, Stmt};
+use rustpython_parser::{Mode, parse};
 use std::collections::BTreeSet;
 
 /// `Some(true)` when the iterable certainly has an element, `Some(false)` when
@@ -97,27 +98,83 @@ fn local_single_plain_literal_assign(
     loop_line: usize,
     name: &str,
 ) -> Option<String> {
-    let lines: Vec<&str> = owner_source.lines().collect();
-    let loop_indent = indent_width(lines.get(loop_line)?);
+    let loop_line = loop_line.saturating_add(1);
+    let module = parse(owner_source, Mode::Module, "<owner-local>").ok()?;
+    let ast::Mod::Module(module) = module else {
+        return None;
+    };
+    let function_body = owner_function_body(owner_source, &module.body, owner_start)?;
     let mut literal = None;
-    for line in region_lines(owner_source, owner_start, loop_line) {
-        if !mentions_identifier(line, name) {
+    for statement in function_body {
+        let range = std::ops::Range::<usize>::from(statement.range());
+        let stmt_line = line_index_of(owner_source, range.start).saturating_add(1);
+        if stmt_line >= loop_line {
+            break;
+        }
+        let stmt_text = owner_source.get(range)?;
+        if let Stmt::Assign(assign) = statement {
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                if mentions_identifier(stmt_text, name) {
+                    return None;
+                }
+                continue;
+            };
+            if target.id.as_str() != name || target.ctx != ExprContext::Store {
+                if mentions_identifier(stmt_text, name) {
+                    return None;
+                }
+                continue;
+            }
+            let value = owner_source.get(
+                usize::from(assign.value.range().start())..usize::from(assign.value.range().end()),
+            )?;
+            if literal.is_some() {
+                return None;
+            }
+            literal = Some(value.trim().to_string());
             continue;
         }
-        let rhs = plain_name_literal_assign_rhs(line, name)?;
-        if indent_width(line) != loop_indent {
+        if literal.is_some() && mentions_identifier(stmt_text, name) {
             return None;
         }
-        if literal.is_some() {
-            return None;
-        }
-        literal = Some(rhs);
     }
-    literal
+    literal.filter(|value| plain_literal_assign_rhs(value))
 }
 
-fn indent_width(raw: &str) -> usize {
-    raw.len() - raw.trim_start().len()
+fn owner_function_body<'a>(
+    source: &str,
+    body: &'a [Stmt],
+    owner_start_line: usize,
+) -> Option<&'a [Stmt]> {
+    body.iter().find_map(|statement| match statement {
+        Stmt::FunctionDef(def) => {
+            let line = line_index_of(source, usize::from(def.range().start())).saturating_add(1);
+            (line == owner_start_line).then_some(def.body.as_slice())
+        }
+        Stmt::AsyncFunctionDef(def) => {
+            let line = line_index_of(source, usize::from(def.range().start())).saturating_add(1);
+            (line == owner_start_line).then_some(def.body.as_slice())
+        }
+        _ => None,
+    })
+}
+
+fn line_index_of(source: &str, offset: usize) -> usize {
+    source.as_bytes()[..offset.min(source.len())]
+        .iter()
+        .filter(|byte| **byte == b'\n')
+        .count()
+}
+
+fn plain_literal_assign_rhs(value: &str) -> bool {
+    if value.contains(":=") || value.contains('(') {
+        return false;
+    }
+    ![
+        "+=", "-=", "*=", "/=", "//=", "%=", "**=", "|=", "&=", "^=", "<<=", ">>=",
+    ]
+    .iter()
+    .any(|op| value.contains(op))
 }
 
 fn shadowed_empty_collection_builtin(compact: &str) -> Option<&'static str> {
@@ -142,33 +199,6 @@ fn region_lines(owner_source: &str, owner_start: usize, loop_line: usize) -> Vec
         return Vec::new();
     }
     lines.get(body_start..end).unwrap_or(&[]).to_vec()
-}
-
-fn plain_name_literal_assign_rhs(line: &str, name: &str) -> Option<String> {
-    let trimmed = line.trim();
-    if trimmed.contains(":=") {
-        return None;
-    }
-    let prefix = format!("{name} =");
-    let rest = trimmed.strip_prefix(&prefix)?.trim();
-    if rest.is_empty() {
-        return None;
-    }
-    if [
-        "+=", "-=", "*=", "/=", "//=", "%=", "**=", "|=", "&=", "^=", "<<=", ">>=",
-    ]
-    .iter()
-    .any(|op| trimmed.contains(op))
-    {
-        return None;
-    }
-    if trimmed.contains(&format!("{name}.")) || trimmed.contains(&format!("{name}[")) {
-        return None;
-    }
-    if rest.contains('(') {
-        return None;
-    }
-    Some(rest.to_string())
 }
 
 fn expr_parameter_names(expr: &Expr, out: &mut Vec<String>) {

@@ -54,6 +54,8 @@ enum ExitKind {
         iterable: String,
         /// The iterable when it is a bare name.
         name: Option<String>,
+        /// When the loop sits under `if COND:`, passage requires `COND` first.
+        enclosing_condition: Option<String>,
     },
     /// `match SUBJECT:` with at least one leaving `case`.
     Match {
@@ -142,14 +144,39 @@ impl EarlierExit {
             ExitKind::Condition(condition) => {
                 guard_condition_holds(owner, condition, self.line, row, constants, owner_source)
             }
-            ExitKind::Loop { iterable, .. } => super::loop_iterable::loop_iterable_enters(
+            ExitKind::Loop {
                 iterable,
-                row,
-                constants,
-                owner,
-                owner_source,
-                self.line,
-            ),
+                enclosing_condition,
+                ..
+            } => {
+                if let Some(condition) = enclosing_condition {
+                    match enclosing_condition_holds(
+                        owner,
+                        condition,
+                        self.line,
+                        row,
+                        constants,
+                        owner_source,
+                    ) {
+                        Some(false) => return Some(false),
+                        None => return None,
+                        Some(true) => {}
+                    }
+                }
+                match super::loop_iterable::loop_iterable_enters(
+                    iterable,
+                    row,
+                    constants,
+                    owner,
+                    owner_source,
+                    self.line,
+                ) {
+                    // Provably empty iterable: execution reaches the line after the loop.
+                    Some(false) => Some(false),
+                    // Entering (or maybe entering) does not prove an inner return/break ran.
+                    Some(true) | None => None,
+                }
+            }
             ExitKind::Match { subject, cases } => {
                 if !owner.parameters.iter().any(|p| p.name == *subject) {
                     return None;
@@ -619,18 +646,43 @@ fn read_exit(statement: &Stmt, source: &str, found: &mut EarlierExits) {
                     _ => break,
                 }
             }
+            let guard = slice(&node.test).map(|text| text.to_string());
+            collect_loop_exits_in_block(&node.body, source, found, guard.as_deref());
+            collect_loop_exits_in_block(&node.orelse, source, found, None);
         }
-        Stmt::While(node) if constant_truth(&node.test).is_none() && block_leaves(&node.body) => {
-            if let Some(condition) = slice(&node.test) {
+        Stmt::While(node) => {
+            if constant_truth(&node.test).is_none()
+                && block_leaves(&node.body)
+                && let Some(condition) = slice(&node.test)
+            {
                 found.conditional.push(EarlierExit {
                     line: line_index_of(source, offset),
                     kind: ExitKind::Condition(condition),
                 });
             }
+            collect_loop_exits_in_block(&node.body, source, found, None);
         }
-        Stmt::For(node) => read_loop(&node.target, &node.iter, &node.body, source, offset, found),
+        Stmt::For(node) => {
+            read_loop(
+                &node.target,
+                &node.iter,
+                &node.body,
+                source,
+                offset,
+                found,
+                None,
+            );
+        }
         Stmt::AsyncFor(node) => {
-            read_loop(&node.target, &node.iter, &node.body, source, offset, found)
+            read_loop(
+                &node.target,
+                &node.iter,
+                &node.body,
+                source,
+                offset,
+                found,
+                None,
+            );
         }
         Stmt::Match(node) => push_match_exit(node, source, offset, found),
         _ => {}
@@ -785,6 +837,106 @@ impl EarlierExit {
     }
 }
 
+fn enclosing_condition_holds(
+    owner: &PythonOwner,
+    condition: &str,
+    condition_line: usize,
+    row: &CallRow,
+    constants: &[PythonModuleConstant],
+    owner_source: &str,
+) -> Option<bool> {
+    let trimmed = condition.trim();
+    if owner
+        .parameters
+        .iter()
+        .any(|parameter| parameter.name == trimmed)
+    {
+        if let Some(length) = row.lengths.get(trimmed) {
+            return Some(*length > 0);
+        }
+        if let Some(elements) = row.elements.get(trimmed) {
+            return Some(!elements.is_empty());
+        }
+        if let Some(binding) = row.bindings.get(trimmed) {
+            return match binding.value.as_str() {
+                "None" | "False" => Some(false),
+                "True" => Some(true),
+                "[]" | "()" | "{}" | "set()" | "list()" | "dict()" => Some(false),
+                _ => None,
+            };
+        }
+    }
+    guard_condition_holds(
+        owner,
+        condition,
+        condition_line,
+        row,
+        constants,
+        owner_source,
+    )
+}
+
+fn collect_loop_exits_in_block(
+    body: &[Stmt],
+    source: &str,
+    found: &mut EarlierExits,
+    enclosing_condition: Option<&str>,
+) {
+    for statement in body {
+        match statement {
+            Stmt::For(node) => {
+                read_loop(
+                    &node.target,
+                    &node.iter,
+                    &node.body,
+                    source,
+                    usize::from(node.range().start()),
+                    found,
+                    enclosing_condition.map(str::to_string),
+                );
+            }
+            Stmt::AsyncFor(node) => {
+                read_loop(
+                    &node.target,
+                    &node.iter,
+                    &node.body,
+                    source,
+                    usize::from(node.range().start()),
+                    found,
+                    enclosing_condition.map(str::to_string),
+                );
+            }
+            Stmt::While(node) if constant_truth(&node.test).is_none() => {
+                collect_loop_exits_in_block(&node.body, source, found, None);
+            }
+            Stmt::If(node) => {
+                let guard = source
+                    .get(std::ops::Range::<usize>::from(node.test.range()))
+                    .filter(|text| !text.contains('\n'))
+                    .map(str::to_string);
+                collect_loop_exits_in_block(&node.body, source, found, guard.as_deref());
+                collect_loop_exits_in_block(&node.orelse, source, found, None);
+            }
+            Stmt::With(node) => collect_loop_exits_in_block(&node.body, source, found, None),
+            Stmt::AsyncWith(node) => collect_loop_exits_in_block(&node.body, source, found, None),
+            Stmt::Try(node) => {
+                collect_loop_exits_in_block(&node.body, source, found, None);
+                collect_loop_exits_in_block(&node.orelse, source, found, None);
+                collect_loop_exits_in_block(&node.finalbody, source, found, None);
+                for handler in &node.handlers {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    collect_loop_exits_in_block(&handler.body, source, found, None);
+                }
+            }
+            Stmt::TryStar(node) => {
+                collect_loop_exits_in_block(&node.body, source, found, None);
+                collect_loop_exits_in_block(&node.finalbody, source, found, None);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn read_loop(
     target: &Expr,
     iter: &Expr,
@@ -792,9 +944,10 @@ fn read_loop(
     source: &str,
     offset: usize,
     found: &mut EarlierExits,
+    enclosing_condition: Option<String>,
 ) {
     // An empty literal display never enters the body.
-    if !block_leaves(body) || literal_length(iter) == Some(0) {
+    if !body_may_leave_function(body) || literal_length(iter) == Some(0) {
         return;
     }
     let text = |expr: &Expr| {
@@ -812,6 +965,7 @@ fn read_loop(
                 Expr::Name(name) => Some(name.id.to_string()),
                 _ => None,
             },
+            enclosing_condition,
         },
     });
 }
@@ -893,6 +1047,47 @@ fn name_of(expr: &Expr) -> Option<&str> {
         Expr::Name(name) => Some(name.id.as_str()),
         _ => None,
     }
+}
+
+/// Whether some execution path in `body` may hit `return` / `raise` before the
+/// block ends (a conditional or nested return still counts).
+fn body_may_leave_function(body: &[Stmt]) -> bool {
+    body.iter().any(stmt_may_leave_function)
+}
+
+fn stmt_may_leave_function(statement: &Stmt) -> bool {
+    match statement {
+        Stmt::Return(_) | Stmt::Raise(_) => true,
+        Stmt::If(node) => {
+            stmt_may_leave_in_block(&node.body) || stmt_may_leave_in_block(&node.orelse)
+        }
+        Stmt::For(node) => stmt_may_leave_in_block(&node.body),
+        Stmt::AsyncFor(node) => stmt_may_leave_in_block(&node.body),
+        Stmt::While(node) => stmt_may_leave_in_block(&node.body),
+        Stmt::With(node) => stmt_may_leave_in_block(&node.body),
+        Stmt::AsyncWith(node) => stmt_may_leave_in_block(&node.body),
+        Stmt::Try(node) => {
+            stmt_may_leave_in_block(&node.body)
+                || stmt_may_leave_in_block(&node.orelse)
+                || stmt_may_leave_in_block(&node.finalbody)
+                || node.handlers.iter().any(|handler| {
+                    let ast::ExceptHandler::ExceptHandler(handler) = handler;
+                    stmt_may_leave_in_block(&handler.body)
+                })
+        }
+        Stmt::TryStar(node) => {
+            stmt_may_leave_in_block(&node.body) || stmt_may_leave_in_block(&node.finalbody)
+        }
+        Stmt::Match(node) => node
+            .cases
+            .iter()
+            .any(|case| stmt_may_leave_in_block(&case.body)),
+        _ => false,
+    }
+}
+
+fn stmt_may_leave_in_block(body: &[Stmt]) -> bool {
+    body.iter().any(stmt_may_leave_function)
 }
 
 /// Whether no input runs past the end of `body`.

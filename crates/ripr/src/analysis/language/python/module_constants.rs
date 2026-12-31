@@ -1011,6 +1011,10 @@ pub(super) struct PythonTestRebinding {
     /// (#20397). Empty until read, which identifies no application.
     #[serde(default)]
     pub(super) module_route_clients: Arc<Vec<super::route_client::ModuleRouteClient>>,
+    /// Module-scope empty containers whose name appears only in the assignment
+    /// and once more in the whole test file (#21452, mutated-module NONE).
+    #[serde(default)]
+    pub(super) stable_empty_module_literals: Arc<Vec<String>>,
 }
 
 impl PythonTestRebinding {
@@ -1116,7 +1120,16 @@ pub(super) fn python_test_rebinding(
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
         module_route_clients: Arc::default(),
+        stable_empty_module_literals: Arc::default(),
     }
+}
+
+fn module_identifier_mention_count(source: &str, name: &str) -> usize {
+    use rustpython_parser::{Mode, Tok, lexer::lex};
+    lex(source, Mode::Module)
+        .filter_map(Result::ok)
+        .filter(|(token, _)| matches!(token, Tok::Name { name: id } if id == name))
+        .count()
 }
 
 /// Keep the final unconditional literal assignment even when it replaces
@@ -1204,7 +1217,18 @@ pub(super) fn with_module_rebinding(
     let module_bound = Arc::new(module_bound);
     let attributes = Arc::new(attributes);
     let noncallable_literals = Arc::new(final_literal_names(statements, &globals, source));
-    let module_constants = Arc::new(module_constants.to_vec());
+    let module_constants_vec = module_constants.to_vec();
+    let module_constants = Arc::new(module_constants_vec.clone());
+    let stable_empty_module_literals = Arc::new(
+        module_constants_vec
+            .iter()
+            .filter(|constant| {
+                super::boundary::empty_collection_length(&constant.value) == Some(0)
+                    && module_identifier_mention_count(source, &constant.name) == 2
+            })
+            .map(|constant| constant.name.clone())
+            .collect(),
+    );
     let module_approx_bands = Arc::new(module_approx_bands.to_vec());
     let (module_instances, module_subclasses) = module_instance_facts(source, statements);
     let module_instances = Arc::new(module_instances);
@@ -1225,6 +1249,7 @@ pub(super) fn with_module_rebinding(
         rebinding.module_instances = Arc::clone(&module_instances);
         rebinding.module_subclasses = Arc::clone(&module_subclasses);
         rebinding.module_constants = Arc::clone(&module_constants);
+        rebinding.stable_empty_module_literals = Arc::clone(&stable_empty_module_literals);
         rebinding.module_approx_bands = Arc::clone(&module_approx_bands);
         rebinding.noncallable_literals = Arc::clone(&noncallable_literals);
         rebinding.opaque |= module.opaque || dynamic;

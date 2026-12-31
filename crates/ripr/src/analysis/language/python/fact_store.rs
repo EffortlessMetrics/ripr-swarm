@@ -231,6 +231,8 @@ struct RebindingModuleLists {
     module_instances: Arc<Vec<PythonModuleInstance>>,
     module_subclasses: Arc<Vec<PythonModuleSubclass>>,
     module_constants: Arc<Vec<PythonModuleConstant>>,
+    #[serde(default)]
+    stable_empty_module_literals: Arc<Vec<String>>,
     module_approx_bands: Arc<Vec<PythonModuleConstant>>,
     helper_names: Arc<Vec<String>>,
     outside_test_names: Option<Arc<Vec<String>>>,
@@ -346,6 +348,9 @@ impl StoredFacts {
                 module_instances: std::mem::take(&mut rebinding.module_instances),
                 module_subclasses: std::mem::take(&mut rebinding.module_subclasses),
                 module_constants: std::mem::take(&mut rebinding.module_constants),
+                stable_empty_module_literals: std::mem::take(
+                    &mut rebinding.stable_empty_module_literals,
+                ),
                 module_approx_bands: std::mem::take(&mut rebinding.module_approx_bands),
                 helper_names: std::mem::take(&mut rebinding.helper_names),
                 outside_test_names: std::mem::take(&mut rebinding.outside_test_names),
@@ -476,6 +481,7 @@ impl StoredFacts {
                 module_instances,
                 module_subclasses,
                 module_constants,
+                stable_empty_module_literals,
                 module_approx_bands,
                 helper_names,
                 outside_test_names,
@@ -490,6 +496,7 @@ impl StoredFacts {
             rebinding.module_instances = module_instances;
             rebinding.module_subclasses = module_subclasses;
             rebinding.module_constants = module_constants;
+            rebinding.stable_empty_module_literals = stable_empty_module_literals;
             rebinding.module_approx_bands = module_approx_bands;
             rebinding.helper_names = helper_names;
             rebinding.outside_test_names = outside_test_names;

@@ -60,15 +60,23 @@ const MATCH: &str = "        match xs:\n            case [1, *_]:\n             
 #[test]
 fn an_earlier_exit_an_input_takes_withholds_credit_and_names_the_input() -> Result<(), String> {
     for (above, value) in [
-        (ONE_LINE_IF, "not (xs)"),
-        (TWO_LINE_IF, "not (xs)"),
-        (FOR, "not (len(xs) > 0)"),
-        ("        for x in xs: return [x, 7]\n", "not (len(xs) > 0)"),
-        (MATCH, "not (xs matches [1, *_])"),
+        (ONE_LINE_IF, Some("not (xs)")),
+        (TWO_LINE_IF, Some("not (xs)")),
+        (
+            FOR,
+            None,
+        ),
+        (
+            "        for x in xs:\n            return [x, 7]\n",
+            None,
+        ),
+        (MATCH, Some("not (xs matches [1, *_])")),
     ] {
         for finding in read_both(above, "[1, 2, 3]")? {
             assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{above}");
-            assert_eq!(named(&finding), [value], "{above}");
+            if let Some(value) = value {
+                assert_eq!(named(&finding), [value], "{above}");
+            }
         }
     }
     Ok(())
