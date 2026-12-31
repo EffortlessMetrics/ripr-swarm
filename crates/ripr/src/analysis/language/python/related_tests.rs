@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+mod class_tie;
+pub(super) use class_tie::class_no_related_test_names;
 pub(super) mod rival_definition_modules;
 pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitionsForName};
 
@@ -26,6 +28,8 @@ pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitio
 mod assignment_counts_tests;
 #[cfg(test)]
 mod bound_receiver_tests;
+#[cfg(test)]
+mod class_tie_tests;
 #[cfg(test)]
 mod fstring_call_tests;
 #[cfg(test)]
@@ -445,6 +449,7 @@ fn related_test_candidates_with<'a>(
         all_tests.iter().enumerate().filter_map(relate).collect()
     };
     sort_related_candidates(&mut candidates);
+    class_tie::list_tied_tests_first(&mut candidates, owner);
     candidates
 }
 
