@@ -218,12 +218,14 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
     spans.sort_by_key(|(span, _)| span.start);
     let holder = |place: usize| {
         // A doctest example runs under `--doctest-modules`, whatever function
-        // holds the docstring.
+        // holds the docstring. The prompt may follow the opening quotes
+        // (`""">>> helper()"""`) or an escaped line break, so any `>>>` before
+        // the name on its line counts; Python has no such operator.
         let line = source
             .get(..place)
             .and_then(|before| before.rsplit('\n').next())
             .map_or("", str::trim_start);
-        if line.starts_with(">>>") || line.starts_with("...") {
+        if line.contains(">>>") || line.starts_with("...") {
             return None;
         }
         let next = spans.partition_point(|(span, _)| span.start <= place);

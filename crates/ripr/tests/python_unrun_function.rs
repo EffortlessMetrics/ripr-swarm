@@ -200,6 +200,11 @@ fn a_function_something_may_run_keeps_credit() -> Result<(), String> {
         format!(
             "def one():\n    \"\"\"\n    >>> two()\n    \"\"\"\n\n\ndef two():\n{APART}\n\n{BLIND}"
         ),
+        // The same with the example on the docstring's opening line.
+        format!("def one():\n    \"\"\">>> two()\"\"\"\n\n\ndef two():\n{APART}\n\n{BLIND}"),
+        format!(
+            "def one():\n    r\"\"\" >>> two()\n    \"\"\"\n\n\ndef two():\n{APART}\n\n{BLIND}"
+        ),
         // An imported lookup under a private name.
         format!(
             "from builtins import vars as _vars\n\n\ndef check():\n{APART}\n\n{BLIND}    _vars()\n"
