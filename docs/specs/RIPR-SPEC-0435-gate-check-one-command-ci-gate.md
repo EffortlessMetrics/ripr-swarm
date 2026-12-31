@@ -52,6 +52,12 @@ before evaluating, because an errored run never feeds the gate. A guidance docum
 incomplete, partial, bounded or refused producer run is a config_error through
 the gate's existing checks.
 
+A run that ends before it decides, on a usage error or because an output could
+not be cleared, leaves no older decision behind (#21223): the gate command
+removes the `gate-decision.json` and `.md` of an earlier run at the
+destinations its arguments name and says so on stderr. It removes only files
+that are gate reports, and only when this run did not write them.
+
 A root inside the Cargo project that the change's Rust files belong to is
 refused (#21182). The rule applies when the root (`--root <dir>`, or the
 invoking directory) holds no `Cargo.toml` and a directory above it, up to
