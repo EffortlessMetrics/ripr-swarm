@@ -40,13 +40,13 @@ use super::related_tests::{PythonHiddenCode, PythonRelatedCandidate, python_text
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
 use super::static_limits::has_identifier_boundary;
 use super::{PythonAssertion, PythonOwner, PythonParameter, PythonTest, expr_full_name};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::{
     domain::{OracleStrength, OwnerKind, ValueContext},
     value_origins::LocatedValueFact as ValueFact,
 };
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextSize;
-use rustpython_parser::{Mode, parse};
 
 /// A function body that is one guarded return of literals:
 /// `if <parameter> <op> <operand>: return <then>` then `return <else>`.
@@ -112,9 +112,14 @@ pub(super) struct PythonTermFacts {
     /// and facts read from an older cache carry none.
     #[serde(default)]
     first_mention_lines: Vec<(String, usize)>,
+    /// For a nested function whose name the module binds to something that
+    /// cannot run it: the module-level names that can (`module_namesake.rs`,
+    /// #21882).
+    #[serde(default)]
+    pub(super) module_namesake_reach: Option<Vec<String>>,
     /// The bare name this function hands its own parameters to: it is
     /// undecorated, synchronous and nothing but `return name(p1, .., pn)`
-    /// with every parameter in order (#21491).
+    /// with every parameter in order, literals aside (#21491, #22645).
     #[serde(default)]
     forwards_to: Option<ForwardedCall>,
 }
@@ -126,6 +131,51 @@ pub(super) struct ForwardedCall {
     /// How many leading parameters are passed by position. The rest are passed
     /// by keyword under their own names (`size=size`).
     pub(super) positional: usize,
+    /// The literals it adds of its own: `return name(size, 3)` (#22645).
+    #[serde(default)]
+    pub(super) fixed: Vec<FixedArgument>,
+}
+
+/// A literal a pure forwarder passes beside its parameters (#22645).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct FixedArgument {
+    /// The keyword, or `None` for a positional argument.
+    pub(super) name: Option<String>,
+    /// The position, for one without a keyword.
+    pub(super) at: usize,
+    /// The Python text of the literal.
+    pub(super) value: String,
+}
+
+/// The text of a number, a bool, `None` or a plain string.
+fn literal_text(value: &Expr) -> Option<String> {
+    let number = |value: &Expr| match value {
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::Int(number) => Some(number.to_string()),
+            ast::Constant::Float(number) if number.is_finite() => Some(format!("{number:?}")),
+            _ => None,
+        },
+        _ => None,
+    };
+    match value {
+        Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::USub) => {
+            number(&unary.operand).map(|number| format!("-{number}"))
+        }
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::None => Some("None".to_string()),
+            ast::Constant::Bool(true) => Some("True".to_string()),
+            ast::Constant::Bool(false) => Some("False".to_string()),
+            ast::Constant::Str(text)
+                if text.chars().all(|ch| {
+                    (ch.is_ascii_graphic() || ch == ' ') && !matches!(ch, '"' | '\\')
+                }) =>
+            {
+                Some(format!("\"{text}\""))
+            }
+            _ => number(value),
+        },
+        _ => None,
+    }
 }
 
 impl PythonTermFacts {
@@ -309,6 +359,7 @@ pub(super) fn term_facts(
         returns_no_value: code_mention_count(owner_text, "return") == 0
             && code_mention_count(owner_text, "yield") == 0,
         first_mention_lines,
+        module_namesake_reach: None,
         forwards_to: None,
     }
 }
@@ -317,6 +368,8 @@ pub(super) fn term_facts(
 /// aside, where `p1 .. pn` are all of `args`, plain and without defaults, in
 /// order. A parameter may be passed under its own name (`size=size`), and the
 /// result may be held in a local first (`out = name(size)`, `return out`).
+/// Literals may follow the parameters or stand under a keyword
+/// (`name(size, 3)`, `name(size, limit=3)`, #22645).
 pub(super) fn forwarded_call(args: &ast::Arguments, body: &[Stmt]) -> Option<ForwardedCall> {
     let plain = args.posonlyargs.is_empty()
         && args.kwonlyargs.is_empty()
@@ -356,18 +409,38 @@ pub(super) fn forwarded_call(args: &ast::Arguments, body: &[Stmt]) -> Option<For
         return None;
     };
     let own = |value: &Expr, parameter: &ast::ArgWithDefault| matches!(value, Expr::Name(name) if name.id == parameter.def.arg);
-    let (positional, named) = args.args.split_at_checked(call.args.len())?;
-    let handed_on = call
+    let handed = call
         .args
         .iter()
-        .zip(positional)
-        .all(|(argument, parameter)| own(argument, parameter))
-        && call.keywords.len() == named.len()
-        && named.iter().all(|parameter| {
-            call.keywords.iter().any(|keyword| {
-                keyword.arg.as_ref() == Some(&parameter.def.arg) && own(&keyword.value, parameter)
-            })
+        .zip(&args.args)
+        .take_while(|(argument, parameter)| own(argument, parameter))
+        .count();
+    let (positional, named) = args.args.split_at_checked(handed)?;
+    let mut fixed = Vec::new();
+    for (at, argument) in call.args.iter().enumerate().skip(handed) {
+        fixed.push(FixedArgument {
+            name: None,
+            at,
+            value: literal_text(argument)?,
         });
+    }
+    let own_keyword = |keyword: &ast::Keyword| {
+        named.iter().any(|parameter| {
+            keyword.arg.as_ref() == Some(&parameter.def.arg) && own(&keyword.value, parameter)
+        })
+    };
+    for keyword in call.keywords.iter().filter(|keyword| !own_keyword(keyword)) {
+        fixed.push(FixedArgument {
+            name: Some(keyword.arg.as_ref()?.to_string()),
+            at: 0,
+            value: literal_text(&keyword.value)?,
+        });
+    }
+    let handed_on = named.iter().all(|parameter| {
+        call.keywords.iter().any(|keyword| {
+            keyword.arg.as_ref() == Some(&parameter.def.arg) && own(&keyword.value, parameter)
+        })
+    });
     let own_name = args.args.iter().any(|arg| arg.def.arg == callee.id)
         || held.is_some_and(|held| {
             matches!(held.targets.as_slice(), [Expr::Name(target)] if target.id == callee.id)
@@ -375,6 +448,7 @@ pub(super) fn forwarded_call(args: &ast::Arguments, body: &[Stmt]) -> Option<For
     (plain && handed_on && !own_name).then(|| ForwardedCall {
         callee: callee.id.to_string(),
         positional: positional.len(),
+        fixed,
     })
 }
 
@@ -1025,16 +1099,7 @@ fn owner_call_count_on_line(line: &str, owner: &PythonOwner, test: &PythonTest) 
 }
 
 fn owner_call_names(owner: &PythonOwner, test: &PythonTest) -> Vec<String> {
-    let mut names = vec![owner.name.clone()];
-    names.extend(
-        test.imports
-            .iter()
-            .filter(|import| import.imported == owner.name)
-            .map(|import| import.alias.clone()),
-    );
-    names.sort();
-    names.dedup();
-    names
+    super::boundary::owner_call_names(owner, test, false)
 }
 
 fn return_change_has_no_effect_store(old_line: &str, new_line: &str, owner: &PythonOwner) -> bool {

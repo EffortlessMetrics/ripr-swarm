@@ -24,7 +24,7 @@
 
 use crate::core_error::CoreError;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -601,6 +601,87 @@ pub(crate) fn tracked_snapshot_files(root: &Path) -> Option<HashSet<String>> {
     tracked_files_matching(root, |path| path.ends_with(".snap"))
 }
 
+#[derive(Clone)]
+enum IgnoredDirectoryPrefixCacheEntry {
+    Known(Vec<String>),
+    Unavailable,
+}
+
+thread_local! {
+    static IGNORED_DIRECTORY_PREFIX_CACHE: RefCell<HashMap<PathBuf, IgnoredDirectoryPrefixCacheEntry>> =
+        RefCell::new(HashMap::new());
+}
+
+/// Drop cached ignored-prefix answers for the current thread.
+pub(crate) fn clear_ignored_directory_prefix_command_cache() {
+    IGNORED_DIRECTORY_PREFIX_CACHE.with(|cache| cache.borrow_mut().clear());
+}
+
+/// Git-ignored directory prefixes under `root`, root-relative and
+/// `/`-separated, from one `git status` call. `None` when the repository
+/// cannot answer (no repository, inherited selector, unavailable Git): the
+/// workspace walk keeps legacy behavior. `Some` with an empty vector means
+/// no ignored directories were reported.
+///
+/// The first answer per workspace root on this thread is retained for the
+/// rest of the command, including an unavailable result, so later walks do
+/// not repeat the same `git status` call (#20757).
+pub(crate) fn git_ignored_directory_prefixes(root: &Path) -> Option<Vec<String>> {
+    if crate::git::inherited_repository_selector().is_some() {
+        return None;
+    }
+    let root = std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf());
+    if crate::analysis::syntax::run_memo::scope_active() {
+        return git_ignored_directory_prefixes_uncached(&root);
+    }
+    if let Some(entry) =
+        IGNORED_DIRECTORY_PREFIX_CACHE.with(|cache| cache.borrow().get(&root).cloned())
+    {
+        return match entry {
+            IgnoredDirectoryPrefixCacheEntry::Known(directories) => Some(directories),
+            IgnoredDirectoryPrefixCacheEntry::Unavailable => None,
+        };
+    }
+    let answer = git_ignored_directory_prefixes_uncached(&root);
+    let entry = match &answer {
+        Some(directories) => IgnoredDirectoryPrefixCacheEntry::Known(directories.clone()),
+        None => IgnoredDirectoryPrefixCacheEntry::Unavailable,
+    };
+    IGNORED_DIRECTORY_PREFIX_CACHE.with(|cache| cache.borrow_mut().insert(root, entry));
+    answer
+}
+
+fn git_ignored_directory_prefixes_uncached(root: &Path) -> Option<Vec<String>> {
+    let deadline = crate::app::env_or_default_git_timeout(std::env::var("RIPR_GIT_TIMEOUT"))
+        .ok()
+        .flatten();
+    let status = git_bytes(
+        root,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+            "--",
+            ".",
+        ],
+        deadline,
+    )
+    .ok()?;
+    let prefix =
+        String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], deadline).ok()?).ok()?;
+    let prefix = prefix.trim_end_matches(['\n', '\r']);
+    let records = parse_porcelain_z(&status, prefix).ok()?;
+    let directories: Vec<String> = records
+        .ignored_directories
+        .into_iter()
+        .filter_map(|path| path.strip_prefix(prefix).map(str::to_string))
+        .filter(|path| !path.is_empty())
+        .collect();
+    Some(directories)
+}
+
 /// Untracked, gitignored paths under `root` (#17559), root-relative and
 /// `/`-separated: the routed ignored-file records plus every ignored
 /// directory record, less the tracked (force-added) files inside those
@@ -773,16 +854,20 @@ pub(crate) fn committed_bytes_at(path: &Path) -> Option<std::io::Result<Vec<u8>>
     })
 }
 
-/// [`std::fs::read`] of a joined path at the analysed snapshot.
+/// The bytes of a joined path at the analysed snapshot. In the working tree
+/// only a regular file is read, up to the shared input limit: a FIFO there
+/// would block the open, and a link to a device has no end (#17514).
 pub(crate) fn read_bytes_at(path: &Path) -> std::io::Result<Vec<u8>> {
-    committed_bytes_at(path).unwrap_or_else(|| std::fs::read(path))
+    committed_bytes_at(path)
+        .unwrap_or_else(|| crate::bounded_input::read_repository_file_bytes(path))
 }
 
-/// [`std::fs::read_to_string`] of a joined path at the analysed snapshot.
+/// The text of a joined path at the analysed snapshot, read as
+/// [`read_bytes_at`] does.
 pub(crate) fn read_text_at(path: &Path) -> std::io::Result<String> {
     match committed_bytes_at(path) {
         Some(bytes) => utf8_text(bytes?),
-        None => std::fs::read_to_string(path),
+        None => crate::bounded_input::read_repository_artifact(path),
     }
 }
 

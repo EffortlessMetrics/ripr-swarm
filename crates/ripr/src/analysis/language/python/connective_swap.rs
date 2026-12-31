@@ -24,8 +24,8 @@ use super::boundary::{
 use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use crate::domain::OwnerKind;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// The swapped condition, and what the strong related calls make of it.
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -593,6 +593,19 @@ export function validateFirstPrPacket(
       detail: 'first-pr packet selected state is missing'
     };
   }
+  if (status === 'blocked' && FIRST_PR_PACKET_BLOCKED_STATES.has(selectedState)) {
+    // ripr writes its recovery steps here: `ripr check .. && ripr first-pr ..`,
+    // `git -C .. fetch`, or a sentence. The editor offers none of them, so
+    // they are left out instead of calling ripr's own packet unsafe (#22585).
+    return {
+      ...base,
+      status,
+      selectedState,
+      repoRoot,
+      warningCount: arrayLength(packet, 'warnings'),
+      state: 'blocked'
+    };
+  }
   if (!FIRST_PR_PACKET_SELECTED_STATES.has(selectedState)) {
     return {
       ...base,
@@ -736,14 +749,11 @@ export function validateFirstPrPacket(
     };
   }
   if (status === 'blocked') {
-    if (!FIRST_PR_PACKET_BLOCKED_STATES.has(selectedState)) {
-      return {
-        ...base,
-        state: 'malformed',
-        detail: 'first-pr blocked packet has a non-blocked selected state'
-      };
-    }
-    return { ...common, state: 'blocked' };
+    return {
+      ...base,
+      state: 'malformed',
+      detail: 'first-pr blocked packet has a non-blocked selected state'
+    };
   }
   return { ...common, state: 'found' };
 }

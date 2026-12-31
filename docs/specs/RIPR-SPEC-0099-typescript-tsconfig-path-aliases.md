@@ -375,6 +375,14 @@ unreadable or invalid manifest, a non-string, absolute, root-escaping or
 unresolvable `main`, a symlink, or a join that escaped the root keeps the
 lexical module (fail-closed). The alias branch is unchanged.
 
+Node's lookup order amendment (#22594): `.`, `..` and a specifier that ends in
+`/`, `/.` or `/..` name the directory also beside a file module of the same
+name, so they never relate a test to that file. A file named exactly like the
+extensionless specifier (`lib/parse` beside `lib/parse.js`) is what such a
+specifier loads, so it does not relate a test to `lib/parse.js` either, unless
+it names `/parse` itself (`require('./parse.js')`): it may then hand that file's
+exports on, and the relation stays.
+
 Own-package build entry (#15342): when a relative directory import names the
 importer's own package and its JavaScript `main` names unindexed build output,
 the adapter can attribute the import to the manifest's single `source` or a
@@ -637,6 +645,14 @@ The capture fills every `*` of a target, as Node does (#19042).
 - `crates/ripr/src/config.rs` + `crates/ripr/src/config/model.rs` â€” `RawTypescriptConfig`, `TypescriptConfig`
 - `crates/ripr/src/analysis/mod.rs` â€” `resolve_tsconfig_paths: bool` in `AnalysisOptions`
 
+## Which Import The Disclosure Names
+
+When several tests import the owner's name
+through specifiers ripr cannot resolve, the `typescript_path_alias_unresolved`
+disclosure names one whose specifier ends in the owner's file name or one of
+its folders (`lib/ui-solid-dom` for `src/ui-solid-dom/Table.tsx`), before a
+sibling entry point that exports the same name (#23012).
+
 ## Later Amendment
 
 RIPR-SPEC-0243 (2026-10-04) records the workspace package resolution of
@@ -646,6 +662,13 @@ manifest to exactly one indexed workspace source, after `paths` and
 whether or not `resolve_tsconfig_paths` is on. A shared or unresolved
 name fails closed.
 
+Unrelated package amendment (#22910): the `typescript_path_alias_unresolved`
+disclosure names an import of a workspace package only when that package
+holds the changed file or depends on the package that does, directly or
+through other workspace packages, by any dependency field, also one that installs
+it under another name (`npm:@acme/ui@1`, `link:../ui`). A shared name or a
+file below no named package counts as related.
+
 Nested-template parent amendment (#18068): a `paths` template's own `..`
 segments are applied lexically after the template is joined onto its anchor
 (the declaring config's directory and `baseUrl`), as `tsc` does, so a nested
@@ -654,6 +677,15 @@ The candidate fails closed before any filesystem probe when the joined path
 climbs above the workspace root or carries a rooted or prefix component, and
 a `..` segment captured from the importer's specifier by a `*` is never
 applied.
+
+Bundle amendment (#22911): when no target of an entry and no `src/`
+counterpart of one is an indexed source, and every runtime target is a file
+directly in build folders whose name is the package's name (with or without its
+scope), the words of the subpath, and then only format or mode words (`cjs`,
+`esm`, `umd`, `production`, `min`), the package's one `src/index` source is the
+entry, or `src/<subpath>` for a subpath. A bundle with another name, a second
+target with another name and two such sources fail closed. A build
+target below `dist/src/` has its counterpart in `src/`.
 
 ## Metrics
 

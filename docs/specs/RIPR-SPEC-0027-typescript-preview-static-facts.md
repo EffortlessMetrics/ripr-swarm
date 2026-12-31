@@ -94,6 +94,15 @@ Owners the adapter must recognise:
 - `function` declarations (`function name(...) { ... }`)
 - arrow functions assigned to a `const`/`let` (`const name = (...) => { ... }`)
 - class declarations and class methods
+- arrow functions written as an instance field of a top-level class
+  (`handle = (...) => { ... }`, also `#handle`), read as a method of that
+  class. Only in an ES module, and only when the field is the one function the
+  name can hold: a `static`, decorated, `declare` or computed field, a name the
+  class declares twice, and a field that the file assigns again (`x.handle =`,
+  `this[key] =`, `Object.assign(this, ...)`) yield no owner and stay named by
+  `typescript_owner_extraction_partial`. Such a field is a
+  caller and a callee of the class's other members like a method, and what
+  stands after the arrow of a one-line field is the value it returns
 - exported and default-exported variants of the above
 - top-level CommonJS assignment exports whose value is a function or arrow
   (#4545): `exports.NAME = ...` and `module.exports.NAME = ...` (owner
@@ -319,6 +328,11 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- a `*.test-d.*` or `*.spec-d.*` type test (`tsd`, Vitest `--typecheck`) is a
+  test file, so an edit inside one gives no finding (#8536). It is compiled and
+  never run, so it is not a related test of a runtime change (#21818): with a
+  running test beside it only that test is named, and with type tests alone the
+  finding is `no_static_path`.
 - files that only a type checker reads (#21412) are not test files, and a
   change in one gets no finding because nothing runs it. They are sources under
   tsd's default directory `test-d/` and the common variants (`test-dts/`,
@@ -674,6 +688,10 @@ name nor the callee of a call, and no `eval` or `super` appears. A `then` or
 a related test that reads a stored key (a `.key` member, a quoted key, a
 renaming destructure) keep the recursive reading. An owner that hands `this` to
 another function also keeps it, because that function is not followed.
+Two mentions run nothing and do not count: the name of a function declared inside
+the owner (`return function bodyLimit(c, next) { .. }`), and the only argument of
+`assertInInjectionContext(..)` imported from `@angular/core`, which reads the name
+for its error text (#20486).
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
@@ -958,6 +976,26 @@ gives the input the same result on both versions
 (`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
 `crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
 
+Two parameters compared with each other (#22428) are read by a separate rule,
+since "two values that both come from the call" name no boundary above. When
+the changed line is the whole returned expression `a == b` of two parameters
+and the edit only makes it strict or loose (either direction, `!=` too), an
+`exposed` reading needs an observed call whose two literal arguments are
+loosely and not strictly equal: `null` and `undefined`, or a number, a string
+and a boolean whose plain-decimal values agree (`1` and `"1"`, `0` and `""`,
+`true` and `"1"`). Two values of the same kind (`f(1, 1)`, `f("x", "x")`)
+answer alike on both versions, so the reading is `weakly_exposed` and the
+finding names such a pair. Parentheses and a cast around a literal
+(`"1" as any`, `<any>"1"`, `x satisfies T`, `x!`) are read through. A hex,
+octal, `Infinity` or escaped spelling, a non-literal or missing argument and a
+spread are not read and earn no credit, and no call is a witness when the
+function writes either parameter (`a = String(a);`), since the comparison then
+reads other values than the call passes.
+`crates/ripr/tests/typescript_strictness_pair.rs` checks these readings, with
+the fixtures `typescript_strictness_pair_equal_values` (weak) and
+`typescript_uvu_suite_runs` (`dequal(1, "1")`, exposed; its #11137 corpus row
+is the stay-exposed control).
+
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
 must start with the changed guard and return its first argument. All edits
@@ -1088,7 +1126,9 @@ boundary without changing the guards (#4104 E):
   the bare name and `(` must fit in 512 bytes and contain only
   `<number>` and ordinary whitespace. The call must have one safe
   decimal integer literal, optionally asserted as `number` below.
-  The general generic call scan retains its single-line restriction.
+  The general generic call scan reads a wrapped argument list like one on
+  a single line (#23023); the name, the type arguments and the opening
+  parenthesis must still share a line there.
   Parentheses may group the whole generic call, as in
   `const r = (pick<number>(2))`. The bounded scan and the parser must
   agree on where the value arguments start. The parser must confirm
@@ -1243,6 +1283,13 @@ boundary without changing the guards (#4104 E):
   It asks to run the related tests on both versions before adding one. A
   boundary on a parameter keeps the unreadable test, which may be the one
   that passes the boundary value.
+- **Boundary on an inner function's parameter** (#23009): a comparison may read
+  a parameter of a function inside the owner (`match(kind)` in a factory or a
+  composable `make`). No call argument of the owner is that parameter, so the
+  missing line and the next step say so in the same way as for a computed
+  local, and no repair packet is offered. The class stays `weakly_exposed`. A
+  function passed straight to a call (`items.filter((n) => n > 3)`) keeps the
+  boundary text, since its argument may come from an argument of the owner.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two

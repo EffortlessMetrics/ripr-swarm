@@ -1587,6 +1587,102 @@ fn check_failure_detail_maps_a_cli_base_flag_to_the_tool_argument() {
     );
 }
 
+/// #21582: an attempt that finished after its root was deleted is refused
+/// with the restart route; over a root that is still there it keeps its
+/// result, and a failure keeps the #20434 rule.
+#[test]
+fn a_finished_attempt_over_a_deleted_root_is_refused() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ripr-settle-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".git")).map_err(|error| error.to_string())?;
+    let retry =
+        || AttemptFailure::new(CODE_ANALYSIS_FAILED, "a stage failed", "retry ripr_refresh");
+    let had = root_git_entry(&dir);
+    assert!(had);
+    assert_eq!(
+        settle_against_root(&dir, had, Ok(7)).map_err(|f| f.detail),
+        Ok(7)
+    );
+    let kept = settle_against_root::<u8>(&dir, had, Err(retry())).err();
+    assert_eq!(
+        kept.map(|f| f.recovery),
+        Some("retry ripr_refresh".to_string())
+    );
+
+    // Deleted and recreated empty, as a late cache write leaves it: the
+    // directory is there, the repository is not.
+    std::fs::remove_dir_all(&dir).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(dir.join("target")).map_err(|error| error.to_string())?;
+    let recreated = settle_against_root(&dir, had, Ok(7))
+        .err()
+        .ok_or("a recreated empty root must fail")?;
+    assert_eq!(recreated.recovery, RESTART_ROOT_GONE_RECOVERY);
+    assert!(
+        recreated.detail.contains("`.git` entry"),
+        "{}",
+        recreated.detail
+    );
+    // A failure over the recreated directory takes the restart route too;
+    // one that already carries it keeps its own detail.
+    let failed = settle_against_root::<u8>(&dir, had, Err(retry())).err();
+    assert_eq!(
+        failed.map(|f| f.recovery),
+        Some(RESTART_ROOT_GONE_RECOVERY.to_string())
+    );
+    let own = AttemptFailure::new(
+        CODE_ANALYSIS_FAILED,
+        "own detail",
+        RESTART_ROOT_GONE_RECOVERY,
+    );
+    let kept = settle_against_root::<u8>(&dir, had, Err(own)).err();
+    assert_eq!(kept.map(|f| f.detail), Some("own detail".to_string()));
+    // A cancelled attempt stays as it is: the caller settles the cancel.
+    {
+        use crate::analysis::cancellation::{
+            AnalysisAbortKind, AnalysisCancellationToken, with_token,
+        };
+        let token = AnalysisCancellationToken::new();
+        token.cancel(AnalysisAbortKind::Cancelled);
+        let (done, failed) = with_token(&token, || {
+            (
+                settle_against_root(&dir, had, Ok(7)).map_err(|f| f.detail),
+                settle_against_root::<u8>(&dir, had, Err(retry())).err(),
+            )
+        });
+        assert_eq!(done, Ok(7));
+        assert_eq!(
+            failed.map(|f| f.recovery),
+            Some("retry ripr_refresh".to_string())
+        );
+    }
+    // A root that never had the entry (a directory below the top level) is
+    // judged by the directory alone.
+    assert_eq!(
+        settle_against_root(&dir, false, Ok(7)).map_err(|f| f.detail),
+        Ok(7)
+    );
+
+    std::fs::remove_dir_all(&dir).map_err(|error| error.to_string())?;
+    for had in [true, false] {
+        let refused = settle_against_root(&dir, had, Ok(7))
+            .err()
+            .ok_or("a finished attempt over a deleted root must fail")?;
+        assert_eq!(refused.code, CODE_ANALYSIS_FAILED);
+        assert_eq!(refused.recovery, RESTART_ROOT_GONE_RECOVERY);
+        assert!(
+            refused.detail.contains(&dir.display().to_string()),
+            "{}",
+            refused.detail
+        );
+    }
+    let failed = settle_against_root::<u8>(&dir, true, Err(retry())).err();
+    assert_eq!(
+        failed.map(|f| f.recovery),
+        Some(RESTART_ROOT_GONE_RECOVERY.to_string())
+    );
+    Ok(())
+}
+
 /// A refresh failure whose retry cannot succeed must not say retry: a
 /// vanished root needs a restart, a shallow clone needs the history
 /// fetch, and an untyped failure on a healthy repository still retries.
