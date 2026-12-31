@@ -26,7 +26,8 @@ Then
   anchored regex and for the object form of `toThrow`;
 - a one-line guarded throw of such a class keeps `exposed` under the conditions
   that hold for a built-in class. The test file must not mock a module, which
-  can replace the class. A pinned class other than `Error`, a pinned
+  can replace the class. The object form of `toThrow` (Vitest never matches it
+  with a thrown `Error`), a pinned class other than `Error`, a pinned
   `name`, and a regex of `node:assert`, which also reads the name, earn nothing.
 
 Anything else leaves the reading as it was: a call or a branch that sets the

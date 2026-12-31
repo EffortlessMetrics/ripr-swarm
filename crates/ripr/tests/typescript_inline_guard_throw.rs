@@ -808,7 +808,6 @@ fn an_own_error_class_is_read_for_its_message() -> Result<(), Box<dyn Error>> {
         (plain, one, LOW, true),
         (stores, one, LOW, true),
         (second, two, LOW, true),
-        (plain, one, object, true),
         (fixed, one, LOW, false),
         (field, one, LOW, false),
         (base, one, LOW, false),
@@ -837,6 +836,8 @@ fn an_own_error_class_needs_the_guard_and_the_real_module() -> Result<(), Box<dy
     for assertion in [
         r#"expect(() => guard("b")).not.toThrow("low");"#,
         r#"vi.mock("./deny"); expect(() => guard("constructor")).toThrow("low");"#,
+        // Vitest never matches the object with a thrown `Error`.
+        r#"expect(() => guard("constructor")).toThrow({ message: "low" });"#,
     ] {
         let row = single(
             &template,

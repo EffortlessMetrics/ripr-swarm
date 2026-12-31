@@ -345,7 +345,8 @@ fn assertion_passes(
         // Jest and Vitest compare a `toThrow` object by `message` alone.
         Kind::ThrowsObject | Kind::RejectsThrowObject => {
             let pinned = PinnedObject::read(file, expected)?;
-            if pinned.name.is_some() || pinned.instance_of.is_some() {
+            // Vitest never matches such an object with a thrown `Error`.
+            if thrown.own || pinned.name.is_some() || pinned.instance_of.is_some() {
                 return None;
             }
             Some(message == pinned.message?)
