@@ -67,7 +67,11 @@ fn only_a_link_that_carries_no_rust_keeps_the_member_walk() -> Result<(), String
             std::os::unix::fs::symlink(dir.join(target), &path).map_err(|e| e.to_string())?;
             let files = member_sources(&dir, 8).map(|files| files.len());
             assert_eq!(files, read.then_some(1), "{link}");
-            assert_eq!(member_mounts_within(&dir, 8).is_some(), read, "{link}");
+            assert_eq!(
+                member_mounts_within(&dir, 8, &mut BuildOutput::default()).is_some(),
+                read,
+                "{link}"
+            );
             std::fs::remove_file(&path).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -86,7 +90,10 @@ fn a_non_regular_rs_entry_refuses_the_member_walk() -> Result<(), String> {
         nix::unistd::mkfifo(&dir.join("src/pipe.rs"), nix::sys::stat::Mode::S_IRWXU)
             .map_err(|e| e.to_string())?;
         assert_eq!(member_sources(&dir, 8), None, "a FIFO named .rs");
-        assert_eq!(member_mounts_within(&dir, 8), None);
+        assert_eq!(
+            member_mounts_within(&dir, 8, &mut BuildOutput::default()),
+            None
+        );
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&dir);
@@ -107,8 +114,15 @@ fn the_file_cap_counts_the_whole_source_closure() -> Result<(), String> {
         // Two `.rs` files fit a cap of two; the included `part.in` makes
         // the closure three files.
         assert_eq!(member_sources(&dir, 2).map(|files| files.len()), Some(2));
-        assert_eq!(member_mounts_within(&dir, 2), None, "closure past the cap");
-        assert_eq!(member_mounts_within(&dir, 3), Some(BTreeSet::new()));
+        assert_eq!(
+            member_mounts_within(&dir, 2, &mut BuildOutput::default()),
+            None,
+            "closure past the cap"
+        );
+        assert_eq!(
+            member_mounts_within(&dir, 3, &mut BuildOutput::default()),
+            Some(BTreeSet::new())
+        );
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&dir);
@@ -139,7 +153,7 @@ fn a_whitespace_bearing_declared_root_is_read_as_cargo_spells_it() -> Result<(),
         assert!(!dir.join("src/root.in").exists());
         let target = outside.canonicalize().map_err(|e| e.to_string())?;
         assert_eq!(
-            member_mounts_within(&dir, 8),
+            member_mounts_within(&dir, 8, &mut BuildOutput::default()),
             Some(BTreeSet::from([target])),
             "the declared root's mount is seen"
         );

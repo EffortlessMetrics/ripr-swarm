@@ -118,6 +118,23 @@ fn only_an_item_position_include_binds_every_name() {
     );
 }
 
+/// #23157: a consumer may clear the include's own site, so the file's other
+/// bindings must be reported beside it, whichever comes first.
+#[test]
+fn an_unread_include_hides_no_other_site() {
+    let include = "include!(concat!(env!(\"OUT_DIR\"), \"/generated.rs\"));\n";
+    let binding = "macro_rules! assert_eq { ($($t:tt)*) => {} }\n";
+    for source in [format!("{include}{binding}"), format!("{binding}{include}")] {
+        let sites = sites_in_widest_context(&source, &assertion_context_macros());
+        let of_the_name = |included: bool| {
+            sites.iter().any(|(name, site)| {
+                name == "assert_eq" && (site.kind == MacroBindingKind::Included) == included
+            })
+        };
+        assert!(of_the_name(true) && of_the_name(false), "{sites:?}");
+    }
+}
+
 #[test]
 fn a_foreign_glob_does_not_refuse_the_standard_assertions() {
     let plain = "use demo::weight;\n#[test]\nfn weighs() {\n    assert!(weight(4) > 0);\n    assert_eq!(weight(4), 12);\n}\n";

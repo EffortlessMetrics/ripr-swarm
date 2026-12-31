@@ -130,6 +130,8 @@ mod unmoved_argument_20444;
 mod unobserved_change;
 #[path = "unowned_literal_edit.rs"]
 mod unowned_literal_edit;
+#[path = "unparsed_file_own_crate.rs"]
+mod unparsed_file_own_crate;
 #[path = "unpolled_future_limit.rs"]
 mod unpolled_future_limit;
 #[path = "unread_assertion_macro_row.rs"]
@@ -138,6 +140,8 @@ mod unread_assertion_macro_row;
 mod unread_boundary_argument;
 #[path = "unread_boundary_input.rs"]
 mod unread_boundary_input;
+#[path = "unread_include_beside_macro.rs"]
+mod unread_include_beside_macro;
 #[path = "unread_owner_result_field_repair_start.rs"]
 mod unread_owner_result_field_repair_start;
 #[path = "unsafe_context.rs"]

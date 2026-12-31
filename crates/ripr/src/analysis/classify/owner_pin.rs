@@ -44,7 +44,9 @@
 mod aliased_exit;
 mod beside_owner_type;
 mod block_tail;
+mod build_output;
 mod call_term_fold;
+mod conditional_mount;
 mod display_field;
 mod loop_range_bound;
 mod named_use;
@@ -1039,8 +1041,8 @@ impl WithheldMacroBindings {
         self.by_root.keys()
     }
 
-    /// A withheld unparsable file disables crate-root routing the way
-    /// `used_lexical_fallback` does in the full index (#6919).
+    /// A withheld unparsable file that may mount another one disables
+    /// crate-root routing the way it does in the full index (#6919).
     pub(in crate::analysis) fn disable_crate_root_routing(&mut self) {
         if self.any_name {
             self.by_root.clear();
@@ -2020,7 +2022,7 @@ impl OwnerPinSyntax {
         let resolved = |path: &Path, line: usize, declaration: &str| {
             module_declaration_resolved(resolved_modules, index, path, line, declaration)
         };
-        let test_roots = self.target_roots(index).roots(&test.file, index);
+        let test_roots = self.target_roots(index).test_roots(&test.file, index);
         // #8255: the single ambiguity pass retained the earliest
         // sites; a lookup completes that pass once when it stopped
         // early, instead of rescanning the workspace per
@@ -2072,7 +2074,7 @@ impl OwnerPinSyntax {
         name: &str,
         index: &RustIndex,
     ) -> Option<(PathBuf, MacroBindingSite)> {
-        let roots = self.target_roots(index).roots(&test.file, index);
+        let roots = self.target_roots(index).test_roots(&test.file, index);
         let resolved_modules = self.resolved_module_declarations(index);
         let resolved = |path: &Path, line: usize, declaration: &str| {
             resolved_modules.contains(&(path.to_path_buf(), line, declaration.to_string()))
@@ -4268,11 +4270,15 @@ struct TargetRoots {
     /// ([`placement_include_explains`]).
     workspace_include: Option<RustIncludeLimitation>,
     /// #14116: integration test, bench and example roots holding an
-    /// `include!` whose inert fragment may bind an assertion macro. The
-    /// binding lands in that crate only and nothing imports it, so files
+    /// `include!` whose inert fragment may bind an assertion macro, and every
+    /// root of a package that includes its build output
+    /// ([`build_output::build_output_roots`]). The binding lands there only, so files
     /// under these roots are unplaced while every other crate keeps
     /// placement.
     tainted: BTreeSet<PathBuf>,
+    /// #14116: the roots in `tainted` only because their package includes its
+    /// build output.
+    built: BTreeSet<PathBuf>,
     /// #14116: indexed files, relative to the workspace root, that an
     /// unindexed member mounts through `#[path]`. Each is also compiled in a
     /// crate the index does not hold, so it is unplaced while every other
@@ -4563,12 +4569,36 @@ fn lexical_file_module_count(source: &str) -> usize {
 impl TargetRoots {
     fn new(index: &RustIndex) -> Self {
         // A lexical-fallback file records no module declarations, so its
-        // children get no edge either.
+        // children get no edge either. One that can have none leaves placement
+        // on (#23182).
         let src_dirs = package_src_dirs(index);
         let mut tainted = BTreeSet::new();
+        let mut built = BTreeSet::new();
         let mut include_reaches_workspace = false;
         let mut workspace_include = None;
+        // #14116: an unindexed member that mounts indexed files withholds
+        // only those files; one whose effect is unbounded disables all.
+        let mut output = build_output::BuildOutput::default();
+        let mounted = unseen_member::unseen_member_mounts(index, &mut output);
+        // Build output stays in its own package unless a source may write a
+        // mount into it.
+        let own_output = |limitation: &RustIncludeLimitation| {
+            build_output::includes_build_output(&limitation.expression)
+        };
+        let output_confined = (output.read || index.include_limitations.iter().any(own_output))
+            && !output.writes_mounts
+            && !index
+                .files()
+                .iter()
+                .any(|(_, facts)| build_output::may_write_mounts(&facts.source));
         for limitation in &index.include_limitations {
+            if output_confined
+                && own_output(limitation)
+                && let Some(roots) = build_output::build_output_roots(index, &limitation.parent)
+            {
+                built.extend(roots);
+                continue;
+            }
             match include_limitation_reach(index, limitation, &src_dirs) {
                 IncludeReach::Workspace => {
                     include_reaches_workspace = true;
@@ -4577,16 +4607,18 @@ impl TargetRoots {
                 IncludeReach::Roots(roots) => tainted.extend(roots),
             }
         }
-        // #14116: an unindexed member that mounts indexed files withholds
-        // only those files; one whose effect is unbounded disables all.
-        let mounted = unseen_member::unseen_member_mounts(index);
+        built.retain(|root| !tainted.contains(root));
+        tainted.extend(built.iter().cloned());
+        // #23237: so does a declaration that picks its file by configuration.
+        let mounted = mounted.and_then(|mut mounted| {
+            mounted.extend(conditional_mount::conditional_mounts(index)?);
+            Some(mounted)
+        });
         let non_include_disabled = mounted.is_none()
+            || (output.read && !output_confined)
             || index.files().iter().any(|(_, facts)| {
                 facts.used_lexical_fallback
-                    || facts
-                        .module_declarations
-                        .iter()
-                        .any(|declaration| declaration.path_target == ModulePathTarget::Unknown)
+                    && crate::analysis::workspace::unparsed_file_may_mount(&facts.source)
             });
         // #18314 review: an `include!` the include pass could not place (one
         // nested in an inline module or fn body, a dynamic path) and a
@@ -4611,6 +4643,7 @@ impl TargetRoots {
             non_include_disabled,
             workspace_include,
             tainted,
+            built,
             mounted: mounted.unwrap_or_default(),
             src_dirs,
             memo: SyncMemo::default(),
@@ -4624,7 +4657,8 @@ impl TargetRoots {
         self.disabled || self.is_mounted(file)
     }
 
-    /// Whether an unindexed member mounts `file` (#14116).
+    /// Whether an unindexed member mounts `file` (#14116), or a declaration
+    /// that picks its file by configuration may (#23237).
     fn is_mounted(&self, file: &Path) -> bool {
         !self.mounted.is_empty()
             && self
@@ -4677,8 +4711,43 @@ impl TargetRoots {
             {
                 return Some(roots);
             }
+            // #23182: a file that does not parse is compiled where the files
+            // that mount it are.
+            if matches!(site.kind, MacroBindingKind::Unparsed)
+                && let Some(roots) = index
+                    .unparsed_file_roots(file)
+                    .and_then(|roots| recognized_target_roots(file, roots, index, &self.src_dirs))
+            {
+                return Some(roots);
+            }
         }
         self.binary_roots(file, index)
+    }
+
+    /// The crates a crate-local site must share with the tests of `file` to
+    /// reach them: [`Self::roots`], or the crates of a package that lost its
+    /// placement to nothing but its own build output (#23211), which mounts no
+    /// other file.
+    fn test_roots(&self, file: &Path, index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
+        self.roots(file, index).or_else(|| {
+            if self.disabled || self.is_mounted(file) || self.built.is_empty() {
+                return None;
+            }
+            target_context_roots(file, index, &self.src_dirs).filter(|roots| {
+                roots
+                    .iter()
+                    .all(|root| self.built.contains(root) || !self.tainted.contains(root))
+            })
+        })
+    }
+
+    /// Whether `site` binds `name` only through an expansion that may not
+    /// rebind it silently ([`expansion_prelude_site`]), while some package lost
+    /// its placement to its build output (#14116). It is then routed by the
+    /// test it could reach, as it is with placement off: a test of that package
+    /// has no root to compare with the site's.
+    fn routes_as_expansion(&self, name: &str, site: &MacroBindingSite) -> bool {
+        !self.built.is_empty() && expansion_prelude_site(name, site)
     }
 
     /// The roots of a file whose every crate is one nothing can depend on: a
@@ -4794,9 +4863,19 @@ fn target_context_roots(
     index: &RustIndex,
     src_dirs: &BTreeSet<PathBuf>,
 ) -> Option<BTreeSet<PathBuf>> {
-    let context = index.execution_context(file)?;
-    if context.roots.is_empty()
-        || context.roots.iter().any(|root| {
+    recognized_target_roots(file, index.execution_context(file)?.roots, index, src_dirs)
+}
+
+/// `roots`, the crate roots that compile `file`, when each is one ripr
+/// recognizes.
+fn recognized_target_roots(
+    file: &Path,
+    roots: BTreeSet<PathBuf>,
+    index: &RustIndex,
+    src_dirs: &BTreeSet<PathBuf>,
+) -> Option<BTreeSet<PathBuf>> {
+    if roots.is_empty()
+        || roots.iter().any(|root| {
             // Preserve the existing conservative integration-helper boundary.
             (root != file
                 && root
@@ -4810,7 +4889,7 @@ fn target_context_roots(
     {
         return None;
     }
-    Some(context.roots)
+    Some(roots)
 }
 
 fn recognized_target_root(root: &Path, src_dirs: &BTreeSet<PathBuf>) -> bool {
@@ -4876,7 +4955,7 @@ impl OwnerPinSyntax {
         let Some(by_root) = by_root.as_ref().filter(|by_root| !by_root.is_empty()) else {
             return Vec::new();
         };
-        match self.target_roots(index).roots(&test.file, index) {
+        match self.target_roots(index).test_roots(&test.file, index) {
             Some(roots) => roots
                 .iter()
                 .flat_map(|root| by_root.get(root).into_iter().flatten())
@@ -4950,7 +5029,7 @@ impl OwnerPinSyntax {
         let context = self.execution_context(&test.file, index);
         let roots = self.target_roots(index);
         let ancestry = module_ancestry(&context, &test.file, roots, index);
-        let test_roots = roots.roots(&test.file, index);
+        let test_roots = roots.test_roots(&test.file, index);
         let carries = |file: &Path| self.file_may_carry_glob_chain(file, index);
         let jumps = |file: &Path| self.file_may_skip_glob_parent(file, index);
         by_module
@@ -6327,7 +6406,10 @@ fn retain_macro_sites(
                 .absorb(path, *position, site);
             continue;
         }
-        if let Some(contexts) = roots.binding_roots(path, site, index) {
+        let contexts = (!roots.routes_as_expansion(name, site))
+            .then(|| roots.binding_roots(path, site, index))
+            .flatten();
+        if let Some(contexts) = contexts {
             for root in contexts {
                 retained
                     .by_root
@@ -6472,7 +6554,10 @@ fn absorb_macro_sites(
             binding.names.insert(name.clone());
             continue;
         }
-        if let Some(contexts) = roots.binding_roots(path, site, index) {
+        let contexts = (!roots.routes_as_expansion(name, site))
+            .then(|| roots.binding_roots(path, site, index))
+            .flatten();
+        if let Some(contexts) = contexts {
             for root in contexts {
                 by_root.entry(root).or_default().insert(name.clone());
             }

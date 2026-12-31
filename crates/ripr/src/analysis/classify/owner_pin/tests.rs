@@ -6373,15 +6373,22 @@ fn an_unresolvable_path_attribute_or_lexical_fallback_disables_root_routing() {
         TargetRoots::new(&unknown).root(Path::new(TESTS), &unknown),
         None
     );
-    let mut fallback = index(&[(LIB, WEIGHT_LIB), (TESTS, tests)]);
-    let mut facts = summarize_file(PathBuf::from("src/other.rs"), String::new());
-    facts.used_lexical_fallback = true;
-    fallback.insert_file_only(PathBuf::from("src/other.rs"), facts);
-    fixture_execution_contexts(&mut fallback);
-    assert_eq!(
-        TargetRoots::new(&fallback).root(Path::new(TESTS), &fallback),
-        None
-    );
+    // #23182: only one that may mount another file leaves a file unplaced.
+    for (source, root) in [
+        ("fn broken( {\nmod child;", None),
+        ("fn broken( {\nmod inner {}", Some(PathBuf::from(TESTS))),
+    ] {
+        let mut fallback = index(&[(LIB, WEIGHT_LIB), (TESTS, tests)]);
+        let mut facts = summarize_file(PathBuf::from("src/other.rs"), source.to_string());
+        facts.used_lexical_fallback = true;
+        fallback.insert_file_only(PathBuf::from("src/other.rs"), facts);
+        fixture_execution_contexts(&mut fallback);
+        assert_eq!(
+            TargetRoots::new(&fallback).root(Path::new(TESTS), &fallback),
+            root,
+            "{source}"
+        );
+    }
 }
 
 #[test]
@@ -6588,6 +6595,15 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
     ] {
         assert_eq!(weight_refusal(tests, &[other]), None, "{other:?}");
     }
+    // #23182: what an unresolved `#[macro_use] mod` or a file that does not
+    // parse exports reaches this crate only through an import here.
+    for other in ["#[macro_use]\nmod generated;", "fn broken( {"] {
+        assert_eq!(
+            weight_refusal(tests, &[("benches/b.rs", other)]),
+            None,
+            "{other}"
+        );
+    }
     // Exported or re-exported bindings, and files ripr cannot place in a
     // recognized target root, still reach every test.
     for other in [
@@ -6596,8 +6612,6 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
             "#[macro_export] macro_rules! assert_eq { ($a:expr, $b:expr) => {} }",
         ),
         ("benches/b.rs", "pub use other::assert_eq;"),
-        // An unresolved `#[macro_use] mod` may `#[macro_export]` its macros.
-        ("benches/b.rs", "#[macro_use]\nmod generated;"),
         ("src/tests/b.rs", "#[macro_use]\nextern crate bencher;"),
         ("src/other.rs", "#[macro_use]\nextern crate bencher;"),
     ] {
@@ -6631,6 +6645,8 @@ fn a_wrapped_macro_use_extern_crate_stays_in_its_crate() {
         "wrap! { #[macro_use] extern crate bencher; }",
         "wrap! { #[cfg(test)] #[macro_use] #[doc(hidden)] extern crate bencher; pub mod client; }",
         "wrap! { #[r#macro_use] extern crate one; #[macro_use] extern crate two; }",
+        // The open bracket keeps the file from parsing (#23182).
+        "wrap! { #[macro_use] #[doc(hidden) extern crate bencher; }",
     ] {
         assert_eq!(
             weight_refusal(tests, &[("benches/b.rs", other)]),
@@ -6651,7 +6667,6 @@ fn a_wrapped_macro_use_extern_crate_stays_in_its_crate() {
         "wrap! { #[cfg_attr(all(), macro_use)] extern crate bencher; }",
         "wrap! { #[macro_use(assert_eq)] extern crate bencher; }",
         "wrap! { macro_use extern crate bencher; }",
-        "wrap! { #[macro_use] #[doc(hidden) extern crate bencher; }",
         "wrap! { #[macro_use] }",
         "wrap! { #![no_implicit_prelude] #[macro_use] extern crate bencher; }",
         // The rest of the arguments are still judged.

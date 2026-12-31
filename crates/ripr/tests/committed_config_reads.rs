@@ -554,7 +554,13 @@ fn a_lost_member_still_answers_for_the_commit() -> Done {
     let target = "\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n";
     let above = target.replace("src/main", "../rayon/src/lib");
     for (class, more, main) in [
-        ("static_unknown", "", INCLUDE),
+        // An `include!` ripr cannot follow; build output stays in its package.
+        (
+            "static_unknown",
+            "",
+            "include!(concat!(env!(\"ELSEWHERE\"), \"/x.rs\"));\n",
+        ),
+        ("exposed", "", INCLUDE),
         ("exposed", target, "fn main() {}\n"),
         ("static_unknown", &above, "fn main() {}\n"),
     ] {

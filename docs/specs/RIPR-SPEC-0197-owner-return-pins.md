@@ -5092,7 +5092,8 @@ file has the same limit. This is a recorded limit. The rows are in
   explanation, and so does a glob whose ambiguity does not depend on
   placement: a public glob is unconfined by construction, a scoped import is
   confined lexically, a glob whose own module composition did not resolve has
-  a separate cause, another disabling input (a lexical fallback, an unknown
+  a separate cause, another disabling input (a file that does not parse
+  and may mount another one, an unknown
   `#[path]` target or an unseen unindexed member) keeps placement off without
   the include, a glob in a file an unindexed member mounts stays unplaced
   without it, and a glob that reaches the assertion from an ancestor module
@@ -5210,12 +5211,22 @@ file has the same limit. This is a recorded limit. The rows are in
   `an_undeclared_file_outside_the_layout_stays_unplaced`). humantime's
   `benches/datetime_format.rs`
   (`#[macro_use] extern crate bencher;`) no longer refuses the library's
-  `tests/*.rs` assertions. An unresolved `#[macro_use] mod` may
-  `#[macro_export]` its macros, so it stays workspace-wide like exported
-  definitions. Exported definitions, `pub` imports, sites in
-  another macro's arguments, unparsed files, and any file or test whose
-  root is not recognized stay workspace-wide. So does any file another
-  crate can also compile: an `include!` fragment or a module below one (a
+  `tests/*.rs` assertions. Exported definitions, `pub` imports, sites in
+  another macro's arguments, and any file or test whose
+  root is not recognized stay workspace-wide. A file that does not parse,
+  an unresolved `#[macro_use] mod` and an exported `pin!` or `proptest!` that
+  replaces the audited one are charged to their own crate (#23182): another
+  crate takes a macro from it only through an import or a
+  `#[macro_use] extern crate` of its own, which reports its own site
+  (`a_file_that_does_not_parse_keeps_the_doubt_in_its_crate`,
+  `an_unread_module_and_an_own_pin_macro_stay_in_their_crate`). Such a file
+  leaves the placement of every other file alone unless it spells a `mod name;`,
+  an `include!` or a `#[path]`, whose target ripr then cannot place.
+  Its crates are those of the files that declare it as a module, or its own when
+  it is a target root; one that no module names stays workspace-wide.
+  A narrowed run indexes a dependent's file that does not parse, so its crate is
+  known there too. Workspace-wide
+  too is any file another crate can also compile: an `include!` fragment or a module below one (a
   recorded include target, include edge, or include target as a module
   parent), a non-root file under a flat `tests/*.rs` root (a shared
   `tests/common/mod.rs` composes under its first owner only), and, while any
@@ -5235,7 +5246,21 @@ file has the same limit. This is a recorded limit. The rows are in
   crate when that crate is an integration test, bench or example root, which
   nothing can import (a `[lib] path` moved under `tests/` is a library and
   does not count), and its crate-local sites stay charged to that crate;
-  inside a library or binary it keeps the workspace-wide refusal. A dynamic
+  inside a library or binary it keeps the workspace-wide refusal. Build output,
+  spelled `include!(concat!(env!("OUT_DIR"), "literal", ..))` with no `..` in
+  a literal, is what the package's own build script wrote. It turns placement
+  off for every crate of that package and for no other package, as long as no
+  Rust source ripr reads holds a string or `quote!` tokens that spell a
+  `#[path]`, a `cfg_attr` that may name one or an `include!`, which could
+  mount a repository file through the output. A `cfg_attr` whose arguments say
+  no `path` and leave no place for one names none (#23285,
+  `a_quoted_attribute_without_a_path_writes_no_mount`). A string's `[path` spells one only where an attribute can
+  go on: `[path: string]` cannot (#23230,
+  `a_parameter_list_in_a_string_writes_no_mount`). Inside that package a test still keeps the
+  credit it has under the expansion rule (#16197): generated code cannot
+  rebind a core prelude macro silently. A crate-local site of another crate
+  does not reach such a test either, when the build output is the only reason
+  its crate has no placement (#23211). Any other dynamic
   expression, a missing, unreadable or oversized target, a path that
   resolves outside the repository through a symlink, a fragment that
   mounts a file, and a fragment that is itself a module of some crate keep
@@ -5246,18 +5271,29 @@ file has the same limit. This is a recorded limit. The rows are in
   `a_read_inert_fragment_in_the_library_leaves_its_tests_credited`,
   `a_fragment_two_modules_include_is_judged_like_any_other`,
   `an_unread_mounting_or_binding_fragment_keeps_the_refusal`,
+  `build_output_unplaces_its_own_package_only`,
+  `build_output_leaves_its_own_tests_credited`,
+  `a_package_with_build_output_takes_no_doubt_from_another_crate`,
+  `output_that_may_mount_a_file_unplaces_every_package`,
   `a_fragments_namesake_is_never_taken_for_the_owner`,
   `a_library_rooted_under_tests_is_not_an_unimportable_crate`,
   `a_fragment_symlinked_out_of_the_repository_is_not_read`,
   `the_glob_alone_and_an_unresolved_include_are_the_two_baselines`). The same
-  holds while any `#[path]` is unresolvable (`cfg_attr`, non-literal), which
-  records no module edge for its target. A withheld file in the
+  holds while any `#[path]` is unresolvable (a non-literal one, or a `cfg_attr`
+  with a target that is no literal, is not indexed, or loads others by
+  `#[path]` or `include!`). A `cfg_attr` whose targets are all literals takes
+  the place from those files, the module's default file and the modules they
+  declare, and from no other file (#23237,
+  `a_module_chosen_by_configuration_leaves_other_crates_placed`,
+  `a_choice_that_cannot_be_written_down_leaves_every_file_unplaced`). Build
+  output such a file includes is judged as above, not a second time (#23287). Such a
+  declaration records no module edge for its target. A withheld file in the
   dependent scope is routed by root only when its own path is a `src/lib.rs`,
   `src/main.rs`, `src/bin/*.rs`, or `src/bin/NAME/main.rs` root, so named
   mode matches the full closure; every other withheld site stays workspace-wide.
   Named dependent-scope admission must recover the same disable signals from
-  withheld bytes: a withheld sibling that would use lexical fallback in the full
-  index, and composition spelled through attribute-head comments or non-ASCII
+  withheld bytes: a withheld sibling that does not parse and may mount another
+  file, and composition spelled through attribute-head comments or non-ASCII
   gap whitespace after `[`, so crate-root macro routing does not stay path-local
   when the full index refuses it (#6919). When a literal out-of-line module
   mount names a withheld root with crate-confined macro bindings, named scope
@@ -5287,6 +5323,10 @@ file has the same limit. This is a recorded limit. The rows are in
   ambiguity
   (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
   `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
+- An unread `include!` hides no other binding of its file. A `macro_rules!
+  assert_eq`, a `use other::assert_eq;` or a `#[macro_use] extern crate` beside
+  it refuses the assertion as it does without the include (#23157;
+  `an_include_does_not_hide_another_binding_of_the_assertion`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does
