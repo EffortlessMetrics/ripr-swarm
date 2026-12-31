@@ -16,8 +16,6 @@ mod python_20393_python_early_raise_call_branch;
 mod python_argument_raise_first;
 #[path = "python_bom_source.rs"]
 mod python_bom_source;
-#[path = "python_called_with_checks.rs"]
-mod python_called_with_checks;
 #[path = "python_case_variant_sibling.rs"]
 mod python_case_variant_sibling;
 #[path = "python_closure_argument.rs"]
@@ -96,6 +94,8 @@ mod python_parse_nesting;
 mod python_patch_of_another_function;
 #[path = "python_patched_class_receivers.rs"]
 mod python_patched_class_receivers;
+#[path = "python_patched_mock_calls.rs"]
+mod python_patched_mock_calls;
 #[path = "python_plain_case_base.rs"]
 mod python_plain_case_base;
 #[path = "python_preview_refusal_circle.rs"]
