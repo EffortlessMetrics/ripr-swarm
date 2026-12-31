@@ -10711,6 +10711,8 @@ struct RunResolverCache {
     import_files: HashMap<(PathBuf, PathBuf), Option<bool>>,
     /// What the `.then` handler rule (#21650) asks of a file, once per run.
     promise_is_global: HashMap<PathBuf, bool>,
+    /// The callback-record rule's answer (#20895) for one changed statement.
+    inert_changes: HashMap<super::callback_written_local::OwnerChange, bool>,
     module_loads:
         HashMap<PathBuf, Option<std::sync::Arc<super::then_handler_rejected::ModuleLoads>>>,
     package_manifests: HashMap<PathBuf, Option<std::sync::Arc<serde_json::Value>>>,
@@ -10917,6 +10919,14 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// Per-run memo of whether a changed statement decides nothing later (#20895).
+pub(super) fn run_cached_inert_change(
+    change: &super::callback_written_local::OwnerChange,
+    compute: impl FnOnce() -> bool,
+) -> bool {
+    run_memoized(change, |cache| &mut cache.inert_changes, compute)
 }
 
 /// Per-run memo of whether a test file leaves `Promise` alone.
