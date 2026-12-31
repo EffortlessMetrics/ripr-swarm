@@ -4,8 +4,8 @@
 //! it in the definition of `Pair` itself. The bare name `Pair` leaves its
 //! arguments to inference, and a defaulted parameter can make `Pair::new()`
 //! another type than `Self::new()`. It is read as `Self` only where the type is
-//! settled elsewhere: in a pattern, which takes it from the matched value, and
-//! in what the function returns, which takes it from the declared return type.
+//! settled elsewhere: in a pattern of an `impl` whose arguments are all its own
+//! parameters, and in what the function returns, which takes it from the declared return type.
 //! A type whose parameters are all lifetimes has no such choice.
 //!
 //! Each side of a pair is read alone: every mention shown to be the
@@ -128,7 +128,7 @@ fn mention(token: &SyntaxToken) -> Option<(TextRange, String)> {
     if usage == PathStartUse::Value && !owns_value {
         return None;
     }
-    (only_lifetimes || is_settled_elsewhere(&path, &declaration, &self_type))
+    (only_lifetimes || is_settled_elsewhere(&path, &declaration, &holder, &self_type))
         .then(|| (token.text_range(), self_type))
 }
 
@@ -210,7 +210,12 @@ fn compact(node: &SyntaxNode) -> String {
 
 /// Whether the arguments the bare `path` leaves out follow from the code around
 /// it: a pattern, or a value of the type that the function returns.
-fn is_settled_elsewhere(path: &ast::Path, declaration: &SyntaxNode, self_type: &str) -> bool {
+fn is_settled_elsewhere(
+    path: &ast::Path,
+    declaration: &SyntaxNode,
+    holder: &SyntaxNode,
+    self_type: &str,
+) -> bool {
     let Some(mut user) = path.syntax().parent() else {
         return false;
     };
@@ -231,7 +236,9 @@ fn is_settled_elsewhere(path: &ast::Path, declaration: &SyntaxNode, self_type: &
         user = outer;
     }
     match user.kind() {
-        SyntaxKind::RECORD_PAT | SyntaxKind::TUPLE_STRUCT_PAT | SyntaxKind::PATH_PAT => true,
+        SyntaxKind::RECORD_PAT | SyntaxKind::TUPLE_STRUCT_PAT | SyntaxKind::PATH_PAT => {
+            ast::Impl::cast(holder.clone()).is_some_and(|own| takes_only_its_parameters(&own))
+        }
         SyntaxKind::RECORD_EXPR => is_returned(&user, self_type),
         SyntaxKind::PATH_EXPR => {
             let call = user
@@ -245,6 +252,37 @@ fn is_settled_elsewhere(path: &ast::Path, declaration: &SyntaxNode, self_type: &
         }
         _ => false,
     }
+}
+
+/// Whether every argument of the implemented type is a parameter of the `impl`
+/// or a lifetime. In `impl Pair<u8>` the pattern `Self(v)` makes the `1` of
+/// `Pair(1)` a `u8`, which `Pair(v)` leaves an `i32`. A parameter can decide no
+/// literal: the code would not compile.
+fn takes_only_its_parameters(implementation: &ast::Impl) -> bool {
+    let parameters: Vec<String> = implementation
+        .generic_param_list()
+        .into_iter()
+        .flat_map(|list| list.generic_params())
+        .filter_map(|parameter| match parameter {
+            ast::GenericParam::TypeParam(own) => own.name(),
+            ast::GenericParam::ConstParam(own) => own.name(),
+            ast::GenericParam::LifetimeParam(_) => None,
+        })
+        .map(|name| name.text().to_string())
+        .collect();
+    let Some(ast::Type::PathType(self_type)) = implementation.self_ty() else {
+        return false;
+    };
+    self_type
+        .path()
+        .and_then(|path| path.segment())
+        .and_then(|segment| segment.generic_arg_list())
+        .is_none_or(|list| {
+            list.generic_args().all(|argument| {
+                matches!(argument, ast::GenericArg::LifetimeArg(_))
+                    || parameters.contains(&compact(argument.syntax()))
+            })
+        })
 }
 
 /// Whether the value of `expression` is what its function returns, as the type

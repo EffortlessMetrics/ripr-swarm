@@ -642,3 +642,28 @@ fn a_generic_type_that_may_be_another_one_stays_probed() -> Result<(), String> {
     assert_eq!(unprobed, Vec::new());
     Ok(())
 }
+
+/// `Self(v)` decides the type of the `1`; in an `impl` for every `T` the
+/// pattern has nothing to decide.
+#[test]
+fn a_pattern_that_decides_the_type_stays_probed() -> Result<(), String> {
+    let file = |header: &str, value: &str, name: &str| {
+        format!(
+            "pub struct Pair<T>(pub T);\n\npub fn size<T>(_: &T) -> usize {{\n    size_of::<T>()\n}}\n\n\
+             {header} {{\n    pub fn go(self) -> usize {{\n        let {name}(v) = {value};\n        size(&v)\n    }}\n}}\n"
+        )
+    };
+    for (header, value, kept) in [
+        ("impl Pair<u8>", "Pair(1)", true),
+        ("impl<T> Pair<T>", "self", false),
+    ] {
+        let (before, after) = (file(header, value, "Pair"), file(header, value, "Self"));
+        let probes = git_probes(&before, &after)?;
+        assert_eq!(
+            probed(&probes, line_of(&after, "let Self(v)")?),
+            kept,
+            "{header}: {probes:?}"
+        );
+    }
+    Ok(())
+}
