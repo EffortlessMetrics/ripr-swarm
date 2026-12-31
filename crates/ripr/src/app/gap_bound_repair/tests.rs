@@ -92,7 +92,7 @@ fn a_validated_record_is_startable_and_resolves() -> Result<(), String> {
     let (root, cleanup) = startable_root()?;
     let proof = (|| -> Result<(), String> {
         let finding = complete_finding();
-        if startable_typescript_gap_record(&finding, &root).is_none() {
+        if startable_typescript_gap_record_in(&finding, &root).is_none() {
             return Err("control: the complete finding must be startable".to_string());
         }
         match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding), &root) {
@@ -114,7 +114,7 @@ fn a_record_the_shared_validator_refuses_is_neither_startable_nor_ready() -> Res
         if validate_agent_gap_record_packet(&record).is_ok() {
             return Err("the record must be refused by the shared validator".to_string());
         }
-        if startable_typescript_gap_record(&finding, &root).is_some() {
+        if startable_typescript_gap_record_in(&finding, &root).is_some() {
             return Err("an ineligible record must not be startable".to_string());
         }
         match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding), &root) {
@@ -132,7 +132,7 @@ fn a_static_limited_finding_is_not_a_start() -> Result<(), String> {
     let proof = (|| -> Result<(), String> {
         let mut finding = complete_finding();
         finding.class = crate::domain::ExposureClass::StaticUnknown;
-        if startable_typescript_gap_record(&finding, &root).is_some() {
+        if startable_typescript_gap_record_in(&finding, &root).is_some() {
             return Err("a static-limited finding must not be startable".to_string());
         }
         match lookup_gap_start(std::slice::from_ref(&finding), &gap_of(&finding), &root) {

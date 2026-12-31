@@ -103,15 +103,24 @@ pub(crate) fn finding_is_static_limited(finding: &Finding) -> bool {
     !finding.is_unreferenced_no_static_path() && finding_reads_unreached_or_limited(finding)
 }
 
-/// The validated GapRecord of a finding that may start a gap-bound repair, or
-/// `None` when the finding projects no record or the shared repair validator
-/// refuses it. The repair gate resolves the packet against `root`: the start
-/// must edit a file that exists in this workspace.
-pub(crate) fn startable_typescript_gap_record(finding: &Finding, root: &Path) -> Option<GapRecord> {
+/// The GapRecord of a finding that may start a gap-bound repair, or `None` when
+/// the finding is limited or projects no record. The record is not checked
+/// against a workspace yet: [`startable_typescript_gap_record_in`] does that.
+pub(crate) fn startable_typescript_gap_record(finding: &Finding) -> Option<GapRecord> {
     if finding_is_static_limited(finding) {
         return None;
     }
-    let record = typescript_gap_record_for(finding)?;
+    typescript_gap_record_for(finding)
+}
+
+/// [`startable_typescript_gap_record`], and the shared repair validator accepts
+/// the record. The repair gate resolves the packet against `root`: the start
+/// must edit a file that exists in this workspace.
+pub(crate) fn startable_typescript_gap_record_in(
+    finding: &Finding,
+    root: &Path,
+) -> Option<GapRecord> {
+    let record = startable_typescript_gap_record(finding)?;
     validate_agent_gap_record_repair_packet(&record, root).ok()?;
     Some(record)
 }
