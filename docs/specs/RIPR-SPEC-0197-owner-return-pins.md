@@ -5228,8 +5228,14 @@ file has the same limit. This is a recorded limit. The rows are in
   `a_library_rooted_under_tests_is_not_an_unimportable_crate`,
   `a_fragment_symlinked_out_of_the_repository_is_not_read`,
   `the_glob_alone_and_an_unresolved_include_are_the_two_baselines`). The same
-  holds while any `#[path]` is unresolvable (`cfg_attr`, non-literal), which
-  records no module edge for its target. A withheld file in the
+  holds while any `#[path]` is unresolvable (a non-literal one, or a `cfg_attr`
+  with a target that is no literal, is not indexed, or loads others by
+  `#[path]` or `include!`). A `cfg_attr` whose targets are all literals takes
+  the place from those files, the module's default file and the modules they
+  declare, and from no other file (#23237,
+  `a_module_chosen_by_configuration_leaves_other_crates_placed`,
+  `a_choice_that_cannot_be_written_down_leaves_every_file_unplaced`). Such a
+  declaration records no module edge for its target. A withheld file in the
   dependent scope is routed by root only when its own path is a `src/lib.rs`,
   `src/main.rs`, `src/bin/*.rs`, or `src/bin/NAME/main.rs` root, so named
   mode matches the full closure; every other withheld site stays workspace-wide.

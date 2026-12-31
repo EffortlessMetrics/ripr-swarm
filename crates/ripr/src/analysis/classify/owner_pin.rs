@@ -45,6 +45,7 @@ mod aliased_exit;
 mod beside_owner_type;
 mod block_tail;
 mod call_term_fold;
+mod conditional_mount;
 mod display_field;
 mod loop_range_bound;
 mod named_use;
@@ -4542,14 +4543,15 @@ impl TargetRoots {
         // #14116: an unindexed member that mounts indexed files withholds
         // only those files; one whose effect is unbounded disables all.
         let mounted = unseen_member::unseen_member_mounts(index);
+        // #23237: so does a declaration that picks its file by configuration.
+        let mounted = mounted.and_then(|mut mounted| {
+            mounted.extend(conditional_mount::conditional_mounts(index)?);
+            Some(mounted)
+        });
         let non_include_disabled = mounted.is_none()
             || index.files().iter().any(|(_, facts)| {
-                (facts.used_lexical_fallback
-                    && crate::analysis::workspace::unparsed_file_may_mount(&facts.source))
-                    || facts
-                        .module_declarations
-                        .iter()
-                        .any(|declaration| declaration.path_target == ModulePathTarget::Unknown)
+                facts.used_lexical_fallback
+                    && crate::analysis::workspace::unparsed_file_may_mount(&facts.source)
             });
         // #18314 review: an `include!` the include pass could not place (one
         // nested in an inline module or fn body, a dynamic path) and a
@@ -4587,7 +4589,8 @@ impl TargetRoots {
         self.disabled || self.is_mounted(file)
     }
 
-    /// Whether an unindexed member mounts `file` (#14116).
+    /// Whether an unindexed member mounts `file` (#14116), or a declaration
+    /// that picks its file by configuration may (#23237).
     fn is_mounted(&self, file: &Path) -> bool {
         !self.mounted.is_empty()
             && self

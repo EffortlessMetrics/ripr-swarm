@@ -116,6 +116,7 @@ test = [
   { name = "computed_return_tail_crate_qualified", path = "tests/computed_return_tail_crate_qualified.rs", test = false },
   { name = "concat_literal_return", path = "tests/concat_literal_return.rs", test = false },
   { name = "condition_granularity", path = "tests/condition_granularity.rs", test = false },
+  { name = "conditional_module_path", path = "tests/conditional_module_path.rs", test = false },
   { name = "config_inert_language_sections", path = "tests/config_inert_language_sections.rs", test = false },
   { name = "config_link_escape_refusal", path = "tests/config_link_escape_refusal.rs", test = false },
   { name = "config_refusal_next_step", path = "tests/config_refusal_next_step.rs", test = false },

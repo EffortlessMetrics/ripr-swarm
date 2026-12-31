@@ -1,0 +1,8 @@
+# A module chosen by configuration withholds only its files (#23237), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/conditional_module_path.rs::a_module_chosen_by_configuration_leaves_other_crates_placed",
+  "crates/ripr/tests/conditional_module_path.rs::a_choice_that_cannot_be_written_down_leaves_every_file_unplaced",
+]
+code = ["crates/ripr/src/analysis/classify/owner_pin/conditional_mount.rs"]
