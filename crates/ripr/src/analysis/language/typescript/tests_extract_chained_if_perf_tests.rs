@@ -2,9 +2,10 @@
 //! `#20756`: test files holding a deep chain of braceless `if`s or `else if`s
 //! must not make conditional-credit discovery quadratic in depth.
 
-use super::tests_extract::{detect_conditional_assertion_credit, extract_tests};
+use super::tests_extract::{
+    conditional_credit_walk_cost, detect_conditional_assertion_credit, extract_tests,
+};
 use std::path::Path;
-use std::time::{Duration, Instant};
 
 const HEADER: &str =
     "import { f } from '../src/m';\nit('b', () => { expect(f(1)).toBe(true); });\n";
@@ -24,38 +25,39 @@ fn issue_20756_source(shape: &str, depth: usize) -> String {
     format!("{}{}", HEADER, issue_20756_suffix(shape, depth))
 }
 
-fn timed_extract(shape: &str, depth: usize) -> (Duration, usize, usize) {
+/// Work done for one chain, after checking that the registered test
+/// and its assertion are still extracted at that depth.
+fn walk_cost(shape: &str, depth: usize) -> Result<usize, String> {
     let source = issue_20756_source(shape, depth);
-    let start = Instant::now();
-    let tests = extract_tests(Path::new("tests/m.test.ts"), &source);
-    let elapsed = start.elapsed();
-    let tests_len = tests.len();
-    let assertions = tests.first().map(|test| test.assertions.len()).unwrap_or(0);
-    (elapsed, tests_len, assertions)
+    let path = Path::new("tests/m.test.ts");
+    let tests = extract_tests(path, &source);
+    let assertions = tests
+        .iter()
+        .map(|test| test.assertions.len())
+        .sum::<usize>();
+    if tests.len() != 1 || assertions != 1 {
+        return Err(format!(
+            "{shape} at depth {depth} must keep one test with one assertion, got {} and {assertions}",
+            tests.len()
+        ));
+    }
+    conditional_credit_walk_cost(path, &source)
 }
 
+/// Counts work instead of timing it: a wall-clock ratio failed on a busy
+/// machine without any change to the walker.
 fn assert_near_linear(shape: &str) -> Result<(), String> {
-    let (small, tests_small, assertions_small) = timed_extract(shape, 500);
-    let (large, tests_large, assertions_large) = timed_extract(shape, 2_000);
-    if tests_small != 1 || tests_large != 1 {
+    let small = walk_cost(shape, 500)?;
+    let large = walk_cost(shape, 2_000)?;
+    if small == 0 || large <= small {
         return Err(format!(
-            "each depth must still register one test (500 => {tests_small}, 2000 => {tests_large})"
+            "{shape} must record work at both depths: 500-deep={small}, 2000-deep={large}"
         ));
     }
-    if assertions_small != 1 || assertions_large != 1 {
+    // 4x the depth is about 4x the source; one tail walk per level is ~16x.
+    if large > small.saturating_mul(6) {
         return Err(format!(
-            "the registered test must still expose one assertion (500 => {assertions_small}, 2000 => {assertions_large})"
-        ));
-    }
-    if small.is_zero() {
-        return Err("the shallow run must take measurable time".into());
-    }
-    // 4× depth would be ~16× time if the walker stayed quadratic; 14×
-    // leaves room for linear file growth, fixed extract overhead, and timing
-    // jitter after unrelated main changes to the extraction path (#20756).
-    if large > small.saturating_mul(14) {
-        return Err(format!(
-            "extract must stay near-linear for shape {shape}: 500-deep={small:?}, 2000-deep={large:?}"
+            "work must stay near-linear for shape {shape}: 500-deep={small}, 2000-deep={large}"
         ));
     }
     Ok(())

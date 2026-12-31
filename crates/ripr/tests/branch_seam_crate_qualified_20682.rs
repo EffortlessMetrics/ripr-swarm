@@ -179,6 +179,17 @@ const CASES: &[Case] = &[
     },
 ];
 
+/// #22622: rows whose package-path call the guard reading (#18636, #18657)
+/// now reads, as it reads the bare call: one integer parameter compared with
+/// a literal, and no test input enters the seam's block. They name the
+/// unentered block (`activation_unknown`) rather than `weakly_gripped`.
+const UNENTERED: &[(&str, &str)] = &[
+    ("root_path", "12"),
+    ("let_bound", "31"),
+    ("early_return", "return 41"),
+    ("module_path", "52"),
+];
+
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -235,6 +246,8 @@ fn a_returned_value_is_gripped_only_by_a_call_that_takes_its_branch() -> Result<
                 .collect();
             let expected: &[&str] = if *noticed {
                 &["strongly_gripped"]
+            } else if UNENTERED.contains(&(case.owner, *expression)) {
+                &["activation_unknown"]
             } else {
                 &["weakly_gripped"]
             };

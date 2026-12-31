@@ -23,7 +23,7 @@ pub(super) fn rename_sites(masked: &str, last: &str) -> usize {
             let before_ok = masked[..*at]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
             let after = &masked[at + last.len()..];
             let renamed = after.trim_start().strip_prefix("as").is_some_and(|rest| {
                 after.starts_with(char::is_whitespace) && rest.starts_with(char::is_whitespace)

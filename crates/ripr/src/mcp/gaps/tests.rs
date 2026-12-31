@@ -566,6 +566,15 @@ fn evidence_core_carries_the_old_line_of_a_finding_on_removed_code() -> Result<(
     {
         return Err(format!("old line not carried: {}", with.evidence_core));
     }
+    if with.evidence_core.get("base_file").is_some() {
+        return Err(format!("base_file invented: {}", with.evidence_core));
+    }
+    // #18014: a renamed file's old path travels with the old line.
+    removed.base_file = Some("src/old.rs".into());
+    let renamed = GapItem::from_finding(&removed, Path::new("."))?;
+    if renamed.evidence_core["base_file"] != "src/old.rs" {
+        return Err(format!("old path not carried: {}", renamed.evidence_core));
+    }
     Ok(())
 }
 

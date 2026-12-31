@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr baseline create --from-check` now refuses a complete `ripr check` artifact whose `requested_scope_excluded` scope note left out analyzable source files, naming the omitted paths instead of treating the run as a whole-repository baseline (#21853).

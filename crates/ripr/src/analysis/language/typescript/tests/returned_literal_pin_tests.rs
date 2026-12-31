@@ -30,6 +30,7 @@ fn a_return_replaced_by_a_literal_is_located() {
             new_text: "true".to_string(),
             old_reads: super::pure_reads::Reads::default(),
             clause_edit: false,
+            strings_only: Vec::new(),
         })
         .map(|pin| ReturnedLiteralPin {
             old_reads: super::pure_reads::effect_free_parameter_read(
@@ -1335,6 +1336,162 @@ fn a_relaxed_clause_a_check_may_tell_keeps_its_verdict() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// The old condition may throw where the new one does not, and the `catch`
+/// then gives the expected boolean on the old version only (#21989).
+#[test]
+fn a_changed_clause_whose_throw_the_owner_may_catch_is_refused() {
+    let old = "    return protocol.has('a') && protocol.length > 0;";
+    let new = "    return protocol.length > 0 || protocol.has('a');";
+    let pinned = |body: &str| {
+        let source =
+            format!("export function isScript(protocol: any) {{\n{body}\n  return true;\n}}\n");
+        let line = 4 + source.lines().position(|text| text == new).unwrap_or(0);
+        returned_clause_pin(&owner(&source), line, new, Some(old)).is_some()
+    };
+    assert!(pinned(&format!("  if (protocol) {{\n{new}\n  }}")));
+    assert!(!pinned(&format!("  try {{\n{new}\n  }} catch {{}}")));
+    assert!(!pinned(&format!(
+        "  try {{\n  if (protocol) {{\n{new}\n  }}\n  }} finally {{\n    done = true;\n  }}"
+    )));
+    // Nothing catches a throw of the `catch` block itself.
+    assert!(pinned(&format!(
+        "  try {{\n    load();\n  }} catch {{\n{new}\n  }}"
+    )));
+}
+
+/// A literal gives the value the `catch` returned for a throw, so a changed
+/// literal reads the same inside a `try` as outside one (#21989).
+#[test]
+fn a_literal_inside_a_try_is_read_as_outside_one() {
+    let old = "    return protocol.includes('s') && protocol.length > 0;";
+    let new = "    return true;";
+    for rest in [
+        "catch { return true; }",
+        "catch {}",
+        "catch { errors.push('bad'); return true; }",
+        "finally { log(); }",
+    ] {
+        let source = format!(
+            "export function isScript(protocol: any) {{\n  try {{\n{new}\n  }} {rest}\n  return false;\n}}\n"
+        );
+        let pin = returned_literal_pin(&owner(&source), 6, new, Some(old));
+        assert_eq!(pin.map(|pin| pin.strings_only), Some(Vec::new()), "{rest}");
+    }
+}
+
+/// Which arguments keep the old expression from throwing (#21989).
+#[test]
+fn only_a_read_that_works_on_every_string_cannot_throw() {
+    let strings = |old: &str, catch: &str| {
+        let source = format!(
+            "export function isScript(protocol: any) {{\n  try {{\n    return {old};\n  }} {catch}\n  return false;\n}}\n"
+        );
+        let owner = owner(&source);
+        let returns = super::literal_arm_return_guard::owner_returns(&owner.file, &source)?;
+        super::caught_throws::string_parameters(&owner, &returns, old)
+    };
+    let reads = "protocol.includes('s') && protocol.length > 0";
+    assert_eq!(strings(reads, "catch {}"), Some(vec![0]));
+    // These may throw for a string, or ripr cannot tell.
+    for old in [
+        "protocol.parts.length > 0",
+        "protocol.has('s')",
+        "protocol instanceof Kind",
+        "'a' in protocol",
+        "check(protocol)",
+        "(protocol && protocol.length).trim() === ''",
+    ] {
+        assert_eq!(strings(old, "catch {}"), None, "{old}");
+    }
+    // The parameter may hold something else by the time the return runs.
+    assert_eq!(
+        strings(reads, "catch { protocol = null; return true; }"),
+        None
+    );
+}
+
+/// A string never reaches the `catch`, so no check can tell the changed
+/// clause; any other argument may (#21989). A changed literal gives the value
+/// the `catch` returned, and stays weak for every argument.
+#[test]
+fn a_caught_throw_counts_only_where_an_argument_may_cause_it() -> Result<(), String> {
+    let literal = "    return true;";
+    let clause = "    return protocol.length > 0 || typeof protocol === 'string';";
+    for (label, new, body, class) in [
+        ("string", literal, "'js'", ExposureClass::WeaklyExposed),
+        ("null", literal, "null", ExposureClass::WeaklyExposed),
+        (
+            "clause-string",
+            clause,
+            "'js'",
+            ExposureClass::WeaklyExposed,
+        ),
+        ("clause-null", clause, "null", ExposureClass::Exposed),
+    ] {
+        let source = format!(
+            "export const errors: string[] = [];\n\nexport function isScript(protocol?: any): boolean {{\n  try {{\n{new}\n  }} catch {{\n    errors.push('bad');\n    return true;\n  }}\n}}\n"
+        );
+        let test = vitest(&format!("    expect(isScript({body})).toBe(true);\n"));
+        // `includes` may give anything, so a clause edit needs another check.
+        let old = if new == clause {
+            "    return protocol.length > 0 && typeof protocol === 'string';"
+        } else {
+            "    return protocol.includes('s') && protocol.length > 0;"
+        };
+        let finding = finding_for(
+            &format!("caught-{label}"),
+            &source,
+            &test,
+            vec![one_line(5, old, new)],
+        )?;
+        assert_eq!(finding.class, class, "{label}");
+    }
+    Ok(())
+}
+
+/// Two test files that import one name from a shared index: the second one
+/// parses only itself (#21989).
+#[test]
+fn shared_helpers_are_parsed_once_for_all_test_files() {
+    use super::imported_recorders::{ImportedModules, imports_no_recorder};
+    let mut sources: std::collections::HashMap<PathBuf, String> = (0..20)
+        .map(|at| {
+            (
+                PathBuf::from(format!("helpers/part{at}.ts")),
+                format!("export function part{at}() {{\n  return {at};\n}}\n"),
+            )
+        })
+        .collect();
+    let index: String = (0..20)
+        .map(|at| format!("export * from './part{at}';\n"))
+        .collect();
+    sources.insert(PathBuf::from("helpers/index.ts"), index);
+    for (file, name) in [("a.test.ts", "part3"), ("b.test.ts", "part7")] {
+        sources.insert(
+            PathBuf::from(file),
+            format!("import {{ {name} }} from './helpers';\n{name}();\n"),
+        );
+    }
+    let mut imported = ImportedModules::of(&sources, None, Path::new("."));
+    let mut parses_for = |file: &str| {
+        parse::parse_job_sink::count(|| {
+            imports_no_recorder(
+                Path::new(file),
+                &mut imported,
+                |_| false,
+                |source, _| source.contains("return 7;"),
+            )
+        })
+    };
+    let (clean, first) = parses_for("a.test.ts");
+    assert!(clean);
+    assert!(first >= 22, "{first}");
+    // Its own file, and the text of the one part it asks for.
+    let (clean, second) = parses_for("b.test.ts");
+    assert!(!clean, "the part it imports records");
+    assert!(second <= 3, "{second}");
 }
 
 /// The helper only forwards the object. Whether the check can notice the edit

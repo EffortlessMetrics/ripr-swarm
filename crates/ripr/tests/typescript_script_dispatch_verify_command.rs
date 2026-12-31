@@ -636,3 +636,180 @@ fn config_above_the_analysis_root_preserves_the_missing_command()
     assert!(!output.contains(command), "{output}");
     Ok(())
 }
+
+const PNPM_COMMAND: &str =
+    "typescript_verify_command: pnpm exec vitest run packages/a/test/size.test.js";
+
+/// The same member in a pnpm workspace with a root `vitest.config.ts`.
+fn pnpm_workspace(member_test: &str, config: &str) -> Result<Subject, std::io::Error> {
+    let subject = npm_workspace(member_test, "[]")?;
+    let root = &subject.0;
+    std::fs::rename(root.join("package-lock.json"), root.join("pnpm-lock.yaml"))?;
+    std::fs::write(root.join("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n")?;
+    std::fs::write(
+        root.join("pnpm-workspace.yaml"),
+        "packages:\n  - packages/*\n",
+    )?;
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"private":true,"packageManager":"pnpm@11.2.0","devDependencies":{"vitest":"catalog:"},"scripts":{"test":"vitest","test:fast":"vitest --tags-filter=!slow"}}"#,
+    )?;
+    if !config.is_empty() {
+        std::fs::write(root.join("vitest.config.ts"), config)?;
+    }
+    Ok(subject)
+}
+
+/// The config of a real monorepo (changesets), reduced.
+const SPREAD_CONFIG: &str = "import { configDefaults, defineConfig } from 'vitest/config';\nexport default defineConfig({ test: { exclude: [...configDefaults.exclude, 'scripts/e2e/**'] } });\n";
+
+#[test]
+fn a_pnpm_member_uses_the_root_runner_under_a_root_config() -> Result<(), Box<dyn std::error::Error>>
+{
+    let nested = MEMBER_TEST.replace(
+        "test('pads'",
+        "import { describe } from 'vitest';\ndescribe('size', () => {\ntest('pads'",
+    ) + "});\n";
+    let globals = MEMBER_TEST.replace("import { test, expect } from 'vitest';\n", "");
+    for (label, test, config) in [
+        ("no config", MEMBER_TEST, ""),
+        ("spread", MEMBER_TEST, SPREAD_CONFIG),
+        (
+            "projects",
+            MEMBER_TEST,
+            "export default { test: { projects: ['packages/*'] } };",
+        ),
+        (
+            "include that matches",
+            MEMBER_TEST,
+            "export default { test: { include: ['packages/*/test/**/*.test.js'] } };",
+        ),
+        ("in a describe", nested.as_str(), SPREAD_CONFIG),
+        (
+            "globals",
+            globals.as_str(),
+            "export default { test: { globals: true } };",
+        ),
+    ] {
+        let subject = pnpm_workspace(test, config)?;
+        let output = subject.check_json()?;
+        assert!(output.contains(PNPM_COMMAND), "{label} {output}");
+        assert!(output.contains("typescript_package_root: ."), "{label}");
+        assert_eq!(subject.readiness()?["verify_command_count"], 1, "{label}");
+    }
+    Ok(())
+}
+
+const PROJECTS_CONFIG: &str = "export default { test: { projects: ['packages/*'] } };";
+
+/// A member of a root with `projects` keeps its own Vitest config (trpc,
+/// xstate).
+#[test]
+fn a_pnpm_project_with_its_own_vitest_config_uses_the_root_runner()
+-> Result<(), Box<dyn std::error::Error>> {
+    let globals = MEMBER_TEST.replace("import { test, expect } from 'vitest';\n", "");
+    for (label, test, config) in [
+        (
+            "shared config",
+            MEMBER_TEST,
+            "export { default } from '../../vitest.shared.ts';",
+        ),
+        (
+            "globals",
+            globals.as_str(),
+            "import { defineProject } from 'vitest/config';\nexport default defineProject({ test: { globals: true } });",
+        ),
+    ] {
+        let subject = pnpm_workspace(test, PROJECTS_CONFIG)?;
+        std::fs::write(subject.0.join("packages/a/vitest.config.ts"), config)?;
+        let output = subject.check_json()?;
+        assert!(output.contains(PNPM_COMMAND), "{label} {output}");
+        assert_eq!(subject.readiness()?["verify_command_count"], 1, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pnpm_root_that_may_not_run_the_file_names_no_command() -> Result<(), Box<dyn std::error::Error>>
+{
+    type Arrange = fn(&std::path::Path) -> std::io::Result<()>;
+    let unchanged: Arrange = |_| Ok(());
+    let globals = MEMBER_TEST.replace("import { test, expect } from 'vitest';\n", "");
+    for (label, test, config, arrange) in [
+        (
+            "excluded file",
+            MEMBER_TEST,
+            "export default { test: { exclude: ['packages/a/**'] } };",
+            unchanged,
+        ),
+        (
+            "a run without tests passes",
+            MEMBER_TEST,
+            "export default { test: { passWithNoTests: true, projects: ['packages/*'] } };",
+            unchanged,
+        ),
+        (
+            "globals are off",
+            globals.as_str(),
+            SPREAD_CONFIG,
+            unchanged,
+        ),
+        ("another runner", UVU_TEST_JS, SPREAD_CONFIG, unchanged),
+        ("not a member", MEMBER_TEST, SPREAD_CONFIG, |root| {
+            std::fs::write(root.join("pnpm-workspace.yaml"), "packages:\n  - apps/*\n")
+        }),
+        ("excluded member", MEMBER_TEST, SPREAD_CONFIG, |root| {
+            std::fs::write(
+                root.join("pnpm-workspace.yaml"),
+                "packages:\n  - packages/*\n  - '!packages/a'\n",
+            )
+        }),
+        ("member script", MEMBER_TEST, SPREAD_CONFIG, |root| {
+            member_manifest(root, r#""scripts":{"test:unit":"node unit.js"}"#)
+        }),
+        ("member config", MEMBER_TEST, SPREAD_CONFIG, |root| {
+            std::fs::write(root.join("packages/a/vite.config.ts"), "export default {};")
+        }),
+        (
+            "project config that leaves the file out",
+            MEMBER_TEST,
+            PROJECTS_CONFIG,
+            |root| {
+                std::fs::write(
+                    root.join("packages/a/vitest.config.ts"),
+                    "export default { test: { exclude: ['test/**'] } };",
+                )
+            },
+        ),
+        ("project with Jest", MEMBER_TEST, PROJECTS_CONFIG, |root| {
+            std::fs::write(
+                root.join("packages/a/jest.config.js"),
+                "module.exports = {};",
+            )
+        }),
+        ("task runner", MEMBER_TEST, SPREAD_CONFIG, |root| {
+            edit_root_manifest(root, r#""test":"vitest""#, r#""test":"turbo test""#)
+        }),
+        ("second config", MEMBER_TEST, SPREAD_CONFIG, |root| {
+            edit_root_manifest(
+                root,
+                "vitest --tags-filter=!slow",
+                "vitest --config vitest.fast.ts",
+            )
+        }),
+        ("workspace file", MEMBER_TEST, SPREAD_CONFIG, |root| {
+            std::fs::write(root.join("vitest.workspace.ts"), "export default [];")
+        }),
+    ] {
+        let subject = pnpm_workspace(test, config)?;
+        arrange(&subject.0)?;
+        let output = subject.check_json()?;
+        assert!(output.contains("src/size.js"), "{label} {output}");
+        assert!(
+            !output.contains("typescript_verify_command:"),
+            "{label} {output}"
+        );
+        assert_eq!(subject.readiness()?["verify_command_count"], 0, "{label}");
+    }
+    Ok(())
+}
