@@ -1948,6 +1948,8 @@ fn collect_body_shadow_facts(
     nested_fn_names.sort();
     nested_fn_names.dedup();
 
+    // #23064: an attribute of the function (`#[case({ let x = ..; x })]`)
+    // stands before this and binds nothing in its body.
     let body_anchor = function
         .fn_token()
         .map(|token| token.text_range().start())
@@ -1958,6 +1960,9 @@ fn collect_body_shadow_facts(
         .descendants()
         .filter_map(ast::LetStmt::cast)
     {
+        if let_stmt.syntax().text_range().start() < body_anchor {
+            continue;
+        }
         // The initializer-less `;` bound (#3728 round-5): `let flag;` has
         // no initializer, produces no binding fact, and can never shadow.
         if let_stmt.initializer().is_none() {
@@ -1994,6 +1999,7 @@ fn collect_body_shadow_facts(
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| token.kind() == ra_ap_syntax::SyntaxKind::LET_KW)
+        .filter(|token| token.text_range().start() >= body_anchor)
         .filter(|token| {
             token
                 .parent_ancestors()
@@ -2091,6 +2097,7 @@ fn collect_body_shadow_facts(
     // can impersonate a callee, so only those are recorded.
     let mut scoped = Vec::new();
     collect_scoped_pattern_bindings(function.syntax(), &|offset| offset, &mut scoped);
+    scoped.retain(|(scope, _)| scope.start() >= body_anchor);
     if !scoped.is_empty() {
         let calls = bare_calls.get_or_insert_with(|| bare_call_sites(function, &in_token_tree));
         for (scope, name) in scoped {

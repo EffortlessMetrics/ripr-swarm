@@ -1332,11 +1332,12 @@ fn is_repository_relative_autotest_root(path: &Path) -> bool {
     is_package_autotest_root(&components[tests_at..])
 }
 
-/// A nested `fn` item or a `let` binding with the helper's name means the
-/// call may not reach the file-level helper.
+/// A nested `fn` item or a binding with the helper's name means the call may
+/// not reach the file-level helper. A pattern scope that ends before a call
+/// of the name leaves that call to the helper.
 fn test_shadows(test: &TestFact, name: &str) -> bool {
     test.nested_fn_names.iter().any(|nested| nested == name)
-        || test.let_bindings.iter().any(|binding| binding.name == name)
+        || crate::analysis::extract::test_binds_every_call(test, name)
 }
 
 /// Whether the parsed test body calls `name` as a single-segment free

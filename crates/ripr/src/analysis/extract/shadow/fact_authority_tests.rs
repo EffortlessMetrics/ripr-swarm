@@ -503,3 +503,161 @@ fn a_let_that_ends_on_the_call_line_defeats_a_call_known_only_by_line() {
         assert!(!authority.body_may_shadow_callee_on_line(body, "other", 1));
     }
 }
+
+fn parsed_test(source: &str) -> Result<crate::analysis::facts::TestSummary, String> {
+    crate::analysis::rust_index::summarize_file("tests/t.rs".into(), source.to_string())
+        .tests
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("no test in:\n{source}"))
+}
+
+#[test]
+fn a_local_binding_does_not_shadow_a_path_qualified_call() -> Result<(), String> {
+    for path in ["demo::step", "crate::step", "super::step", "::demo::step"] {
+        for body in [
+            "let step = |x| x;\n step(1);\n assert_eq!(PATH(10), 11);",
+            "for step in all() {\n step(1);\n assert_eq!(PATH(10), 11);\n }",
+            "let run = |step: F| {\n step(1);\n assert_eq!(PATH(10), 11);\n };",
+        ] {
+            let source = format!("#[test]\nfn t() {{\n {}\n}}\n", body.replace("PATH", path));
+            let test = parsed_test(&source)?;
+            let line_of = |needle: &str| {
+                test.body
+                    .find(needle)
+                    .map(|at| test.body[..at].matches('\n').count())
+                    .ok_or_else(|| format!("no `{needle}` in:\n{source}"))
+            };
+            let qualified = line_of(path)?;
+            let bare = line_of("step(1)")?;
+            let parsed = ShadowAuthority::ParserBodyFacts {
+                nested_fn_names: &test.nested_fn_names,
+                let_bindings: &test.let_bindings,
+            };
+            let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+            assert_eq!(
+                direct_call_start_offset_in_body(&test.body, qualified, "step", "step(10)"),
+                None,
+                "a qualified call is judged by its line: {source}"
+            );
+            for authority in [parsed, ShadowAuthority::LexicalMaskedBody] {
+                for (line, shadowed) in [(qualified, false), (bare, true)] {
+                    assert_eq!(
+                        authority.body_shadows_callee_on_line_of(&test.body, "step", line),
+                        shadowed,
+                        "{source}"
+                    );
+                    assert_eq!(
+                        authority.body_shadows_callee_at_line(&masked, "step", line),
+                        shadowed,
+                        "{source}"
+                    );
+                    assert_eq!(
+                        authority.body_may_shadow_callee_on_line(&masked, "step", line),
+                        shadowed,
+                        "{source}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_qualified_call_stays_judged_beside_a_bare_call_or_a_local_fn() {
+    for body in [
+        "for step in all() {\n step(demo::step(1));\n }",
+        "for step in all() {\n step::<u8>(1); demo::step(1);\n }",
+        "mod demo { pub fn step(_: i32) {} }\n demo::step(1);",
+    ] {
+        let body = format!("fn t() {{\n {body}\n}}");
+        assert!(
+            ShadowAuthority::LexicalMaskedBody.body_shadows_callee_on_line_of(&body, "step", 2),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_scoped_binding_hides_a_name_only_while_no_call_leaves_its_scope() -> Result<(), String> {
+    // (body, every call is the local's, an assertion may be the local's)
+    for (body, every, asserted) in [
+        (
+            "let _ = v.map(|helper| helper(1));\n let got = helper();\n assert_eq!(got, 1);",
+            false,
+            false,
+        ),
+        (
+            "assert!(v.all(|helper| helper(1) == 1));\n assert_eq!(helper(), 1);",
+            false,
+            true,
+        ),
+        (
+            "for helper in v {\n assert_eq!(helper(), 1);\n }\n let _ = helper();",
+            false,
+            true,
+        ),
+        (
+            "for helper in v {\n assert_eq!(helper(), 1);\n }",
+            true,
+            true,
+        ),
+        (
+            "let _ = v.map(|helper| helper(1));\n assert_eq!(demo::helper(), 1);",
+            true,
+            true,
+        ),
+        ("let helper = f();\n assert_eq!(helper(), 1);", true, true),
+        ("assert_eq!(helper(), 1);", false, false),
+    ] {
+        let source =
+            format!("#[doc = \"an attribute ahead of the fn\"]\n#[test]\nfn t() {{\n {body}\n}}\n");
+        let test = parsed_test(&source)?;
+        assert_eq!(
+            (
+                test_binds_every_call(&test, "helper"),
+                test_binds_an_asserted_or_every_call(&test, "helper"),
+            ),
+            (every, asserted),
+            "{source}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_let_after_an_ended_scope_still_reads_its_initializer_as_the_outer_call() -> Result<(), String>
+{
+    let test = parsed_test(
+        "#[test]\nfn t() {\n let _ = v.map(|owner| owner(1));\n let owner = owner(2);\n}\n",
+    )?;
+    let line = test
+        .body
+        .find("owner(2)")
+        .map(|at| test.body[..at].matches('\n').count())
+        .ok_or("no initializer call")?;
+    let parsed = ShadowAuthority::ParserBodyFacts {
+        nested_fn_names: &test.nested_fn_names,
+        let_bindings: &test.let_bindings,
+    };
+    assert!(!parsed.body_shadows_callee_on_line_of(&test.body, "owner", line));
+    Ok(())
+}
+
+#[test]
+fn a_binding_in_a_test_attribute_is_left_out_and_does_not_underflow() -> Result<(), String> {
+    // A closure inside a macro in an attribute on the `fn` line starts before
+    // the body, where offsets begin.
+    let test = parsed_test(
+        "macro_rules! m { ($e:expr) => { \"d\" } }\n#[test] #[doc = m!(|score| score(1))] fn check() { assert_eq!(score(10), 11); }\n",
+    )?;
+    assert!(
+        test.let_bindings
+            .iter()
+            .all(|binding| binding.name != "score"),
+        "{:?}",
+        test.let_bindings
+    );
+    Ok(())
+}

@@ -20,7 +20,7 @@
 //! a parser-backed file can legitimately contain zero bindings, and empty
 //! fact sets on parser-backed files are real "no shadow" results.
 
-use crate::analysis::facts::LetBindingFact;
+use crate::analysis::facts::{LetBindingFact, TestFact};
 
 /// Which authority decides a test-body shadow for one scan input (#3727
 /// Slice A). One authority per path, shared by both consumers, so the two
@@ -57,6 +57,9 @@ impl ShadowAuthority<'_> {
         callee: &str,
         body_line: usize,
     ) -> bool {
+        if self.line_is_past_local_bindings(masked_body, callee, body_line) {
+            return false;
+        }
         match self {
             Self::LexicalMaskedBody => body_shadows_callee_at_line(masked_body, callee, body_line),
             Self::ParserBodyFacts {
@@ -77,6 +80,13 @@ impl ShadowAuthority<'_> {
         callee: &str,
         body_line: usize,
     ) -> bool {
+        if self.line_is_past_local_bindings(
+            &super::mask_comments_and_strings(body),
+            callee,
+            body_line,
+        ) {
+            return false;
+        }
         match self {
             Self::LexicalMaskedBody => {
                 let masked = super::mask_comments_and_strings(body);
@@ -109,6 +119,9 @@ impl ShadowAuthority<'_> {
         callee: &str,
         body_line: usize,
     ) -> bool {
+        if self.line_is_past_local_bindings(masked_body, callee, body_line) {
+            return false;
+        }
         self.body_shadows_callee_at_line(masked_body, callee, body_line)
             || match self {
                 Self::LexicalMaskedBody => test_body_let_shadow_line(masked_body, callee)
@@ -121,6 +134,33 @@ impl ShadowAuthority<'_> {
                         && binding.scope_end.is_none_or(|end| body_line <= end.line)
                 }),
             }
+    }
+
+    /// Whether every call of `callee` on `body_line` is path-qualified
+    /// (`demo::callee(..)`, `crate::callee(..)`), which no local binding can
+    /// shadow (#3727). A nested `fn <callee>` keeps its whole-body defeat: the
+    /// path may lead to it through a module or `impl` of the body. A line
+    /// that also calls the name bare stays judged as a whole.
+    fn line_is_past_local_bindings(
+        self,
+        masked_body: &str,
+        callee: &str,
+        body_line: usize,
+    ) -> bool {
+        let defines_fn = match self {
+            Self::LexicalMaskedBody => test_body_defines_callee_fn(masked_body, callee),
+            Self::ParserBodyFacts {
+                nested_fn_names, ..
+            } => fact_body_defines_callee_fn(nested_fn_names, callee),
+        };
+        if defines_fn {
+            return false;
+        }
+        let Some(line) = masked_body.split('\n').nth(body_line) else {
+            return false;
+        };
+        let mut calls = call_spellings(line, callee).peekable();
+        calls.peek().is_some() && calls.all(|(_, spelling)| spelling == CallSpelling::Path)
     }
 
     /// Combined defeat for one call site with a known byte offset in the
@@ -266,11 +306,22 @@ fn own_let_line_calls_precede_shadow(
     callee: &str,
     body_line: usize,
 ) -> bool {
-    let bindings = || let_bindings.iter().filter(|binding| binding.name == callee);
-    if bindings().any(|binding| binding.line < body_line || binding.shadow_after_offset == 0) {
+    // A pattern scope that ended on an earlier line says nothing about this
+    // one (#3727).
+    let here: Vec<LetBindingFact> = let_bindings
+        .iter()
+        .filter(|binding| {
+            binding.name == callee && binding.scope_end.is_none_or(|end| body_line <= end.line)
+        })
+        .cloned()
+        .collect();
+    if here
+        .iter()
+        .any(|binding| binding.line < body_line || binding.shadow_after_offset == 0)
+    {
         return false;
     }
-    let Some(shadow_after) = fact_body_let_shadow_line(let_bindings, callee) else {
+    let Some(shadow_after) = fact_body_let_shadow_line(&here, callee) else {
         return false;
     };
     let masked = super::mask_comments_and_strings(body);
@@ -315,6 +366,98 @@ fn own_let_line_calls_precede_shadow(
 
 fn is_name_char(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallSpelling {
+    Bare,
+    Method,
+    Path,
+}
+
+/// Every `name(..)` or `name::<..>` in comment-and-string-masked `code`, with
+/// how it is spelled. A `fn name(` header is no call.
+fn call_spellings<'a>(
+    code: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = (usize, CallSpelling)> + 'a {
+    code.match_indices(name).filter_map(move |(at, _)| {
+        let before = &code[..at];
+        let after = code[at + name.len()..].trim_start();
+        let turbofish = after
+            .strip_prefix("::")
+            .is_some_and(|rest| rest.trim_start().starts_with('<'));
+        if name.is_empty()
+            || before.ends_with(is_name_char)
+            || !(after.starts_with('(') || turbofish)
+        {
+            return None;
+        }
+        let before = before.trim_end();
+        if before
+            .strip_suffix("fn")
+            .is_some_and(|head| !head.ends_with(is_name_char))
+        {
+            return None;
+        }
+        let spelling = if before.ends_with("::") {
+            CallSpelling::Path
+        } else if before.ends_with('.') && !before.ends_with("..") {
+            CallSpelling::Method
+        } else {
+            CallSpelling::Bare
+        };
+        Some((at, spelling))
+    })
+}
+
+/// Whether the test's own bindings hide `name` for the test as a whole, for a
+/// reader that asks about no one call. A `let` or a rename does. A pattern
+/// scope (closure, `for`, match arm, `if let`) does only when no bare call of
+/// the name sits outside every such scope: a call after the scope ends runs
+/// the outer function (#3727).
+pub(crate) fn test_binds_every_call(test: &TestFact, name: &str) -> bool {
+    let bindings = || {
+        test.let_bindings
+            .iter()
+            .filter(|binding| binding.name == name)
+    };
+    if bindings().next().is_none() {
+        return false;
+    }
+    if bindings().any(|binding| binding.scope_end.is_none()) {
+        return true;
+    }
+    let masked = super::mask_comments_and_strings(&test.body);
+    call_spellings(&masked, name)
+        .filter(|(_, spelling)| *spelling == CallSpelling::Bare)
+        .all(|(at, _)| {
+            bindings().any(|binding| {
+                binding.scope_end.is_some_and(|end| {
+                    (binding.shadow_after_offset as usize..end.offset as usize).contains(&at)
+                })
+            })
+        })
+}
+
+/// [`test_binds_every_call`] for a reader of the test's assertions: a scope
+/// that holds an assertion calling the name also hides it, so the local's
+/// assertion is never read as one of the outer function. Judged by line.
+pub(crate) fn test_binds_an_asserted_or_every_call(test: &TestFact, name: &str) -> bool {
+    test_binds_every_call(test, name)
+        || test.assertions.iter().any(|assertion| {
+            let Some(first) = assertion.line.checked_sub(test.start_line) else {
+                return false;
+            };
+            let last = first + assertion.text.trim_end().matches('\n').count();
+            test.let_bindings.iter().any(|binding| {
+                binding.name == name
+                    && binding
+                        .scope_end
+                        .is_some_and(|end| binding.line <= last && first <= end.line)
+            }) && call_spellings(&super::mask_comments_and_strings(&assertion.text), name)
+                .any(|(_, spelling)| spelling == CallSpelling::Bare)
+        })
 }
 
 /// Byte offset in `body` of a direct `callee(` on `body_line`, preferring

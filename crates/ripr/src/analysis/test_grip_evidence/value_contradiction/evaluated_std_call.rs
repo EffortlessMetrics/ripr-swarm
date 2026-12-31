@@ -469,10 +469,7 @@ fn owner_calls(
     if mentions.is_empty() {
         return Some(Vec::new());
     }
-    if test
-        .let_bindings
-        .iter()
-        .any(|binding| binding.name == owner)
+    if crate::analysis::extract::test_binds_an_asserted_or_every_call(test, owner)
         || body_declares_same_name_fn(test, owner)
     {
         return None;
