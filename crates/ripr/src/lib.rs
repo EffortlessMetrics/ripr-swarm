@@ -77,6 +77,7 @@ pub(crate) use ripr_contract::core_error;
 pub(crate) use ripr_contract::diff_scope_guard;
 // Bounded reads for user-named CLI file and stdin inputs (#4480).
 mod bounded_input;
+mod env_progress;
 // Public application error boundary (#1986).
 mod ripr_error;
 // Commit record parser shared with build.rs; the crate only unit-tests it.

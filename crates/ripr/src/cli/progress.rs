@@ -60,7 +60,7 @@ impl ProgressPolicy {
 /// Environment switch that silences the stderr progress stream the way
 /// `--quiet` does (agent harnesses set it once instead of threading a flag
 /// through every drill-in command).
-pub(crate) const QUIET_ENV: &str = "RIPR_QUIET";
+pub(crate) use crate::env_progress::QUIET_ENV;
 
 /// Prefix of every stderr progress line this sink formats. New commands must
 /// go through [`format_stage_line`] / [`format_heartbeat_line`] (or this
@@ -100,10 +100,8 @@ pub(crate) fn verbose_env_value(value: Option<&str>) -> bool {
     env_switch_on(value)
 }
 
-/// `RIPR_QUIET` semantics: unset, empty, `0` or `false` (any case) leave
-/// progress on; any other value silences it.
 pub(crate) fn quiet_env_value(value: Option<&str>) -> bool {
-    env_switch_on(value)
+    crate::env_progress::quiet_env_value(value)
 }
 
 /// Whether stderr is an interactive terminal for progress purposes, as a pure
@@ -165,12 +163,57 @@ pub(crate) fn progress_silenced_with(
 /// on a non-terminal stderr without `RIPR_PROGRESS`. Stdout, exit codes and
 /// error text are unaffected.
 pub(crate) fn progress_silenced(quiet_flag: bool, machine_format: bool) -> bool {
+    if crate::stderr_diagnostics() {
+        return quiet_flag || quiet_env_value(std::env::var(QUIET_ENV).ok().as_deref());
+    }
     progress_silenced_with(
         quiet_flag,
         std::env::var(QUIET_ENV).ok().as_deref(),
         std::env::var(PROGRESS_ENV).ok().as_deref(),
         machine_format,
         stderr_interactive(),
+    )
+}
+
+/// Git-selected diff checks on piped machine stderr (#21570): enable the
+/// progress stream without `RIPR_PROGRESS` while `--quiet`, `--diff`, and
+/// small scoped runs stay on the piped-json silence policy.
+pub(crate) fn check_enables_piped_git_base_progress_with(
+    quiet: bool,
+    machine_format: bool,
+    base_explicitly_provided: bool,
+    diff_file: bool,
+    candidate_tree: bool,
+    stderr_is_terminal: bool,
+    progress_env: Option<&str>,
+) -> bool {
+    if quiet {
+        return false;
+    }
+    machine_format
+        && base_explicitly_provided
+        && !diff_file
+        && !candidate_tree
+        && !stderr_is_terminal
+        && !env_switch_on(progress_env)
+}
+
+pub(crate) fn check_enables_piped_git_base_progress(
+    quiet: bool,
+    machine_format: bool,
+    base_explicitly_provided: bool,
+    diff_file: bool,
+    candidate_tree: bool,
+) -> bool {
+    let quiet = quiet || quiet_env_value(std::env::var(QUIET_ENV).ok().as_deref());
+    check_enables_piped_git_base_progress_with(
+        quiet,
+        machine_format,
+        base_explicitly_provided,
+        diff_file,
+        candidate_tree,
+        stderr_interactive(),
+        std::env::var(PROGRESS_ENV).ok().as_deref(),
     )
 }
 
@@ -371,6 +414,11 @@ struct Projection {
     completed_units: Option<u64>,
     total_units: Option<u64>,
     now: NowFn,
+    /// When the in-app check pipeline hands terminal completion to the CLI.
+    deferred_app_finished_ms: Option<u64>,
+    /// Progress and heartbeat lines only; `-v` timing still uses the sink.
+    suppress_voluntary_stderr_lines: bool,
+    deferred_wall_clock_reported: bool,
 }
 
 struct SinkInner {
@@ -441,8 +489,13 @@ impl Write for CaptureAwareStderr {
 
 impl CliProgressSink {
     pub(crate) fn for_stderr(tty: bool, policy: ProgressPolicy) -> Self {
-        let policy =
+        let mut policy =
             policy_with_progress_env(policy, tty, std::env::var(PROGRESS_ENV).ok().as_deref());
+        // `-v` / `RIPR_VERBOSE`: piped stderr still needs live workspace prep
+        // lines on cold large indexes without waiting for `non_tty_hold` (#21570).
+        if crate::stderr_diagnostics() {
+            policy.non_tty_hold = Duration::ZERO;
+        }
         let writer = capture_aware_stderr_writer();
         #[cfg(not(test))]
         let sink = Self::with_writer(writer, tty, policy);
@@ -460,6 +513,11 @@ impl CliProgressSink {
         sink.hold_success_terminal();
         sink.install_as_stderr_notice_owner();
         sink
+    }
+
+    /// Hold deferred timing and failure state without `ripr progress:` lines.
+    pub(crate) fn suppress_voluntary_stderr_lines(&self) {
+        Self::lock_state(&self.inner).suppress_voluntary_stderr_lines = true;
     }
 
     /// Mid-run stderr notice: finish any held-open TTY progress row, then
@@ -589,6 +647,9 @@ impl CliProgressSink {
                     completed_units: None,
                     total_units: None,
                     now,
+                    deferred_app_finished_ms: None,
+                    suppress_voluntary_stderr_lines: false,
+                    deferred_wall_clock_reported: false,
                 }),
                 stop: Arc::new(AtomicBool::new(false)),
                 heartbeat: Mutex::new(None),
@@ -606,7 +667,7 @@ impl CliProgressSink {
     }
 
     fn write_line(projection: &mut Projection, line: &str) {
-        if !progress_line_is_safe(line) {
+        if projection.suppress_voluntary_stderr_lines || !progress_line_is_safe(line) {
             return;
         }
         let rendered = if projection.tty {
@@ -761,7 +822,13 @@ impl CliProgressSink {
 
     fn heartbeat_tick(inner: &SinkInner) {
         let mut projection = Self::lock_state(inner);
-        if projection.terminal || projection.pending_success.is_some() {
+        if projection.terminal {
+            return;
+        }
+        if projection.pending_success.is_some() && projection.deferred_app_finished_ms.is_none() {
+            return;
+        }
+        if projection.suppress_voluntary_stderr_lines {
             return;
         }
         if projection.heartbeat_count >= projection.policy.max_heartbeats {
@@ -808,7 +875,11 @@ impl CliProgressSink {
         let Some(class) = elapsed_class(stage_age) else {
             return;
         };
-        let line = if projection.completed_units.is_none() && projection.total_units.is_none() {
+        let line = if projection.deferred_app_finished_ms.is_some()
+            && projection.pending_success.is_some()
+        {
+            format!("{PROGRESS_PREFIX}finalizing still active after {class}")
+        } else if projection.completed_units.is_none() && projection.total_units.is_none() {
             format_heartbeat_line(stage, class)
         } else {
             format_heartbeat_line_with_units(
@@ -867,6 +938,26 @@ impl CliProgressSink {
 }
 
 impl AnalysisProgressSink for CliProgressSink {
+    fn note_app_pipeline_finished_for_deferred_cli(
+        &self,
+        app_finished_ms: u64,
+        scope: AnalysisProgressScope,
+    ) {
+        let mut projection = Self::lock_state(&self.inner);
+        projection.deferred_app_finished_ms = Some(app_finished_ms);
+        if projection.hold_success && projection.pending_success.is_none() && !projection.terminal {
+            projection.pending_success = Some(AnalysisProgressEvent::boundary(
+                AnalysisProgressStage::Completed,
+                scope,
+                app_finished_ms,
+            ));
+        }
+    }
+
+    fn current_progress_stage(&self) -> Option<AnalysisProgressStage> {
+        Self::lock_state(&self.inner).current_stage
+    }
+
     fn user_fixable_failure(&self) {
         Self::lock_state(&self.inner).user_fixable_failure = true;
     }
@@ -881,8 +972,26 @@ impl AnalysisProgressSink for CliProgressSink {
     }
 
     fn unit_emitter(&self) -> Option<Arc<dyn Fn(u64, u64) + Send + Sync>> {
-        let inner = Arc::clone(&self.inner);
-        Some(Arc::new(move |completed, total| {
+        Some(Self::unit_emitter_for_stage(
+            Arc::clone(&self.inner),
+            AnalysisProgressStage::Analyzing,
+        ))
+    }
+
+    fn workspace_prep_unit_emitter(&self) -> Option<Arc<dyn Fn(u64, u64) + Send + Sync>> {
+        Some(Self::unit_emitter_for_stage(
+            Arc::clone(&self.inner),
+            AnalysisProgressStage::PreparingWorkspace,
+        ))
+    }
+}
+
+impl CliProgressSink {
+    fn unit_emitter_for_stage(
+        inner: Arc<SinkInner>,
+        stage: AnalysisProgressStage,
+    ) -> Arc<dyn Fn(u64, u64) + Send + Sync> {
+        Arc::new(move |completed, total| {
             let (scope, elapsed_ms) = {
                 let projection = CliProgressSink::lock_state(&inner);
                 let scope = projection
@@ -896,7 +1005,7 @@ impl AnalysisProgressSink for CliProgressSink {
             CliProgressSink::emit_event_inner(
                 &inner,
                 AnalysisProgressEvent {
-                    stage: AnalysisProgressStage::Analyzing,
+                    stage,
                     scope,
                     completed_units: Some(completed),
                     total_units: Some(total),
@@ -906,7 +1015,46 @@ impl AnalysisProgressSink for CliProgressSink {
             if !CliProgressSink::lock_state(&inner).terminal {
                 CliProgressSink::start_heartbeat_thread_inner(&inner);
             }
-        }))
+        })
+    }
+
+    /// Close a deferred terminal and print end-to-end `-v` timing (#21570).
+    pub(crate) fn finish_deferred_wall_clock(
+        &self,
+        wall_started: std::time::Instant,
+        scope: AnalysisProgressScope,
+    ) {
+        let (terminal, app_finished_ms) = {
+            let projection = Self::lock_state(&self.inner);
+            (projection.terminal, projection.deferred_app_finished_ms)
+        };
+        if terminal {
+            return;
+        }
+        let wall_ms = u64::try_from(wall_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let mut projection = Self::lock_state(&self.inner);
+        if projection.deferred_wall_clock_reported {
+            return;
+        }
+        projection.deferred_wall_clock_reported = true;
+        if crate::stderr_diagnostics() {
+            if let Some(app_ms) = app_finished_ms
+                && wall_ms > app_ms
+            {
+                let gap_ms = wall_ms.saturating_sub(app_ms);
+                let _ = writeln!(
+                    io::stderr(),
+                    "ripr: timing [{}] finalizing took {gap_ms} ms",
+                    scope.as_str()
+                );
+            }
+            let _ = writeln!(
+                io::stderr(),
+                "ripr: timing [{}] completed after {wall_ms} ms total",
+                scope.as_str()
+            );
+        }
+        drop(projection);
     }
 }
 

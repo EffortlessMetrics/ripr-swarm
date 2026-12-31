@@ -144,6 +144,30 @@ fn vitest_it_for_registration_is_indexed() {
 }
 
 #[test]
+fn vitest_describe_import_alias_empty_each_is_not_a_dropped_registration() {
+    let file = Path::new("tests/alias-suite.test.ts");
+    let source = "import { describe as cases, it as vIt } from 'vitest';\ncases.each([])('unused', () => { vIt('never', () => {}); });\n";
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    assert!(
+        detect_partial_test_extraction(file, source, &tests).is_none(),
+        "an empty aliased describe.each must not read as dropped registration"
+    );
+}
+
+#[test]
+fn vitest_describe_import_alias_shadowed_by_local_does_not_use_empty_each_fence() {
+    let file = Path::new("tests/shadow-alias-suite.test.ts");
+    let source = "import { describe as cases, it as vIt } from 'vitest';\n{ const cases = { each: (_rows: unknown[]) => (_title: string, fn: () => void) => fn() }; cases.each([])('unused', () => { vIt('inner', () => {}); }); }\n";
+    let tests = extract_tests(file, source);
+    assert!(tests.is_empty());
+    assert!(
+        detect_partial_test_extraction(file, source, &tests).is_some(),
+        "a shadowed alias must fall through to ordinary disclosure, not the empty-table fence"
+    );
+}
+
+#[test]
 fn vitest_test_for_empty_table_is_not_a_dropped_active_registration() {
     let file = Path::new("tests/tier.test.ts");
     let source = "import { test, expect } from 'vitest';\ntest.for([])(\"dead\", () => {\n  expect(1).toBe(1);\n});\n";

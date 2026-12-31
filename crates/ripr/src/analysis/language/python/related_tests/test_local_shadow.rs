@@ -12,6 +12,7 @@
 use super::super::source_utils::is_test_file;
 use super::project_names::PYTHON_PROJECT_MARKERS;
 use super::{PythonOwner, owner_module_paths};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -187,7 +188,7 @@ impl TestLocalShadowIndex {
         if self.locals_by_name.is_empty() || self.path_dirs_by_test_dir.is_empty() {
             return;
         }
-        for owner in owners.iter_mut() {
+        owners.par_iter_mut().for_each(|owner| {
             let mut names = BTreeSet::new();
             let modules = owner_module_paths(&owner.file)
                 .into_iter()
@@ -235,7 +236,7 @@ impl TestLocalShadowIndex {
                     })
                 })
                 .collect();
-        }
+        });
     }
 }
 

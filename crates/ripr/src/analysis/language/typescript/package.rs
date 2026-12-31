@@ -20,7 +20,9 @@
 
 use super::*;
 
+mod pnpm_root_vitest;
 mod workspace_vitest;
+pub(crate) use pnpm_root_vitest::{PnpmRootVitest, TestRunnerImport};
 pub(crate) use workspace_vitest::{WorkspaceVitest, direct_vitest_lines, file_has_direct_vitest};
 
 // ─── Public types ─────────────────────────────────────────────────────────────
