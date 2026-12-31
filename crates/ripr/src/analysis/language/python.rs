@@ -2879,8 +2879,9 @@ impl PythonAdapter {
             &workspace_read.sources,
         );
         let unnamed_uses = new_error_test::UnnamedUses::default();
+        let workspace_sources_scope = std::sync::Arc::new(workspace_read.sources.clone());
         let _classify_relation_scope =
-            related_tests::push_classify_relation_scope(Some(&workspace_read.sources));
+            related_tests::push_classify_relation_scope(Some(workspace_sources_scope));
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
                 any_non_evidence_file = true;

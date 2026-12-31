@@ -6,6 +6,7 @@ use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const CHECK: &str = "def check(a, b):\n    return bool(a or b == 2)\n";
 
@@ -30,6 +31,7 @@ fn classify_edit(
         .iter()
         .flat_map(|(file, source)| extract_tests(Path::new(file), source))
         .collect::<Vec<_>>();
+    let _scope = related_tests::push_classify_relation_scope(Some(Arc::new(sources.clone())));
     classify_change_with_context(
         Path::new(owner_path),
         index + 1,
@@ -37,10 +39,7 @@ fn classify_edit(
         Some(&new_line.replace("== 2", "")),
         &owners,
         &tests,
-        PythonNoBehaviorContext {
-            workspace_sources: Some(sources),
-            ..PythonNoBehaviorContext::default()
-        },
+        PythonNoBehaviorContext::default(),
         Some(owner_source),
     )
     .map(|finding| finding.class)
@@ -160,7 +159,35 @@ fn star_import_submodule_attribute_replaced_stays_weak() -> Result<(), String> {
 }
 
 #[test]
-fn submodule_receivers_star_import_returns_receiver() -> Result<(), String> {
+fn star_import_foreign_package_same_tail_stays_weak() -> Result<(), String> {
+    let a_init = "__all__ = [\"core\"]\n";
+    let b_init = "__all__ = [\"core\"]\n";
+    let module = "def limit(a, b):\n    return bool(a or b == 2)\n";
+    let sources = HashMap::from([
+        (PathBuf::from("a/v1/__init__.py"), a_init.to_string()),
+        (PathBuf::from("a/v1/core.py"), module.to_string()),
+        (PathBuf::from("b/v1/__init__.py"), b_init.to_string()),
+        (
+            PathBuf::from("b/v1/core.py"),
+            "def limit():\n    return False\n".to_string(),
+        ),
+    ]);
+    let class = classify_edit(
+        "a/v1/core.py",
+        module,
+        &[(
+            "tests/test_limit.py",
+            "from b.v1 import *\n\n\ndef test_limit():\n    assert core.limit(10) == True\n",
+        )],
+        &[("a/v1/__init__.py", a_init), ("b/v1/__init__.py", b_init)],
+        &sources,
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
+#[test]
+fn star_export_submodule_receivers_returns_receiver() -> Result<(), String> {
     let init = "__all__ = [\"m\"]\n";
     let sources = HashMap::from([
         (PathBuf::from("pkg/__init__.py"), init.to_string()),
@@ -183,9 +210,9 @@ fn submodule_receivers_star_import_returns_receiver() -> Result<(), String> {
         .iter()
         .find(|import| import.imported == "*")
         .ok_or("star import")?;
-    let _guard = related_tests::push_classify_relation_scope(Some(&sources));
+    let _guard = related_tests::push_classify_relation_scope(Some(Arc::new(sources)));
     assert_eq!(
-        related_tests::submodule_receivers(import, owner, &test),
+        related_tests::star_export_submodule_receivers(import, owner, &test),
         vec!["m".to_string()]
     );
     Ok(())

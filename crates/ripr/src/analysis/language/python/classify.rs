@@ -407,8 +407,11 @@ fn classify_change_full<'a>(
     value_origins: Option<&mut crate::value_origins::ValueOrigins>,
     related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
-    let _relation_scope =
-        super::related_tests::push_classify_relation_scope(no_behavior.workspace_sources);
+    let _relation_scope = super::related_tests::push_classify_relation_scope(
+        no_behavior
+            .workspace_sources
+            .map(|sources| std::sync::Arc::new(sources.clone())),
+    );
     // No-op / no-behavior-delta guard (#1279): a docstring-only, comment-only, or
     // blank-line change has no runtime behavior, so there is nothing for a test to
     // discriminate. Emit no probe — crediting `exposed` here would falsely imply the
@@ -2077,7 +2080,6 @@ fn classify_change_for_owner_inner<'a>(
                     owner_source,
                     &related_candidates,
                     (owners, all_tests),
-                    no_behavior.workspace_sources,
                 )
         });
     // An option default every test overrides, and error text no test reads
@@ -2547,7 +2549,6 @@ fn classify_change_for_owner_inner<'a>(
                 owner_source,
                 related_candidates,
                 (owners, all_tests),
-                no_behavior.workspace_sources,
             )
         };
         let guarded_arm_gap = (static_limit.is_none()
