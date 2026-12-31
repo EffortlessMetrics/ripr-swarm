@@ -5154,6 +5154,29 @@ fn binds_whole_value(import: &TypeScriptImport, owner: &TypeScriptOwner) -> bool
         && (!import.namespace || owner.commonjs_default_export)
 }
 
+/// The test's own names for the module value `owner` that is its module's
+/// whole export: `k` in `import k from`, where the module calls it `codes` or,
+/// with `export default { ... }`, has no name for it (#22714).
+pub(crate) fn whole_value_locals<'t>(
+    test: &'t TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<&'t str> {
+    test.imports_in_file
+        .iter()
+        .filter(|import| {
+            binds_whole_value(import, owner)
+                && import.local != owner.name
+                && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+                && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+                && !local_destructured_in_test_body(&test.body_text, &import.local)
+                && !enclosing_scope_shadows(test, &import.local)
+        })
+        .map(|import| import.local.as_str())
+        .collect()
+}
+
 /// Heuristic reach for a module-level value (`export const stop =
 /// Symbol('stop')`, #8568): the test imports the changed binding from the
 /// owner's own module and uses it as a value anywhere in its body (an

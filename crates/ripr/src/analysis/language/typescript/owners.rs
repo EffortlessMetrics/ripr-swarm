@@ -116,6 +116,13 @@ pub(crate) fn owners_from_program(
     }
     mark_rebound_declarations(&program.body, &mut owners);
     let mut owners = without_reassigned_commonjs_exports(&program.body, owners);
+    whole_export_value::push_commonjs_object(
+        &program.body,
+        file,
+        source,
+        &file_imports,
+        &mut owners,
+    );
     // `Ctor.prototype.name = function ...` instance methods (#17565).
     owners.extend(super::prototype_methods::prototype_method_owners(
         program,
@@ -1749,7 +1756,7 @@ fn unsafe_top_level_names(
 
 /// `module.exports` as a static member expression on the bare `module`
 /// identifier.
-fn is_module_exports(member: &StaticMemberExpression<'_>) -> bool {
+pub(crate) fn is_module_exports(member: &StaticMemberExpression<'_>) -> bool {
     member.property.name == "exports"
         && matches!(&member.object, Expression::Identifier(object) if object.name == "module")
 }
@@ -1875,7 +1882,9 @@ pub(crate) fn owners_from_default_export(
             false,
             imports,
         )],
-        _ => Vec::new(),
+        _ => whole_export_value::default_object(decl, file, source, imports)
+            .into_iter()
+            .collect(),
     };
     // The relation gate may only credit a default import
     // (`import local from './owner'`) against an owner that IS the module's
@@ -1940,32 +1949,14 @@ pub(crate) fn owner_from_variable_declarator(
             false,
             imports,
         )),
-        _ => Some(TypeScriptOwner {
-            name: name.to_string(),
-            file: file.to_path_buf(),
-            start_line: source.line_for_offset(declarator.span.start as usize),
-            end_line: source.line_for_offset(declarator.span.end as usize),
-            owner_kind: OwnerKind::ModuleFunction,
-            class_name: None,
-            decorated: false,
-            exported_as_default: false,
-            imports: imports.clone(),
-            method_kind: TypeScriptMethodKind::Ordinary,
-            class_default_export: false,
-            default_object_keys: Vec::new(),
-            default_object_unsafe_siblings: Vec::new(),
-            commonjs_default_export: false,
-            commonjs_whole_function: false,
-            rebound_export_slots: Vec::new(),
-            constructor_callback: initializer_is_call_with_function_argument(init),
-            module_entries: Vec::new(),
-            // Non-function initializers carry no resolvable signature facts:
-            // no fixed positional signature the boundary witness could
-            // arity-check against.
-            params: Vec::new(),
-            arity: None,
-            source_text: None,
-        }),
+        _ => Some(whole_export_value::value_owner(
+            name,
+            file,
+            source,
+            declarator.span,
+            imports,
+            initializer_is_call_with_function_argument(init),
+        )),
     }
 }
 

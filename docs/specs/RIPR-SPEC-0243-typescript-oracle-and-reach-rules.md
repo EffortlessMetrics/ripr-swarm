@@ -4914,6 +4914,15 @@ constant under its own name for it, as with a named export. A destructured
 be a function is left out: another binding, a function chosen by an operator, or
 the result of a call that takes one, since `wrap((x) => x * 3)` may drop its
 argument.
+An object that is the whole export without a name (#22714), `export default
+{ ... }` or the one `module.exports = { ... }`, also in parentheses or a type
+assertion, is read the same way under the owner name `default`. A line inside
+a function of a `module.exports` object keeps that function as its owner. An
+object that only lists names (`{ add, sub }`) has no owner, as `export { add,
+sub }` has none, and neither has one with a key that the module writes again
+(`module.exports.A = ...`). An object in a tool's own settings file
+(`vite.config.ts`, `.eslintrc.js`) stays without a finding: the tool reads it
+and no test imports it.
 A quoted string of two words or more that holds only letters, digits, spaces
 and sentence marks (`'too many arguments.'`) is no use of the module object,
 so it does not refuse the file.
@@ -5503,7 +5512,11 @@ value must hold no function, class, `this` or counter (`next++`) and must not
 name the constant,
 because such a value can answer with the changed one. A read of the changed
 key, of an object around it, of the whole constant or through a computed key
-keeps its credit. A constant built by any other call (`make({ ... })`) is not
+keeps its credit. A call of another key's function (`codes.add(1)`) leaves the
+change out too when the function, written in the literal or declared once in the
+file, reads nothing but its parameters, its own variables and built-in names,
+every argument is a plain value, and no spread or computed key can replace the
+function (#22714). A constant built by any other call (`make({ ... })`) is not
 read by key: the call can tie its keys together.
 
 A key-level edit of a one-line returned literal follows the same reading
