@@ -323,6 +323,11 @@ fn an_ignore_hook_that_is_not_read_withholds_credit() -> Result<(), String> {
                 .to_string(),
         ),
         ("option", hook("    return config.getoption('--fast')\n")),
+        // Lists are not compared item by item: this one skips the file.
+        (
+            "two lists",
+            hook("    return collection_path.name.split('_') == ['test', 'calc.py']\n"),
+        ),
         (
             "negated",
             hook("    return collection_path.name != 'x.py'\n"),

@@ -244,6 +244,8 @@ impl Run<'_> {
             (Value::Int(left), Value::Int(right)) => Some(left == right),
             // `True == 1`.
             (Value::Int(_), Value::Bool(_)) | (Value::Bool(_), Value::Int(_)) => None,
+            // Two lists are not compared item by item, so they may be equal.
+            (Value::Seq(_), Value::Seq(_)) | (Value::Pattern(_), Value::Pattern(_)) => None,
             _ => Some(false),
         };
         let held = |left: &Value, right: &Value| match (left, right) {

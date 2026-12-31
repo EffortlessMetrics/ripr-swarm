@@ -789,6 +789,30 @@ fn only_params(
     }
 }
 
+/// The helper modules of the workspace, and which of them a plain name can load.
+struct HelperModules<'a> {
+    by_path: &'a BTreeMap<PathBuf, PythonHelperModule>,
+    /// `common` for `test/common.py` and `test/common/__init__.py`.
+    by_name: BTreeMap<&'a str, Vec<&'a PathBuf>>,
+}
+
+impl<'a> HelperModules<'a> {
+    fn new(by_path: &'a BTreeMap<PathBuf, PythonHelperModule>) -> Self {
+        let mut by_name: BTreeMap<&str, Vec<&PathBuf>> = BTreeMap::new();
+        for path in by_path.keys() {
+            let named = match path.file_name().and_then(|name| name.to_str()) {
+                Some("__init__.py") => path.parent().and_then(Path::file_name),
+                Some(name) if name.ends_with(".py") => path.file_stem(),
+                _ => None,
+            };
+            if let Some(name) = named.and_then(|name| name.to_str()) {
+                by_name.entry(name).or_default().push(path);
+            }
+        }
+        Self { by_path, by_name }
+    }
+}
+
 /// Read each resolvable helper call of every test as the helper's assertion.
 pub(super) fn apply_helper_assertions(
     tests: &mut [PythonTest],
@@ -801,15 +825,17 @@ pub(super) fn apply_helper_assertions(
     if names.is_empty() {
         return;
     }
+    let modules = HelperModules::new(modules);
     for test in tests {
         if !names.iter().any(|name| test.body_text.contains(name)) {
             continue;
         }
-        resolve_test(test, modules);
+        resolve_test(test, &modules);
     }
 }
 
-fn resolve_test(test: &mut PythonTest, modules: &BTreeMap<PathBuf, PythonHelperModule>) {
+fn resolve_test(test: &mut PythonTest, workspace: &HelperModules<'_>) {
+    let modules = workspace.by_path;
     let source_text = test.body_text.clone();
     let Ok(Mod::Module(parsed)) = parse_module_result(&test.file, &source_text) else {
         return;
@@ -859,7 +885,7 @@ fn resolve_test(test: &mut PythonTest, modules: &BTreeMap<PathBuf, PythonHelperM
             continue;
         }
         let helper = match module_attr {
-            None => resolve_helper(test, name, modules),
+            None => resolve_helper(test, name, workspace),
             Some(attr) => resolve_module_helper(test, name, attr, modules),
         };
         let Some(helper) = helper else {
@@ -954,8 +980,9 @@ fn unwrapped_call<'a>(
 fn resolve_helper<'a>(
     test: &PythonTest,
     name: &str,
-    modules: &'a BTreeMap<PathBuf, PythonHelperModule>,
+    workspace: &HelperModules<'a>,
 ) -> Option<&'a PythonAssertionHelper> {
+    let modules = workspace.by_path;
     let own = modules.get(&test.file);
     // Two imports of one alias leave the bound target order-dependent.
     let mut matching = test.imports.iter().filter(|import| import.alias == name);
@@ -975,7 +1002,7 @@ fn resolve_helper<'a>(
             let module = if import.source_module.contains('.') {
                 module_for(&import.source_module, modules)?
             } else {
-                top_level_module(&test.file, &import.source_module, modules)?
+                top_level_module(&test.file, &import.source_module, workspace)?
             };
             (module, import.imported.as_str())
         }
@@ -1075,8 +1102,9 @@ fn assigns_module_attribute(text: &str, module: &str, attr: &str) -> bool {
 fn top_level_module<'a>(
     file: &Path,
     name: &str,
-    modules: &'a BTreeMap<PathBuf, PythonHelperModule>,
+    workspace: &HelperModules<'a>,
 ) -> Option<&'a PythonHelperModule> {
+    let modules = workspace.by_path;
     let is_package = |directory: &Path| modules.contains_key(&directory.join("__init__.py"));
     let base = |file: &Path| {
         file.ancestors()
@@ -1097,24 +1125,23 @@ fn top_level_module<'a>(
         .collect();
     let plain = PathBuf::from(format!("{name}.py"));
     let package = Path::new(name).join("__init__.py");
-    let mut named = modules.iter().filter(|(path, _)| {
-        [&plain, &package].into_iter().any(|end| {
-            path.ends_with(end)
-                && path
-                    .ancestors()
-                    .nth(end.components().count())
-                    .is_some_and(|directory| !is_package(directory))
-        })
+    // The directory that holds the module must not be a package itself.
+    let mut named = workspace.by_name.get(name)?.iter().filter(|path| {
+        let end = if path.ends_with(&package) { 2 } else { 1 };
+        path.ancestors()
+            .nth(end)
+            .is_some_and(|directory| !is_package(directory))
     });
-    let (path, module) = named.next()?;
+    let path = *named.next()?;
     if named.next().is_some() {
         return None;
     }
-    let root = path == &plain || path == &package;
+    let root = *path == plain || *path == package;
     let beside = search_path
         .iter()
-        .any(|base| path == &base.join(&plain) || path == &base.join(&package));
-    (root || (beside && !super::module_value::names_stdlib_module(name))).then_some(module)
+        .any(|base| *path == base.join(&plain) || *path == base.join(&package));
+    (root || (beside && !super::module_value::names_stdlib_module(name)))
+        .then(|| modules.get(path))?
 }
 
 /// The workspace module a dotted `from` source names, as a plain module file
