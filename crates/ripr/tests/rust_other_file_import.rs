@@ -221,6 +221,71 @@ fn a_glob_keeps_its_doubt_without_the_standard_prelude() -> Result<(), String> {
     Ok(())
 }
 
+/// A package whose module file depends on a feature. RIPR does not read which
+/// file that is, so it places no file of the workspace in a crate.
+const UNPLACED: [(&str, &str); 3] = [
+    (
+        "crates/odd/Cargo.toml",
+        "[package]\nname = \"odd\"\nversion = \"0.1.0\"\n[features]\nlite = []\n",
+    ),
+    (
+        "crates/odd/src/lib.rs",
+        "#[cfg_attr(feature = \"lite\", path = \"lite.rs\")]\n#[cfg_attr(not(feature = \"lite\"), path = \"full.rs\")]\nmod store;\n",
+    ),
+    (
+        "crates/odd/src/full.rs",
+        "make! { #[path = \"deep.rs\"] mod deep; }\n",
+    ),
+];
+const OTHER: &str =
+    "[package]\nname = \"other\"\nversion = \"0.1.0\"\n[dependencies]\nouter = \"1\"\n";
+const BODY_GLOB: &str = "#[macro_export]\nmacro_rules! bring {\n    () => {\n        use outer::prelude::*;\n    };\n}\n";
+
+#[test]
+fn an_unread_module_path_does_not_wake_a_glob() -> Result<(), String> {
+    let mut lost = Vec::new();
+    for (case, source) in [
+        ("a glob in another package", GLOB),
+        ("a glob in a macro of another package", BODY_GLOB),
+    ] {
+        for unplaced in [false, true] {
+            let mut more = vec![
+                ("crates/other/Cargo.toml", OTHER),
+                ("crates/other/src/lib.rs", source),
+            ];
+            if unplaced {
+                more.extend(UNPLACED);
+            }
+            if !exposed("", TEST, &more)? {
+                lost.push((case, unplaced));
+            }
+        }
+    }
+    assert_eq!(lost, Vec::new());
+    Ok(())
+}
+
+#[test]
+fn a_test_crate_without_std_keeps_the_doubt_of_an_unplaced_glob() -> Result<(), String> {
+    let no_std = format!("#![no_std]\n{TEST}");
+    let mut credited = Vec::new();
+    for (case, source) in [
+        ("a glob in another package", GLOB),
+        ("a glob in a macro of another package", BODY_GLOB),
+    ] {
+        let mut more = vec![
+            ("crates/other/Cargo.toml", OTHER),
+            ("crates/other/src/lib.rs", source),
+        ];
+        more.extend(UNPLACED);
+        if exposed("", &no_std, &more)? {
+            credited.push(case);
+        }
+    }
+    assert_eq!(credited, Vec::<&str>::new());
+    Ok(())
+}
+
 #[test]
 fn a_crate_that_gives_std_away_gives_no_credit_in_any_file() -> Result<(), String> {
     // `use std::assert_eq;` names a macro of `outer` here, whichever file it is in.

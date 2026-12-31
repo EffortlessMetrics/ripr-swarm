@@ -5322,6 +5322,11 @@ file has the same limit. This is a recorded limit. The rows are in
   the crate (#23502). Names no prelude holds keep the refusal
   (`a_glob_from_another_crate_leaves_the_credit`,
   `a_glob_keeps_its_doubt_without_the_standard_prelude`).
+  A glob in a macro's body counts the same. Where an unread `#[path]` or
+  `include!` withholds the crates of every file, the target Cargo builds the test
+  for by the module edges answers instead (#23583,
+  `an_unread_module_path_does_not_wake_a_glob`,
+  `a_test_crate_without_std_keeps_the_doubt_of_an_unplaced_glob`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

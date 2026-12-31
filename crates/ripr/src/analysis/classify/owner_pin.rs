@@ -3822,7 +3822,7 @@ impl ExpansionHolder {
             file: file.to_path_buf(),
             own_file: expansion_reaches_own_file(site),
             import: is_named_import(site),
-            glob: matches!(site.kind, MacroBindingKind::ForeignGlob(_)),
+            glob: binds_through_glob(site),
             roots,
         }
     }
@@ -4979,7 +4979,7 @@ impl OwnerPinSyntax {
         !other_crate
             && (reached
                 || (crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name)
-                    && may_lack_std_prelude(self.target_roots(index), test_file, index)))
+                    && tests_may_lack_std_prelude(self.target_roots(index), test_file, index)))
     }
 
     /// Trusted names a private file-level foreign glob makes ambiguous for
@@ -5734,7 +5734,8 @@ fn workspace_macro_binding_site_for(
         let reaches = |site: &MacroBindingSite| {
             if std_glob_site(name, site)
                 && (idle_std_glob(name, site, path, roots, index)
-                    || test_file.is_some_and(|file| !may_lack_std_prelude(roots, file, index)))
+                    || test_file
+                        .is_some_and(|file| !tests_may_lack_std_prelude(roots, file, index)))
             {
                 return false;
             }
@@ -6387,13 +6388,20 @@ pub(super) fn file_import_site(name: &str, site: &MacroBindingSite) -> bool {
             || crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name))
 }
 
+/// Whether `site` is a glob import, written out or in a macro's body.
+fn binds_through_glob(site: &MacroBindingSite) -> bool {
+    matches!(
+        site.kind,
+        MacroBindingKind::ForeignGlob(_) | MacroBindingKind::BodyGlob { .. }
+    )
+}
+
 /// Whether `site` is a glob that may bring in the `std`-only prelude macro
 /// `name`. rustc refuses the bare call as ambiguous (E0659) wherever `std`'s
 /// macro prelude supplies the name too, so the glob matters only in a crate
 /// that may lack that prelude ([`crate_may_lack_std_prelude`]).
 pub(super) fn std_glob_site(name: &str, site: &MacroBindingSite) -> bool {
-    matches!(site.kind, MacroBindingKind::ForeignGlob(_))
-        && crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name)
+    binds_through_glob(site) && crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name)
 }
 
 /// Whether the [`std_glob_site`] `site` stays inside crates that all have
@@ -6416,6 +6424,17 @@ fn may_lack_std_prelude(roots: &TargetRoots, file: &Path, index: &RustIndex) -> 
     roots
         .roots(file, index)
         .is_none_or(|roots| roots_may_lack_std_prelude(&roots, index))
+}
+
+/// Whether no crate known to have `std`'s prelude runs the tests of `file`.
+/// One unread `#[path]` anywhere withholds every file's crates, because
+/// another crate may compile `file` too. The target Cargo builds it for by
+/// the module edges still runs its tests (#23583).
+fn tests_may_lack_std_prelude(roots: &TargetRoots, file: &Path, index: &RustIndex) -> bool {
+    match roots.roots(file, index) {
+        Some(roots) => roots_may_lack_std_prelude(&roots, index),
+        None => !ordinarily_tested(file, index) || crate_may_lack_std_prelude(file, index),
+    }
 }
 
 /// [`may_lack_std_prelude`] by the module edges alone.
