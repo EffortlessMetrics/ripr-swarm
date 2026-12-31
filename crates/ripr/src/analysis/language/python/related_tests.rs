@@ -44,6 +44,9 @@ mod verify_command_tests;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
+pub(super) mod imported_module_calls;
+#[cfg(test)]
+mod imported_module_calls_tests;
 mod keyword_binds;
 mod project_names;
 mod repair_receiver;
@@ -55,6 +58,7 @@ pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
 pub(super) use dunder_protocol::body_exercises_dunder_protocol;
+use imported_module_calls::method_named_only_on_other_modules;
 #[cfg(test)]
 pub(super) use project_names::apply_project_module_names;
 use project_names::project_name_binds_rival_definition;
@@ -2734,7 +2738,7 @@ fn related_test_relation_by_name(
     // sibling owner in the same module (flat layout: `loyalty_price` in
     // `pricing.py` was linked to `tests/test_pricing.py` tests that only call
     // `discounted_total`).
-    if !test_references_owner(test, owner) {
+    if !test_references_owner(test, owner) || method_named_only_on_other_modules(test, owner) {
         return None;
     }
     if same_stem_related(test, owner) {
@@ -2919,9 +2923,10 @@ fn path_is_below_dotted_dir(file: &str, dir: &str) -> bool {
         && segments.next().is_some()
 }
 
-/// Records on each free-function owner the module paths of other workspace
-/// files defining a free function of the same name (#8759), the affirmative
-/// evidence [`bare_name_bound_to_other_module`] needs.
+/// Records on each free-function or method owner the module paths of other
+/// workspace files defining a free function of the same name (#8759), the
+/// affirmative evidence [`bare_name_bound_to_other_module`] and
+/// [`method_named_only_on_other_modules`] need.
 pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
     let index = RivalDefinitionIndex::from_owners(owners.iter());
     index.apply(owners);
@@ -2931,13 +2936,53 @@ pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
 /// cross-file input of [`apply_rival_definition_modules`]. Repo mode reads one
 /// production file at a time, so it builds this once from the files its tests
 /// import names from (#13880 follow-up).
-type RivalDefinitionFilePaths = (PathBuf, Arc<[String]>);
-type RivalDefinitionsByName = BTreeMap<String, Arc<RivalDefinitionsForName>>;
+type RivalDefinitionsByName = BTreeMap<String, FrozenRivalDefinitions>;
 
 pub(super) struct RivalDefinitionIndex {
-    modules_by_name: BTreeMap<String, Vec<RivalDefinitionFilePaths>>,
+    modules_by_name: BTreeMap<String, Vec<FreeFunctionDefinition>>,
     paths_by_file: BTreeMap<PathBuf, Arc<[String]>>,
     frozen_by_name: Mutex<Option<Arc<RivalDefinitionsByName>>>,
+}
+
+struct FreeFunctionDefinition {
+    file: PathBuf,
+    module_paths: Arc<[String]>,
+    /// The file's code reads an attribute of this name, so the function may
+    /// wrap the method of that name
+    /// (`PythonClassFacts::name_read_as_attribute`).
+    may_wrap_method: bool,
+}
+
+/// The rivals of one name, shared by every owner that has it.
+struct FrozenRivalDefinitions {
+    for_functions: Arc<RivalDefinitionsForName>,
+    /// Without the files whose function may wrap the method. The same
+    /// allocation as `for_functions` when there are none.
+    for_methods: Arc<RivalDefinitionsForName>,
+}
+
+impl FrozenRivalDefinitions {
+    fn new(defs: &[FreeFunctionDefinition]) -> Self {
+        let shared = |for_method: bool| {
+            Arc::new(RivalDefinitionsForName {
+                entries: defs
+                    .iter()
+                    .filter(|def| !(for_method && def.may_wrap_method))
+                    .map(|def| (def.file.clone(), Arc::clone(&def.module_paths)))
+                    .collect(),
+            })
+        };
+        let for_functions = shared(false);
+        let for_methods = if defs.iter().any(|def| def.may_wrap_method) {
+            shared(true)
+        } else {
+            Arc::clone(&for_functions)
+        };
+        Self {
+            for_functions,
+            for_methods,
+        }
+    }
 }
 
 impl Default for RivalDefinitionIndex {
@@ -2959,8 +3004,8 @@ impl RivalDefinitionIndex {
     ) -> Option<std::sync::Arc<[String]>> {
         self.modules_by_name.get(name).and_then(|defs| {
             defs.iter()
-                .find(|(path, _)| path.as_path() == file)
-                .map(|(_, paths)| std::sync::Arc::clone(paths))
+                .find(|def| def.file == file)
+                .map(|def| std::sync::Arc::clone(&def.module_paths))
         })
     }
 
@@ -2977,15 +3022,19 @@ impl RivalDefinitionIndex {
                 continue;
             }
             let defs = self.modules_by_name.entry(owner.name.clone()).or_default();
-            if !defs.iter().any(|(file, _)| *file == owner.file) {
-                let paths = self
+            if !defs.iter().any(|def| def.file == owner.file) {
+                let module_paths = self
                     .paths_by_file
                     .entry(owner.file.clone())
                     .or_insert_with(|| {
                         rival_definition_modules::rival_module_paths_for_file(&owner.file)
                     })
                     .clone();
-                defs.push((owner.file.clone(), paths));
+                defs.push(FreeFunctionDefinition {
+                    file: owner.file.clone(),
+                    module_paths,
+                    may_wrap_method: owner.class_facts.name_read_as_attribute,
+                });
             }
         }
         *self
@@ -3004,37 +3053,35 @@ impl RivalDefinitionIndex {
                 Arc::new(
                     self.modules_by_name
                         .iter()
-                        .map(|(name, defs)| {
-                            let entries: Arc<[(PathBuf, Arc<[String]>)]> = defs
-                                .iter()
-                                .map(|(file, paths)| (file.clone(), Arc::clone(paths)))
-                                .collect::<Vec<_>>()
-                                .into();
-                            (
-                                name.clone(),
-                                Arc::new(rival_definition_modules::RivalDefinitionsForName {
-                                    entries,
-                                }),
-                            )
-                        })
+                        .map(|(name, defs)| (name.clone(), FrozenRivalDefinitions::new(defs)))
                         .collect(),
                 )
             })
             .clone()
     }
 
-    /// Records on each free-function owner the module paths of the other
-    /// indexed files defining a free function of its name.
+    /// Records on each free-function or method owner the module paths of the
+    /// other indexed files defining a free function of its name. For a method,
+    /// a file whose code reads an attribute of that name is left out: its
+    /// function may call the method (`json.dumps`, #22526).
     pub(super) fn apply(&self, owners: &mut [PythonOwner]) {
         let shared_by_name = self.frozen_by_name();
         for owner in owners.iter_mut() {
-            if !is_free_function(owner) {
+            let is_method = matches!(
+                owner.owner_kind,
+                Some(OwnerKind::Method | OwnerKind::ClassMethod)
+            );
+            let shared = shared_by_name
+                .get(&owner.name)
+                .filter(|_| is_method || is_free_function(owner));
+            let Some(shared) = shared else {
                 owner.rival_definition_modules.clear();
                 continue;
-            }
-            let Some(shared) = shared_by_name.get(&owner.name) else {
-                owner.rival_definition_modules.clear();
-                continue;
+            };
+            let shared = if is_method {
+                &shared.for_methods
+            } else {
+                &shared.for_functions
             };
             owner
                 .rival_definition_modules
@@ -3840,7 +3887,8 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
 
 /// [`body_calls_owner`] for a test, except that a method owner's bare
 /// `.name(` match does not count when every such call runs on an instance of
-/// a class the test module defines with its own `name` (#17644).
+/// a class the test module defines with its own `name` (#17644), or on an
+/// imported module that defines a function of that name (#22526).
 fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonOwner) -> bool {
     if !body_calls_owner(&test.body_text, owner) {
         return false;
@@ -3849,7 +3897,10 @@ fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonO
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
     );
-    if !is_method || !method_calls_only_on_test_module_classes(test, &owner.name) {
+    if !is_method
+        || !(method_calls_only_on_test_module_classes(test, &owner.name)
+            || method_named_only_on_other_modules(test, owner))
+    {
         return true;
     }
     contains_call_name(&test.body_text, &owner.name)

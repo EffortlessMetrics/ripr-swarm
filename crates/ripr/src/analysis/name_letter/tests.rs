@@ -26,6 +26,13 @@ fn punctuation_and_spaces_end_a_name() {
 }
 
 #[test]
+fn a_settled_letter_has_no_second_spelling() {
+    use super::is_settled_name_letter;
+    assert!("aZ9éßяΩ値".chars().all(is_settled_name_letter));
+    assert!(!"\u{301}\u{212a}ｋ _→".chars().any(is_settled_name_letter));
+}
+
+#[test]
 fn a_value_name_starts_with_a_letter_that_is_not_uppercase() {
     assert!("aéπя日ह".chars().all(starts_value_name));
     assert!(!"AÉΠЯ1_ (".chars().any(starts_value_name));
