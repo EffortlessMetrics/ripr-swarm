@@ -15,7 +15,8 @@
 use super::assertion_selection::PythonAssertionFocus;
 use super::message_pin::is_strong_error_variant;
 use super::module_constants::{
-    ModuleBindingFacts, function_bound_names, mentions_identifier, visit_exprs_in_statements,
+    ModuleBindingFacts, closure_owner_scope_names, function_bound_names, mentions_identifier,
+    visit_exprs_in_statements,
 };
 use super::module_value::{
     ModuleEdit, Scope, Value, comparison, evaluate, mentions_reflection, names_may_differ,
@@ -816,10 +817,13 @@ pub(super) fn old_class_outside(
 /// Whether no name in `names` is bound in the owner function's own scope (a
 /// parameter, a local assignment, an `except .. as` target), so each raised
 /// name reads as the module-level class it spells (#15356 review: a local
-/// `ValueError = InvalidVersion` makes both raises construct one class). An
-/// owner whose `def` cannot be found at module or class level, or whose scope
-/// is unreadable (a nested scope or a `lambda`), refuses. With no module text
-/// nothing local is known, and the caller's own hierarchy rule decides.
+/// `ValueError = InvalidVersion` makes both raises construct one class). A
+/// nested `def`, `class` or `lambda` binds its own names in its own scope and
+/// is read only for the name it binds here (#23255: a never-called `def ret()`
+/// refused the owner). An owner whose `def` cannot be found at module or class
+/// level, or whose scope is unreadable (a `global` or `nonlocal` that lets a
+/// nested scope rebind an owner name), refuses. With no module text nothing
+/// local is known, and the caller's own hierarchy rule decides.
 pub(super) fn owner_scope_leaves_unbound(
     source: Option<&str>,
     owner: &PythonOwner,
@@ -850,7 +854,7 @@ pub(super) fn owner_scope_leaves_unbound(
         .and_then(|function| {
             let text = source
                 .get(usize::from(function.range.start())..usize::from(function.range.end()))?;
-            function_bound_names(&function.args, &function.body, text)
+            closure_owner_scope_names(&function.args, &function.body, text)
         })
         .is_some_and(|locals| {
             names
