@@ -374,7 +374,7 @@ fn store_changes(
     old_line_text: &str,
 ) -> Option<Vec<StoreChange>> {
     // Python folds identifiers by NFKC: every letter must have one spelling.
-    if !source.chars().all(crate::analysis::folds_to_itself)
+    if super::guard_activation::folding_code_in(source)
         || MODULE_REFUSAL_MARKERS
             .iter()
             .any(|marker| source.contains(marker))
@@ -813,7 +813,7 @@ fn flipped_assertions(
         || !test.fixtures.is_empty()
         || test.parametrized
         || test.qualified_name != test.name
-        || !test.body_text.chars().all(crate::analysis::folds_to_itself)
+        || super::guard_activation::folding_code_in(&test.body_text)
         || TEST_REFUSAL_MARKERS
             .iter()
             .any(|marker| test.body_text.contains(marker))

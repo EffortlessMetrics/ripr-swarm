@@ -466,7 +466,7 @@ pub(super) fn owner_declares_plain_property(
     line_text: &str,
 ) -> bool {
     // Python folds identifiers by NFKC: every letter must have one spelling.
-    if !source.chars().all(crate::analysis::folds_to_itself)
+    if super::guard_activation::folding_code_in(source)
         || MODULE_REFUSAL_MARKERS
             .iter()
             .any(|marker| source.contains(marker))
@@ -704,7 +704,7 @@ fn property_reads(test: &PythonTest, owner: &PythonOwner) -> Option<PropertyRead
     if test.framework != PythonFramework::Pytest
         || !property_read_decorators_allowed(&test.decorators)
         || test.qualified_name != test.name
-        || !test.body_text.chars().all(crate::analysis::folds_to_itself)
+        || super::guard_activation::folding_code_in(&test.body_text)
         || !names_identifier(&test.body_text, &owner.name)
         || TEST_REFUSAL_MARKERS
             .iter()

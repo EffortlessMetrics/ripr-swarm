@@ -111,7 +111,7 @@ pub(super) fn closed_sources(
     };
     for path in [first, second] {
         let expected = sources.get(path)?;
-        if !expected.is_ascii() {
+        if super::super::guard_activation::folding_code_in(expected) {
             return None;
         }
         if !source_matches(&root.join(path), expected) {

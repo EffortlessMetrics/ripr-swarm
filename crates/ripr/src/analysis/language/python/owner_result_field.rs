@@ -218,7 +218,7 @@ fn changed_self_field(
     // Python folds identifiers by NFKC, so `Ｒｅｑ.timeout = _fixed` names the
     // class without the text check below seeing it: every letter must have one
     // spelling.
-    if !source.chars().all(crate::analysis::folds_to_itself) {
+    if super::guard_activation::folding_code_in(source) {
         return None;
     }
     let class_text = text_of(source, class.range)?;
@@ -572,7 +572,7 @@ fn binding_of_owner_result(
         || !test.fixtures.is_empty()
         || test.parametrized
         || test.qualified_name != test.name
-        || !test.body_text.chars().all(crate::analysis::folds_to_itself)
+        || super::guard_activation::folding_code_in(&test.body_text)
         || test.body_text.contains(field) != (field_use == FieldUse::ExactRead)
         || TEST_REFUSAL_MARKERS
             .iter()

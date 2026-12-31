@@ -396,7 +396,7 @@ fn initializer_binding(
     // receiver) can replace the package attribute the test later reads.
     // Identifiers are NFKC-folded by Python (`ｔｏｍｌｌｉｂ` is
     // `tomllib`), so an initializer with a letter that folds is not read at all.
-    if !text.chars().all(crate::analysis::folds_to_itself)
+    if super::guard_activation::folding_code_in(text)
         || rebinds_dynamically(text)
         || names_attribute(text, name)
     {

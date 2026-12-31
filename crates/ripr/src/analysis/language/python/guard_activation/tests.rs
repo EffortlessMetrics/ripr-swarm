@@ -918,3 +918,27 @@ fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
     assert_eq!(scans() - start, 2);
     Ok(())
 }
+
+#[test]
+fn folding_letters_count_in_code_and_not_in_comments_or_strings() {
+    for (text, folds) in [
+        (
+            "def f():\n    return 1  # \u{2192} 5 \u{20ac}, \u{ff4b}\n",
+            false,
+        ),
+        (
+            "def f():\n    '''\u{2192} \u{ff4b}'''\n    return '\u{ff4b}'\n",
+            false,
+        ),
+        ("stra\u{df}e = 1\n", false),
+        ("\u{ff4b} = 1\n", true),
+        ("x = '#'; \u{ff4b} = 1\n", true),
+        ("x = f'{\u{ff4b}}'\n", true),
+        ("x = f'''{\n\u{ff4b}}'''\n", true),
+        ("x = '''a''' ; \u{ff4b} = 1\n", true),
+        // The quote inside the field cannot be paired for certain.
+        ("x = f'{d['a']}'\n\u{ff4b} = 1\n", true),
+    ] {
+        assert_eq!(super::folding_code_in(text), folds, "{text}");
+    }
+}

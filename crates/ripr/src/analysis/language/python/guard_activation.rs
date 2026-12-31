@@ -1725,6 +1725,11 @@ fn folding_code_in_lines(source: &str, lines: std::ops::Range<usize>) -> bool {
     hidden_in_range && hidden.hides_unproven_rest()
 }
 
+/// [`folding_code_in_lines`] over a whole text: a module, or one test's body.
+pub(super) fn folding_code_in(text: &str) -> bool {
+    folding_code_in_lines(text, 0..usize::MAX)
+}
+
 /// Leading-whitespace width of `raw`, so a guard nested inside a loop can be
 /// told apart from the loop header that encloses it.
 fn indent_width(raw: &str) -> usize {

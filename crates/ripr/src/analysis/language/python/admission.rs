@@ -2169,7 +2169,7 @@ fn test_may_use_local_name(
     else {
         return true;
     };
-    if !text.chars().all(crate::analysis::folds_to_itself) {
+    if super::guard_activation::folding_code_in(text) {
         return true;
     }
     let is_word = |c: char| c == '_' || crate::analysis::is_name_letter(c);
