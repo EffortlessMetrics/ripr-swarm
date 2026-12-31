@@ -10,6 +10,7 @@
 mod tests;
 
 use super::read_bounded;
+use crate::analysis::committed_source::read_dir_at;
 use crate::analysis::language::python::module_constants::mentions_identifier;
 use crate::analysis::language::python::static_limits::PythonStaticLimit;
 use crate::analysis::language::python::{PythonOwner, PythonTest};
@@ -99,7 +100,7 @@ fn start_of_doctests(
     if let Some(name) = COMMAND_FILES.iter().find(|name| starts(&root.join(name))) {
         return Some((*name).to_string());
     }
-    let mut workflows: Vec<PathBuf> = std::fs::read_dir(root.join(".github/workflows"))
+    let mut workflows: Vec<PathBuf> = read_dir_at(&root.join(".github/workflows"))
         .into_iter()
         .flatten()
         .flatten()
