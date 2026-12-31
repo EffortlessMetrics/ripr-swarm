@@ -45,6 +45,7 @@ use super::{PythonImport, PythonTest};
 use rustpython_parser::ast::{self, Mod, Stmt};
 use rustpython_parser::lexer::lex;
 use rustpython_parser::{Mode, StringKind, Tok};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -86,11 +87,20 @@ fn replaced_elsewhere(
     init: &Path,
     sources: &HashMap<PathBuf, String>,
 ) -> bool {
+    #[cfg(test)]
+    WORKSPACE_SCANS.with(|count| count.set(count.get() + 1));
     sources.iter().any(|(path, text)| {
         path != init
             && path.extension().is_some_and(|ext| ext == "py")
             && module_may_replace(text, name, package)
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread read every module for a writer of one name.
+    pub(super) static WORKSPACE_SCANS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Reads one module's code tokens, so a mention in a comment or a plain
@@ -290,6 +300,16 @@ pub(super) fn apply_package_import_aliases(
     sources: &HashMap<PathBuf, String>,
     is_present: impl Fn(&Path) -> bool,
 ) {
+    // Every import of a test asks about the same few directories (#20592).
+    let asked: RefCell<HashMap<PathBuf, bool>> = RefCell::default();
+    let is_present = |path: &Path| {
+        if let Some(&present) = asked.borrow().get(path) {
+            return present;
+        }
+        let present = is_present(path);
+        asked.borrow_mut().insert(path.to_path_buf(), present);
+        present
+    };
     let mut bindings: HashMap<(String, String), Option<PythonImport>> = HashMap::new();
     for test in tests {
         let file = test.file.clone();
@@ -396,12 +416,6 @@ fn initializer_binding(
     if !text.is_ascii() || rebinds_dynamically(text) || names_attribute(text, name) {
         return None;
     }
-    // Another workspace module that spells the name as an attribute or
-    // reaches it through a namespace writer can replace the package
-    // attribute after the initializer ran.
-    if replaced_elsewhere(package, name, &init, sources) {
-        return None;
-    }
     let Ok(Mod::Module(module)) = parse_module_result(&init, text) else {
         return None;
     };
@@ -424,7 +438,7 @@ fn initializer_binding(
     if !only_inert_besides(&module.body, binder, &init, is_present) {
         return None;
     }
-    match binder {
+    let bound = match binder {
         Stmt::Import(import) => {
             // Count by the name Python binds: `import a.b` binds `a`, so
             // `import owner as json, json.tool` leaves `json` the stdlib
@@ -467,8 +481,16 @@ fn initializer_binding(
                 source_module,
             })
         }
-        _ => None,
+        _ => return None,
+    };
+    // Another workspace module that spells the name as an attribute or
+    // reaches it through a namespace writer can replace the package
+    // attribute after the initializer ran. This reads every module, so it
+    // comes last: most initializers are refused above (#20592).
+    if replaced_elsewhere(package, name, &init, sources) {
+        return None;
     }
+    bound
 }
 
 /// Whether a module-executed statement, at any nesting outside a `def` or
