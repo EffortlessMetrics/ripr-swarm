@@ -5274,7 +5274,7 @@ pub(crate) fn debug_assert_eq_calls(source: &str) -> Vec<(usize, String)> {
 }
 
 pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, false, None, false)
+    owner_pin_assertions_with_matches(source, trusted, false, None, &[], false)
 }
 
 /// [`owner_pin_assertions`] for a test file whose package enables
@@ -5287,14 +5287,25 @@ pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAs
 /// `assert!(matches!(..))`. A sole assertion can discriminate through an
 /// expected panic's inverted success condition. This establishes execution
 /// only, never a value pin.
+///
+/// `settled_crates` are the test crates whose name means the crate in every
+/// module of the workspace (#23036); see [`extern_crate_path_holds`].
 pub(crate) fn owner_pin_assertions_with_default_features(
     source: &str,
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    settled_crates: &[&'static str],
 ) -> OwnerPinAssertions {
     let read = || {
-        owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+        owner_pin_assertions_with_matches(
+            source,
+            trusted,
+            matches_context,
+            default_features,
+            settled_crates,
+            true,
+        )
     };
     // #13754: a long-lived server reads each unchanged file once.
     process_readings::reading_through(
@@ -5303,6 +5314,7 @@ pub(crate) fn owner_pin_assertions_with_default_features(
         trusted,
         matches_context,
         default_features,
+        settled_crates,
         read,
     )
 }
@@ -5377,6 +5389,7 @@ fn owner_pin_assertions_with_matches(
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    settled_crates: &[&'static str],
     whole_file: bool,
 ) -> OwnerPinAssertions {
     let mut result = OwnerPinAssertions::default();
@@ -5400,7 +5413,7 @@ fn owner_pin_assertions_with_matches(
                         })
                 })
         });
-    let _extern_crate_scan = ExternCrateScan::enter();
+    let _extern_crate_scan = ExternCrateScan::enter(settled_crates);
     let _module_scan = scan_memo::ModuleScan::enter(
         super::native_host_items::is_native_host_test_build(default_features),
     );
@@ -10402,7 +10415,12 @@ struct ExternCrateScan {
     outermost: bool,
 }
 
-type ExternCrateAnswers = Vec<(SyntaxNode, String, bool)>;
+#[derive(Default)]
+struct ExternCrateAnswers {
+    /// The crates the workspace settled before the scan (#23036).
+    settled: Vec<&'static str>,
+    known: Vec<(SyntaxNode, String, bool)>,
+}
 
 thread_local! {
     static EXTERN_CRATE_ANSWERS: std::cell::RefCell<Option<ExternCrateAnswers>> =
@@ -10415,12 +10433,15 @@ thread_local! {
 }
 
 impl ExternCrateScan {
-    fn enter() -> Self {
+    fn enter(settled: &[&'static str]) -> Self {
         EXTERN_CRATE_ANSWERS.with(|answers| {
             let mut answers = answers.borrow_mut();
             let outermost = answers.is_none();
             if outermost {
-                *answers = Some(Vec::new());
+                *answers = Some(ExternCrateAnswers {
+                    settled: settled.to_vec(),
+                    known: Vec::new(),
+                });
             }
             Self { outermost }
         })
@@ -10429,7 +10450,11 @@ impl ExternCrateScan {
     fn known(module: &SyntaxNode, krate: &str) -> Option<bool> {
         EXTERN_CRATE_ANSWERS.with(|answers| {
             answers.borrow().as_ref().and_then(|answers| {
+                if answers.settled.contains(&krate) {
+                    return Some(true);
+                }
                 answers
+                    .known
                     .iter()
                     .find(|(node, name, _)| node == module && name == krate)
                     .map(|(_, _, holds)| *holds)
@@ -10440,7 +10465,9 @@ impl ExternCrateScan {
     fn record(module: &SyntaxNode, krate: &str, holds: bool) {
         EXTERN_CRATE_ANSWERS.with(|answers| {
             if let Some(answers) = answers.borrow_mut().as_mut() {
-                answers.push((module.clone(), krate.to_string(), holds));
+                answers
+                    .known
+                    .push((module.clone(), krate.to_string(), holds));
             }
         });
     }
@@ -10470,7 +10497,7 @@ fn extern_crate_path_holds_uncached(module: &SyntaxNode, krate: &str) -> bool {
 
 /// Crates whose own attributes a module check may trust (see
 /// [`extern_crate_path_holds`]).
-const TRUSTED_ATTRIBUTE_CRATES: &[&str] = &[
+pub(crate) const TRUSTED_ATTRIBUTE_CRATES: &[&str] = &[
     "serial_test",
     "tokio",
     "async_std",

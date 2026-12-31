@@ -28,6 +28,8 @@ mod selector_miss_editor_fixture;
 mod self_type_respelling;
 #[path = "setter_field_read_21911.rs"]
 mod setter_field_read_21911;
+#[path = "settled_test_crates.rs"]
+mod settled_test_crates;
 #[path = "shared_cfg_gate_owner_pin.rs"]
 mod shared_cfg_gate_owner_pin;
 #[path = "short_circuit_operand.rs"]

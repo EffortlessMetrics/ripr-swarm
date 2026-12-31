@@ -346,9 +346,19 @@ wrong credits.
    item-position macro call, carries no attribute on a direct item other than
    built-ins, std derives and resolved locks (`cfg_attr` and any other
    attribute or derive macro could emit a module), and imports no glob except
-   `super::*` into an enclosing in-file module that meets the same rule. The
-   crate name is trusted: a manifest `package = ..` rename that points
-   `serial_test` at another crate is outside what source can show. An
+   `super::*` into an enclosing in-file module that meets the same rule.
+   That whole rule is skipped for a crate whose name no source of the
+   workspace gives to anything else (#23036). A module that shadows the
+   crate has to write its name, so without a `mod`, an item, a rename, an
+   import (`use x::tokio`), a macro body or macro argument that does, no
+   derive, macro or glob of the workspace can bring one in, and a derive
+   from another crate beside the test does not void it. Files that an
+   `include!` of a literal path pastes are read too. The same holds for
+   every crate below. An unrelated item of this name that a macro of another
+   crate emits, or that a glob brings, does not compile beside the attribute:
+   rustc reports the name as ambiguous (E0659). Generated code outside the
+   repository, and a manifest `package = ..` rename that points `serial_test`
+   at another crate, are outside what source can show. An
    `async fn` test is admitted only under `#[tokio::test]` (#5040) (never a bare
    `test` imported from tokio), which runs the body to completion
    on a fresh runtime and fails the test when it panics, as libtest does for a
