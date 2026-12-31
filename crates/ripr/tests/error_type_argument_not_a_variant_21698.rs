@@ -174,6 +174,9 @@ fn a_discarded_field_or_counted_element_is_not_exposed() -> Result<(), String> {
         r#"assert_eq!(level("abc").unwrap(), [Error::Empty].len() as u64 + 2);"#,
         r#"assert_eq!(level("abc").unwrap(), vec![Error::Empty, Error::Bad].len() as u64 + 1);"#,
         r#"assert_eq!(level("abc").unwrap(), [3, (4, Error::Empty).0][0usize]);"#,
+        // A negation and a match arm start a new expression.
+        r#"assert_eq!(level("abc").unwrap(), u64::from(![Error::Empty].is_empty()) + 2);"#,
+        r#"assert_eq!(level("abc").unwrap(), match 1 { _ => [Error::Empty].len() as u64 + 2 });"#,
     ] {
         assert_eq!(readings(assertion)?, plain, "`{assertion}`");
     }
@@ -189,6 +192,10 @@ fn a_kept_field_or_element_keeps_its_credit() -> Result<(), String> {
         r#"assert_eq!(level("").unwrap_err(), (((3, Error::Empty))).1);"#,
         "struct P { _n: u64, e: Error }\n    assert_eq!(level(\"\").unwrap_err(), P { _n: 3, e: Error::Empty }.e);",
         "mod m { pub struct P { pub _n: u64, pub e: demo::Error } }\n    assert_eq!(level(\"\").unwrap_err(), m::P { e: Error::Empty, _n: 3 }.e);",
+        // A raw field name is not cut short at its `#`.
+        "struct R { r: u64, r#type: Error }\n    assert_eq!(level(\"\").unwrap_err(), R { r: 3, r#type: Error::Empty }.r#type);",
+        // A macro's bracket is not an array literal.
+        r#"assert_eq!(level("").unwrap_err(), vec![Error::Bad, Error::Empty][1]);"#,
         // A block or a match body is not a struct literal.
         "struct P { _n: u64, e: Error }\n    assert_eq!(level(\"\").unwrap_err(), match 1 { _ => P { _n: 3, e: Error::Empty } }.e);",
         r#"assert_eq!(level(""), [Err(Error::Empty), Ok(3)][0usize]);"#,

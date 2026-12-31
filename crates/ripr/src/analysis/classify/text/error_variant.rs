@@ -308,11 +308,7 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
             && before
                 .strip_suffix("vec!")
                 .is_some_and(|head| !head.ends_with(continues_identifier));
-        if !macro_array
-            && before.chars().next_back().is_some_and(|c| {
-                continues_identifier(c) || matches!(c, ')' | ']' | '}' | '>' | '!')
-            })
-        {
+        if !macro_array && continues_an_expression(before) {
             continue;
         }
         let Some(close) = closing_bracket(&masked, open) else {
@@ -358,6 +354,23 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         return Some((start, used, element));
     }
     None
+}
+
+/// Whether an opening bracket right after `before` continues the expression
+/// that `before` ends with: a call, an index, a macro (`name!`) or a generic
+/// path, not a literal of its own. A `!` that negates (`![a].is_empty()`) and
+/// the `=>` of a match arm start a new expression.
+fn continues_an_expression(before: &str) -> bool {
+    let Some(last) = before.chars().next_back() else {
+        return false;
+    };
+    let head = &before[..before.len() - last.len_utf8()];
+    match last {
+        '!' => head.ends_with(continues_identifier),
+        '>' => !head.ends_with('='),
+        ')' | ']' | '}' => true,
+        other => continues_identifier(other),
+    }
 }
 
 /// An index literal without its integer type suffix: `1usize` is `1`.
@@ -429,9 +442,8 @@ fn record_field_projection(
             None => break,
         }
     }
-    if before[..start].trim_end().ends_with(|c: char| {
-        continues_identifier(c) || matches!(c, '.' | ')' | ']' | '}' | '>' | '!')
-    }) {
+    let lead = before[..start].trim_end();
+    if continues_an_expression(lead) || lead.ends_with('.') {
         return None;
     }
     let close = closing_bracket(masked, open)?;
@@ -441,7 +453,8 @@ fn record_field_projection(
         .trim_start();
     let length = field.len() - field.trim_start_matches(continues_identifier).len();
     let (name, after) = field.split_at(length);
-    if name.is_empty() || after.trim_start().starts_with(['(', ':']) {
+    // `.f(` calls a method, and `.r#type` is a raw name this scan cut short.
+    if name.is_empty() || after.starts_with('#') || after.trim_start().starts_with(['(', ':']) {
         return None;
     }
     let literal = &text[start..=close];

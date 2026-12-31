@@ -186,16 +186,22 @@ list of types, so `Kind::Vec < k && .. && k > Kind::Box` stays whole. A
 projection is split by the parser, so the comma in `<W as C<A, B>>::f()` does
 not move an element.
 
-A literal reads the same through parentheses that only group it
-(`((3, Error::Empty,)).0`) and through an integer suffix on its index
-(`[a, b][1usize]`). Two more spellings discard what they name (#23363): a
-struct literal read for one field keeps only that field's value
-(`P { n: 3, _e: Error::Empty }.n` reads as `3`), unless a `..base` supplies the
-field; and an array or `vec![..]` literal read by `.len()` or `.is_empty()`
-compares how many elements it has, never one of them
-(`[Error::Empty].len()` reads as `1`). A type argument of a function the test
-or crate defines (`three::<Error>()`) is kept: its spelling does not say
-whether the result holds the error.
+A tuple or array projection reads the same through parentheses that only
+group its literal (`((3, Error::Empty,)).0`) and through an integer suffix on
+its index (`[a, b][1usize]`). Two more spellings discard what they name
+(#23363): a struct literal read for one field keeps only that field's value
+(`P { n: 3, _e: Error::Empty }.n` reads as `3`), and an array or `vec![..]`
+literal read by `.len()` or `.is_empty()` compares how many elements it has,
+never one of them (`[Error::Empty].len()` reads as `1`).
+
+These stand aside, and keep their earlier reading, when the spelling is not
+that plain: a struct field that a `..base` supplies or that is spelled as a raw
+name (`.r#type`), a struct path with type arguments, a struct literal or a
+counted literal inside its own parentheses or block (`(P { .. }).n`,
+`([a]).len()`), a repeat (`[x; n].len()`), and a length taken through a slice
+or an iterator. A type argument of a function the test or crate defines
+(`three::<Error>()`) is kept too: its spelling does not say whether the result
+holds the error.
 
 ### Part C — `ok_or(Variant)?` returns the variant from the owner (#6695)
 
