@@ -130,6 +130,8 @@ mod root_type_rival_receiver;
 mod rstest_string_case_columns;
 #[path = "rust_assertion_provider_macro_inventory.rs"]
 mod rust_assertion_provider_macro_inventory;
+#[path = "rust_dependent_test_beside_unrelated_member.rs"]
+mod rust_dependent_test_beside_unrelated_member;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
 #[path = "rust_generic_instantiation_receiver.rs"]

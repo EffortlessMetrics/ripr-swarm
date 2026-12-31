@@ -300,6 +300,25 @@ impl PathDependencyAdjacency {
         self.walk(&self.forward, manifest)
     }
 
+    /// Every manifest of `starts` and each one they reach through path
+    /// dependencies.
+    fn forward_reachable(&self, starts: impl IntoIterator<Item = String>) -> BTreeSet<String> {
+        let mut pending: Vec<String> = starts.into_iter().collect();
+        let mut reached = BTreeSet::new();
+        while let Some(node) = pending.pop() {
+            if let Some(neighbors) = self.forward.get(&node) {
+                pending.extend(
+                    neighbors
+                        .iter()
+                        .filter(|neighbor| !reached.contains(*neighbor))
+                        .cloned(),
+                );
+            }
+            reached.insert(node);
+        }
+        reached
+    }
+
     /// Union of the single-root reverse walks, each excluding its own seed.
     /// A seed reached from another seed must still be included, even when
     /// their paths meet before cycling back to it. Retain up to two distinct
@@ -441,6 +460,11 @@ pub(crate) struct PathDependencyScopeExpansion {
     /// Empty when no changed package has dependents, including when the
     /// graph was unavailable.
     dependent_package_roots: BTreeSet<String>,
+    /// Package roots that a changed or dependent package reaches through its
+    /// own path dependencies (#23684). A test in the scope can name an item of
+    /// these packages and of no other one that is left out. `None` when the
+    /// graph is not `complete`, so the set could miss a package.
+    supplier_package_roots: Option<BTreeSet<String>>,
     /// The discovered manifest directory prefixes behind this expansion, so
     /// consumers attribute unattributed files with the same nearest-manifest
     /// ownership rule the seeding used (#3616 review).
@@ -537,6 +561,12 @@ impl PathDependencyScopeExpansion {
             )
             .with_detail(detail)?,
         ))
+    }
+
+    /// The packages the changed and dependent ones can call into, those
+    /// included, or `None` when the graph may miss one.
+    pub(crate) fn supplier_package_roots(&self) -> Option<&BTreeSet<String>> {
+        self.supplier_package_roots.as_ref()
     }
 
     /// The computed dependent package roots, consuming the expansion.
@@ -691,9 +721,25 @@ pub(crate) fn expansion_from_provenance(
             }
         }
     }
+    let supplier_package_roots = (adjacency.status() == PathDependencyGraphStatus::Complete)
+        .then(|| {
+            adjacency.forward_reachable(
+                seed_roots
+                    .iter()
+                    .chain(&dependent_package_roots)
+                    .map(|root| manifest_of_package_root(root)),
+            )
+        })
+        .map(|manifests| {
+            manifests
+                .iter()
+                .map(|manifest| package_root_of_manifest(manifest))
+                .collect()
+        });
     PathDependencyScopeExpansion {
         status: adjacency.status(),
         dependent_package_roots,
+        supplier_package_roots,
         manifest_dir_prefixes: manifest_dir_prefixes.to_vec(),
         enclosing: None,
     }

@@ -813,7 +813,8 @@ namesake of a public entry there is outside this rule.
   (section-and-name declarations per pair)
 - `crates/ripr/src/analysis/classifier.rs` — `classify_probe` threading
 - `crates/ripr/src/analysis/language/rust/mod.rs` — per-pass context
-  construction (diff mode: a whole-workspace index, or a package-narrowed
+  construction (diff mode: a whole-workspace index, an index that holds every
+  package its tests can name (#23684, RIPR-SPEC-0171), or a package-narrowed
   index that took in dependent packages, which feeds only the inherent
   type-path route (#6617); repo mode: always)
 

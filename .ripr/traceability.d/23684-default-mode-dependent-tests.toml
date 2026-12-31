@@ -1,0 +1,10 @@
+# The default mode follows a Rust test in a dependent crate beside an unrelated workspace member (#23684), RIPR-SPEC-0171.
+[[extend]]
+id = "RIPR-SPEC-0171"
+tests = [
+  "crates/ripr/tests/rust_dependent_test_beside_unrelated_member.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/analysis/workspace/path_dependencies.rs",
+]

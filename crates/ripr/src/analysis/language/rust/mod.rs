@@ -4111,6 +4111,7 @@ impl RustAdapter {
         // `limited`/`unavailable` graph is disclosed, never silently treated
         // as a complete reach.
         let mut scope_graph_limitation = None;
+        let mut supplier_package_roots = None;
         let (dependent_package_roots, manifest_dir_prefixes) =
             if matches!(options.mode, AnalysisMode::Draft | AnalysisMode::Fast)
                 && options.include_unchanged_tests
@@ -4150,6 +4151,7 @@ impl RustAdapter {
                     // #10182: stderr is not a consumer; the report carries it.
                     scope_graph_limitation = expansion.scope_limitation()?;
                     let manifest_dir_prefixes = expansion.manifest_dir_prefixes().to_vec();
+                    supplier_package_roots = expansion.supplier_package_roots().cloned();
                     let mut dependent_package_roots = expansion.into_dependent_package_roots();
                     dependent_package_roots
                         .extend(external_module_packages.values().flatten().cloned());
@@ -4263,6 +4265,38 @@ impl RustAdapter {
                     dependent_scope = admission.narrowed;
                     withheld_macro_bindings = admission.withheld_macro_bindings;
                 }
+            }
+        }
+        // #23684: a test of a dependent package relates to a changed function
+        // only when no package left out could answer its call. The packages
+        // such a test can name are the ones its own package depends on, so
+        // reading those settles it as well as reading the whole workspace.
+        // They join under the same time bound that narrows the dependents.
+        let mut index_holds_every_nameable_package = false;
+        if let Some(suppliers) = supplier_package_roots
+            && !dependent_package_roots.is_empty()
+            && admission_core.is_none()
+            && index_files.len() < analyzable_rust_files.len()
+        {
+            let nameable = dependent_package_roots
+                .iter()
+                .cloned()
+                .chain(suppliers)
+                .collect::<BTreeSet<_>>();
+            let closed = workspace::select_rust_files_for_mode_with_dependent_packages(
+                &analyzable_rust_files,
+                &changed_rust_paths,
+                options.mode,
+                options.include_unchanged_tests,
+                &nameable,
+                &manifest_dir_prefixes,
+            );
+            if !scope_mode.narrows(
+                selection_with_open_files(&closed, &open_index_files),
+                narrow_limit,
+            ) {
+                index_files = closed;
+                index_holds_every_nameable_package = true;
             }
         }
         if !open_index_files.is_empty() {
@@ -4487,15 +4521,21 @@ impl RustAdapter {
         // to cover every analyzable file, the equality genuinely holds and
         // the index really does span the workspace; when an unrelated crate
         // stays out, the index stays partial and the bypass stays off.
-        let workspace_index_complete = workspace_index_spans_workspace(
+        //
+        // #23684: an unrelated crate that no indexed package depends on cannot
+        // supply a name to an indexed test, so the index is as good as a whole
+        // one for the admits once it holds every package they can name.
+        let whole_workspace_indexed = workspace_index_spans_workspace(
             index_files.len(),
             analyzable_rust_files.len(),
             !unreadable_unchanged_paths.is_empty(),
         );
+        let workspace_index_complete = whole_workspace_indexed
+            || index_holds_every_nameable_package && unreadable_unchanged_paths.is_empty();
         // A runnable test can be missing from the index when a harness or cfg
         // is unsupported. Offer a first test only when the files themselves
         // also give no reason to look for an existing one.
-        let first_rust_test = workspace_index_complete
+        let first_rust_test = whole_workspace_indexed
             && index.tests().is_empty()
             && options.test_harnesses.is_empty()
             && discovered_rust_file_count == analyzable_rust_files.len()
@@ -4933,7 +4973,7 @@ impl RustAdapter {
                                             );
                                         // Carry the primary index's answer through widening.
                                         // An admitted witness takes precedence (#10127).
-                                        let missing_entry = !workspace_index_complete
+                                        let missing_entry = !whole_workspace_indexed
                                             && classifier::unrevealed_without_indexed_entry(
                                                 &finding, &index, &related_test_candidate_index,
                                             );

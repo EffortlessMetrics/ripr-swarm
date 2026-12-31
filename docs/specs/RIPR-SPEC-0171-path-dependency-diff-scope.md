@@ -84,6 +84,15 @@ through the reverse path-dependency adjacency:
   limitation, never a refusal. Narrowing keeps the changed packages whole,
   so a changed-package core over the guard is refused before its index is
   built;
+- a Draft/Fast selection that took in dependent packages also takes in every
+  package that a changed or dependent one reaches through its own path
+  dependencies, as long as the result stays within
+  `RIPR_DIFF_NARROW_INDEX_FILES` and the graph is `complete` (#23684). A test
+  in the selection can name an item of those packages and of no other package
+  of the workspace, so the cross-package admits of RIPR-SPEC-0172 treat that
+  index as a whole one. An unrelated member then no longer hides the test of a
+  dependent crate. A larger selection, a narrowed one, a graph that is not
+  `complete`, and an unreadable file keep the admits off as before;
 - only an index covering every analyzable Rust file can conclude that no
   test runs the owner's callers (#21975). An omitted file may call the
   owner or any intermediate function. A nearby test alone keeps reach
