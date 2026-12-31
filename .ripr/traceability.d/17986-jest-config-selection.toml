@@ -1,0 +1,24 @@
+# Registers the Jest config selection reading (#17986) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::a_file_the_jest_config_leaves_out_earns_no_credit",
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::a_file_jest_may_run_keeps_the_reading",
+  "crates/ripr/src/analysis/language/typescript/jest_config_selection/tests.rs::a_readable_config_bounds_the_run",
+  "crates/ripr/src/analysis/language/typescript/jest_config_selection/tests.rs::an_unreadable_config_is_refused",
+  "crates/ripr/src/analysis/language/typescript/jest_config_selection/tests.rs::only_a_literal_ignore_expression_is_read",
+]
+fixtures = [
+  "fixtures/typescript_jest_config_excluded_file",
+  "fixtures/typescript_jest_config_selected_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/jest_config_selection.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_jest_config_excluded_file",
+  "fixtures/typescript_jest_config_selected_control",
+]

@@ -147,12 +147,10 @@ or the focused test reveals a real issue.
 ## 6. Verify And Receipt
 
 The copied verify command compares two snapshots and captures neither. Before
-editing the test, create `target/ripr/pilot` and `target/ripr/agent`, copy the
-after-snapshot, verify and receipt commands (the diagnostic can disappear once
-the test is saved), and run the after-snapshot command with the output file
-changed to `target/ripr/pilot/repo-exposure.json`. After the edit, run the
-after-snapshot command as copied, then the verify command, then the receipt
-command.
+editing the test, copy the before-snapshot, after-snapshot, verify and receipt
+commands (the diagnostic can disappear once the test is saved), and run the
+before-snapshot command. After the edit, run the after-snapshot command, then
+the verify command, then the receipt command.
 
 The usual artifacts are:
 

@@ -132,7 +132,10 @@ feature outside the default closure, a negation, a target or custom atom, a
 `cfg_attr` and an unreadable manifest resolve nothing and keep the readings
 above. One negation resolves (#17399): `not(P)` where `P` is false on every
 native host, that is `target_family = "wasm"`, `target_arch = "wasm32"` or
-`"wasm64"`, an `any(..)` of only those, or an `all(..)` holding one. A plain
+`"wasm64"`, an `any(..)` of only those, or an `all(..)` holding one. One target
+gate resolves (#22552): an `any(..)` that names both `unix` and `windows`, bare or
+as `target_family` values, since every native host is one of the two; a gate on
+one family alone resolves nothing. A plain
 `cargo test` builds for the host unless Cargo is told otherwise, so the test
 is compiled. The rule applies only when nothing visible to the analysis may
 select another target: `CARGO_BUILD_TARGET` is unset, and no
@@ -143,6 +146,12 @@ read) or fails to read or parse
 (`cargo_configuration_may_select_a_target`, the inputs the seam cache key
 already binds). A `--target` on a CI command line is not visible and is not
 modelled; ripr reads the plain host `cargo test`.
+Under the same condition an outer `#[cfg_attr(P, ..)]` on a test, with `P`
+false on every native host, is dropped by the host build, so it is no refusal
+either (#20686): `#[test] #[cfg_attr(target_family = "wasm",
+wasm_bindgen_test)]` is read as a plain `#[test]`. It stays a refusal when it
+would apply `test` or a path ending in `::test`, since that function is no test
+on the host.
 Under the same native-host condition the positive form is read too
 (#17829): an item under a plain outer `#[cfg(P)]`, with `P` false on every
 native host as above, is not compiled, so it is treated as absent in two
@@ -327,6 +336,31 @@ summary after the prefix. It runs before the field-snapshot adapter, which
 preserves an established panic marker and its reason rather than obscuring
 it with a second prefix. This changes no grip class or stage state and grants
 no new observation, panic or snapshot credit.
+
+### Edits of a panic's text alone (#21007)
+
+`v.pop().expect("a")` returns the same value whatever its text is, so an
+assertion on the returned value does not discriminate an edit of that text,
+however exact it is. When a changed line differs from the line it replaces only
+in the string literal of an `.expect("..")` or `.expect_err("..")` call, or in
+the swap between such a call and `unwrap()` / `unwrap_err()`, the discriminate
+stage stays `weak`, the finding stays below `exposed`, the missing check names
+the panic text (`panic_text_unread`), and the next step says that no test is
+needed when the text does not matter.
+
+The reading only withholds credit, and it is off when:
+
+- a related test reads the text: a string literal in the test or its attributes
+  is in one of the two texts and not in the other, or the test calls
+  `catch_unwind`. `#[should_panic(expected = "..")]` holds when the panic
+  contains its text, so an expected text that is in both reads neither. One
+  that can run past the end of either text into the `: ` and the error that
+  `Result` prints there (`expected = "stack: ParseIntError"`) counts as read;
+- the line changes anything else, or its old text is not paired in the diff;
+- the workspace defines a function named like the call (`expect`, `unwrap`),
+  which may use its argument for more than a panic;
+- the argument is not one plain string literal, or the line starts inside a
+  string literal that spans lines.
 
 ### Profile-dependent `debug_assert_eq!`
 
@@ -729,11 +763,26 @@ test that may notice the change (#9440):
   has no other exit. Only the part-by-part pin below withholds it.
 - **returned receiver**: a `call_deletion` or `side_effect` probe whose
   changed statement is a method call on `x`, in an owner whose tail is exactly
-  `x` (`v.sort_by_key(..); v.truncate(2); v`).
+  `x` (`v.sort_by_key(..); v.truncate(2); v`). A `write!` or `writeln!` whose
+  first operand is `x` or `&mut x` is the same effect (#20889), bare, under
+  `.unwrap()` or `.expect(..)`, or bound to `_`
+  (`write!(out, "{}", line.trim()).unwrap(); out`). One followed by `?` is
+  not, because it may leave, and neither is one inside a branch.
 - **let-else exit**: a `return_value` probe whose changed line is inside the
   `else` block of a `let ... else` (not its initializer), in an owner whose
   every other `return`, `?`, `break` or `continue` outside closures is inside
   an `else` block too.
+- **propagated error** (#20932): an `error_path` or `return_value` probe whose
+  changed line is in the arguments of `callee(..)?`, where `callee` is a free
+  function and that `?` is the only one in the owner. The pin is an exact
+  `assert_eq!` of the owner's whole call with an `Err(..)` whose variant the
+  one indexed `callee` names and the owner does not. No other call in the owner
+  may produce the error: not a second call of `callee` (`parse(a)?` before the
+  changed `parse(b)?` can return first), not a workspace function that names
+  the variant or returns a `Result`, and not a macro ripr does not know. ripr
+  does not follow the changed arguments into that error. An edit beside the call
+  (`Ok(check(x)? / 2)` to `Ok(check(x)? >> 1)`) runs only after a success, so
+  the gap stays. An `Ok(..)` pin, an error the owner builds itself, and an empty or zero input keep the gap.
 
 `pinned_shape::withhold_pinned_shape_gap` withholds a `weakly_exposed` finding
 with no `static_limit_kind` under `rust_pinned_shape_unresolved` when the
@@ -1473,8 +1522,8 @@ the partial file set even when the walk stopped before reaching it. Without
 that, a cut-short walk leaves the change with no owner and no finding at all.
 
 This does not make the cut-short run complete: the limitation still marks the
-outcome partial. Reference-tree pruning and walk order by changed paths are
-separate work. Byte-read limits follow the rule below.
+outcome partial. Reference-tree pruning is separate work. Byte-read limits
+follow the rule below.
 
 ### TypeScript workspace sources refused by a byte limit (#11985)
 
@@ -1484,6 +1533,21 @@ when the workspace reader refused discovered sources under
 source may contain the test itself or an import/call path connecting a test
 to the changed owner. The refusal list from the bounded reader, before its
 path samples are capped for display, is the evidence that the index is partial.
+
+The total budget is spent on the files nearest the change (#21307). When it
+cannot cover every discovered source, the TypeScript and Python adapters read
+the changed files first, then the tests named after a changed file, then each
+`conftest.py` above one of those files, then the remaining files by how deep a
+directory they share with a changed one. A test below an unread `conftest.py`
+is unknown, so that file comes before other neighbours. Path order could leave
+the changed file itself unread and report nothing about the change. A workspace
+that fits the budget is read in its discovery order, and its output
+does not change.
+
+A changed file that is still refused, for example because it is larger than the
+per-file cap, is named before any other refused file, and its entry says that
+its changes were not checked. When the changed files outnumber the sample, the
+summary entry counts them.
 
 When at least one workspace source was refused by either byte cap, every
 TypeScript or JavaScript finding classed `no_static_path` with no earlier
@@ -1644,6 +1708,48 @@ function body, and a line that begins or ends inside a
 multi-line string keep today's reading. Nothing is credited: the golden-file
 test is not read as an oracle.
 
+### An exact check of the object a method changes (#22603)
+
+`headers.retain(keep); assert_eq!(headers["te"], "trailers");` calls a method
+that takes `&mut self` and returns nothing, so its result can show only in the
+object, and the test compares the object. No assertion text names the changed
+call inside the method, so the finding read `weakly_exposed`, while its own
+next step said that the assertion may already notice the change.
+
+`receiver_state::withhold_receiver_state_gap` withholds a `weakly_exposed`
+finding of the family `call_deletion`, `side_effect` or `field_construction`
+as `static_unknown` under `rust_receiver_state_unresolved` when every link
+holds:
+
+- the discriminator is unconfirmed only because no assertion names the changed
+  expression, and no missing discriminator is named. A finding that names an
+  input the tests do not use keeps its gap;
+- the owner takes `&mut self` and its signature has no return type;
+- a test related by `direct_owner_call`, not `#[ignore]`, calls the owner as a
+  statement of its own block on a plain local that the test built as a value of
+  the owner's type. A method of the same name on another type, such as `insert`
+  of a standard map in the same test, is no call of the owner;
+- a later strong assertion of that block reads the local, and every statement
+  between the two that names the local is an assertion;
+- the assertion compares content: no count or status projection
+  (`map.len()`, `map.is_empty()`), no field the owner does not name, and no
+  getter of the same type whose body reads only fields the owner does not name.
+
+Two shapes keep the gap because ripr follows them already:
+
+- the changed line only appends to a field (`self.log.push(x);`, `insert`,
+  `extend` and the like) or assigns one (`self.balance += amount;`). The field
+  readings decide those, and a pre-seeded or restated field is a real gap;
+- the changed line is the last statement of the owner and a call whose reach
+  into the object is known: `&mut self.low` arguments, or a callee whose body
+  reads and writes fields only. The test must then read one of those fields.
+  Code after the changed line can carry the change to another field, so the
+  bound holds for the last statement only.
+
+The next step names the test and the assertion and asks the reader to undo the
+line and run it. A changed match arm keeps its gap: a test of a sibling arm
+does not run it (#5432). Nothing is credited.
+
 ## Scope boundary
 
 - Rust check findings, the TypeScript truncated-discovery and byte-read-limit
@@ -1680,7 +1786,9 @@ test is not read as an oracle.
 - A paired fixture: a `cfg(feature)` test whose feature is off by default is
   withheld (`gap_withheld_feature_gated_test`); an `#[ignore]` test keeps the
   gap (`gap_kept_ignored_test`).
-- `native_host_test_gate.rs` pins the native-host negation (#17399): a
+- `native_host_test_gate.rs` pins `any(unix, windows)` as an ungated test and
+  `unix`, `windows` and `not(any(unix, windows))` as refused (#22552), and the
+  native-host negation (#17399): a
   test under `not(target_family = "wasm")`, a `wasm32` arch negation or
   their `any`/`all` forms reads `exposed` like the ungated control, while a
   positive wasm gate, `not(unix)`, `not(target_os = "linux")`, a mixed
@@ -1744,8 +1852,8 @@ a credited weak oracle) and semver `op()` (reach with no retained test, #5344).
 
 - Crediting any assertion, or changing equality admission.
 - Evaluating Cargo features or `cfg` predicates, beyond a plain gate that the
-  package's default features prove true (#8780) or a negated WebAssembly
-  target on a native host build (#17399).
+  package's default features prove true (#8780), or a negated WebAssembly
+  target (#17399) or `any(unix, windows)` (#22552) on a native host build.
 - A population claim. The rates describe the corpus only.
 
 ## Acceptance Examples
@@ -2000,6 +2108,10 @@ The never-polled future rule (#13702) is exercised by
 `rust_async_future_unpolled`, `rust_async_future_awaited_control` and
 `rust_async_future_block_on_control`.
 
+The changed-object rule (#22603) is pinned by
+`crates/ripr/tests/receiver_state_check.rs`: the forms that lose the gap, and
+the forms that keep it.
+
 Wire strings are pinned by
 `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
 and `crates/ripr-contract/src/domain/probe/tests.rs::stop_reason_glosses_are_clean_prose`.
@@ -2035,6 +2147,8 @@ and `crates/ripr-contract/src/domain/probe/tests.rs::stop_reason_glosses_are_cle
   never-polled future decision (#13702).
 - `crates/ripr/src/analysis/classify/unowned_literal.rs` owns the
   string-literal-outside-every-function decision (#13843).
+- `crates/ripr/src/analysis/classify/receiver_state.rs` owns the changed-object
+  decision (#22603).
 - `crates/ripr/src/analysis/language/rust/mod.rs` calls it last in
   `apply_probe_and_oracle_limits`.
 - `crates/ripr/src/analysis/language/typescript/mod.rs` applies byte-read

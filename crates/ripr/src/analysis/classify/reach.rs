@@ -471,7 +471,7 @@ pub(super) fn attributes_are_inert(owner: &FunctionSummary) -> bool {
 }
 
 fn contains_word(line: &str, word: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     line.match_indices(word).any(|(at, _)| {
         !line[..at].chars().next_back().is_some_and(is_ident)
             && !line[at + word.len()..].chars().next().is_some_and(is_ident)
@@ -890,7 +890,7 @@ fn implements_trait_in(
 /// walk must not read bytes the key does not cover (#14068).
 fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
     fn walk(directory: &Path, names: &mut HashSet<String>) {
-        let Ok(entries) = std::fs::read_dir(directory) else {
+        let Ok(entries) = crate::analysis::committed_source::read_dir_at(directory) else {
             return;
         };
         for entry in entries.flatten() {
@@ -911,11 +911,11 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
                 }
             } else if kind.is_file()
                 && path.extension().and_then(|extension| extension.to_str()) == Some("rs")
-                && let Ok(text) = std::fs::read_to_string(&path)
+                && let Ok(text) = crate::analysis::committed_source::read_text_at(&path)
             {
                 let masked = mask_comments_and_strings(&text);
                 let mut tokens = masked
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|token| !token.is_empty());
                 while let Some(token) = tokens.next() {
                     if token == "trait"
@@ -1032,7 +1032,7 @@ fn scan_imported_names(
     mut visit: impl FnMut(&str, &str),
 ) {
     let masked = mask_comments_and_strings(source);
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let mut from = 0;
     while let Some(found) = masked[from..].find("use") {
         let at = from + found;
@@ -1302,7 +1302,7 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
         return !on_line_comment_that_cannot_run(source, at);
     }
     let path_start = source[..at]
-        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
+        .trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
         .len();
     if !after.starts_with('"') {
         return false;
@@ -1322,7 +1322,7 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
         return false;
     };
     let macro_name = line[..bang]
-        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
+        .trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_')
         .len();
     !TRANSPARENT_TEST_MACROS.contains(&&line[macro_name..bang])
 }
@@ -1372,7 +1372,7 @@ fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
             && !continued;
     }
     let before_path = source[line_start..at]
-        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':');
+        .trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == ':');
     before_path.ends_with('`') && !before_path.ends_with("``")
 }
 
@@ -1535,7 +1535,7 @@ fn identifier_namings(source: &str) -> impl Iterator<Item = (&str, bool)> {
 fn identifiers_outside_fn_definition(source: &str) -> impl Iterator<Item = &str> {
     #[cfg(test)]
     IDENTIFIER_WALKS.with(|walks| walks.set(walks.get() + 1));
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let mut start = 0;
     std::iter::from_fn(move || {
         while start < source.len() {
@@ -1697,7 +1697,7 @@ fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
 
 /// The name of each macro invocation (`name!(`, `name![`, `name! {`) in
 /// `body`, as spelled before the `!`, and whether a `::` path qualifies it;
-/// a path-qualified call yields its last segment.
+/// a path-qualified call yields its last segment. A `tokio::join!` is left out.
 fn invoked_macro_names(body: &str) -> impl Iterator<Item = (&str, bool)> {
     let bytes = body.as_bytes();
     bytes.iter().enumerate().filter_map(move |(bang, byte)| {
@@ -1715,11 +1715,35 @@ fn invoked_macro_names(body: &str) -> impl Iterator<Item = (&str, bool)> {
         let start = body[..bang]
             .char_indices()
             .rev()
-            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+            .find(|(_, c)| !(crate::analysis::is_name_letter(c) || *c == '_'))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let name = &body[start..bang];
+        // `tokio::join!(..)` polls its operands and runs nothing else.
+        let polls = match name {
+            "join" | "try_join" => ends_with_crate_path(&body[..start], "tokio"),
+            "assert_ready" => ends_with_crate_path(&body[..start], "tokio_test"),
+            _ => false,
+        };
         let qualified = body[..start].trim_end().ends_with("::");
-        (!name.is_empty()).then_some((name, qualified))
+        (!name.is_empty() && !polls).then_some((name, qualified))
+    })
+}
+
+/// #20595: whether `text` ends with `krate::` at the root of a path. A macro
+/// spelled so (`tokio::join!`, `tokio_test::assert_ready!`) polls its operands
+/// and runs nothing else.
+fn ends_with_crate_path(text: &str, krate: &str) -> bool {
+    let root = text
+        .strip_suffix("::")
+        .and_then(|path| path.strip_suffix(krate));
+    root.is_some_and(|before| {
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && before
+                .strip_suffix("::")
+                .unwrap_or(before)
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
     })
 }
 
