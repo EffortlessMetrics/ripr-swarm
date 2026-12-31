@@ -62,6 +62,8 @@ fn a_foreign_glob_reports_no_site_for_a_core_prelude_macro() {
         "pub use rmcp::{ErrorData, model::*};\n",
         "fn f() {\n    use other::*;\n}\n",
         "mod inner {\n    pub use dep::*;\n}\n",
+        "macro_rules! m { () => { use other::*; }; }\n",
+        "macro_rules! m { ($k:ident) => { mod x { pub use $k::*; } }; }\n",
     ] {
         let sites = site_names(source);
         for name in CORE_PRELUDE {
@@ -83,6 +85,9 @@ fn every_other_binding_of_a_core_prelude_name_keeps_its_site() {
         "macro_rules! assert_eq { ($($t:tt)*) => {} }\n",
         "#[macro_use]\nextern crate other;\n",
         "#![no_implicit_prelude]\nuse other::*;\n",
+        "macro_rules! m { () => { use other::*; use more::assert_eq; }; }\n",
+        "macro_rules! m { () => { use other::*; macro_rules! assert_eq { () => {} } }; }\n",
+        "macro_rules! m { () => { #[no_implicit_prelude] mod x { use other::*; } }; }\n",
         "#[no_implicit_prelude]\nmod inner {\n    use other::*;\n}\n",
         // An included file may hold `macro_rules! assert_eq`, which shadows
         // the prelude macro for the code after it.
@@ -144,6 +149,7 @@ fn a_foreign_glob_does_not_refuse_the_standard_assertions() {
     for glob in [
         "use rayon::prelude::*;\n",
         "use rmcp::{ErrorData, model::*};\n",
+        "macro_rules! m { () => { use other::*; }; }\nm!();\n",
     ] {
         let own = format!("{glob}{plain}");
         for nth in 0..2 {

@@ -14854,8 +14854,9 @@ fn a_macro_body_that_binds_a_trusted_name_makes_it_ambiguous() {
         // Words that may bring in any name.
         "macro_rules! m { () => { #[macro_use] extern crate other; }; }\nm!();\n",
         "macro_rules! m { () => { #![no_implicit_prelude] }; }\nm!();\n",
-        "macro_rules! m { () => { use other::*; }; }\nm!();\n",
-        "macro_rules! m { ($k:ident) => { use $k::*; }; }\nm!(other);\n",
+        // Beside a glob, a name still counts.
+        "macro_rules! m { () => { use other::{prelude::*, assert_eq}; }; }\nm!();\n",
+        "macro_rules! m { () => { use other::*; #[macro_use] extern crate more; }; }\nm!();\n",
         // A trusted-named macro whose body imports its caller's name, as a
         // whole tree.
         "macro_rules! vec { ($n:ident) => { use $n; }; }\nvec!(assert_eq);\n",
@@ -14882,8 +14883,12 @@ fn a_macro_body_that_binds_a_trusted_name_makes_it_ambiguous() {
         assert!(refused(other), "{other}");
     }
     // A test-generating macro whose body only calls `assert_eq!`, renames it
-    // away, or glob-imports this crate binds nothing.
+    // away, or glob-imports this crate binds nothing. A foreign glob leaves a
+    // core prelude macro alone: rustc refuses the bare call beside a glob that
+    // offers another one (#23179).
     for other in [
+        "macro_rules! m { () => { use other::*; }; }\nm!();\n",
+        "macro_rules! m { ($k:ident) => { use $k::*; }; }\nm!(other);\n",
         "macro_rules! m { ($n:ident) => { mod $n { use super::*; #[test] fn t() { assert_eq!(1, 1); } } }; }\nm!(one);\n",
         "macro_rules! m { () => { use other::assert_eq as _; use $crate::prelude::*; use self::x::*; }; }\nm!();\n",
         "macro_rules! m { () => { use other::assert_eq as check; }; }\nm!();\n",
@@ -14918,7 +14923,7 @@ fn a_private_macro_bodys_any_binding_stays_in_its_own_target() {
     // macro keeps its binding.
     let exported = (
         "benches/b.rs",
-        "#[macro_export]\nmacro_rules! m { () => { use other::*; }; }\nm!();\n",
+        "#[macro_export]\nmacro_rules! m { () => { #[macro_use] extern crate other; }; }\nm!();\n",
     );
     assert!(matches!(
         weight_refusal(tests, &[exported]),
@@ -14926,7 +14931,9 @@ fn a_private_macro_bodys_any_binding_stays_in_its_own_target() {
             AssertionContextRefusal::MacroBinding(_)
         ))
     ));
-    let own = format!("macro_rules! m {{ () => {{ use other::*; }}; }}\nm!();\n{tests}");
+    let own = format!(
+        "macro_rules! m {{ () => {{ #[macro_use] extern crate other; }}; }}\nm!();\n{tests}"
+    );
     assert!(matches!(
         weight_refusal(&own, &[]),
         Some(AssertionRefusal::Syntax(
@@ -14965,14 +14972,15 @@ fn a_macro_body_site_names_the_macro_and_its_reach() {
         sites("macro_rules! f { () => { #[macro_export] macro_rules! write { () => {} } }; }\n"),
         vec![("write".to_string(), body("f"), false)]
     );
-    // A glob from a fragment root may import anything, and a private
-    // macro's reach stops at its own crate, like a direct glob's would; the
-    // exported twin reaches other crates.
+    // A glob from a fragment root may import anything but a core prelude
+    // macro (#23179), and a private macro's reach stops at its own crate, like
+    // a direct glob's would; the exported twin reaches other crates.
     let any = sites("macro_rules! h { ($k:ident) => { use $k::*; }; }\n");
-    assert_eq!(any.len(), trusted.len());
+    let names: Vec<&str> = any.iter().map(|(name, _, _)| name.as_str()).collect();
+    assert_eq!(names, ["vec", "format", "dbg"]);
     assert!(any.iter().all(|(_, kind, crate_local)| {
         *kind
-            == MacroBindingKind::BodyBindsAny {
+            == MacroBindingKind::BodyGlob {
                 macro_name: "h".to_string(),
                 binding: "use $k::*".to_string(),
             }
