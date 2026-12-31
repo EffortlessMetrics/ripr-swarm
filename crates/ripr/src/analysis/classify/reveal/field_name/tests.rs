@@ -142,3 +142,22 @@ fn an_exact_check_of_the_result_counts_for_a_field_read_in_a_closure() {
         assert_eq!(has_closure(line), closure, "{line}");
     }
 }
+
+/// `let left = ..; Pair::with(left, right).capacity()`: the local is what the
+/// field holds, so an exact check of the whole result counts.
+#[test]
+fn a_local_that_builds_the_checked_value_names_the_field() {
+    let names = |text| names_field(text, "size", Some("total"), true, false);
+    assert!(names("assert_eq!(Item::new(size, 5).total(), 45);"));
+    assert!(names(
+        "assert_eq!(45, Item::new(size, 5).total().unwrap());"
+    ));
+    for text in [
+        "assert_eq!(Item::new(size, 5).total().to_string().len(), 2);",
+        "assert!(Item::new(size, 5).total() > 1);",
+        "assert_eq!(Item::new(size, 5).cap(), 5);",
+        "assert_eq!(size, 2);",
+    ] {
+        assert!(!names(text), "{text}");
+    }
+}

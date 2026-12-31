@@ -177,7 +177,10 @@ pub(super) fn names_field(
                 in_closure && owner.is_some_and(|owner| pins_owner_result(&masked, owner))
             }
             Place::Literal => true,
-            Place::Elsewhere => !another_local || follows_dot(&masked[..at]),
+            // `Pair::with(left, right).capacity()`, checked whole: these locals
+            // are what the fields hold.
+            Place::Built if owner.is_some_and(|owner| pins_owner_result(&masked, owner)) => true,
+            Place::Built | Place::Elsewhere => !another_local || follows_dot(&masked[..at]),
         })
 }
 
@@ -226,6 +229,8 @@ fn pins_owner_result(masked: &str, owner: &str) -> bool {
 enum Place {
     /// In an argument of the changed function, or in the value it is called on.
     Input,
+    /// In an argument of the call that makes the value it is called on.
+    Built,
     /// A field of a struct literal or pattern.
     Literal,
     Elsewhere,
@@ -246,6 +251,9 @@ fn place_of(masked: &str, at: usize, owner: Option<&str>) -> Place {
                         .is_some_and(|before| !before.ends_with(is_word))
                 }) {
                     return Place::Input;
+                }
+                if owner.is_some_and(|owner| chain_calls(after_group(&masked[open..]), owner)) {
+                    return Place::Built;
                 }
             }
             '{' if masked[..open].trim_end().ends_with(is_word) => {

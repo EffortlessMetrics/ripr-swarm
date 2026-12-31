@@ -5,4 +5,5 @@
   (`let size = item.total().to_string().len(); assert_eq!(size, 2)`), or the
   value the changed function is called on
   (`Item { size: 9, cap: 5 }.total().to_string().len()`). An assertion that
-  reads the field (`item.size`) counts as before (#23146).
+  reads the field (`item.size`), or compares the whole result of
+  `Item::new(size, 5).total()`, counts as before (#23146).
