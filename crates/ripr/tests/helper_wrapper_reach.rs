@@ -967,6 +967,13 @@ fn imported_logging_wrapper_forwards_unless_the_name_or_root_is_rebound() -> Res
         (TRACING, TRACING_LOCK, "use tracing::{debug, info};", info),
         (TRACING, TRACING_LOCK, "use ::tracing::info;", info),
         (TRACING, TRACING_LOCK, "use tracing::{self, info};", info),
+        // #23214: the audited crate brings its own `info!`.
+        (
+            TRACING,
+            TRACING_LOCK,
+            "#[macro_use]\nextern crate tracing;",
+            info,
+        ),
         (
             LOG,
             LOG_LOCK,
@@ -1009,9 +1016,9 @@ fn imported_logging_wrapper_forwards_unless_the_name_or_root_is_rebound() -> Res
         ),
         ("glob import", TRACING_LOCK, "use tracing::*;", info),
         (
-            "macro_use",
+            "foreign macro_use",
             TRACING_LOCK,
-            "#[macro_use]\nextern crate tracing;",
+            "#[macro_use]\nextern crate other;",
             info,
         ),
         (
