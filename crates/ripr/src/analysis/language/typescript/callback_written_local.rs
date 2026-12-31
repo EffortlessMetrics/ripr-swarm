@@ -79,12 +79,7 @@ pub(super) fn change_cannot_reach_callback_record(
     if !test.body_text.contains("=>") && !test.body_text.contains("function") {
         return false;
     }
-    if !test.mocks_in_file.is_empty()
-        || test
-            .masked_file_text
-            .first()
-            .is_none_or(|text| text.contains("prototype"))
-    {
+    if !test.mocks_in_file.is_empty() {
         return false;
     }
     // Every name the test imports comes from the runner or the owner module.
@@ -112,6 +107,9 @@ pub(super) fn change_cannot_reach_callback_record(
         return false;
     }
     let body = test.body_text.clone();
+    // Classes the whole test file only constructs and calls: nothing in it
+    // patches their prototype (read once per file at extraction).
+    let classes: Vec<String> = test.stable_static_class_imports.to_vec();
     if ![".push(", ".unshift(", "++", "--", "="]
         .iter()
         .any(|write| body.contains(write))
@@ -125,7 +123,7 @@ pub(super) fn change_cannot_reach_callback_record(
     let lines = (owner.start_line, owner.end_line);
     let owner_path = workspace.join(&owner.file);
     parse_on_worker(&owner.file, &source, move |file, source, allocator| {
-        test_only_records_callbacks(&body, test_type, &root, &owner_imports, allocator)
+        test_only_records_callbacks(&body, test_type, &root, &owner_imports, &classes, allocator)
             && change_is_inert(
                 &owner_path,
                 source,
@@ -174,6 +172,7 @@ fn literal(expression: &Expression<'_>) -> bool {
 struct TestNames<'r> {
     root: &'r str,
     imports: &'r [String],
+    classes: &'r [String],
     records: Vec<String>,
     instances: Vec<String>,
     root_written: bool,
@@ -184,6 +183,7 @@ fn test_only_records_callbacks(
     source_type: SourceType,
     root: &str,
     imports: &[String],
+    classes: &[String],
     allocator: &Allocator,
 ) -> bool {
     let parsed = oxc_parser::Parser::new(allocator, body, source_type).parse();
@@ -212,6 +212,7 @@ fn test_only_records_callbacks(
     let mut names = TestNames {
         root,
         imports,
+        classes,
         records: Vec::new(),
         instances: Vec::new(),
         root_written: false,
@@ -246,6 +247,8 @@ impl TestNames<'_> {
                     let built = match init {
                         Expression::NewExpression(built) => {
                             self.imported(&built.callee)
+                                && matches!(&built.callee, Expression::Identifier(id)
+                                    if self.classes.iter().any(|name| name == id.name.as_str()))
                                 && built
                                     .arguments
                                     .iter()
