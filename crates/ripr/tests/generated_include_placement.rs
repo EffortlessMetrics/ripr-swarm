@@ -234,8 +234,8 @@ fn a_package_with_build_output_takes_no_doubt_from_another_crate() -> Result<(),
 #[test]
 fn the_nearest_manifest_names_the_package_of_build_output() -> Result<(), String> {
     let foreign = FOREIGN_MACROS.to_string();
-    // A text of no workspace member that may load a file.
-    let elsewhere = ("tools/generate/build.rs", MOUNTING_BUILD.to_string());
+    // A text ripr does not index that may load a file.
+    let elsewhere = ("fixtures/tool/build.rs", MOUNTING_BUILD.to_string());
     let below_examples = |script: &str| {
         [
             ("examples/nrf/src/lib.rs", format!("{foreign}{OUTPUT}")),
