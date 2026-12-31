@@ -33,8 +33,8 @@ pub(crate) use process_readings::enable_process_assertion_readings;
 use super::parse_clean_source_file;
 use super::ra::{
     LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
-    is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
-    use_tree_binds_name,
+    is_expect_test_comparison, slice_macro_call_text, slice_text,
+    std_macro_explicit_root_unrebound, std_macro_root_is_unrebound, use_tree_binds_name,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -11264,10 +11264,15 @@ fn names_candidate_assertion(path: &str) -> bool {
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
-    path.rsplit("::")
-        .next()
-        .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
-        && std_macro_root_is_unrebound(&path, call.syntax())
+    let Some(leaf) = path.rsplit("::").next() else {
+        return false;
+    };
+    if !(STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf)) {
+        return false;
+    }
+    let unrooted = path.strip_prefix("::").unwrap_or(path.as_str());
+    matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
+        && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
 
 /// Macros of the async test crates that yield a value and cannot leave the

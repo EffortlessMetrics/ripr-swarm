@@ -39,6 +39,7 @@ pub(in crate::analysis) use assoc_entry_name::enters_chain_by_name_alone;
 mod callback_closure;
 mod dependent_test_hosts;
 mod dispatch_target;
+mod doctest_file_route;
 mod doctest_method;
 pub(in crate::analysis::classify) use dispatch_target::{
     declared_unrestricted_pub, path_may_be_alias,
@@ -60,6 +61,7 @@ pub(in crate::analysis::classify) use module_helper::{
 pub(in crate::analysis) mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
+pub(in crate::analysis::classify) use parse_dispatch::ParseAssertionPrep;
 mod path_arg;
 mod root_rebinding;
 mod root_type_rival;
@@ -1541,6 +1543,7 @@ fn collect_related_tests<'a>(
     // for an owner that may be reached unseen (trait method, named caller).
     let mut substring_only_fallback = Vec::new();
     let owner_name_lc = owner_name.to_ascii_lowercase();
+    let doctest_reaching = std::cell::OnceCell::new();
     // #13843: for a module-level probe (no named owner), a word found only
     // inside a string literal is prose; a test name that shares it (`status`,
     // `language`) is no tie, so it does not seed the name-token relation.
@@ -2212,15 +2215,27 @@ fn collect_related_tests<'a>(
         // #9982: a doctest is named for the item it documents and runs only
         // that item's example. Sharing a name token (`ready` from
         // `Poll::Ready`) with the changed expression relates it to nothing;
-        // outside the owner's own file only a call, a helper or seam route,
-        // or an equality dispatch may. Every other relation is unchanged.
-        if !same_test_file
-            && !calls_owner
+        // only a call, a helper or seam route, or an equality dispatch may.
+        // The owner's own file adds nothing either: a library keeps the
+        // examples of hundreds of functions in one file (#20306). There an
+        // example stays when it documents or names a function that runs the
+        // owner, and every example stays when the change has no resolved owner
+        // to compare with. The route is read last: it is the one lookup here.
+        let runs_owner_in_this_file = || {
+            same_test_file
+                && owner_fn.is_none_or(|owner| {
+                    let reaching = doctest_reaching
+                        .get_or_init(|| doctest_file_route::functions_reaching(index, owner));
+                    doctest_file_route::doctest_runs_owner(index, owner, test, reaching)
+                })
+        };
+        if !calls_owner
             && !equality_asserts_owner
             && !assertions_reference_owner
             && !calls_helper_entry
             && !calls_seam_callee
             && index.doctest_source(test).is_some()
+            && !runs_owner_in_this_file()
         {
             continue;
         }
@@ -3674,8 +3689,20 @@ pub(super) fn own_crate_qualified_entry_path(
     if !super::call_identity::under_tests_dir(&test.file)
         || path_is_absolute_form(&test.file)
         || path_is_absolute_form(&caller.file)
-        || package_prefix(&test.file) != package_prefix(&caller.file)
     {
+        return None;
+    }
+    let test_package = package_prefix(&test.file);
+    let caller_package = package_prefix(&caller.file);
+    let library_root = super::call_identity::library_root_path(caller_package.as_deref());
+    let cross_member_qualified = test_package != caller_package
+        && caller_package.is_some()
+        && index
+            .member_crates
+            .import_names(&test.file, &library_root)
+            .len()
+            == 1;
+    if test_package != caller_package && !cross_member_qualified {
         return None;
     }
     // The entry is an item of its package's library: at the crate root,
@@ -3683,8 +3710,6 @@ pub(super) fn own_crate_qualified_entry_path(
     // from the layout with no `#[path]` remap in the package and no binary
     // sharing the module. #20001: the package may be a workspace member, so
     // the library root is that member's own `src/lib.rs`.
-    let caller_package = package_prefix(&caller.file);
-    let library_root = super::call_identity::library_root_path(caller_package.as_deref());
     let composes_under_library_root =
         super::owner_pin::target_root(&caller.file, index, &BTreeSet::new())
             .is_some_and(|root| root == library_root);
@@ -8742,7 +8767,11 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             if ty.is_empty() {
                 let head = name;
                 if test_module_rebinds_free_function(index, test, head) {
-                    return false;
+                    // #20447: `mod tests { use crate::test_util::version; .. }`,
+                    // where the import itself leads to the one function.
+                    return super::owner_pin::factory_receiver::called_function_builds(
+                        head, impl_type, test, index, true,
+                    );
                 }
                 // #18914: `use super::Name;` names this file's own tuple
                 // struct, which is the owner's type only when the owner's
@@ -8758,7 +8787,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
                 // settled by the call's own binding in this test.
                 if free_fn_returns_type(index, head, impl_type)
                     || super::owner_pin::factory_receiver::called_function_builds(
-                        head, impl_type, test, index,
+                        head, impl_type, test, index, false,
                     )
                 {
                     return true;
@@ -11595,7 +11624,11 @@ fn enclosing_fn_rebinds_type_name(call: &SyntaxNode, ty: &str) -> bool {
 
 /// Whether the test's enclosing module (in the indexed file) imports `name`
 /// or a glob that may rebind a crate-root free function of the same name.
-fn test_module_rebinds_free_function(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+pub(super) fn test_module_rebinds_free_function(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+) -> bool {
     // #17874: the file root's own imports, which no inline `mod` holds.
     if root_rebinding::file_root_rebinds_free_function(index, &test.file, name) {
         return true;

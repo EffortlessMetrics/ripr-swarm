@@ -47,7 +47,10 @@ pub(super) fn inspect_after(
         test.push_str(&format!("test('check{i}', () => {{\n{body}\n}});\n"));
     }
     let source = format!("{head}\n{new}\n{body}");
-    run_check(&source, &test, &diff, head.lines().count() + 1)
+    // A new line that only opens a condition decides nothing; its condition has the first finding.
+    let opens_only = new.lines().next().is_some_and(|line| line.trim() == "if (");
+    let first = head.lines().count() + 1 + usize::from(opens_only);
+    run_check(&source, &test, &diff, first)
 }
 
 fn run_check(source: &str, test: &str, diff: &str, line: usize) -> Result<Vec<Value>, String> {

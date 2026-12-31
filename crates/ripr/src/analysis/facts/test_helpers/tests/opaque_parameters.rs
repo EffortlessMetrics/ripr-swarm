@@ -314,9 +314,9 @@ fn the_file_is_parsed_for_its_statics_once_however_many_tests_ask() -> Result<()
         Ok(parses)
     };
     let (one, two, four) = (fold_parses(0)?, fold_parses(1)?, fold_parses(3)?);
-    // A further test costs a parse of its own body and two of the helper's (its
-    // callable and its lendable names), never one more of the file.
-    assert_eq!(two - one, 3);
-    assert_eq!(four - one, 9);
+    // A further test costs a parse of its own body, never one more of the file
+    // or of the helper, whose callable and lendable names are kept (#8629).
+    assert_eq!(two - one, 1);
+    assert_eq!(four - one, 3);
     Ok(())
 }

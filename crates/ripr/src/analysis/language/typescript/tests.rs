@@ -194,7 +194,9 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         mock_factories_in_file: Default::default(),
         mock_spread_sources_in_file: Default::default(),
         conditional_registration: None,
+        file_body_text: None,
         factory_call_line: None,
+        runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         imports_in_file: Default::default(),
         masked_file_text: Default::default(),
@@ -23021,6 +23023,7 @@ mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue11613_mask_memo_tests;
 mod issue7507_shadow_tests;
+mod jest_patterns_tests;
 mod js_sibling_shadow_tests;
 mod jsx_barrel_render_tests;
 mod jsx_untaken_arm_tests;
@@ -23053,6 +23056,7 @@ mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
+mod object_member_hook_spy_tests;
 mod object_property_entry_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
@@ -23089,6 +23093,7 @@ mod runner_test_include_tests;
 mod runtime_skip_tests;
 mod scope_receiver_tests;
 mod self_name_import_static_unknown_tests;
+mod simple_rejected_error_tests;
 mod size_field_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;

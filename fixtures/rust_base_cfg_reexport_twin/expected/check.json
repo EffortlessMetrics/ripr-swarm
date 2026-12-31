@@ -254,7 +254,7 @@
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach ready: pins"},
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
-        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation is not statically obvious from syntax-first analysis"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation unknown: a `cfg` gate may compile `ready` out for a twin the related tests run instead (cfg_gated_owner)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
        },
@@ -265,11 +265,11 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach ready: pins", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches unknown sink (line 2)", "related test src/lib.rs:10 pins uses strong exact value oracle: assert_eq!(ready(), false);", "source assertion argument value false at line 11"],
+      "evidence_path": ["reach yes: Related tests appear to reach ready: pins", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation unknown: a `cfg` gate may compile `ready` out for a twin the related tests run instead (cfg_gated_owner)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: false (line 2)", "related test src/lib.rs:10 pins uses strong exact value oracle: assert_eq!(ready(), false);", "source assertion argument value false at line 11"],
       "flow_sinks": [
-        {"kind":"unknown","text":"unknown sink","line":2}
+        {"kind":"return_value","text":"false","line":2}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Propagation is not statically obvious from syntax-first analysis", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach ready: pins", "Strong oracle found: exact value or pattern assertion"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Propagation unknown: a `cfg` gate may compile `ready` out for a twin the related tests run instead (cfg_gated_owner)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach ready: pins", "Strong oracle found: exact value or pattern assertion"],
       "missing": ["No clear propagation path from changed behavior to an observable sink"],
       "assertion_texts": {
         "11": "assert_eq!(ready(), false);"
