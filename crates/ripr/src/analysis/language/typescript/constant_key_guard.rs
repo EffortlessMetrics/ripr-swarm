@@ -230,6 +230,8 @@ fn read_levels(
     let Some(key) = static_key(&property.key).filter(|_| !property.computed) else {
         return;
     };
+    // `code() { this.count = 2 }` writes another key when a test calls it.
+    let writes_state = may_write_state(&property.value, constant);
     let others = literal
         .properties
         .iter()
@@ -238,7 +240,10 @@ fn read_levels(
                 if !other.computed && !other.method && other.span != property.span =>
             {
                 static_key(&other.key).filter(|name| {
-                    *name != key && *name != "__proto__" && is_independent(&other.value, constant)
+                    !writes_state
+                        && *name != key
+                        && *name != "__proto__"
+                        && is_independent(&other.value, constant)
                 })
             }
             _ => None,
@@ -309,6 +314,36 @@ fn is_independent(value: &Expression<'_>, constant: &str) -> bool {
     };
     finder.visit_expression(value);
     !finder.found
+}
+
+/// Whether the changed value holds code that can write another key of the
+/// constant: it names `this` or the constant, or assigns or counts something.
+/// A mutating call on a shared value (`shared.push(1)`) is not read.
+fn may_write_state(value: &Expression<'_>, constant: &str) -> bool {
+    struct Finder<'n> {
+        constant: &'n str,
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Finder<'_> {
+        fn visit_this_expression(&mut self, _: &ThisExpression) {
+            self.found = true;
+        }
+        fn visit_update_expression(&mut self, _: &UpdateExpression<'a>) {
+            self.found = true;
+        }
+        fn visit_assignment_expression(&mut self, _: &AssignmentExpression<'a>) {
+            self.found = true;
+        }
+        fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+            self.found |= identifier.name == self.constant;
+        }
+    }
+    let mut finder = Finder {
+        constant,
+        found: false,
+    };
+    finder.visit_expression(value);
+    finder.found
 }
 
 #[cfg(test)]
