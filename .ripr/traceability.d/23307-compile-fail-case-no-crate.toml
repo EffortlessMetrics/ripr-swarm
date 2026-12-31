@@ -6,5 +6,5 @@ tests = [
 ]
 code = [
   "crates/ripr/src/analysis/classify/owner_pin.rs",
-  "crates/ripr/src/analysis/facts/stray_files.rs",
+  "crates/ripr/src/analysis/facts/role_composition.rs",
 ]

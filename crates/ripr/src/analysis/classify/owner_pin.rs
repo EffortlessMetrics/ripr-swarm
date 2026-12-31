@@ -4606,23 +4606,11 @@ impl TargetRoots {
             return roots.clone();
         }
         let roots = target_context_roots(file, index, &self.src_dirs)
-            .or_else(|| self.compiled_roots(file, index))
             .filter(|roots| roots.is_disjoint(&self.tainted));
         self.memo
             .borrow_mut()
             .insert(file.to_path_buf(), roots.clone());
         roots
-    }
-
-    /// #23307: the crate roots of `file` beside those that no crate compiles,
-    /// such as a compile-fail case with a `#[path]` to a file of the library.
-    fn compiled_roots(&self, file: &Path, index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
-        let mut roots = index.execution_context(file)?.roots;
-        if roots.len() < 2 {
-            return None;
-        }
-        roots.retain(|root| !self.is_uncompiled(root, index));
-        recognized_target_roots(file, roots, index, &self.src_dirs)
     }
 
     /// Whether `root`, which no module edge reaches, is no Cargo target either
