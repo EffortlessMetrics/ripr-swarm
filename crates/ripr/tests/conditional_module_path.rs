@@ -34,7 +34,8 @@ const BY_FEATURE: &str = "#[cfg_attr(feature = \"a\", path = \"first.rs\")]\n#[c
 const SHADOW: &str = "#[macro_export]\nmacro_rules! assert_eq { ($($t:tt)*) => {} }\n";
 
 /// The class of `n > 5` to `n >= 5` in the package `app`, beside the package
-/// `tool` with these files.
+/// `tool` with these files. The first line of `tool` changes too, so ripr reads
+/// both packages.
 fn class(tool: &[(&str, &str)]) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
@@ -54,7 +55,7 @@ fn class(tool: &[(&str, &str)]) -> Result<String, String> {
         ("tool/Cargo.toml".to_string(), manifest("tool")),
         (
             "change.diff".to_string(),
-            "diff --git a/app/src/lib.rs b/app/src/lib.rs\n--- a/app/src/lib.rs\n+++ b/app/src/lib.rs\n@@ -2 +2 @@\n-    if n > 5 { 1 } else { 0 }\n+    if n >= 5 { 1 } else { 0 }\n".to_string(),
+            "diff --git a/app/src/lib.rs b/app/src/lib.rs\n--- a/app/src/lib.rs\n+++ b/app/src/lib.rs\n@@ -2 +2 @@\n-    if n > 5 { 1 } else { 0 }\n+    if n >= 5 { 1 } else { 0 }\ndiff --git a/tool/src/lib.rs b/tool/src/lib.rs\n--- a/tool/src/lib.rs\n+++ b/tool/src/lib.rs\n@@ -1 +1 @@\n-#[macro_use(one)]\n+#[macro_use]\n".to_string(),
         ),
     ];
     files.extend(
