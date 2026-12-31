@@ -159,6 +159,9 @@ pub(crate) struct CreditFacts<'a> {
     pub(crate) pin_facts: &'a PinFacts,
     pub(crate) push_facts: &'a super::push_argument_guard::PushArgumentFacts,
     pub(crate) old_line_text: Option<&'a str>,
+    /// New-side position of every added and removed line of the owner file;
+    /// empty when the caller does not hold the diff (#20895).
+    pub(crate) changed_lines: &'a [usize],
     /// The one field of a single-line returned object literal whose value
     /// changed, when the old line is known (RIPR-SPEC-0243 rule 17).
     pub(crate) changed_field: Option<&'a TypeScriptChangedField>,
@@ -297,6 +300,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         pin_facts,
         push_facts,
         old_line_text,
+        changed_lines,
         changed_field,
         changed_fields,
         unchanged_shorthand,
@@ -771,6 +775,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                         observed,
                         line_text,
                         old_line_text,
+                        changed_lines,
                         owner,
                         candidate.test,
                         alias_map,
@@ -14505,6 +14510,7 @@ fn classify_resolved_owner_once(
                     pin_facts: &pin_facts,
                     push_facts: &push_facts,
                     old_line_text,
+                    changed_lines: &context.changed_lines,
                     changed_field: changed_field.as_ref(),
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
@@ -16020,6 +16026,7 @@ fn classify_resolved_owner_once(
                 pin_facts: &pin_facts,
                 push_facts: &push_facts,
                 old_line_text,
+                changed_lines: &context.changed_lines,
                 changed_field: changed_field.as_ref(),
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
@@ -21982,6 +21989,7 @@ fn ts_rule8_mocked_changed_callee(
                     pin_facts,
                     push_facts,
                     old_line_text,
+                    changed_lines: &[],
                     changed_field,
                     changed_fields,
                     unchanged_shorthand,

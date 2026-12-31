@@ -51,13 +51,27 @@ fn body_edit(body: &str, old: &'static str, new: &'static str) -> Edit {
 }
 
 fn class_of(label: &str, edit: &Edit, test: &str) -> Result<ExposureClass, String> {
-    let (line, text) = edit
-        .source
-        .lines()
-        .enumerate()
-        .find(|(_, text)| text.trim() == edit.new)
-        .map(|(index, text)| (index + 1, text.trim_end_matches('\r')))
-        .ok_or_else(|| format!("{label}: the changed line is missing from the owner"))?;
+    class_with(label, edit, test, &[], &[])
+}
+
+/// `also` lists further `(old, new)` lines the same diff replaced; their
+/// findings are ignored. `modules` are files beside the owner.
+fn class_with(
+    label: &str,
+    edit: &Edit,
+    test: &str,
+    also: &[(&str, &str)],
+    modules: &[(&str, &str)],
+) -> Result<ExposureClass, String> {
+    let at = |new: &str| {
+        edit.source
+            .lines()
+            .enumerate()
+            .find(|(_, text)| text.trim() == new)
+            .map(|(index, text)| (index + 1, text.trim_end_matches('\r')))
+            .ok_or_else(|| format!("{label}: `{new}` is missing from the owner"))
+    };
+    let (line, text) = at(edit.new)?;
     let old = text.replace(edit.new, edit.old);
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/lib.ts"), &edit.source)?;
@@ -70,18 +84,33 @@ fn class_of(label: &str, edit: &Edit, test: &str) -> Result<ExposureClass, Strin
             text: old,
             new_side_line: line,
         });
+    for (path, source) in modules {
+        ts_write_file(&root.join(path), source)?;
+    }
+    for (old, new) in also {
+        let (line, text) = at(new)?;
+        for (lines, text) in [
+            (&mut changed.added_lines, text.to_string()),
+            (&mut changed.removed_lines, text.replace(new, old)),
+        ] {
+            lines.push(crate::analysis::diff::ChangedLine {
+                line,
+                text,
+                new_side_line: line,
+            });
+        }
+    }
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
         &[changed],
     )?;
     let _ = std::fs::remove_dir_all(&root);
-    let [finding] = result.findings.as_slice() else {
-        return Err(format!(
-            "{label}: one finding, got {}",
-            result.findings.len()
-        ));
-    };
+    let finding = result
+        .findings
+        .iter()
+        .find(|finding| finding.probe.expression.trim() == edit.new)
+        .ok_or_else(|| format!("{label}: no finding for the changed line"))?;
     assert!(
         !finding.related_tests.is_empty(),
         "{label}: the test must be related"
@@ -105,9 +134,6 @@ fn expect_rows(rows: Vec<(&str, Edit, String)>, want: ExposureClass) -> Result<(
 fn unrelated_effect_is_not_witnessed_by_a_callback_record() -> Result<(), String> {
     let counter = "  const h = new H(); let c = 0\n  h.hook('a', () => { c++ }); h.hook('b', () => c++)\n  h.run()\n  expect(c).toBe(2)";
     let define = "Object.defineProperty(fn, 'name', { get: () => 'cc' })";
-    let guarded = format!(
-        "if (!fn.name) {{\n      try {{\n        Object.defineProperty(fn, 'name', {{\n          get: () => '' + name,\n          configurable: true,\n        }})\n      }} catch {{}}\n    }}\n    {STORE}"
-    );
     let rows = vec![
         ("cwl-order", push_edit(RUN), test_file(ORDER)),
         ("cwl-counter", push_edit(RUN), test_file(counter)),
@@ -143,15 +169,6 @@ fn unrelated_effect_is_not_witnessed_by_a_callback_record() -> Result<(), String
                 &format!("{define}\n    {STORE}"),
                 "Object.defineProperty(fn, 'name', { get: () => 'cb' })",
                 define,
-            ),
-            test_file(ORDER),
-        ),
-        (
-            "cwl-define-property-guarded",
-            body_edit(
-                &guarded,
-                "get: () => '_' + name.replace(/\\W+/g, '_') + '_cb',",
-                "get: () => '' + name,",
             ),
             test_file(ORDER),
         ),
@@ -321,4 +338,229 @@ fn local_that_may_hold_owner_state_keeps_credit() -> Result<(), String> {
         .map(|(label, test)| (label, push_edit(RUN), test))
         .collect();
     expect_rows(rows, ExposureClass::Exposed)
+}
+
+fn defined(old: &'static str, new: &'static str, param: &str, run: &str) -> Edit {
+    Edit {
+        source: owner(&format!("{new}\n    {STORE}"), run)
+            .replace("fn: () => void) {", &format!("{param}) {{")),
+        old,
+        new,
+    }
+}
+
+const GET_CB: &str = "Object.defineProperty(fn, 'name', { get: () => 'cb' })";
+const GET_EMPTY: &str = "Object.defineProperty(fn, 'name', { get: () => '' })";
+const TYPED: &str = "fn: () => void";
+
+/// Each way a `defineProperty` edit can still decide the callbacks.
+#[test]
+fn definition_that_may_decide_the_callbacks_keeps_credit() -> Result<(), String> {
+    let skips = "run() { for (const fn of this.hs) { if (!fn.name) continue; fn() } }";
+    let guarded = format!("if (!fn.name) {{\n      {GET_EMPTY}\n    }}\n    {STORE}");
+    let value = "Object.defineProperty(fn, 'name', { value: 'b', writable: true })";
+    let rows = vec![
+        (
+            "cwl-keep-name-guard-in-run",
+            defined(GET_CB, GET_EMPTY, TYPED, skips),
+        ),
+        (
+            "cwl-keep-name-guard-in-hook",
+            Edit {
+                source: owner(&guarded, RUN),
+                old: GET_CB,
+                new: GET_EMPTY,
+            },
+        ),
+        (
+            "cwl-keep-string-target",
+            defined(
+                GET_CB,
+                "Object.defineProperty(name, 'name', { get: () => '' })",
+                TYPED,
+                RUN,
+            ),
+        ),
+        (
+            "cwl-keep-other-key",
+            defined(
+                GET_CB,
+                "Object.defineProperty(fn, 'displayName', { get: () => 'cb' })",
+                TYPED,
+                RUN,
+            ),
+        ),
+        (
+            "cwl-keep-untyped-target",
+            defined(GET_CB, GET_EMPTY, "fn: any", RUN),
+        ),
+        (
+            "cwl-keep-flag-change",
+            defined(
+                "Object.defineProperty(fn, 'name', { get: () => 'cb', configurable: true })",
+                "Object.defineProperty(fn, 'name', { get: () => 'cb', configurable: false })",
+                TYPED,
+                RUN,
+            ),
+        ),
+        (
+            "cwl-keep-writable",
+            defined(
+                "Object.defineProperty(fn, 'name', { value: 'a', writable: true })",
+                value,
+                TYPED,
+                RUN,
+            ),
+        ),
+    ];
+    let rows = rows
+        .into_iter()
+        .map(|(label, edit)| (label, edit, test_file(ORDER)))
+        .collect();
+    expect_rows(rows, ExposureClass::Exposed)
+}
+
+/// A read of the pushed array or of the instance, and arguments that can
+/// throw.
+#[test]
+fn push_or_message_that_may_be_read_or_throw_keeps_credit() -> Result<(), String> {
+    let beside = |extra: &str| {
+        let mut edit = push_edit(RUN);
+        edit.source.push_str(extra);
+        edit
+    };
+    let message = |param: &str, old, new| Edit {
+        source: owner(&format!("{new}\n    {STORE}"), RUN).replace("name: string, ", param),
+        old,
+        new,
+    };
+    let rows = vec![
+        (
+            "cwl-keep-push-result",
+            push_edit(
+                "run() { if (this.names.push('r') > 3) return; this.hs.forEach((h) => h()) }",
+            ),
+        ),
+        (
+            "cwl-keep-push-index",
+            push_edit(
+                "run() { const i = this.names.push('r') - 1; if (i) this.hs.forEach((h) => h()) }",
+            ),
+        ),
+        (
+            "cwl-keep-omitted-length",
+            message(
+                "name: string, tags?: string[], ",
+                "console.debug('reg ' + name)",
+                "console.debug('reg ' + tags!.length)",
+            ),
+        ),
+        (
+            "cwl-keep-symbol-concat",
+            message(
+                "name: symbol, ",
+                "console.debug(name)",
+                "console.debug('' + name)",
+            ),
+        ),
+        (
+            "cwl-keep-built-instance",
+            beside("export const shared = new H()\n"),
+        ),
+        (
+            "cwl-keep-values",
+            beside("export function dump(o: H) { return Object.values(o) }\n"),
+        ),
+        (
+            "cwl-keep-computed-key",
+            beside("export function get(o: any, k: string) { return o[k] }\n"),
+        ),
+        (
+            "cwl-keep-spread",
+            beside("export function copy(o: H) { return { ...o } }\n"),
+        ),
+        (
+            "cwl-keep-passed-this",
+            push_edit("run() { String.call(this); this.hs.forEach((h) => h()) }"),
+        ),
+        (
+            "cwl-keep-bound-this",
+            push_edit("run() { gate.bind(null, this)(); this.hs.forEach((h) => h()) }"),
+        ),
+    ];
+    let rows = rows
+        .into_iter()
+        .map(|(label, edit)| (label, edit, test_file(ORDER)))
+        .collect();
+    expect_rows(rows, ExposureClass::Exposed)
+}
+
+/// A module array counts only while no other module can reach it.
+#[test]
+fn exported_array_keeps_credit() -> Result<(), String> {
+    let module = |declare: &str, after: &str| Edit {
+        source: format!(
+            "{declare} names: string[] = []\nconst hs: Array<() => void> = []\nexport function hook(name: string, fn: () => void) {{\n  names.push('y')\n  hs.push(fn)\n}}\nexport function run() {{ hs.forEach((h) => h()) }}\n{after}"
+        ),
+        old: "names.push('x')",
+        new: "names.push('y')",
+    };
+    let test = "import { expect, test } from 'vitest'\nimport { hook, run } from '../src/lib'\ntest('t', () => {\n  const order: string[] = []\n  hook('a', () => { order.push('first') })\n  run()\n  expect(order).toEqual(['first'])\n})\n";
+    expect_rows(
+        vec![("cwl-private-array", module("const", ""), test.to_string())],
+        ExposureClass::WeaklyExposed,
+    )?;
+    let rows = vec![
+        (
+            "cwl-keep-export-const",
+            module("export const", ""),
+            test.to_string(),
+        ),
+        (
+            "cwl-keep-export-list",
+            module("const", "export { names }\n"),
+            test.to_string(),
+        ),
+    ];
+    expect_rows(rows, ExposureClass::Exposed)
+}
+
+/// The old statement cannot be rebuilt when two of its lines changed.
+#[test]
+fn statement_with_two_changed_lines_keeps_credit() -> Result<(), String> {
+    let edit = Edit {
+        source: owner(
+            &format!("this.names\n      .push(\n        'y')\n    {STORE}"),
+            RUN,
+        ),
+        old: "'x')",
+        new: "'y')",
+    };
+    let class = class_with(
+        "cwl-keep-two-lines",
+        &edit,
+        &test_file(ORDER),
+        &[("this.hs", "this.names")],
+        &[],
+    )?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// A module the owner loads may order or skip callbacks by their name.
+#[test]
+fn name_read_in_a_loaded_module_keeps_credit() -> Result<(), String> {
+    let quiet = "export const each = (xs: Array<() => void>) => xs.forEach((h) => h())\n";
+    let reads = "export const each = (xs: Array<() => void>) => xs.filter((h) => h.name).forEach((h) => h())\n";
+    for (label, module, want) in [
+        ("cwl-quiet-module", quiet, ExposureClass::WeaklyExposed),
+        ("cwl-keep-module-name-read", reads, ExposureClass::Exposed),
+    ] {
+        let mut edit = defined(GET_CB, GET_EMPTY, TYPED, "run() { each(this.hs) }");
+        edit.source = format!("import {{ each }} from './utils'\n{}", edit.source);
+        let modules = [("src/utils.ts", module)];
+        let class = class_with(label, &edit, &test_file(ORDER), &[], &modules)?;
+        assert_eq!(class, want, "{label}");
+    }
+    Ok(())
 }

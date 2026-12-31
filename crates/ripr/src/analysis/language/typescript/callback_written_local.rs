@@ -14,18 +14,23 @@
 //! - the test body is straight line code: literal locals, instances or calls
 //!   of the owner module, inline callbacks that only write literals to those
 //!   locals, and assertions of a local against literals;
-//! - the old and the new changed statement are each one of: a `push` onto an
-//!   array the owner file never reads, a `console` message, or a
-//!   `defineProperty` of a property the file never reads, with arguments that
-//!   cannot throw, and nothing after it can leave the function early.
+//! - the old and the new changed statement are each one of: a statement
+//!   `push` onto a private array the owner file never reads, a `console`
+//!   message, or a `defineProperty` of a debug name nothing reads, with
+//!   arguments that cannot throw; only one line of the statement changed and
+//!   nothing after it can leave the function early.
 
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrowFunctionExpression, BindingPattern, BindingProperty, CallExpression, Expression,
-    ExpressionStatement, FormalParameters, Function, ObjectPropertyKind, PropertyKind,
-    SimpleAssignmentTarget, Statement,
+    Argument, ArrowFunctionExpression, AssignmentTargetPropertyIdentifier,
+    AssignmentTargetPropertyProperty, BindingPattern, BindingProperty, CallExpression, Class,
+    ComputedMemberExpression, Expression, ExpressionStatement, ForInStatement, FormalParameters,
+    Function, IdentifierReference, NewExpression, ObjectAssignmentTarget, ObjectExpression,
+    ObjectPattern, ObjectPropertyKind, PropertyKind, SimpleAssignmentTarget, Statement,
+    StaticMemberExpression, TSType, TSTypeName, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, SourceType, Span};
@@ -33,7 +38,7 @@ use oxc_syntax::operator::BinaryOperator;
 use oxc_syntax::scope::ScopeFlags;
 
 use super::parse::parse_on_worker;
-use super::related_tests::import_source_matches_owner;
+use super::related_tests::{import_source_matches_owner, run_cached_inert_change};
 use super::source_type_for;
 use super::tsconfig::TsAliasMap;
 use super::types::{TypeScriptOwner, TypeScriptTest};
@@ -56,13 +61,28 @@ const DEBUG_NAME_KEYS: &[&str] = &["name", "displayName", ""];
 
 const CONSOLE_WRITERS: &[&str] = &["log", "info", "debug", "warn", "error"];
 
+/// What the owner-file half depends on, so one run reads and parses the file
+/// once per changed statement however many tests are asked about it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct OwnerChange {
+    path: PathBuf,
+    owner_lines: (usize, usize),
+    line: String,
+    old_line: String,
+    changed_lines: Vec<usize>,
+}
+
 /// `true` when `observed` reads a test local declared from a literal and
-/// written only by the test's own callbacks and the changed statement cannot decide
-/// whether, in what order or with what arguments those callbacks run.
+/// written only by the test's own callbacks, and the changed statement cannot
+/// decide whether, in what order or with what arguments those callbacks run.
+/// `changed_lines` holds the new-side position of every added and removed line
+/// of the owner file.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn change_cannot_reach_callback_record(
     observed: &str,
     line_text: &str,
     old_line_text: Option<&str>,
+    changed_lines: &[usize],
     owner: &TypeScriptOwner,
     test: &TypeScriptTest,
     alias_map: Option<&TsAliasMap>,
@@ -76,10 +96,25 @@ pub(super) fn change_cannot_reach_callback_record(
     let (Some(old_line), Some(workspace)) = (old_line_text, workspace_root) else {
         return false;
     };
-    if !test.body_text.contains("=>") && !test.body_text.contains("function") {
+    let body = test.body_text.as_str();
+    // The body must write the asserted local somewhere.
+    let writes = [".push(", ".unshift(", "++", "--", " +=", " ="]
+        .iter()
+        .any(|write| body.contains(&format!("{root}{write}")))
+        || ["++", "--"]
+            .iter()
+            .any(|write| body.contains(&format!("{write}{root}")));
+    if !writes || !test.mocks_in_file.is_empty() {
         return false;
     }
-    if !test.mocks_in_file.is_empty() {
+    let change = OwnerChange {
+        path: workspace.join(&owner.file),
+        owner_lines: (owner.start_line, owner.end_line),
+        line: line_text.trim().to_string(),
+        old_line: old_line.trim().to_string(),
+        changed_lines: changed_lines.to_vec(),
+    };
+    if !run_cached_inert_change(&change, || owner_change_is_inert(&change)) {
         return false;
     }
     // Every name the test imports comes from the runner or the owner module.
@@ -95,45 +130,38 @@ pub(super) fn change_cannot_reach_callback_record(
         }
         owner_imports.push(import.local.clone());
     }
-    let Some(source) = super::read_source_text(&workspace.join(&owner.file))
-        .map(super::bounded_read::normalize_crlf)
+    // Classes the whole test file only constructs and calls: nothing in it
+    // patches their prototype (read once per file at extraction).
+    let classes: Vec<String> = test.stable_static_class_imports.to_vec();
+    let test_type = source_type_for(&test.file);
+    let root = root.to_string();
+    let body = body.to_string();
+    parse_on_worker(&test.file, &body, move |_, body, allocator| {
+        test_only_records_callbacks(body, test_type, &root, &owner_imports, &classes, allocator)
+    })
+    .unwrap_or(false)
+}
+
+fn owner_change_is_inert(change: &OwnerChange) -> bool {
+    let Some(source) =
+        super::read_source_text(&change.path).map(super::bounded_read::normalize_crlf)
     else {
         return false;
     };
-    if ![".push(", "console.", "defineProperty"]
+    if ![".push", "console.", "defineProperty"]
         .iter()
         .any(|form| source.contains(form))
     {
         return false;
     }
-    let body = test.body_text.clone();
-    // Classes the whole test file only constructs and calls: nothing in it
-    // patches their prototype (read once per file at extraction).
-    let classes: Vec<String> = test.stable_static_class_imports.to_vec();
-    if ![".push(", ".unshift(", "++", "--", "="]
-        .iter()
-        .any(|write| body.contains(write))
-    {
-        return false;
-    }
-    let test_type = source_type_for(&test.file);
-    let root = root.to_string();
-    let line = line_text.trim().to_string();
-    let old_line = old_line.trim().to_string();
-    let lines = (owner.start_line, owner.end_line);
-    let owner_path = workspace.join(&owner.file);
-    parse_on_worker(&owner.file, &source, move |file, source, allocator| {
-        test_only_records_callbacks(&body, test_type, &root, &owner_imports, &classes, allocator)
-            && change_is_inert(
-                &owner_path,
-                source,
-                source_type_for(file),
-                lines,
-                &line,
-                &old_line,
-                allocator,
-            )
-    })
+    let change = change.clone();
+    parse_on_worker(
+        &change.path.clone(),
+        &source,
+        move |file, source, allocator| {
+            change_is_inert(&change, source, source_type_for(file), allocator)
+        },
+    )
     .unwrap_or(false)
 }
 
@@ -415,33 +443,66 @@ impl TestNames<'_> {
 /// The function around the changed statement.
 #[derive(Clone)]
 struct Enclosing {
-    params: Vec<String>,
     statements: Vec<Span>,
     last_is_return: bool,
     body: Span,
     expression_body: bool,
 }
 
+#[derive(Clone)]
+struct Parameter {
+    name: String,
+    /// Annotated `string`, `number` or `boolean`.
+    primitive: bool,
+    /// Annotated with a function type.
+    function: bool,
+}
+
+/// One walk of a module: the statement at `target` and every construct that
+/// can read a property or an element without naming it.
 struct Finder {
     target: u32,
     stack: Vec<Enclosing>,
-    params: Vec<String>,
+    scopes: Vec<Vec<Parameter>>,
+    params: Vec<Parameter>,
     found: Option<(Span, Enclosing)>,
-    destructured: Vec<String>,
-}
-
-fn parameter_names(params: &FormalParameters<'_>) -> Vec<String> {
-    params
-        .items
-        .iter()
-        .filter_map(|item| match &item.pattern {
-            BindingPattern::BindingIdentifier(id) => Some(id.name.to_string()),
-            _ => None,
-        })
-        .collect()
+    /// Property names read, written or destructured.
+    members: HashSet<String>,
+    /// A computed key, a whole-object read, a spread or a `for..in`.
+    dynamic: bool,
+    /// Offsets of the array name in `name.push(..);` / `this.name.push(..);`.
+    statement_pushes: HashSet<usize>,
+    classes: HashSet<String>,
+    constructed: HashSet<String>,
+    /// Identifiers called as functions, with the call's offset.
+    called: Vec<(String, u32)>,
+    declared: HashSet<String>,
 }
 
 impl Finder {
+    fn new(target: u32) -> Self {
+        Finder {
+            target,
+            stack: Vec::new(),
+            scopes: Vec::new(),
+            params: Vec::new(),
+            found: None,
+            members: HashSet::new(),
+            dynamic: false,
+            statement_pushes: HashSet::new(),
+            classes: HashSet::new(),
+            constructed: HashSet::new(),
+            called: Vec::new(),
+            declared: HashSet::new(),
+        }
+    }
+
+    fn reads_a_debug_name(&self) -> bool {
+        DEBUG_NAME_KEYS
+            .iter()
+            .any(|key| self.members.contains(*key))
+    }
+
     fn enter(
         &mut self,
         params: &FormalParameters<'_>,
@@ -450,13 +511,53 @@ impl Finder {
         expression_body: bool,
     ) {
         self.stack.push(Enclosing {
-            params: parameter_names(params),
             statements: statements.iter().map(GetSpan::span).collect(),
             last_is_return: matches!(statements.last(), Some(Statement::ReturnStatement(_))),
             body,
             expression_body,
         });
+        self.scopes.push(parameters(params));
     }
+
+    fn leave(&mut self) {
+        self.stack.pop();
+        self.scopes.pop();
+    }
+}
+
+fn parameters(params: &FormalParameters<'_>) -> Vec<Parameter> {
+    params
+        .items
+        .iter()
+        .filter_map(|item| {
+            let BindingPattern::BindingIdentifier(id) = &item.pattern else {
+                return None;
+            };
+            let annotation = item
+                .type_annotation
+                .as_ref()
+                .map(|annotation| &annotation.type_annotation);
+            Some(Parameter {
+                name: id.name.to_string(),
+                primitive: matches!(
+                    annotation,
+                    Some(
+                        TSType::TSStringKeyword(_)
+                            | TSType::TSNumberKeyword(_)
+                            | TSType::TSBooleanKeyword(_)
+                    )
+                ),
+                function: match annotation {
+                    Some(TSType::TSFunctionType(_)) => true,
+                    Some(TSType::TSTypeReference(reference)) => matches!(
+                        &reference.type_name,
+                        TSTypeName::IdentifierReference(name) if name.name == "Function"
+                    ),
+                    _ => false,
+                },
+            })
+        })
+        .collect()
 }
 
 impl<'a> Visit<'a> for Finder {
@@ -466,7 +567,7 @@ impl<'a> Visit<'a> for Finder {
         };
         self.enter(&function.params, &body.statements, body.span, false);
         walk::walk_function(self, function, flags);
-        self.stack.pop();
+        self.leave();
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
@@ -477,30 +578,162 @@ impl<'a> Visit<'a> for Finder {
             arrow.expression,
         );
         walk::walk_arrow_function_expression(self, arrow);
-        self.stack.pop();
+        self.leave();
     }
 
     fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
-        if statement.span.start <= self.target
-            && self.target < statement.span.end
-            && let Some(function) = self.stack.last()
-            && !function.expression_body
-        {
-            self.params = self
-                .stack
-                .iter()
-                .flat_map(|function| function.params.iter().cloned())
-                .collect();
-            self.found = Some((statement.span, function.clone()));
+        let expression_body = self
+            .stack
+            .last()
+            .is_some_and(|function| function.expression_body);
+        // An expression-bodied arrow returns its "statement".
+        if !expression_body {
+            if statement.span.start <= self.target
+                && self.target < statement.span.end
+                && let Some(function) = self.stack.last()
+            {
+                self.params = self.scopes.iter().flatten().cloned().collect();
+                self.found = Some((statement.span, function.clone()));
+            }
+            if let Expression::CallExpression(call) = &statement.expression
+                && let Expression::StaticMemberExpression(member) = &call.callee
+                && member.property.name == "push"
+            {
+                let name = match &member.object {
+                    Expression::Identifier(id) => Some(id.span.start),
+                    Expression::StaticMemberExpression(field)
+                        if matches!(field.object, Expression::ThisExpression(_)) =>
+                    {
+                        Some(field.property.span.start)
+                    }
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    self.statement_pushes.insert(name as usize);
+                }
+            }
         }
         walk::walk_expression_statement(self, statement);
     }
 
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        let property = member.property.name.as_str();
+        self.members.insert(property.to_string());
+        if let Expression::Identifier(object) = &member.object {
+            self.dynamic |= match object.name.as_str() {
+                "Object" => matches!(
+                    property,
+                    "keys"
+                        | "values"
+                        | "entries"
+                        | "assign"
+                        | "getOwnPropertyDescriptor"
+                        | "getOwnPropertyDescriptors"
+                        | "getOwnPropertyNames"
+                ),
+                "JSON" => property == "stringify",
+                _ => false,
+            };
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        match &member.expression {
+            Expression::NumericLiteral(_) => {}
+            Expression::StringLiteral(key) => {
+                self.members.insert(key.value.to_string());
+                self.dynamic = true;
+            }
+            _ => self.dynamic = true,
+        }
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.dynamic |= matches!(id.name.as_str(), "Reflect" | "eval");
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        self.dynamic = true;
+        walk::walk_for_in_statement(self, statement);
+    }
+
+    fn visit_object_expression(&mut self, object: &ObjectExpression<'a>) {
+        self.dynamic |= object
+            .properties
+            .iter()
+            .any(|property| matches!(property, ObjectPropertyKind::SpreadProperty(_)));
+        walk::walk_object_expression(self, object);
+    }
+
+    fn visit_object_pattern(&mut self, pattern: &ObjectPattern<'a>) {
+        self.dynamic |= pattern.rest.is_some();
+        walk::walk_object_pattern(self, pattern);
+    }
+
+    fn visit_object_assignment_target(&mut self, target: &ObjectAssignmentTarget<'a>) {
+        self.dynamic |= target.rest.is_some();
+        walk::walk_object_assignment_target(self, target);
+    }
+
     fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
-        if let Some(name) = property.key.static_name() {
-            self.destructured.push(name.to_string());
+        match property.key.static_name() {
+            Some(name) => {
+                self.members.insert(name.to_string());
+            }
+            None => self.dynamic = true,
         }
         walk::walk_binding_property(self, property);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        self.members.insert(property.binding.name.to_string());
+        walk::walk_assignment_target_property_identifier(self, property);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        property: &AssignmentTargetPropertyProperty<'a>,
+    ) {
+        match property.name.static_name() {
+            Some(name) => {
+                self.members.insert(name.to_string());
+            }
+            None => self.dynamic = true,
+        }
+        walk::walk_assignment_target_property_property(self, property);
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(id) = &class.id {
+            self.classes.insert(id.name.to_string());
+        }
+        walk::walk_class(self, class);
+    }
+
+    fn visit_new_expression(&mut self, built: &NewExpression<'a>) {
+        if let Expression::Identifier(id) = &built.callee {
+            self.constructed.insert(id.name.to_string());
+        }
+        walk::walk_new_expression(self, built);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::Identifier(id) = &call.callee {
+            self.called.push((id.name.to_string(), call.span.start));
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(id) = &declarator.id {
+            self.declared.insert(id.name.to_string());
+        }
+        walk::walk_variable_declarator(self, declarator);
     }
 }
 
@@ -517,29 +750,40 @@ fn words<'t>(text: &'t str, word: &'t str) -> impl Iterator<Item = usize> + 't {
         })
 }
 
-/// The owner file with comments blanked: strings stay, so a computed read
-/// (`this['names']`) still names the field.
+/// The owner file with comments blanked: strings stay, so a mention in one
+/// still counts.
 struct OwnerFile {
     code: String,
     /// The modules the file loads at runtime (`import`, `export .. from`).
     loads: Vec<String>,
-    directory: std::path::PathBuf,
-    params: Vec<String>,
-    destructured: Vec<String>,
+    path: PathBuf,
+    facts: Finder,
+    function: Span,
+}
+
+/// What an allow-listed statement does; the old and the new one must agree.
+#[derive(PartialEq, Eq)]
+enum Effect {
+    /// A message or a `push`: nothing later can depend on it.
+    Recorded,
+    Define {
+        target: String,
+        key: String,
+        value: bool,
+        configurable: bool,
+    },
 }
 
 fn change_is_inert(
-    path: &Path,
+    change: &OwnerChange,
     source: &str,
     source_type: SourceType,
-    owner_lines: (usize, usize),
-    line: &str,
-    old_line: &str,
     allocator: &Allocator,
 ) -> bool {
     let lines: Vec<&str> = source.split('\n').collect();
-    let mut matches = (owner_lines.0..=owner_lines.1.min(lines.len()))
-        .filter(|number| *number > 0 && lines[number - 1].trim() == line);
+    let (from, to) = change.owner_lines;
+    let mut matches = (from..=to.min(lines.len()))
+        .filter(|number| *number > 0 && lines[number - 1].trim() == change.line);
     let (Some(changed), None) = (matches.next(), matches.next()) else {
         return false;
     };
@@ -553,15 +797,9 @@ fn change_is_inert(
     let Ok(target) = u32::try_from(line_start(changed) + indent) else {
         return false;
     };
-    let mut finder = Finder {
-        target,
-        stack: Vec::new(),
-        params: Vec::new(),
-        found: None,
-        destructured: Vec::new(),
-    };
+    let mut finder = Finder::new(target);
     finder.visit_program(&parsed.program);
-    let Some((span, function)) = finder.found else {
+    let Some((span, function)) = finder.found.clone() else {
         return false;
     };
     let (start, end) = (span.start as usize, span.end as usize);
@@ -571,6 +809,18 @@ fn change_is_inert(
     let before = &source[line_start(first)..start];
     let after = source[end..].split('\n').next().unwrap_or("").trim();
     if !before.trim().is_empty() || !(after.is_empty() || after.starts_with("//")) {
+        return false;
+    }
+    // Exactly one line of the statement was replaced: its added and removed
+    // line sit at `changed`, and nothing else changed in or right after it.
+    // Otherwise the old statement cannot be rebuilt from this line alone.
+    let touched: Vec<usize> = change
+        .changed_lines
+        .iter()
+        .copied()
+        .filter(|line| (first..=last + 1).contains(line))
+        .collect();
+    if touched != [changed, changed] {
         return false;
     }
     let mut code = source.as_bytes().to_vec();
@@ -622,10 +872,10 @@ fn change_is_inert(
         .collect();
     let file = OwnerFile {
         loads,
-        directory: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+        path: change.path.clone(),
         code,
-        params: finder.params,
-        destructured: finder.destructured,
+        facts: finder,
+        function: function.body,
     };
     let new_statement = lines[first - 1..last].join("\n");
     let old_statement = lines[first - 1..last]
@@ -633,94 +883,119 @@ fn change_is_inert(
         .enumerate()
         .map(|(index, text)| {
             if first + index == changed {
-                old_line
+                change.old_line.as_str()
             } else {
                 text
             }
         })
         .collect::<Vec<_>>()
         .join("\n");
-    [new_statement, old_statement].iter().all(|text| {
+    let effect = |text: &str| {
         let wrapped = format!("async function __ripr() {{\n{text}\n}}");
         let parsed = oxc_parser::Parser::new(allocator, &wrapped, source_type).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
-            return false;
+            return None;
         }
         let [Statement::FunctionDeclaration(function)] = parsed.program.body.as_slice() else {
-            return false;
+            return None;
         };
-        matches!(
-            function.body.as_ref().map(|body| body.statements.as_slice()),
-            Some([Statement::ExpressionStatement(only)]) if file.inert(&only.expression)
-        )
-    })
+        match function
+            .body
+            .as_ref()
+            .map(|body| body.statements.as_slice())
+        {
+            Some([Statement::ExpressionStatement(only)]) => file.effect(&only.expression),
+            _ => None,
+        }
+    };
+    match (effect(&new_statement), effect(&old_statement)) {
+        (Some(new), Some(old)) => new == old,
+        _ => false,
+    }
 }
 
 impl OwnerFile {
-    /// A value whose evaluation cannot throw, call or write.
-    fn pure(&self, expression: &Expression<'_>) -> bool {
+    fn parameter(&self, name: &str) -> Option<&Parameter> {
+        self.facts
+            .params
+            .iter()
+            .rev()
+            .find(|parameter| parameter.name == name)
+    }
+
+    /// A value whose evaluation cannot throw, call or write. Under `+` or in
+    /// a template (`coerced`) a parameter is converted to a string, which
+    /// throws for a `Symbol` or a hostile object unless it is a primitive.
+    fn pure(&self, expression: &Expression<'_>, coerced: bool) -> bool {
         match expression {
             Expression::StringLiteral(_)
             | Expression::NumericLiteral(_)
             | Expression::BooleanLiteral(_)
             | Expression::NullLiteral(_) => true,
-            Expression::Identifier(id) => self.params.iter().any(|param| param == id.name.as_str()),
-            Expression::StaticMemberExpression(member) => {
-                member.property.name == "length"
-                    && matches!(&member.object, Expression::Identifier(_))
-                    && self.pure(&member.object)
-            }
-            Expression::TemplateLiteral(template) => {
-                template.expressions.iter().all(|part| self.pure(part))
-            }
+            Expression::Identifier(id) => self.parameter(id.name.as_str()).is_some_and(|param| {
+                !coerced || (param.primitive && !self.facts.declared.contains(&param.name))
+            }),
+            Expression::TemplateLiteral(template) => template
+                .expressions
+                .iter()
+                .all(|part| self.pure(part, true)),
             Expression::BinaryExpression(binary) => {
                 binary.operator == BinaryOperator::Addition
-                    && self.pure(&binary.left)
-                    && self.pure(&binary.right)
+                    && self.pure(&binary.left, true)
+                    && self.pure(&binary.right, true)
             }
             _ => false,
         }
     }
 
-    fn inert(&self, expression: &Expression<'_>) -> bool {
+    fn effect(&self, expression: &Expression<'_>) -> Option<Effect> {
         let Expression::CallExpression(call) = expression else {
-            return false;
+            return None;
         };
         let Expression::StaticMemberExpression(member) = &call.callee else {
-            return false;
+            return None;
         };
         if call.optional || member.optional {
-            return false;
+            return None;
         }
         let method = member.property.name.as_str();
-        let pure_arguments = || {
+        let pure_arguments = |coerced: bool| {
             call.arguments.iter().all(|argument| {
                 argument
                     .as_expression()
-                    .is_some_and(|value| self.pure(value))
+                    .is_some_and(|value| self.pure(value, coerced))
             })
         };
-        match &member.object {
+        let recorded = match &member.object {
             Expression::Identifier(object) if object.name == "console" => {
-                CONSOLE_WRITERS.contains(&method) && pure_arguments() && self.console_is_plain()
+                // A `%s` format converts the arguments that follow it.
+                let formats = call.arguments.len() > 1
+                    && !matches!(call.arguments.first(),
+                        Some(Argument::StringLiteral(first)) if !first.value.contains('%'));
+                CONSOLE_WRITERS.contains(&method)
+                    && pure_arguments(formats)
+                    && self.console_is_plain()
             }
             Expression::Identifier(object) if object.name == "Object" => {
-                method == "defineProperty" && self.unread_definition(call)
+                return (method == "defineProperty")
+                    .then(|| self.unread_definition(call))
+                    .flatten();
             }
             Expression::Identifier(array) => {
                 method == "push"
-                    && pure_arguments()
-                    && !self.params.iter().any(|param| param == array.name.as_str())
+                    && pure_arguments(false)
+                    && self.parameter(array.name.as_str()).is_none()
                     && self.array_is_only_pushed(array.name.as_str(), false)
             }
             Expression::StaticMemberExpression(field) => {
                 method == "push"
                     && matches!(field.object, Expression::ThisExpression(_))
-                    && pure_arguments()
+                    && pure_arguments(false)
                     && self.array_is_only_pushed(field.property.name.as_str(), true)
             }
             _ => false,
-        }
+        };
+        recorded.then_some(Effect::Recorded)
     }
 
     /// Every `console` in the file is a call of a plain writer.
@@ -737,39 +1012,32 @@ impl OwnerFile {
         })
     }
 
-    /// `name` is declared once as `[]` and the file does nothing else with it
-    /// but `push`, so no line reads what was pushed.
+    /// `name` is declared once as `[]`, is not exported, and the file does
+    /// nothing else with it but `push` as a whole statement, so neither its
+    /// elements nor its length are read.
     fn array_is_only_pushed(&self, name: &str, field: bool) -> bool {
         let code = self.code.as_str();
-        if words(code, "extends").next().is_some() {
+        if self.facts.dynamic || words(code, "extends").next().is_some() {
             return false;
         }
-        // `this` only as a member base or a `.bind` argument: no whole-object
-        // read (`Object.values(this)`, `this[key]`) can reach the field.
+        // A field stays inside the instance only while `this` is nothing but
+        // a member base, and no instance is built here to be read elsewhere.
         if field
-            && !words(code, "this")
-                .all(|at| code[at + 4..].starts_with('.') || code[..at].ends_with(".bind("))
+            && (!words(code, "this").all(|at| code[at + 4..].starts_with('.'))
+                || self.facts.members.contains("constructor")
+                || !self.facts.classes.is_disjoint(&self.facts.constructed))
         {
             return false;
         }
         let mut declarations = 0usize;
         let uses = words(code, name).all(|at| {
-            let before = &code[..at];
-            let after = &code[at + name.len()..];
-            let receiver_ok = if field {
-                before.ends_with("this.") || !before.ends_with('.')
-            } else {
-                !before.ends_with('.')
-            };
-            if receiver_ok
-                && after
-                    .trim_start()
-                    .strip_prefix(".push")
-                    .is_some_and(|call| call.trim_start().starts_with('('))
-            {
-                return !field || before.ends_with("this.");
+            if self.facts.statement_pushes.contains(&at) {
+                return true;
             }
-            let mut rest = after.trim_start_matches(['!', '?']).trim_start();
+            let before = &code[..at];
+            let mut rest = code[at + name.len()..]
+                .trim_start_matches(['!', '?'])
+                .trim_start();
             if rest.starts_with(':') {
                 let line = rest.split('\n').next().unwrap_or("");
                 rest = line.find(" = ").map_or("", |found| &rest[found + 1..]);
@@ -780,41 +1048,43 @@ impl OwnerFile {
                 .and_then(|value| value.strip_prefix("[]"))
                 .is_some_and(|tail| {
                     let tail = tail.trim_start_matches([' ', '\t']);
-                    tail.is_empty() || tail.starts_with(['\n', ';', '}', ',', '/'])
+                    tail.is_empty() || tail.starts_with(['\n', ';', '}', '/'])
                 });
             declarations += 1;
             let declared_here = if field {
                 before.ends_with("this.") || !before.ends_with('.')
             } else {
-                before.trim_end().ends_with("const")
+                before
+                    .trim_end()
+                    .strip_suffix("const")
+                    .is_some_and(|head| !head.trim_end().ends_with("export"))
             };
             empty && declared_here
         });
         uses && declarations == 1
     }
 
-    /// `Object.defineProperty(param, 'key', {..})` where no line of the file
-    /// reads `key` back, apart from a `!param.key` guard.
-    fn unread_definition(&self, call: &CallExpression<'_>) -> bool {
+    /// `Object.defineProperty(fn, 'name', { get | value, configurable: true })`
+    /// on a function parameter, where no line reads a debug name back.
+    fn unread_definition(&self, call: &CallExpression<'_>) -> Option<Effect> {
         let [
             Argument::Identifier(target),
             Argument::StringLiteral(key),
             Argument::ObjectExpression(descriptor),
         ] = call.arguments.as_slice()
         else {
-            return false;
+            return None;
         };
-        let key = key.value.as_str();
-        if !self
-            .params
-            .iter()
-            .any(|param| param == target.name.as_str())
-            || !DEBUG_NAME_KEYS.contains(&key)
-        {
-            return false;
+        let (target, key) = (target.name.as_str(), key.value.as_str());
+        let parameter = self.parameter(target)?;
+        let is_function = parameter.function
+            || self.facts.called.iter().any(|(name, at)| {
+                name == target && self.function.start <= *at && *at < self.function.end
+            });
+        if !is_function || !DEBUG_NAME_KEYS.contains(&key) {
+            return None;
         }
-        let mut getter = false;
-        let mut data = false;
+        let (mut getter, mut value, mut configurable) = (false, false, false);
         let well_formed = descriptor.properties.iter().all(|property| {
             let ObjectPropertyKind::ObjectProperty(property) = property else {
                 return false;
@@ -830,61 +1100,60 @@ impl OwnerFile {
                         if arrow.expression && !arrow.r#async && arrow.params.items.is_empty())
                 }
                 Some("value") => {
-                    data = true;
-                    self.pure(&property.value)
+                    value = true;
+                    self.pure(&property.value, false)
                 }
-                Some("writable") => {
-                    data = true;
-                    matches!(property.value, Expression::BooleanLiteral(_))
-                }
-                Some("configurable" | "enumerable") => {
-                    matches!(property.value, Expression::BooleanLiteral(_))
+                Some("configurable") => {
+                    configurable = true;
+                    matches!(&property.value, Expression::BooleanLiteral(flag) if flag.value)
                 }
                 _ => false,
             }
         });
-        let code = self.code.as_str();
-        let guard = format!("!{}.{key}", target.name);
-        well_formed
-            && !(getter && data)
-            && words(code, "defineProperty").count() == 1
-            && ["getOwnPropertyDescriptor", "getOwnPropertyNames", "Reflect"]
-                .iter()
-                .all(|word| words(code, word).next().is_none())
-            && !self.destructured.iter().any(|name| name == key)
-            && !reads_property(code, key, &guard)
+        let unread = !self.facts.dynamic
+            && !self.facts.reads_a_debug_name()
+            && words(&self.code, "defineProperty").count() == 1
             && self.loads.iter().all(|load| {
-                sibling_source(&self.directory, load)
-                    .is_some_and(|source| !reads_property(&source, key, ""))
-            })
-    }
-}
-
-/// `true` when `code` reads `.key` or `['key']`, other than as `if (guard)`.
-fn reads_property(code: &str, key: &str, guard: &str) -> bool {
-    if key.is_empty() {
-        return code.contains("['']") || code.contains("[\"\"]");
-    }
-    let guard = format!("if ({guard})");
-    code.contains(&format!("['{key}']"))
-        || code.contains(&format!("[\"{key}\"]"))
-        || code.match_indices(&format!(".{key}")).any(|(at, found)| {
-            let end = at + found.len();
-            !code[end..].starts_with(word_char)
-                && !(code[end..].starts_with(')') && code[..=end].ends_with(&guard))
+                sibling_source(&self.path, load)
+                    .is_some_and(|(path, source)| !module_reads_a_debug_name(&path, &source))
+            });
+        (well_formed && getter != value && unread).then(|| Effect::Define {
+            target: target.to_string(),
+            key: key.to_string(),
+            value,
+            configurable,
         })
+    }
 }
 
-/// The text of a relative module the owner file loads; `None` for a package
-/// or a specifier that names no file beside it.
-fn sibling_source(directory: &Path, specifier: &str) -> Option<String> {
+/// `true` unless the module parses and reads no `.name` / `.displayName`.
+fn module_reads_a_debug_name(path: &Path, source: &str) -> bool {
+    let source_type = source_type_for(path);
+    parse_on_worker(path, source, move |_, source, allocator| {
+        let parsed = oxc_parser::Parser::new(allocator, source, source_type).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return true;
+        }
+        let mut finder = Finder::new(u32::MAX);
+        finder.visit_program(&parsed.program);
+        finder.reads_a_debug_name()
+    })
+    .unwrap_or(true)
+}
+
+/// The file and text of a relative module the owner file loads; `None` for a
+/// package or a specifier that names no file beside it.
+fn sibling_source(owner: &Path, specifier: &str) -> Option<(PathBuf, String)> {
     if !specifier.starts_with('.') {
         return None;
     }
-    let base = directory.join(specifier);
+    let base = owner.parent()?.join(specifier);
     let base = base.to_str()?;
     let stem = base.strip_suffix(".js").unwrap_or(base);
     ["", ".ts", ".tsx", ".js", ".mjs", "/index.ts", "/index.js"]
         .iter()
-        .find_map(|suffix| super::read_source_text(Path::new(&format!("{stem}{suffix}"))))
+        .find_map(|suffix| {
+            let path = PathBuf::from(format!("{stem}{suffix}"));
+            super::read_source_text(&path).map(|source| (path, source))
+        })
 }
