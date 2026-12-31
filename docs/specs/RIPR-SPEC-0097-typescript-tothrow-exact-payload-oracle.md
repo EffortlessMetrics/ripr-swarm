@@ -307,12 +307,13 @@ another value's member and every unlisted shape are not plain. Without a call
 or a `new` such code cannot throw a `RangeError`, so that class counts there;
 `Error`, `TypeError` and `ReferenceError` do not. The message, an inline
 snapshot that holds the class and the message, and a class of the project count
-anyway. One rare case stays credited: a helper after the guard that throws the
-same message.
+anyway, except that over code that may throw a text the owner's file holds
+twice names no single error. One rare case stays credited: a helper after the
+guard from another file that throws the same message, or one that throws the
+same class of the project.
 
-A limit moved
-to another value stays uncredited: its new value threw before the edit as
-well.
+A limit moved to another value stays uncredited: its new value threw before the
+edit as well.
 
 ### A positive integer guard and an inline error snapshot (#18988)
 

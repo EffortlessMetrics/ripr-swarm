@@ -213,6 +213,9 @@ struct ChangedThrow {
     /// The literal message of a built-in error, which `toThrow("..")` reads as
     /// a substring.
     message: Option<String>,
+    /// The owner's file, when the code after the guard may throw: a helper
+    /// there can throw the same message.
+    beside: Option<String>,
     /// On the version where the boundary input passes the guard, the code after
     /// it may throw as well, such as `new Array(n - 101)`. Only the message, or
     /// a class of the project, then tells the two versions apart.
@@ -404,6 +407,9 @@ fn changed_throw_guard(
         Some(ChangedThrow {
             class,
             message,
+            beside: matches!(rest, Rest::MayThrow)
+                .then(|| module.clone())
+                .flatten(),
             rest,
             rest_calls,
             integer_snapshot,
@@ -534,6 +540,12 @@ pub(crate) fn ts_throw_boundary_pin_facts(
     let changed =
         replacement.and_then(|edit| changed_throw_guard(owner, line_text, edit, workspace_root));
     let expanded = changed.is_some();
+    let beside = changed.as_ref().and_then(|guard| guard.beside.clone());
+    let named_once = |text: &str| {
+        beside
+            .as_deref()
+            .is_none_or(|file| file.matches(text).nth(1).is_none())
+    };
     let rest_calls = changed.as_ref().is_some_and(|guard| guard.rest_calls);
     let (thrown_class, thrown_message, integer_snapshot, rest) = match changed {
         Some(guard) => (
@@ -581,7 +593,10 @@ pub(crate) fn ts_throw_boundary_pin_facts(
         // An inline snapshot of another error matches neither version.
         let inline = assertion.matcher == "toThrowErrorMatchingInlineSnapshot";
         let snapshot = match thrown_snapshot.as_deref().filter(|_| inline) {
-            Some(expected) => inline_snapshot_is(assertion, expected),
+            Some(expected) => {
+                inline_snapshot_is(assertion, expected)
+                    && thrown_message.as_deref().is_some_and(named_once)
+            }
             None => expanded && !rest_may_throw && throw_snapshot(assertion),
         };
         snapshot
@@ -595,7 +610,9 @@ pub(crate) fn ts_throw_boundary_pin_facts(
                         super::error_payload_guard::string_literal_value(&payload.expected)
                             .zip(thrown_message.as_deref())
                             .is_some_and(|(expected, message)| {
-                                !expected.is_empty() && message.contains(&expected)
+                                !expected.is_empty()
+                                    && message.contains(&expected)
+                                    && named_once(&expected)
                             })
                     }
                     (Some(payload), 1) => {

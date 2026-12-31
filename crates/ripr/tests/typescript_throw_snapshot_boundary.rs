@@ -442,3 +442,25 @@ fn everyday_code_after_the_guard_keeps_a_check_of_any_error() -> Result<(), Box<
     assert_ne!(row["classification"], "exposed");
     Ok(())
 }
+
+/// A helper of the same file that throws the same text at the boundary hides
+/// the edit from a check of that text.
+#[test]
+fn a_message_that_the_file_holds_twice_does_not_name_this_guard() -> Result<(), Box<dyn Error>> {
+    let guard = format!("{INLINE}\n  prepare(size);");
+    let old = guard.replacen("<=", "<", 1);
+    for (thrown, counts) in [("bad", false), ("too bad", false), ("other", true)] {
+        let beside = format!(
+            "function prepare(n: number) {{\n  if (n === 0) throw new Error('{thrown}');\n}}\n"
+        );
+        for assertion in ["expect(() => chunk([], 0)).toThrow('bad');", PIN] {
+            let row = edited_beside(&beside, &old, &guard, assertion, "vitest")?;
+            assert_eq!(
+                row["classification"] == "exposed",
+                counts,
+                "{thrown}: {assertion}"
+            );
+        }
+    }
+    Ok(())
+}

@@ -5,4 +5,5 @@ tests = [
   "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::a_throw_check_at_an_input_that_starts_to_throw_closes_the_gap",
   "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::a_check_of_any_error_needs_plain_code_after_the_guard",
   "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::everyday_code_after_the_guard_keeps_a_check_of_any_error",
+  "crates/ripr/tests/typescript_throw_snapshot_boundary.rs::a_message_that_the_file_holds_twice_does_not_name_this_guard",
 ]
