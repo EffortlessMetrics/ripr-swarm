@@ -2192,8 +2192,9 @@ impl CallInputs<'_> {
             return None;
         }
         let condition = condition.trim();
-        // A ternary (or optional chain) changes precedence.
-        if condition.contains('?') {
+        // A ternary (or optional chain) changes precedence. A `?` inside a
+        // string literal (`s.includes("?")`) is neither (#22434).
+        if ts_mask_literals_and_comments(condition).contains('?') {
             return None;
         }
         if let Some(parts) = split_top_level(condition, "||") {

@@ -1,0 +1,20 @@
+# RIPR-SPEC-0238 rule 37: runs that raise, and operands worked out first (#20310).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/version_run/raised.rs",
+]
+tests = [
+  "crates/ripr/tests/python_rebound_operand_20310.rs::a_worked_out_operand_and_a_raise_are_read_on_both_versions",
+]
+fixtures = [
+  "fixtures/python_equal_raise_all_calls",
+  "fixtures/python_equal_raise_one_call_apart",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_equal_raise_all_calls",
+  "fixtures/python_equal_raise_one_call_apart",
+]

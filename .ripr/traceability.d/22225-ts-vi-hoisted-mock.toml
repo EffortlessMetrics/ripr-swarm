@@ -1,0 +1,15 @@
+# vi.hoisted mock credit for rule 7 (#22225).
+[[extend]]
+id = "RIPR-SPEC-0247"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default/mock_binding/tests.rs::hoisted_destructured_mock_counts",
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default/mock_binding/tests.rs::hoisted_direct_mock_counts",
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default/mock_binding/tests.rs::aliased_hoisted_destructure_counts",
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default/mock_binding/tests.rs::shared_hoisted_object_refused",
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default/mock_binding/tests.rs::second_mock_on_hoisted_object_refused",
+  "crates/ripr/tests/typescript_new_default_mock.rs::a_recorded_new_default_is_credited_only_when_the_line_is_its_one_source",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default/mock_binding/mod.rs::is_file_mock_binding",
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default/module_scan.rs::Scanner::visit_variable_declarator",
+]

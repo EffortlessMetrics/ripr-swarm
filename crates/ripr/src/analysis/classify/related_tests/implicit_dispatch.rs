@@ -112,7 +112,7 @@ fn may_exit_before(masked: &str, at: usize) -> bool {
         return true;
     }
     let bytes = prefix.as_bytes();
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let has_word = |word: &str, followed_by_bang: bool| {
         prefix.match_indices(word).any(|(start, _)| {
             let end = start + word.len();

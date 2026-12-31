@@ -582,6 +582,7 @@ pub(in crate::analysis) fn build_finding_with_origins(
         // explicit unknown (#3280).
         source_currentness: crate::domain::SourceCurrentness::UnresolvedSubject,
         base_line: None,
+        base_file: None,
     };
     let receipt =
         origins.and_then(|_| crate::value_origins::ValueOrigins::prepare(&finding, files));

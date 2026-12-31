@@ -79,10 +79,13 @@ pub(super) fn ts_projected_read_hides_change(
     // and `Math`; rule 18 checks the first two against the owner's file
     // only when it folds them, so an expression that names any is left to
     // rule 18.
+    let globals = ["String", "JSON", "Math"];
     let names_global = |text: &str| {
-        ts_mask_literals_and_comments(text)
-            .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-            .any(|token| matches!(token, "String" | "JSON" | "Math"))
+        // A long returned expression is masked only when it may name one.
+        globals.iter().any(|global| text.contains(global))
+            && ts_mask_literals_and_comments(text)
+                .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .any(|token| globals.contains(&token))
     };
     if names_global(&old_expression) || names_global(&new_expression) {
         return false;

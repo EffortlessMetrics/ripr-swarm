@@ -57,6 +57,14 @@ pub(crate) struct Rewritten {
 }
 
 impl Rewritten {
+    /// `text`, which has every byte it keeps where the file has it.
+    pub(crate) fn in_place(text: String) -> Self {
+        Self {
+            text,
+            steps: Vec::new(),
+        }
+    }
+
     /// This text after `next` ran on it.
     pub(crate) fn then(mut self, next: Self) -> Self {
         self.steps.extend(next.steps);

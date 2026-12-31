@@ -20,6 +20,11 @@ mod language_line;
 pub(crate) mod options_builder;
 mod output_builder;
 
+#[cfg(test)]
+std::thread_local! {
+    static PYTHON_NOTE_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Runs the end-to-end static exposure analysis for a workspace.
 ///
 /// # Errors
@@ -585,6 +590,8 @@ fn check_with_progress_and_origins_run(
     // #6340: only a human-rendered run pays for the Python test walk; JSON, LSP
     // refreshes and other machine consumers never read the note.
     if human_output && python_test_note_possible(&output.findings) {
+        #[cfg(test)]
+        PYTHON_NOTE_WALKS.set(PYTHON_NOTE_WALKS.get() + 1);
         output.unlinked_python_tests = crate::analysis::discover_python_test_files(&output.root)?;
     }
     if let Some(policy) = suppression_policy {

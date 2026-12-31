@@ -12,6 +12,10 @@
 mod cache_clear_safety;
 #[path = "cache_differential.rs"]
 mod cache_differential;
+#[path = "cache_dir_is_a_file.rs"]
+mod cache_dir_is_a_file;
+#[path = "cache_entry_fifos.rs"]
+mod cache_entry_fifos;
 #[path = "cache_export_json_schema.rs"]
 mod cache_export_json_schema;
 #[path = "call_budget_limit.rs"]
@@ -134,6 +138,10 @@ mod config_inert_language_sections;
 mod config_link_escape_refusal;
 #[path = "config_refusal_next_step.rs"]
 mod config_refusal_next_step;
+#[path = "config_show_result_settings.rs"]
+mod config_show_result_settings;
+#[path = "config_unquoted_value_hint.rs"]
+mod config_unquoted_value_hint;
 #[path = "config_validate_all_errors.rs"]
 mod config_validate_all_errors;
 #[path = "configured_base_ref.rs"]

@@ -252,7 +252,7 @@ impl ExpansionSurface {
                 {
                     surface.exclude_all(
                         compact(&ty.syntax().text().to_string())
-                            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                            .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                             .filter(|name| !name.is_empty())
                             .map(str::to_owned),
                     );
@@ -260,7 +260,7 @@ impl ExpansionSurface {
                 if let Some(use_tree) = ast::UseTree::cast(node.clone()) {
                     surface.exclude_all(
                         compact(&use_tree.syntax().text().to_string())
-                            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                            .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                             .filter(|name| !name.is_empty())
                             .map(str::to_owned),
                     );
@@ -369,7 +369,7 @@ impl ExpansionSurface {
                     );
                     !use_text.contains('*')
                         && use_text
-                            .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                            .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                             .all(|name| {
                                 !BUILTIN_MACROS.contains(&name)
                                     && !BUILTIN_DERIVES.contains(&name)
@@ -503,8 +503,11 @@ fn name(expr: &ast::Expr) -> Option<String> {
         return None;
     };
     let text = path.syntax().text().to_string();
-    (!text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-        .then_some(text)
+    (!text.is_empty()
+        && text
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_'))
+    .then_some(text)
 }
 fn mentions(node: &ra_ap_syntax::SyntaxNode, binding: &str) -> bool {
     node.descendants_with_tokens()
@@ -809,8 +812,8 @@ fn local_dispatch_type(
 fn plain_receiver_type(source: &str, self_ty: &str, admitted: impl Fn(&str) -> bool) -> bool {
     if self_ty.is_empty()
         || !self_ty
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
     {
         return false;
     }
