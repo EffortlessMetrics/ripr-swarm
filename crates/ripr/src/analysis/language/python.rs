@@ -798,7 +798,7 @@ struct PythonOwner {
     /// that class (`reexports.rs`). One list for the file. Empty until the
     /// workspace pass fills it.
     #[serde(skip)]
-    file_class_reexports: Arc<Vec<(String, Vec<String>)>>,
+    file_class_reexports: Arc<reexports::ClassReexports>,
     /// Whether a `from <owner module> import *` binds this owner: the name is
     /// public and the module's `__all__` is absent or lists it. `false` until
     /// the workspace pass fills it, and when the module source is unavailable

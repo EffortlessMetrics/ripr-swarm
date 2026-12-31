@@ -452,13 +452,16 @@ fn apply_class_reexports<'s>(
     }
 }
 
+/// Class names, each with the paths that re-export the class.
+pub(super) type ClassReexports = Vec<(String, Vec<String>)>;
+
 /// Each file's re-exported top-level classes with the paths that re-export
 /// them. A class the file defines more than once is left out.
 fn file_class_reexports(
     owners: &[PythonOwner],
     classes: &HashMap<(&Path, &str), (usize, usize)>,
-) -> HashMap<PathBuf, Arc<Vec<(String, Vec<String>)>>> {
-    let mut of_files: HashMap<PathBuf, Vec<(String, Vec<String>)>> = HashMap::new();
+) -> HashMap<PathBuf, Arc<ClassReexports>> {
+    let mut of_files: HashMap<PathBuf, ClassReexports> = HashMap::new();
     for ((file, class), (count, index)) in classes {
         let modules = &owners[*index].reexport_modules;
         if *count == 1 && !modules.is_empty() {
