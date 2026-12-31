@@ -2424,9 +2424,10 @@ mutant calibrates the rule; ripr reports only the static shape.
       every argument pinned. That mock assertion is read as strong for
       this credit only. An argument-free `assert_called_once()`, an `ANY`
       matcher or a starred argument accepts whatever the changed call
-      passes, and `assert_called_with` (last call only) or
-      `assert_any_call` can be met by another call the owner makes on
-      the same method, so none of them credits. A changed `p(...)` that
+      passes, so none of them credits. `assert_called_with` (last call
+      only) and `assert_any_call` can be met by another call the owner
+      makes on the same method; they credit only under the one-call
+      condition below. A changed `p(...)` that
       calls the parameter itself is read the same way, through
       `L.assert_called_once_with(`. When the owner's only `return` is its
       last statement, `return p`, the owner is synchronous, not a
@@ -2451,6 +2452,28 @@ mutant calibrates the rule; ripr reports only the static shape.
       statement (it carries a comment or assigns the result) cannot be
       compared and does not credit; a call to another callee, or a line
       with no old counterpart, does.
+      The other checks of the recorded call (`mock_call_checks.rs`, #23273)
+      credit under the one-call condition: the owner names `p.m` once, uses
+      `p` only to read its other attributes or to compare it by `is`, and
+      has no loop, comprehension, `lambda`, `match` or nested definition;
+      the test has none either, calls the owner once with `L`, and
+      otherwise only reads `L` or sets a `return_value` or `side_effect`.
+      Then these credit when every argument they give is pinned:
+      `L.m.assert_called_with(..)`; `L.m.assert_any_call(..)` and
+      `L.m.assert_has_calls([call(..)])` or `L.assert_has_calls([call.m(..)])`
+      when the test binds `L` itself; and an equality of `L.m.call_args` or
+      `L.m.call_args_list[0]` with `call(..)`, of `L.m.call_args_list` or
+      `L.m.mock_calls` with `[call(..)]`, and of `L.mock_calls` or
+      `L.method_calls` with `[call.m(..)]`. An equality on `.args` / `[0]`,
+      `.kwargs` / `[1]` or one item of them, also through a local bound once
+      (`_, kwargs = L.m.call_args`), credits only when that part changed.
+      Every one of these checks, `assert_called_once_with` included, needs
+      arguments that differ for the input of the test. Where both lines'
+      argument can be worked out from the literals of the test's call
+      (`argument_values.rs`: arithmetic, comparisons, `and` / `or`, plain
+      builtins and text methods), the two values decide: `n > 5` made
+      `n > 3` does not credit with `n = 10`. A condition that cannot be
+      worked out does not credit; any other argument keeps the text rule.
     - `self.a = ...` or an augmented assignment in a method owner:
       `L.a`, where `L` is a local bound to the owner's class whose
       method the test calls (rule 9's bound receiver).

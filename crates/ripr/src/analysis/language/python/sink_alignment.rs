@@ -1170,6 +1170,8 @@ pub(super) struct AlignmentSite<'a> {
     pub(super) self_returned_fields: &'a [String],
     /// The result fields a changed constructor argument leaves alone (#21283).
     pub(super) fields_apart: Option<&'a FieldsApart>,
+    /// The owner of a changed call on one of its parameters (#23273).
+    pub(super) owner_call: Option<&'a super::mock_call_checks::OwnerCall>,
     /// The changed line stores a value that the owner's result cannot carry
     /// and no test reads another way (#17962, [`super::result_unread_store`]).
     pub(super) unread_store: bool,
@@ -1628,6 +1630,7 @@ pub(super) fn sink_alignment_and_rows(
         unreturned_field_store,
         self_returned_fields,
         fields_apart,
+        owner_call,
         unread_store,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
@@ -2363,7 +2366,19 @@ pub(super) fn sink_alignment_and_rows(
             (method_owner_identity(unit)
                 || free_fn_module_identity(unit)
                 || calls_owner_through_module(test, owner))
-            .then(|| EffectReads::of(effect, test, owner, guard_entered))
+            .then(|| {
+                let reads = EffectReads::of(effect, test, owner, guard_entered);
+                match owner_call {
+                    Some(call) => reads.with_mock_checks(
+                        effect,
+                        test,
+                        owner,
+                        call,
+                        (line_text, old_line_text),
+                    ),
+                    None => reads,
+                }
+            })
         }))
     });
     let effect_observed = |unit: &AlignmentUnit<'_>| {
