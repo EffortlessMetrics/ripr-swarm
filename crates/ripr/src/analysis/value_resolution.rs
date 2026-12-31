@@ -840,6 +840,31 @@ fn extract_let_bindings(body: &str) -> BTreeMap<String, String> {
     out
 }
 
+fn extract_owner_call_let_bindings(body: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let cleaned = strip_comments_and_strings(body);
+    for start in find_all(&cleaned, "let ") {
+        let after_let = &cleaned[start + 4..];
+        let stmt_end = top_level_semicolon(after_let).unwrap_or(after_let.len());
+        let stmt = &after_let[..stmt_end];
+        let Some(eq_idx) = first_single_eq(stmt) else {
+            continue;
+        };
+        let (lhs, rhs) = stmt.split_at(eq_idx);
+        let rhs = rhs[1..].trim();
+        let ident_part = lhs.split(':').next().unwrap_or(lhs).trim();
+        let ident = ident_part.strip_prefix("mut ").unwrap_or(ident_part).trim();
+        if !is_simple_identifier(ident) {
+            continue;
+        }
+        if !admitted_let_binding_rhs(rhs) {
+            continue;
+        }
+        out.insert(ident.to_string(), rhs.to_string());
+    }
+    out
+}
+
 /// The literal a test body binds to `ident` through `let IDENT = LITERAL;`
 /// (the same scan [`ValueEnvFacts`] uses), for consumers that resolve one
 /// owner-call argument without a repo seam (the check-path activation
@@ -851,7 +876,7 @@ pub(crate) fn test_let_bound_literal(body: &str, ident: &str) -> Option<String> 
     if !test_has_one_immutable_let_before(body, ident, body.len()) {
         return None;
     }
-    extract_let_bindings(body)
+    extract_owner_call_let_bindings(body)
         .remove(ident)
         .map(let_binding_owner_input_spelling)
 }
@@ -1619,7 +1644,15 @@ fn split_constant_offset(rhs: &str) -> Option<(&str, char, &str)> {
 }
 
 fn parse_integer_literal(value: &str) -> Option<i128> {
-    parse_rust_integer_literal(value)
+    let normalized: String = value.trim().chars().filter(|ch| *ch != '_').collect();
+    normalized.parse::<i128>().ok()
+}
+
+/// Whether a `let` RHS may be indexed for owner-call activation (#21878).
+/// Broader than [`looks_like_literal`] so radix and typed-suffix integers keep
+/// source spelling without widening [`ValueEnvFacts`] literal admission.
+fn admitted_let_binding_rhs(rhs: &str) -> bool {
+    looks_like_literal(rhs) || is_rust_integer_literal(rhs)
 }
 
 fn is_unconditional_test_statement(body: &str, offset: usize) -> bool {
@@ -2691,11 +2724,8 @@ fn looks_like_literal(expr: &str) -> bool {
     if trimmed.starts_with('"') || trimmed.starts_with('\'') {
         return true;
     }
-    // Numeric literal (decimal, float, or radix-prefixed integer).
+    // Numeric literal (with optional negative sign, `_`, and float `.`).
     let body = trimmed.strip_prefix('-').unwrap_or(trimmed);
-    if is_rust_integer_literal(trimmed) {
-        return true;
-    }
     if !body.is_empty()
         && body.chars().next().is_some_and(|c| c.is_ascii_digit())
         && body
