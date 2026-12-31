@@ -192,6 +192,10 @@ fn a_moved_folder_keeps_its_modules_below_it() -> Result<(), String> {
     ] {
         assert_eq!(class(edited, &files)?, "exposed", "{edited}");
     }
+    // An inline module of the folder's name loads nothing from it.
+    let inline = format!("{library}pub mod objects {{\n    pub fn o() {{}}\n}}\n");
+    let settled = files(inline, "mod tree;\n", helper.clone(), "src/unused.rs");
+    assert_eq!(class("src/lib.rs", &settled)?, "exposed");
     // A second move inside the folder, and a file at the declared place, do
     // not settle.
     for (folder, extra) in [

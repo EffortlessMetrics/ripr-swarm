@@ -272,7 +272,7 @@ out-of-line `mod name;` that its file declares once, moves the file it names
 from the module path its place spells to the declaring file's path plus
 `name`, and moves nothing else. It settles when the named file is an indexed
 `src/` file of the package that declares no out-of-line module or `#[path]` of
-its own, no other declaration names it, by `#[path]` or by its place, and no
+its own, no other declaration loads it, by `#[path]` or by its place, and no
 other file sits at the default place of `name`. A named file called `mod.rs`
 may declare out-of-line modules: every `src/` file below its directory then
 moves with it, `objects/tree.rs` to `moved::tree` (#23212). The owner's identity is then

@@ -47,3 +47,18 @@ fn any_other_path_settles_nothing() {
         assert_eq!(moves(source), None, "{source}");
     }
 }
+
+#[test]
+fn an_inline_module_without_modules_loads_no_file() {
+    for (source, loads) in [
+        ("pub mod a {\n    fn f() { if x { } }\n}\nmod b;\n", false),
+        ("mod b;\n", false),
+        ("mod a;\n", true),
+        ("mod a { mod c; }\n", true),
+        ("mod a { fn f() {} }\nmod a;\n", true),
+        ("mod a { fn f() {}\n", true),
+        ("mod r#a;\n", true),
+    ] {
+        assert_eq!(super::may_load_module(source, "a"), loads, "{source}");
+    }
+}

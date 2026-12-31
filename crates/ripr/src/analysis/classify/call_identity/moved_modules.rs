@@ -8,7 +8,7 @@
 //! file keeps its own. Anything less certain answers `None`, which leaves
 //! the package's module paths unread, as before.
 
-use super::super::owner_pin::lexical_file_module_count;
+use super::super::owner_pin::{lexical_file_module_count, whole_word_offsets};
 use super::super::related_tests::normalize_path;
 use super::{
     RustIndex, custom_lib_root_placement, file_module_segments, has_path_attribute, package_key,
@@ -76,6 +76,39 @@ fn module_spellings(masked: &str, name: &str) -> usize {
         .count()
 }
 
+/// Whether a `mod name` of `masked` may load a file: any spelling but an
+/// inline body that spells no `mod` itself.
+fn may_load_module(masked: &str, name: &str) -> bool {
+    let inline = whole_word_offsets(masked, "mod")
+        .into_iter()
+        .filter(|offset| {
+            masked[offset + "mod".len()..]
+                .trim_start()
+                .strip_prefix(name)
+                .and_then(|rest| rest.trim_start().strip_prefix('{'))
+                .and_then(|rest| rest.get(..block_length(rest)?))
+                .is_some_and(|body| whole_word_offsets(body, "mod").is_empty())
+        })
+        .count();
+    module_spellings(masked, name) > inline
+}
+
+/// The length of the block body `masked` starts inside of.
+fn block_length(masked: &str) -> Option<usize> {
+    let mut depth = 1_usize;
+    masked
+        .char_indices()
+        .find(|(_, ch)| {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        })
+        .map(|(at, _)| at)
+}
+
 /// The module segments of every file the moves of `package` place, keyed by
 /// normalized path, or `None` when one of them does not settle.
 pub(super) fn moved_module_segments(
@@ -117,7 +150,7 @@ pub(super) fn moved_module_segments(
             let declared_in_place = !(above == parent && stem == name)
                 && by_place.get(above).into_iter().flatten().any(|path| {
                     sources.get(path).is_some_and(|source| {
-                        module_spellings(&mask_comments_and_strings(source), stem) > 0
+                        may_load_module(&mask_comments_and_strings(source), stem)
                     })
                 });
             let mut segments = parent.clone();
