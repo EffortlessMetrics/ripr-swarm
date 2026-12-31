@@ -316,14 +316,6 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
-    if let Some(branch) = tail_if_parameter_branches(probe, owner_fn) {
-        return vec![flow_sink(
-            FlowSinkKind::ReturnValue,
-            branch.text,
-            branch.line,
-            owner,
-        )];
-    }
     // An `if` that sets a local which the function returns (#21472).
     if let Some((function, local)) = owner_fn.and_then(|function| {
         super::returned_local::local_changed_under(&function.body, &probe.expression)
@@ -333,6 +325,14 @@ fn predicate_flow_sinks(
             FlowSinkKind::ReturnValue,
             local,
             tail_line(function),
+            owner,
+        )];
+    }
+    if let Some(branch) = tail_if_parameter_branches(probe, owner_fn) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            branch.text,
+            branch.line,
             owner,
         )];
     }
