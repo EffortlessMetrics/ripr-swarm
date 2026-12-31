@@ -1,21 +1,18 @@
 //! #20831: whether the tests of a change all agree with both of its versions.
 //!
 //! An assertion whose operands have one value on both versions observes nothing
-//! of a change that another input shows. It says nothing against the test when
-//! no input shows the change: `price * qty` rewritten as `qty * price` has one
-//! value everywhere, and the test that pins it still pins the behavior. So the
-//! versions are run on the numbers and texts the code and its tests spell, and
-//! the question is asked only when one of these inputs tells them apart.
+//! of a change that another input shows. When no input shows it (`price * qty`
+//! as `qty * price`), the test still pins the behavior. So the versions are run
+//! on the numbers and texts the code and its tests spell, and the question is
+//! asked only when one of these inputs tells them apart.
 //!
-//! One assertion that tells the versions apart is enough for the tests to
-//! notice the change, wherever it stands. An exact assertion on the owner that
-//! is not read may be that one, so it leaves the credit as it was, and so does
-//! a test that may run the owner without naming it.
+//! One assertion that tells the versions apart is enough. An exact assertion on
+//! the owner that is not read may be that one, so it leaves the credit as it
+//! was, and so does a test that may run the owner without naming it.
 
-use super::Operand;
 use super::float::{Float, Width};
 use super::{
-    OperandFiles, Reading, baseline_text, count_name_tokens, invisibility_operands,
+    Operand, OperandFiles, Reading, baseline_text, count_name_tokens, invisibility_operands,
     mask_comments_and_strings, parse_clean_source_file_memoized, versions,
 };
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary, TestFact as TestSummary};
