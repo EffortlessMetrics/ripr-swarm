@@ -168,6 +168,8 @@ mod context_json_schema;
 mod context_packet_totals;
 #[path = "crate_alias_inline_owner.rs"]
 mod crate_alias_inline_owner;
+#[path = "crate_macro_reach.rs"]
+mod crate_macro_reach;
 #[path = "crate_private_owner.rs"]
 mod crate_private_owner;
 #[path = "crate_qualified_entry_reach.rs"]
