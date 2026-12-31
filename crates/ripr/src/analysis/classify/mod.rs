@@ -307,11 +307,11 @@ pub(in crate::analysis) use owner_pin::constant_body::{
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
 pub(in crate::analysis) use owner_pin::{
-    AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
-    claims_payload_eq_candidates, direct_call_name, early_err_may_share_its_value,
-    equality_condition_operands, expected_operand_value, function_declaration_is_async,
-    helper_pins_owner_call, literal_matches_assertion_operands, matches_owner_ok,
-    offset_core_is_primitive_integer, owner_builds_declared_error_variant,
+    AssertionRefusal, EditedFiles, ExpectedNames, OwnerPinSyntax, OwnerReturnPin,
+    WithheldMacroBindings, claims_payload_eq_candidates, direct_call_name,
+    early_err_may_share_its_value, equality_condition_operands, expected_operand_value,
+    function_declaration_is_async, helper_pins_owner_call, literal_matches_assertion_operands,
+    matches_owner_ok, offset_core_is_primitive_integer, owner_builds_declared_error_variant,
     owner_file_keeps_integer_names, owner_uses_rebound_integer_name, pin_scope_needs,
     returned_closure_pin_required, targeted_free_call_reaches_owner, targeted_name_is_alias,
     targeted_type_name_is_unresolved, trait_impl_self_type_names, whole_word_offsets,
@@ -332,6 +332,7 @@ pub(in crate::analysis) use panic_text_change::{
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
+pub(in crate::analysis) use propagation_witness::error_payload_witness;
 pub(in crate::analysis) use propagation_witness::owned_text_return_witness;
 pub(in crate::analysis) use propagation_witness::{
     ENTERED_EXIT_LIMITATION, PathCompleteness, entered_exit_witness,

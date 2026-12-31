@@ -30,7 +30,15 @@ fn analyze_output(definition: &str, body: &str) -> Result<CheckOutput, String> {
         ),
         (
             "src/lib.rs",
-            include_str!("../../../fixtures/match_arm_shadowed_assert/input/src/lib.rs").to_owned(),
+            format!(
+                "{}{}",
+                if body == GLOB_BINDABLE_BODY {
+                    NO_STD
+                } else {
+                    ""
+                },
+                include_str!("../../../fixtures/match_arm_shadowed_assert/input/src/lib.rs")
+            ),
         ),
         (
             "diff.patch",
@@ -243,10 +251,13 @@ fn shadowed_and_deferred_helper_assertions_are_refused() -> Result<(), String> {
         false,
     )
 }
-/// `vec!` is a name a foreign glob can bind; a glob cannot rebind the bare
-/// `assert!` or `matches!` (#16060).
+/// `vec!` is a name a foreign glob can bind in a `no_std` crate; a glob cannot
+/// rebind the bare `assert!` or `matches!` (#16060), nor `vec!` where the `std`
+/// prelude has it too (#21719).
 const GLOB_BINDABLE_BODY: &str =
     "let _ = vec![0u8];\nassert!(matches!(actual, super::SelectionRequest::Unresolved(_)));";
+/// It stands on the line of the first item, so the diff's line numbers hold.
+const NO_STD: &str = "#![no_std] extern crate std; ";
 #[test]
 fn plain_import_binding_the_std_root_keeps_the_glob_foreign() -> Result<(), String> {
     let body = GLOB_BINDABLE_BODY;

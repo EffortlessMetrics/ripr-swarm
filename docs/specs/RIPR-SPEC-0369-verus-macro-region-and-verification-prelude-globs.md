@@ -273,6 +273,16 @@ every trusted name. An explicit import, a `macro_rules!` definition, a
 `#[macro_use]` crate and an item-position macro keep their sites. `#![no_core]`
 crates (unstable, rustc-internal) are not modeled.
 
+A private glob in a crate that links `std` implicitly reports no site for
+`vec`, `format`, `print`, `println`, `eprint`, `eprintln` and `dbg` either
+(#21719): the `std` macro prelude supplies them and rustc gives the same error
+(each checked with rustc 1.95 and 1.100). Otherwise one `format!` nested in
+another beside `use colored::*` refused every test that uses `format!`. ripr
+reads each file that may be the crate root of the target, from the manifest and
+Cargo's usual places, and a mention of `no_std` in any of them, or a root it
+cannot read, keeps the site. So does a public glob, which a `#![no_std]` crate
+may read.
+
 An item-position `include!` (at a file's top level or in an inline module,
 any spelling: `std::include!`, `r#include!`) whose path is not one string
 literal reports a site for every trusted name. A literal path names a
