@@ -1,20 +1,26 @@
 //! Which equality of a test passes on the changed owner alone (#22921), and
-//! the tests in which none is sure to.
+//! the tests in which none is sure to. Then the ones that pass on both versions
+//! although the two values differ (#22932).
 
 use super::*;
 
 const SIZE: &str =
     "export function f(n: number): any {\n  return n > @@ ? \"big\" : \"small\";\n}\n";
 
-/// Whether the equality of `body` notices that
-/// `10` became `11` in `owner`. The one `expect(..).matcher(..)` whose
-/// observed side starts at `seen` is read.
-fn notices(owner: &str, body: &str, seen: &str) -> Option<bool> {
+/// `owner` with `10` and with `11` in place of `@@`, and the one
+/// `expect(..).matcher(..)` of `body` whose observed side starts with `seen`.
+fn versions(owner: &str, body: &str, seen: &str) -> Option<(OwnerVersions, Vec<ObservingFile>)> {
     let test = format!("import {{ f }} from \"./m\";\n{body}\n");
     let start = test.find(&format!("expect({seen}"))? + "expect(".len();
     let (observed, rest) = test.get(start..)?.split_once(").to")?;
     let (matcher, rest) = rest.split_once('(')?;
-    let expected = rest.split_once(");")?.0;
+    let expected = rest.split_once(");")?.0.to_string();
+    let equality = match matcher {
+        "Be" => Equality::Same,
+        "Equal" => Equality::Content,
+        "StrictEqual" => Equality::StrictContent,
+        _ => return None,
+    };
     let line = |limit: &str| -> Option<(String, Range<u32>)> {
         let source = owner.replace("@@", limit);
         let from = source.find("  return")?;
@@ -22,33 +28,58 @@ fn notices(owner: &str, body: &str, seen: &str) -> Option<bool> {
         Some((source, u32::try_from(from).ok()?..u32::try_from(to).ok()?))
     };
     let ((old_source, old_line), (new_source, new_line)) = (line("10")?, line("11")?);
-    let found = assertion_that_notices(
-        OwnerVersions {
-            file: PathBuf::from("m.ts"),
-            name: "f".to_string(),
-            class: None,
-            old_source,
-            new_source,
-            before_edit: None,
-            old_line,
-            new_line,
-            load: Box::new(|_, _| None),
-        },
-        vec![ObservingFile {
-            path: PathBuf::from("m.test.ts"),
-            source: test.clone(),
-            receivers: Vec::new(),
-            observed: vec![Observed {
-                text: observed.to_string(),
-                start: Some(u32::try_from(start).ok()?),
-                by_content: matcher != "Be",
-                expected: None,
-                computed: Some(expected.to_string()),
-                throws: false,
-            }],
-        }],
-    );
-    Some(found.is_some())
+    let versions = OwnerVersions {
+        file: PathBuf::from("m.ts"),
+        name: "f".to_string(),
+        class: None,
+        old_source,
+        new_source,
+        before_edit: None,
+        old_line,
+        new_line,
+        load: Box::new(|_, _| None),
+    };
+    let observed = Observed {
+        text: observed.to_string(),
+        start: Some(u32::try_from(start).ok()?),
+        by_content: equality != Equality::Same,
+        expected: None,
+        computed: Some(expected.clone()),
+        throws: false,
+        equality: Some((equality, expected)),
+    };
+    let file = ObservingFile {
+        path: PathBuf::from("m.test.ts"),
+        source: test,
+        receivers: Vec::new(),
+        observed: vec![observed],
+    };
+    Some((versions, vec![file]))
+}
+
+/// Whether that equality holds on the version with `11` alone.
+fn notices(owner: &str, body: &str, seen: &str) -> Option<bool> {
+    let (owner, files) = versions(owner, body, seen)?;
+    Some(assertion_that_notices(owner, files).is_some())
+}
+
+/// Whether the test passes on both versions as far as that equality goes, and
+/// which other parts of the test the answer rests on.
+fn unseen(owner: &str, body: &str, seen: &str) -> Option<Option<Vec<String>>> {
+    let (owner, files) = versions(owner, body, seen)?;
+    let source = files.first()?.source.clone();
+    let parts = |unseen: Unseen| -> Option<Vec<String>> {
+        let ran = unseen.ran.first()?.iter();
+        ran.map(|part| {
+            Some(
+                source
+                    .get(part.start as usize..part.end as usize)?
+                    .to_string(),
+            )
+        })
+        .collect()
+    };
+    Some(change_is_unseen(owner, files).and_then(parts))
 }
 
 fn in_a_test(body: &str) -> String {
@@ -192,4 +223,108 @@ fn values_that_equalities_compare_in_ways_of_their_own_grant_nothing() {
     let body = in_a_test("expect(f(11)).toEqual({ b: [2], a: null });");
     let plain = owner("{ a: null, b: [1] }", "{ a: null, b: [2] }");
     assert_eq!(notices(&plain, &body, "f"), Some(true));
+}
+
+#[test]
+fn a_condition_that_passes_over_the_assertion_hides_the_edit() {
+    for (body, condition) in [
+        (
+            "const r = f(11);\n if (r === \"small\") {\n expect(r).toBe(\"small\");\n }",
+            "r === \"small\"",
+        ),
+        (
+            "const r = f(11);\n if (r === \"big\") return;\n expect(r).toBe(\"small\");",
+            "r === \"big\"",
+        ),
+        (
+            "if (f(20) === \"small\") expect(f(11)).toBe(\"small\");",
+            "f(20) === \"small\"",
+        ),
+    ] {
+        let seen = if body.contains("const r") { "r" } else { "f" };
+        let read = unseen(SIZE, &in_a_test(body), seen);
+        assert_eq!(read, Some(Some(vec![condition.to_string()])), "{body}");
+    }
+}
+
+#[test]
+fn a_condition_whose_other_way_may_fail_the_test_is_not_passed_over() {
+    let r = "const r = f(11);\n";
+    for body in [
+        "if (r === \"big\") throw new Error(r);\n expect(r).toBe(\"small\");",
+        "if (r === \"big\") {\n throw new Error(r);\n }\n expect(r).toBe(\"small\");",
+    ] {
+        assert_eq!(
+            unseen(SIZE, &in_a_test(&format!("{r} {body}")), "r"),
+            Some(None),
+            "{body}"
+        );
+    }
+    // The other way is not read, so the caller sees a use of `r` left over.
+    for body in [
+        "if (r === \"small\") {\n expect(r).toBe(\"small\");\n } else {\n fail();\n }",
+        "if (r === \"small\") {\n note(r);\n expect(r).toBe(\"small\");\n }",
+        "if (r === \"big\") {\n fail();\n return;\n }\n expect(r).toBe(\"small\");",
+        "if (r === \"big\") return fail();\n expect(r).toBe(\"small\");",
+    ] {
+        let read = unseen(SIZE, &in_a_test(&format!("{r} {body}")), "r");
+        assert_eq!(read, Some(Some(Vec::new())), "{body}");
+    }
+    let counted =
+        "expect.assertions(1);\n if (f(11) === \"small\") {\n expect(f(11)).toBe(\"small\");\n }";
+    assert_eq!(unseen(SIZE, &in_a_test(counted), "f"), Some(None));
+}
+
+#[test]
+fn to_equal_passes_over_classes_and_undefined_members() {
+    let owner = |old: &str, new: &str| {
+        format!(
+            "class Box {{\n  constructor(public a: number) {{}}\n}}\nexport function f(n: number): any {{\n  return n > @@ ? {old} : {new};\n}}\n"
+        )
+    };
+    for (old, new, matcher, expected, hides) in [
+        ("{ a: 1 }", "new Box(1)", "Equal", "{ a: 1 }", true),
+        ("{ a: 1 }", "new Box(1)", "StrictEqual", "{ a: 1 }", false),
+        ("{ a: 1 }", "new Box(2)", "Equal", "{ a: 2 }", false),
+        (
+            "{ a: 1 }",
+            "{ a: 1, b: undefined }",
+            "Equal",
+            "{ a: 1 }",
+            true,
+        ),
+        (
+            "{ a: 1, c: undefined }",
+            "{ a: 1, b: undefined }",
+            "Equal",
+            "{ a: 1, b: undefined }",
+            true,
+        ),
+        (
+            "{ a: 1 }",
+            "{ a: 1, b: undefined }",
+            "StrictEqual",
+            "{ a: 1, b: undefined }",
+            false,
+        ),
+        (
+            "{ a: 1 }",
+            "{ a: 1, b: null }",
+            "Equal",
+            "{ a: 1, b: null }",
+            false,
+        ),
+        (
+            "[{ a: 1 }]",
+            "[{ a: 1, b: undefined }]",
+            "Equal",
+            "[{ a: 1 }]",
+            true,
+        ),
+        ("0", "-0", "Equal", "-0", false),
+    ] {
+        let body = in_a_test(&format!("expect(f(11)).to{matcher}({expected});"));
+        let read = unseen(&owner(old, new), &body, "f").map(|read| read.is_some());
+        assert_eq!(read, Some(hides), "{old} {new} {matcher}");
+    }
 }

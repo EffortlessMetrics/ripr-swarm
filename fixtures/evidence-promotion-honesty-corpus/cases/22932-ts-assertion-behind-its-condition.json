@@ -1,0 +1,23 @@
+{
+  "id": "ts_assertion_behind_its_condition",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_assertion_behind_its_condition",
+  "vector": "a_condition_keeps_the_assertion_from_failing",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+# Registers assertions that pass on both versions (#22932).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::a_condition_that_passes_over_the_assertion_hides_the_edit",
+  "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::a_condition_whose_other_way_may_fail_the_test_is_not_passed_over",
+  "crates/ripr/src/analysis/language/typescript/version_run/noticed_tests.rs::to_equal_passes_over_classes_and_undefined_members",
+]
+fixtures = [
+  "fixtures/typescript_assertion_behind_its_condition",
+  "fixtures/typescript_assertion_behind_condition_throws_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_assertion_behind_its_condition",
+  "fixtures/typescript_assertion_behind_condition_throws_control",
+]

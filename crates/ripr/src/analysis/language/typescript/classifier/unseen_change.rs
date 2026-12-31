@@ -25,9 +25,9 @@ use super::{
 use crate::analysis::language::typescript::replaced_builtins::may_replace_a_builtin;
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    BeforeEdit, Load, MAX_ASSERTIONS, Observed, ObservingFile, OwnerVersions, ResultsAlike,
-    ReturnsExpected, assertion_that_notices, change_is_unseen, names_from_around, results_alike,
-    results_differ, versions_that_return,
+    BeforeEdit, Equality, Load, MAX_ASSERTIONS, Observed, ObservingFile, OwnerVersions,
+    ResultsAlike, ReturnsExpected, assertion_that_notices, change_is_unseen, names_from_around,
+    results_alike, results_differ, versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -270,6 +270,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                     .clone()
                     .or_else(|| unrecorded.clone()),
                 throws,
+                // `unrecorded` is the side of a negated matcher.
+                equality: whole_equality(assertion)
+                    .filter(|_| unrecorded.is_none())
+                    // Jasmine's `toEqual` sees classes and `undefined` members.
+                    .filter(|(equality, _)| {
+                        *equality != Equality::Content || !source.contains("jasmine")
+                    }),
             };
             match files.iter_mut().find(|file| file.path == test.file) {
                 Some(file) => file.observed.push(observed),
@@ -426,14 +433,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     ))
 }
 
-/// The matchers that compare two whole values, and whether they compare
-/// arrays and objects by content.
-const EQUALITIES: [(&str, bool); 5] = [
-    ("toBe", false),
-    ("strictEqual", false),
-    ("toEqual", true),
-    ("toStrictEqual", true),
-    ("deepStrictEqual", true),
+/// The matchers that compare two whole values.
+const EQUALITIES: [(&str, Equality); 5] = [
+    ("toBe", Equality::Same),
+    ("strictEqual", Equality::Same),
+    ("toEqual", Equality::Content),
+    ("toStrictEqual", Equality::StrictContent),
+    ("deepStrictEqual", Equality::StrictContent),
 ];
 
 /// Words of a test file that may put other code in place of what it names.
@@ -526,13 +532,7 @@ pub(super) fn ts_test_that_notices(
 
 /// A strong equality with its expected side as the test writes it.
 fn equality(assertion: &TypeScriptAssertion) -> Option<Observed> {
-    let (_, by_content) = EQUALITIES
-        .iter()
-        .find(|(matcher, _)| *matcher == assertion.matcher)?;
-    let expected = assertion
-        .expected_value_or_variant
-        .as_ref()
-        .or(assertion.dynamic_expected_text.as_ref())?;
+    let (equality, expected) = whole_equality(assertion)?;
     if assertion.oracle_strength.rank() < OracleStrength::Strong.rank() || assertion.settles_subject
     {
         return None;
@@ -540,11 +540,22 @@ fn equality(assertion: &TypeScriptAssertion) -> Option<Observed> {
     Some(Observed {
         text: assertion.observed_expression.clone()?,
         start: Some(assertion.observed_start?),
-        by_content: *by_content,
+        by_content: equality != Equality::Same,
         expected: None,
         computed: Some(expected.clone()),
         throws: false,
+        equality: Some((equality, expected)),
     })
+}
+
+/// The equality of an assertion that is not negated, with its expected side.
+fn whole_equality(assertion: &TypeScriptAssertion) -> Option<(Equality, String)> {
+    let (_, equality) = EQUALITIES
+        .iter()
+        .find(|(matcher, _)| *matcher == assertion.matcher)?;
+    let expected = assertion.expected_value_or_variant.as_ref();
+    let expected = expected.or(assertion.dynamic_expected_text.as_ref())?;
+    Some((*equality, expected.clone()))
 }
 
 /// Whether `not` stands between the observed expression and its matcher, or
