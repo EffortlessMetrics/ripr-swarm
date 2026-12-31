@@ -73,7 +73,28 @@ const NEGATED_OR: &str = "pub fn own(x: i64, flag: bool) -> bool {
 }
 ";
 
+const CONSTANT: &str = "pub fn own(x: i64) -> i64 {
+    return [[2|3]];
+}
+";
+const GUARDED_CONSTANT: &str = "pub fn own(x: i64) -> i64 {
+    if x > 9 {
+        return x;
+    }
+    return [[2|3]];
+}
+";
+
 const ROWS: &[Row<'_>] = rows! {
+    // The path in front of the call does not matter (#23479).
+    "constant", CONSTANT, "assert_eq!(own(4), 3);", true;
+    "constant_path", CONSTANT, "assert_eq!(subject::constant_path::own(4), 3);", true;
+    "constant_path_neither", CONSTANT, "assert_eq!(subject::constant_path_neither::own(4), 4);", false;
+    "guarded_constant_path", GUARDED_CONSTANT, "assert_eq!(subject::guarded_constant_path::own(4), 3);", true;
+    "guarded_constant_path_past", GUARDED_CONSTANT, "assert_eq!(subject::guarded_constant_path_past::own(12), 12);", false;
+    "guarded_path", GUARDED, "assert_eq!(subject::guarded_path::own(101, \"ab\"), \"ab-101\");", true;
+    // Another module's function of that name.
+    "constant_elsewhere", CONSTANT, "assert_eq!(subject::constant::own(4), 3);", false;
     "guarded", GUARDED, "assert_eq!(own(101, \"ab\"), \"ab-101\");", true;
     "guarded_reversed", GUARDED, "assert_eq!(\"ab-101\".to_string(), own(101, \"ab\"));", true;
     "arms", ARMS, "assert_eq!(own(101, \"ab\"), \"ab-101\");", true;
