@@ -885,3 +885,44 @@ fn a_class_component_counts_where_a_test_renders_it() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// validator.js calls each function by the name in its tables (#23658).
+#[test]
+fn a_function_that_tests_call_by_its_name_as_text_may_be_run() -> Result<(), String> {
+    const INDEX: &str = "import { width } from \"./width\";\nconst other = (n: number) => n;\nexport { other };\nexport default { width, other };\n";
+    const HELPER: &str = "import lib from \"../src/index\";\nexport default function check(o: any) {\n  o.rows.forEach(([n, want]: number[]) => {\n    if ((lib as any)[o.name](n) !== want) { throw new Error(\"wrong\"); }\n  });\n}\n";
+    const LOOP: &str = "[\"width\", \"other\"].forEach((name) => {\n  it(name, () => { expect(typeof (lib as any)[name](1)).toBe(\"number\"); });\n});";
+    let table = "import check from \"./helpers\";\nit(\"adds\", () => { check({ name: \"width\", rows: [[1, 2]] }); });";
+    let silent = "import lib from \"../src/index\";\nexport default function check(o: any) { return (lib as any)[o.name](1); }\n";
+    let other = "import { other } from \"../src/index\";\nconst lib = { other };\nexport default function check(o: any) { if (!(lib as any)[o.name]) { throw new Error(\"no\"); } }\n";
+    for (label, helper, test, expected) in [
+        ("name-table", HELPER, table.to_string(), UNKNOWN),
+        ("name-loop", HELPER, format!("import lib from \"../src/index\";\n{LOOP}"), UNKNOWN),
+        ("name-namespace", HELPER, format!("import * as lib from \"../src/width\";\n{LOOP}"), UNKNOWN),
+        // The table asks for another function.
+        ("name-other", HELPER, table.replace("\"width\"", "\"other\""), GAP),
+        ("name-in-words", HELPER, table.replace("\"width\"", "\"no width\""), GAP),
+        ("name-elsewhere", other, table.to_string(), GAP),
+        ("name-silent", silent, table.to_string(), GAP),
+        ("name-fixed", HELPER, "import lib from \"../src/index\";\nit(\"width\", () => { expect(lib[\"other\"](1)).toBe(1); });".to_string(), GAP),
+        ("name-mocked", HELPER, format!("vi.mock(\"../src/width\");\n{table}"), GAP),
+        ("name-no-test", HELPER, "import check from \"./helpers\";\nexport const run = () => check({ name: \"width\", rows: [] });".to_string(), GAP),
+    ] {
+        let test = format!("import {{ expect, it, vi }} from \"vitest\";\n{test}\n");
+        let files = [
+            ("src/width.ts", CHANGED),
+            ("src/index.ts", INDEX),
+            ("test/helpers.ts", helper),
+            ("test/tables.test.ts", &test),
+        ];
+        let finding = finding(label, "src/width.ts", &files)?;
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
+        let named = finding
+            .missing
+            .iter()
+            .any(|line| line.contains("`test/tables.test.ts` uses `lib[\"width\"]`"));
+        assert_eq!(named, expected == UNKNOWN, "{label}: {:?}", finding.missing);
+        assert!(finding.related_tests.is_empty(), "{label}");
+    }
+    Ok(())
+}
