@@ -832,6 +832,58 @@ fn a_test_gate_resolves_with_test_as_the_build_flag() {
 }
 
 #[test]
+fn cargo_target_cfg_does_not_treat_bare_linux_as_target_os() {
+    use super::cargo_target_cfg_predicate_is_active;
+    use std::collections::BTreeSet;
+    let defaults = BTreeSet::new();
+    assert!(
+        !cargo_target_cfg_predicate_is_active("unix", &defaults, false),
+        "host cfg atoms are inactive when the workspace may select another target"
+    );
+    assert!(
+        !cargo_target_cfg_predicate_is_active("test", &defaults, true),
+        "`test` is not in rustc cfg for target dependency tables"
+    );
+    assert!(
+        !cargo_target_cfg_predicate_is_active("feature = \"on\"", &defaults, true),
+        "`feature` predicates are invalid in target dependency tables"
+    );
+    if cfg!(target_os = "linux") {
+        assert!(
+            !cargo_target_cfg_predicate_is_active("linux", &defaults, true),
+            "bare `linux` is not a rustc cfg option"
+        );
+        assert!(
+            !cargo_target_cfg_predicate_is_active("not(linux)", &defaults, true),
+            "`not(linux)` is unsettled without a `linux` atom"
+        );
+        assert!(cargo_target_cfg_predicate_is_active(
+            "target_os = \"linux\"",
+            &defaults,
+            true,
+        ));
+        for predicate in [
+            "any(linux, target_os = \"linux\")",
+            "any(target_os = \"linux\", linux)",
+        ] {
+            assert!(
+                cargo_target_cfg_predicate_is_active(predicate, &defaults, true),
+                "operand order must not hide a decisive `any` arm: {predicate}"
+            );
+        }
+        for predicate in [
+            "all(target_os = \"windows\", linux)",
+            "all(linux, target_os = \"windows\")",
+        ] {
+            assert!(
+                !cargo_target_cfg_predicate_is_active(predicate, &defaults, true),
+                "operand order must not hide a decisive `all` arm: {predicate}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_test_gate_negating_a_non_host_target_resolves_on_a_native_host_build() {
     use super::{NATIVE_HOST_TEST_BUILD, test_gate_is_default_enabled};
     use std::collections::BTreeSet;

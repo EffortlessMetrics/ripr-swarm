@@ -742,7 +742,10 @@ fn scope_contains_test_fn(
     let expected = normalize_test_fn_text(rendered);
     // A previous ripr wrote an earlier prompt for this same test. Match
     // those complete renderings too so --write preserves an existing stub.
-    let mut previous: Vec<String> = whole_chain_prompt(seam, &expected).into_iter().collect();
+    let mut previous: Vec<String> = whole_chain_prompt(seam, &expected)
+        .into_iter()
+        .chain(beside::without_asks(&expected))
+        .collect();
     if expected.contains(PREDICATE_CHANGE_HINT) {
         // Every prompt in the stub: one per mutable output.
         let endings: Vec<String> = std::iter::once(&expected)
@@ -2436,7 +2439,7 @@ fn input_hint(
         RequiredDiscriminator::MatchArmTaken { arm } if !arm.trim().is_empty() => {
             format!(" so the `{}` arm runs", one_line(arm))
         }
-        _ => String::new(),
+        _ => beside::ask(source, seam, binding),
     }
 }
 
@@ -3208,6 +3211,7 @@ fn escape(text: &str) -> String {
         .replace('}', "}}")
 }
 
+mod beside;
 mod boundary_reads;
 mod expected_value;
 use expected_value::{Replaced, Siblings, expected_value, logical_extent, siblings};

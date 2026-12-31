@@ -1862,6 +1862,26 @@ impl OwnerReach<'_, '_> {
         )
     }
 
+    /// #21039: whether a value the owner returned may reach `assertion`
+    /// through the test's locals (`other_receiver_method`).
+    pub(in crate::analysis) fn owner_result_may_reach_assertion(
+        &self,
+        owner: &FunctionSummary,
+        test: &TestFact,
+        assertion: &OracleFact,
+    ) -> bool {
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        super::other_receiver_method::owner_result_may_reach_assertion(
+            self.index,
+            test,
+            owner,
+            assertion,
+            &|name| self.reaching.contains(name) || closure.contains(name),
+        )
+    }
+
     /// Shape only selects a candidate. The existing binding authority must
     /// establish the actual call in this assertion before it can refuse credit.
     fn assertion_names_candidate(

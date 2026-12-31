@@ -38,8 +38,8 @@ use super::related_tests::{
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, is_test_file};
 use super::table_reads::{
-    LexedSource, dict_literal_names, dict_literal_names_lexed, unsafe_table_uses,
-    unsafe_table_uses_lexed,
+    LexedSource, dict_literal_names, dict_literal_names_lexed, unsafe_foreign_table_uses,
+    unsafe_table_uses,
 };
 use super::{PythonAssertion, PythonOwner, PythonTest, expr_full_name};
 use crate::analysis::committed_source::{read_bytes_at, read_dir_at};
@@ -625,7 +625,7 @@ pub(super) struct ForeignLexes {
     pub(super) dict_literal_names: Vec<String>,
     /// [`import_words`], in source order.
     pub(super) import_words: Vec<String>,
-    /// [`unsafe_table_uses`] of every name, sorted: the uses of the
+    /// [`unsafe_foreign_table_uses`] of every name, sorted: the uses of the
     /// workspace's tables are this list filtered to them.
     pub(super) unsafe_names: Vec<String>,
     /// [`names_may_differ`], which lexes a source holding non-ASCII text.
@@ -641,7 +641,7 @@ impl ForeignLexes {
                 .into_iter()
                 .map(str::to_string)
                 .collect(),
-            unsafe_names: unsafe_table_uses_lexed(source, &lexed, &|_| true, None)
+            unsafe_names: unsafe_foreign_table_uses(source, &lexed, &|_| true)
                 .into_iter()
                 .collect(),
             loose_names: names_may_differ(source),
@@ -2122,17 +2122,21 @@ fn scan_source<'a>(
             .collect();
         debug_assert_eq!(
             supplied,
-            unsafe_table_uses(source, &|word| tables.contains(word), None)
-                .into_iter()
-                .collect::<Vec<_>>(),
+            unsafe_foreign_table_uses(source, &LexedSource::new(source), &|word| {
+                tables.contains(word)
+            })
+            .into_iter()
+            .collect::<Vec<_>>(),
             "{}: supplied unsafe table uses differ from the source's",
             file.display()
         );
         supplied
     } else {
-        unsafe_table_uses(source, &|word| tables.contains(word), None)
-            .into_iter()
-            .collect()
+        unsafe_foreign_table_uses(source, &LexedSource::new(source), &|word| {
+            tables.contains(word)
+        })
+        .into_iter()
+        .collect()
     };
     // Reflection reaches a module's dict without naming it, or with a name
     // built at runtime (`getattr(module, n)`, `dir(module)`,

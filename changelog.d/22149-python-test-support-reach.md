@@ -1,3 +1,3 @@
 <!-- section: Bug Fixes -->
 
-Python related-test reach now follows aliasing helpers in `tests/helpers.py` and `tests/test_utils.py`, package `__all__` star exports of a submodule, and package `__getattr__` lazy imports when deciding whether an unread test may still reach the edited function (#22149).
+When a package `__init__.py` lists a submodule in `__all__`, an unread test that does `from pkg import *` and calls `m.check(...)` can now count toward exposing an edit in `pkg/m.py` (#22149).

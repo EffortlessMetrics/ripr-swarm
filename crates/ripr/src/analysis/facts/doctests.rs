@@ -513,6 +513,37 @@ pub(crate) fn test_gate_is_default_enabled(
         .is_some_and(|args| gate_is_provably_true_in(args, defaults, "test"))
 }
 
+/// Whether a hint-only `cfg_attr` predicate is provably on in a plain `cargo
+/// test` build (#15274, #7724). Used when owner-pin nesting sees a `cfg_attr`
+/// that cannot remove the item but may still name a feature or `test`.
+pub(crate) fn cfg_attr_hint_only_holds_by_default(
+    attribute: &str,
+    defaults: Option<&BTreeSet<String>>,
+) -> bool {
+    let Some(defaults) = defaults else {
+        return false;
+    };
+    if !crate::analysis::facts::cfg_predicates::cfg_attr_cannot_gate_item(attribute) {
+        return false;
+    }
+    let Some((path, args)) = attribute_path_and_optional_args(attribute.trim()) else {
+        return false;
+    };
+    if path != "cfg_attr" {
+        return false;
+    };
+    let Some(args) = args else {
+        return false;
+    };
+    let Some(operands) = split_top_level_operands(args) else {
+        return false;
+    };
+    let Some(predicate) = operands.first() else {
+        return false;
+    };
+    gate_is_provably_true_in(predicate, defaults, "test")
+}
+
 /// Marker in a test target's default set (never a Cargo feature name, which
 /// cannot hold a space or parenthesis): the plain `cargo test` builds for
 /// the host, as no in-checkout Cargo configuration selects another target
@@ -688,6 +719,115 @@ fn split_top_level_operands(text: &str) -> Option<Vec<&str>> {
         operands.push(last);
     }
     (!operands.iter().any(|operand| operand.is_empty())).then_some(operands)
+}
+
+/// Whether the predicate in a Cargo `[target.'cfg(..)'.…]` table key is
+/// provably active for a plain host `cargo test` build (#21894).
+pub(crate) fn cargo_target_cfg_predicate_is_active(
+    predicate: &str,
+    _consumer_defaults: &BTreeSet<String>,
+    native_host_test_build: bool,
+) -> bool {
+    if !native_host_test_build {
+        return false;
+    }
+    target_cfg_predicate_holds(predicate) == Some(true)
+}
+
+fn target_cfg_predicate_holds(predicate: &str) -> Option<bool> {
+    let predicate = predicate.trim();
+    // `[target.'cfg(..)']` keys are evaluated like `rustc --print cfg`: no `test`
+    // flag and no `feature = "..."` predicates.
+    if predicate == "test" {
+        return Some(false);
+    }
+    let paren = predicate.find('(').unwrap_or(predicate.len());
+    if let Some((key, value)) = predicate
+        .split_once('=')
+        .filter(|(key, _)| key.len() < paren)
+    {
+        let key = key.trim();
+        if key == "feature" {
+            return Some(false);
+        }
+        let value = value.trim();
+        return host_cfg_key_value_holds(key, value);
+    }
+    if let Some(atom) = host_cfg_atom_holds(predicate) {
+        return Some(atom);
+    }
+    if gate_is_false_on_native_host(predicate) {
+        return Some(false);
+    }
+    let (function, rest) = predicate.split_once('(')?;
+    let operands = rest.trim_end().strip_suffix(')')?;
+    let operands = split_top_level_operands(operands)?;
+    match function.trim() {
+        "not" => {
+            if operands.len() != 1 {
+                return None;
+            }
+            target_cfg_predicate_holds(operands[0]).map(|value| !value)
+        }
+        "all" => {
+            if operands.is_empty() {
+                return Some(true);
+            }
+            let mut unknown = false;
+            for operand in &operands {
+                match target_cfg_predicate_holds(operand) {
+                    Some(false) => return Some(false),
+                    None => unknown = true,
+                    Some(true) => {}
+                }
+            }
+            if unknown { None } else { Some(true) }
+        }
+        "any" => {
+            if operands.is_empty() {
+                return Some(false);
+            }
+            let mut unknown = false;
+            for operand in &operands {
+                match target_cfg_predicate_holds(operand) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => unknown = true,
+                }
+            }
+            if unknown { None } else { Some(false) }
+        }
+        _ => None,
+    }
+}
+
+/// Bare cfg options rustc defines for target-table keys (`unix`, `windows`).
+/// Names such as `linux` are not Cargo target predicates unless written as
+/// `target_os = "linux"`.
+fn host_cfg_atom_holds(atom: &str) -> Option<bool> {
+    match atom {
+        "unix" => Some(cfg!(unix)),
+        "windows" => Some(cfg!(windows)),
+        _ => None,
+    }
+}
+
+fn host_cfg_key_value_holds(key: &str, value: &str) -> Option<bool> {
+    let value = value
+        .strip_prefix('"')
+        .and_then(|quoted| quoted.strip_suffix('"'))?;
+    match key {
+        "target_os" => Some(
+            (cfg!(target_os = "linux") && value == "linux")
+                || (cfg!(target_os = "windows") && value == "windows")
+                || (cfg!(target_os = "macos") && value == "macos"),
+        ),
+        "target_family" => {
+            Some((cfg!(unix) && value == "unix") || (cfg!(windows) && value == "windows"))
+        }
+        "target_arch" => Some(value == std::env::consts::ARCH),
+        _ => None,
+    }
 }
 
 enum AttributeCfgFamily {

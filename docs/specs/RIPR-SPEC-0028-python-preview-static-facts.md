@@ -371,6 +371,13 @@ Test discovery:
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
   `venv/bin/python` as its program
+- the language server publishes `python_repair_card` in a finding's diagnostic
+  data only when the shared validator admits its record, the same decision
+  behind the repair start `ripr check` prints (#21064). The Quick Fix `Copy
+  Python repair instructions for an AI agent (advisory)` renders that card,
+  and `ripr: Start Current Repair` runs it when the finding has no gap or seam
+  record. A card the validator refuses stays in check JSON and offers no
+  editor action
 - Django's `SimpleTestCase`, `TransactionTestCase`, `LiveServerTestCase` and
   `StaticLiveServerTestCase` are collected as unittest case bases like
   `TestCase` (#17441)
@@ -2076,8 +2083,8 @@ when the paired old line, if any, has the same shape. A parameter default, an
 annotation with a call, a trailing comment, and a `)` that closes a call in a
 body keep their probe.
 
-A `def` header whose edit changes only annotations, layout or comments gets no
-probe on either side, however its lines pair in the diff (#21212). The whole
+A `def` header whose edit changes only annotations, layout or comments normally
+gets no probe on either side, however its lines pair in the diff (#21212). The whole
 header of the same function is compared: its qualified name must be defined
 once in each version of the file, and async-ness, parameter names and order,
 default sources and the `/` and `*` markers must be equal. A decorator other
@@ -2085,6 +2092,21 @@ than `abstractmethod`, `classmethod`, `final`, `override`, `property` or
 `staticmethod` keeps the probe, because it may read the annotations at run time
 (`@app.get`, `@validate_call`). A body statement on the header's last line
 keeps that line analyzable.
+
+One exception applies to both header rules (#21928). A collected top-level
+test can compare `typing.get_type_hints(f)["x"]` or `f.__annotations__["x"]`
+with `is` or `==` in its first statement. The reader follows an absolute import
+of the function or a directly named module (`import fx.core as m`, then
+`m.f`) to a unique, undecorated module function. A replacement binding or
+possible workspace write to the function or its annotations prevents the
+link, even if the write is to a same-named attribute elsewhere. A possible
+replacement of `get_type_hints` rules out only the helper read. When the same
+parameter or `return` key has different simple type names on the two sides,
+the new annotation line keeps a finding even across a rewrap. Only tests
+reading a changed key on that line get the `annotation_read` relation.
+The finding is `static_unknown` because two names can resolve to the same
+type. A call alone gives no evidence about the annotation. The reader does
+not follow a local holding the mapping, a class decorator or a registration.
 
 A changed file under the `benchmark_dir` of an `asv.conf.json` (or `.jsonc`) in
 one of its parent directories is benchmark code (#21212): it gets no probe and
@@ -4880,6 +4902,18 @@ shadowing reader, a rebound table and a method reader keep their earlier
 result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
 tests and the mutant fails one.
+
+## Three Everyday Test Shapes (2026-12-25, #21439, #21441)
+
+Three common shapes notice an edit although their form looks weak:
+
+- `assert f(x) is want` is an exact check when `want` is a `parametrize`
+  argument whose every case is `True` or `False` (#21441);
+- a member written over another at the same place (`("admin", "root")` ->
+  `("admin", "owner")`) needs one call that passes either of the two (#21441);
+- a dict literal of the same name in another module is that module's own
+  table, unless the module imports the name, uses a star import or reads the
+  name through another object (#21439).
 
 ## Module-Level Owner Stand-In Amendment (#21626)
 
