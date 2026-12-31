@@ -2220,6 +2220,33 @@ impl ReExportIndex {
         reached
     }
 
+    /// Whether the module `specifier` loads in `importer` is, or re-exports
+    /// from, `owner_file` (#21857). A package or path alias is not resolved
+    /// here: it may be the owner's module when it starts like an alias or its
+    /// last segment is the owner's file or folder name.
+    pub(super) fn module_may_hold_owner(
+        &self,
+        importer: &Path,
+        specifier: &str,
+        owner_file: &Path,
+    ) -> bool {
+        if is_relative_specifier(specifier) {
+            let owner = self.canonical_module(&normalized_module_path(owner_file));
+            return normalized_relative_import_module(importer, specifier, None, None)
+                .is_none_or(|module| self.reexported_modules(&module).contains(&owner));
+        }
+        let last = specifier.rsplit('/').next().unwrap_or(specifier);
+        let last = last.split('.').next().unwrap_or(last);
+        let folder = owner_file.parent().and_then(Path::file_name);
+        !specifier.starts_with("node:")
+            && (specifier.starts_with(['#', '~', '/'])
+                || specifier.starts_with("@/")
+                || [owner_file.file_stem(), folder]
+                    .into_iter()
+                    .flatten()
+                    .any(|name| name.to_str().is_some_and(|name| name == last)))
+    }
+
     /// Every module `module`'s re-exports can bind a name from, followed
     /// through each kind of re-export edge, `module` itself included. Unlike
     /// name resolution the walk is not cut at [`MAX_REEXPORT_HOPS`]: a module
@@ -5039,6 +5066,10 @@ pub(crate) fn module_initializer_observer_relation(
         if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
             return false;
         }
+        if binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+                && expect_actual_references_identifier(&test.body_text, &import.local);
+        }
         if import.namespace {
             return import_of_owner_name_reaches_declaration(&owner.name, owner)
                 && expect_actual_references_member(&test.body_text, &import.local, &owner.name);
@@ -5048,6 +5079,16 @@ pub(crate) fn module_initializer_observer_relation(
             && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && expect_actual_references_identifier(&test.body_text, &import.local)
     })
+}
+
+/// Whether the import binds the whole export of the owner's module, and that is
+/// the constant `owner` (#22713): `import codes from`, or `const codes =
+/// require(...)` of a file that ends with `module.exports = codes`.
+fn binds_whole_value(import: &TypeScriptImport, owner: &TypeScriptOwner) -> bool {
+    owner.owner_kind == OwnerKind::ModuleFunction
+        && owner.exported_as_default
+        && import.imported.as_deref() == Some("default")
+        && (!import.namespace || owner.commonjs_default_export)
 }
 
 /// Heuristic reach for a module-level value (`export const stop =
@@ -5083,6 +5124,10 @@ fn module_value_use_relation(
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
         if (!direct && !import.namespace) || enclosing_scope_shadows(test, &import.local) {
             return false;
+        }
+        if direct && binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(body, &import.local)
+                && contains_identifier_reference(body, &import.local);
         }
         if import.namespace {
             if !import_of_owner_name_reaches_declaration(&owner.name, owner) {
@@ -5326,7 +5371,9 @@ pub(crate) fn receiver_owner_call_relation(
     // the replacement, not the method as written (#15950, #6980). A getter
     // has its own, wider rule below.
     if owner.method_kind != TypeScriptMethodKind::Getter
-        && super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        && super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+            owner_class_names(test, owner, alias_map, workspace_root)
+        })
     {
         return false;
     }
@@ -5430,7 +5477,9 @@ pub(crate) fn method_call_receivers(
 ) -> Option<MethodCallReceivers> {
     if owner.method_kind != TypeScriptMethodKind::Ordinary
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
-        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+            owner_class_names(test, owner, alias_map, workspace_root)
+        })
         || super::loaded_module_prototype_writes::static_member_replaced(
             test,
             owner,
@@ -6495,14 +6544,14 @@ pub(crate) fn class_method_owner_call_relation(
     }
     // A replaced static (`Cart.make = fake`, `spyOn(Cart, 'make')`) is not
     // the method as written (#15950, #6980).
-    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
-        || super::loaded_module_prototype_writes::static_member_replaced(
-            test,
-            owner,
-            alias_map,
-            workspace_root,
-        )
-    {
+    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+        owner_class_names(test, owner, alias_map, workspace_root)
+    }) || super::loaded_module_prototype_writes::static_member_replaced(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ) {
         return false;
     }
     let class_names = class_names_for_class_method_owner(test, owner, alias_map, workspace_root);
@@ -6525,6 +6574,34 @@ pub(crate) fn enclosing_scope_shadows(test: &TypeScriptTest, name: &str) -> bool
     test.scope_bindings
         .iter()
         .any(|binding| binding.name == name && !binding.file_level)
+}
+
+/// Every name under which `test` may build or call the class of `owner`, its
+/// subclasses included.
+fn owner_class_names(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut names = constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
+    names.extend(class_names_for_class_method_owner(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ));
+    names.extend(owner.class_name.clone());
+    // `import Def from './users'` may be the class under a second name.
+    names.extend(
+        test.imports_in_file
+            .iter()
+            .filter(|import| {
+                import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+            })
+            .map(|import| import.local.clone()),
+    );
+    names
 }
 
 pub(crate) fn class_names_for_class_method_owner(
@@ -9505,12 +9582,9 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// balance and then confirmed by the TypeScript parser as the type arguments
 /// of a call whose callee is the bare identifier `name`, the same standard
 /// `generic_owner_argument_list` applies to an observed expression. A list
-/// the scan cannot balance within the bound is no call (fail-closed). A
-/// list spread over several lines is no call either: it was added when the
-/// local-binding reader read one initializer line, so its arguments would
-/// stay unread and a pinned boundary would read as a missing one (#18650
-/// review). That reader now reads a wrapped initializer whole (#19354); the
-/// one-line rule stays as this arm's own fail-closed bound.
+/// the scan cannot balance within the bound is no call (fail-closed), and
+/// neither is one with a line break before its `(`. The argument list may
+/// wrap (#23023): every reader of a call takes its arguments whole.
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -9531,13 +9605,12 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
             return false;
         };
         let end = idx + name.len() + open + close;
-        // The whole call, name through the argument list's `)`, must sit on
-        // one line (#18650 review; see the doc comment above).
+        // The callee and its type arguments must sit on one line; the
+        // argument list may wrap (see the doc comment above).
         let rest = &body_text[end..];
         let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-        if body_text[idx..end].contains('\n')
+        if body_text[idx..end].contains(['\r', '\n', '\u{2028}', '\u{2029}'])
             || !rest[gap..].starts_with('(')
-            || !argument_list_closes_on_line(&rest[gap..])
         {
             return false;
         }
@@ -9552,28 +9625,6 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
         call.type_arguments.is_some()
             && matches!(&call.callee, Expression::Identifier(id) if id.name == name)
     })
-}
-
-/// Whether the argument list opening `text` closes before the line ends.
-fn argument_list_closes_on_line(text: &str) -> bool {
-    let mut depth = 0usize;
-    for ch in text.chars() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => {
-                let Some(next) = depth.checked_sub(1) else {
-                    return false;
-                };
-                depth = next;
-                if depth == 0 {
-                    return true;
-                }
-            }
-            '\n' => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Byte length of the leading `<...>` list in `text` (through its closing

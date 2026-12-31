@@ -1113,7 +1113,9 @@ boundary without changing the guards (#4104 E):
   the bare name and `(` must fit in 512 bytes and contain only
   `<number>` and ordinary whitespace. The call must have one safe
   decimal integer literal, optionally asserted as `number` below.
-  The general generic call scan retains its single-line restriction.
+  The general generic call scan reads a wrapped argument list like one on
+  a single line (#23023); the name, the type arguments and the opening
+  parenthesis must still share a line there.
   Parentheses may group the whole generic call, as in
   `const r = (pick<number>(2))`. The bounded scan and the parser must
   agree on where the value arguments start. The parser must confirm
@@ -1268,6 +1270,13 @@ boundary without changing the guards (#4104 E):
   It asks to run the related tests on both versions before adding one. A
   boundary on a parameter keeps the unreadable test, which may be the one
   that passes the boundary value.
+- **Boundary on an inner function's parameter** (#23009): a comparison may read
+  a parameter of a function inside the owner (`match(kind)` in a factory or a
+  composable `make`). No call argument of the owner is that parameter, so the
+  missing line and the next step say so in the same way as for a computed
+  local, and no repair packet is offered. The class stays `weakly_exposed`. A
+  function passed straight to a call (`items.filter((n) => n > 3)`) keeps the
+  boundary text, since its argument may come from an argument of the owner.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two

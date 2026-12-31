@@ -1,0 +1,1 @@
+crates/ripr/tests/python_caller_reach.rs|subprocess.run|1|python-caller-reach|#21456: text inside a Python project the test writes and never runs; no process starts and no network or credential operation.

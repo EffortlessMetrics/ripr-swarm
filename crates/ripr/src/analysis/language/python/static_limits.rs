@@ -2927,6 +2927,27 @@ pub(super) fn caller_chain_cut_limit(
     })
 }
 
+/// An owner no test relates to, while a test file uses something whose code
+/// leads to it (#21456, `caller_reach.rs`). Which calls run is not followed, so
+/// the edit is read as unresolved, and no relation, oracle or credit follows.
+pub(super) fn caller_reach_limit(
+    owner: &PythonOwner,
+    reach: &super::caller_reach::CallerReach,
+) -> PythonStaticLimit {
+    let test = super::source_utils::normalized_path(&reach.test_file);
+    PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: `{test}` uses `{}`, whose code leads to `{}`",
+            reach.caller, owner.qualified_name
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{test}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change.",
+            owner.qualified_name, reach.caller
+        ),
+    }
+}
+
 /// A definition a module-level `if` or `try` binds, where ripr cannot show it
 /// is the one that runs (#20409). No test evidence is graded against it.
 pub(super) fn conditional_definition_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {

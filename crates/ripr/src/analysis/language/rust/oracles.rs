@@ -314,11 +314,18 @@ impl<'a> PropertyMacroMentionIndex<'a> {
         // Probe paths are constructed from the selected analysis root, unlike
         // the root-relative witness keys. Strip that exact prefix first so a
         // decoy indexed path beginning with the same root text cannot win.
-        let relative = probe_file
+        self.known_package(self.indexed_path(probe_file)?)
+    }
+
+    /// The path of a probe's file as the index spells it.
+    pub(super) fn indexed_path<'p>(
+        &self,
+        probe_file: &'p std::path::Path,
+    ) -> Option<&'p std::path::Path> {
+        probe_file
             .strip_prefix(self.selected_root)
             .ok()
-            .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())?;
-        self.known_package(relative)
+            .or_else(|| probe_file.strip_prefix(self.captured_root?).ok())
     }
 
     /// Whether the owner's file and an indexed file have one known manifest in

@@ -112,6 +112,8 @@ pub(super) struct RowMissChange<'a> {
     pub(super) fields_apart: Option<&'a super::sink_alignment::field_apart::FieldsApart>,
     /// The changed store reaches no result and no test reads it (#17962).
     pub(super) unread_store: bool,
+    /// Members of the built object that cannot read the changed argument (#20390).
+    pub(super) unread_members: &'a [String],
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -343,6 +345,7 @@ fn strong_row_miss(
             self_returned_fields: change.self_returned_fields,
             fields_apart: change.fields_apart,
             unread_store: change.unread_store,
+            unread_members: change.unread_members,
         },
         SinkAlignmentChange {
             line_text: change.line_text,
@@ -384,6 +387,7 @@ fn strong_row_miss(
             self_returned_fields: change.self_returned_fields,
             fields_apart: change.fields_apart,
             unread_store: change.unread_store,
+            unread_members: change.unread_members,
         },
     );
     match row_states.first().map(|state| state.state) {

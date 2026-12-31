@@ -69,6 +69,9 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+mod owner_call_names_tests;
+
 mod after_guards;
 mod guarded_rebinding;
 mod later_rebinding;
@@ -3459,7 +3462,10 @@ pub(super) fn owner_call_names(
     test: &PythonTest,
     method_call: bool,
 ) -> Vec<String> {
-    let mut names = vec![owner.name.clone()];
+    let mut names = Vec::new();
+    if method_call || super::related_tests::test_binds_bare_owner_name(test, owner) {
+        names.push(owner.name.clone());
+    }
     if !method_call {
         names.extend(
             test.imports
@@ -3530,6 +3536,11 @@ fn call_line_text(body: &str, offset: usize, call_len: usize) -> String {
     )
 }
 
+/// The [`CallRow::dict_keys`] entry holding the keywords a call passes beyond
+/// the named parameters, spelled as string literals: the keys of the owner's
+/// `**kwargs` (#20684). No parameter can carry this name.
+pub(super) const CAPTURED_KEYWORDS: &str = "**";
+
 /// Bind a call's literal arguments to owner parameters. Positional arguments
 /// bind in declaration order after `skip` implicit receivers; keyword
 /// arguments bind by name; an omitted parameter with a literal default binds
@@ -3566,7 +3577,8 @@ fn bind_call_arguments(
     let mut bound_names = Vec::new();
     let mut bindings = BTreeMap::new();
     let mut elements = BTreeMap::new();
-    let mut dict_keys = BTreeMap::new();
+    let mut dict_keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    dict_keys.insert(CAPTURED_KEYWORDS.to_string(), Vec::new());
     let mut lengths = BTreeMap::new();
     let mut case_arguments = Vec::new();
     let mut unread_name = false;
@@ -3607,6 +3619,10 @@ fn bind_call_arguments(
             .any(|parameter| parameter.name == name && !parameter.positional_only)
             && keyword_segment(segment)
         {
+            dict_keys
+                .entry(CAPTURED_KEYWORDS.to_string())
+                .or_default()
+                .push(format!("'{name}'"));
             continue;
         }
         bound_names.push(name.clone());

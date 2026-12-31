@@ -292,6 +292,7 @@ fn refuse_boundary_on_local(
     callable: Option<&str>,
 ) -> TargetAssertionShape {
     let Some(local) = evidence_value(finding, "typescript_boundary_local: ")
+        .or_else(|| evidence_value(finding, "typescript_boundary_inner_parameter: "))
         .or_else(|| evidence_value(finding, "typescript_boundary_unconfirmed: "))
     else {
         return shape;

@@ -1,0 +1,17 @@
+{
+  "id": "javascript_fresh_object_write_control",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_fresh_object_write_control",
+  "vector": "javascript_fresh_object_write_control",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

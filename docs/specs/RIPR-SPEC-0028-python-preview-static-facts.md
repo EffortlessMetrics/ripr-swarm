@@ -1323,8 +1323,19 @@ route of that name to one view. A test file that mentions `ROOT_URLCONF` or
 `exposed`: the finding lists the test and reads `static_unknown`, with
 `missing_import_graph` when no other limit applies, because the response is not
 compared with the change.
-A class view keeps the older relation of its method name (`self.client.get(...)`
-spells `get`), which is read first.
+A request also spells the method of a class view (`self.client.get(...)` spells
+`get`). It is no call of that method (#22567) when every call of the name in the
+test is a request whose outcome is known: it leads to the view, which gives the
+relation above, or to another view or no route. The other view must not be able
+to run the method: its class and bases are read, down to classes of `django` or
+`rest_framework`, and do not include the method's class, and its code neither
+mentions `as_view` nor calls a method named like a request verb, apart from
+`super()` and the data of `request`. Nor may other production code name the
+method's class, or a subclass of it, outside `path(...)`, `re_path(...)`,
+`super(...)` and imports: a middleware or a `handler404` that builds the view
+keeps the older relation. A request with `follow=` or `**options`, an
+unread URL, or a call of the name on any other object keeps the older relation
+by name.
 
 A top-level `click.command` or `click.group` function that no test calls is
 related, with the weak `cli_runner_invoke` relation, to a test that passes it
@@ -4425,6 +4436,27 @@ Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_
 `call_variant_tests.rs::a_held_key_is_read_whatever_the_dict_key_order`,
 `call_variant_tests.rs::a_parametrized_dict_keeps_a_get_fallback_change_exposed`.
 
+The same gate reads a one-line edit that changes only the string key of
+`<name>.get(<key>)`, `<name>.get(<key>, <fallback>)` or
+`<name>.pop(<key>, <fallback>)` (#20684): the result differs only when the
+mapping holds one of the two keys. `<name>` is either a parameter, read under
+the conditions of the fallback edit above, or the owner's `**` parameter. For
+the latter, the keys are the keywords a call passes beyond the named
+parameters, so a parametrized call is read too; the owner must have no
+decorator other than `@classmethod` or `@staticmethod` and no nested
+definition or lambda, and its body may only read the mapping, take keys out
+of it, unpack it with `**`, or test it. When no strong related call supplies
+either key, the edit reads `weakly_exposed` and the missing discriminator
+names both keys. A call that hides its keywords (`f(1, **opts)`) leaves the
+reading to the other rules. Known gaps, still `exposed`: a call that passes
+the old key with the value the lookup falls back to, and a dict the test
+binds to a name first.
+
+Tests: `changed_key_tests.rs::a_key_no_call_supplies_is_not_exposed`,
+`changed_key_tests.rs::a_call_that_supplies_either_key_keeps_the_credit`,
+`changed_key_tests.rs::a_key_the_reader_cannot_place_keeps_the_credit`,
+`changed_key_tests.rs::only_a_lone_string_key_of_a_lookup_with_a_fallback_is_read`.
+
 The same gate reads a one-line edit that drops the default of a whole-line
 `next(<iterator>, <literal>)` statement, to `next(<iterator>)` or
 `next(<iterator>, )` (#18201). The result differs only once the iterator is
@@ -4513,6 +4545,26 @@ the reading is used only when it is `exposed`. Any other class stays
 `static_unknown`, because the added iteration leaves a claimed gap undecided.
 The header lines keep their own limit. A partly changed multi-line header, and
 a diff without the old source, count as a replaced header.
+
+A function the diff adds has no old iteration, so the reason must not name one
+(#21869). As beside an added loop, a strong oracle's credit stands and a claimed
+gap does not: every other changed line of the function stays `static_unknown`,
+with a reason that says the loop is not followed. The gaps were measured before
+this was settled: in five commits of packaging and click, breaking a line that
+would have read `weakly_exposed` or `no_static_path` made the project's tests
+fail for 72 of 79 lines. When a loop header of the new function spans several
+lines, no line is credited either: whether a test enters such a loop is not read,
+and a test that passes an empty list would earn credit for a body it never runs.
+
+A function is new when the old file parses and defines no function or class of
+that name in any block, `if` and `try` included. Owner names leave outer classes
+and functions out (`Inner.total` for `Outer.Inner.total`), so an old definition
+that could carry the name in such a short form makes the function an existing
+one. Module-level lines are new when the old file holds no statement.
+
+Only a `for` or `async for` statement is a loop header. A wrapped comprehension
+line or a string line that begins with `for` puts no limit on the other lines
+of its function (#21869).
 
 A strong test that passes a local bound once to an empty list, tuple, dict or
 set, and used nowhere else, passes the empty display itself, so a line inside
