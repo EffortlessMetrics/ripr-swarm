@@ -227,15 +227,16 @@ impl<'a> NamedType<'a> {
                 |spelling: &&String| test_names_type_beside(index, test, function, spelling);
             written.iter().filter(is_it).cloned().collect()
         };
-        let mut others = named.iter().filter(|function| {
-            (function.file != owner.file || owner_type != type_name)
+        let mut others = named.iter().filter_map(|&function| {
+            let may_be_it = (function.file != owner.file || owner_type != type_name)
                 && function.item.has_self_param == owner.item.has_self_param
                 && is_of_a_type(function)
                 && impl_self_type(function).as_deref() == Some(type_name)
-                && !method_may_run_owner(index, function, &owner.name, reaches_owner)
-                && !means(function).is_empty()
+                && !method_may_run_owner(index, function, &owner.name, reaches_owner);
+            let spellings = may_be_it.then(|| means(function))?;
+            (!spellings.is_empty()).then_some((function, spellings))
         });
-        let (Some(method), None) = (others.next(), others.next()) else {
+        let (Some((method, spellings)), None) = (others.next(), others.next()) else {
             return None;
         };
         type_declared_beside(index, owner, &owner_type)?;
@@ -252,7 +253,7 @@ impl<'a> NamedType<'a> {
         Some(Self {
             index,
             name: type_name,
-            spellings: means(method),
+            spellings,
             method,
             declared: type_declared_beside(index, method, type_name)?,
             owner_name: &owner.name,

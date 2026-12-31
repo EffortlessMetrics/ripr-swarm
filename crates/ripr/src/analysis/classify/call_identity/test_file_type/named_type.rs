@@ -205,19 +205,30 @@ fn test_function(index: &RustIndex, test: &TestSummary) -> Option<ast::Fn> {
     use ast::HasName;
     let snapshot = index.source_syntax.get(index, &test.file)?;
     let tree = snapshot.tree()?;
-    let mut found = tree
-        .syntax()
-        .descendants()
-        .filter_map(ast::Fn::cast)
-        .filter(|item| {
-            item.name().is_some_and(|name| name.text() == test.name)
-                && item.fn_token().is_some_and(|token| {
-                    let first = snapshot.line(item.syntax().text_range().start());
-                    (first..=snapshot.line(token.text_range().start())).contains(&test.start_line)
-                })
-        });
-    let function = found.next()?;
-    found.next().is_none().then_some(function)
+    // Only the nodes around the test's line: a file may hold thousands of
+    // tests, and this is asked for each of their assertions.
+    let around_the_line = |node: &SyntaxNode| {
+        let range = node.text_range();
+        (snapshot.line(range.start())..=snapshot.line(range.end())).contains(&test.start_line)
+    };
+    let mut open = vec![tree.syntax().clone()];
+    let mut found: Option<ast::Fn> = None;
+    while let Some(node) = open.pop() {
+        open.extend(node.children().filter(around_the_line));
+        let Some(item) = ast::Fn::cast(node) else {
+            continue;
+        };
+        if item.name().is_some_and(|name| name.text() == test.name)
+            && item.fn_token().is_some_and(|token| {
+                let first = snapshot.line(item.syntax().text_range().start());
+                (first..=snapshot.line(token.text_range().start())).contains(&test.start_line)
+            })
+            && found.replace(item).is_some()
+        {
+            return None;
+        }
+    }
+    found
 }
 
 /// The full path of the one `use` that binds `name` in the module of
