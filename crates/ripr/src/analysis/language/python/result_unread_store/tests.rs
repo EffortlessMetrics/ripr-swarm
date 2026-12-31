@@ -3,7 +3,7 @@ use crate::analysis::language::python::owners_tests::extract_owners;
 
 /// The store read from the changed `line` of `source`, whose old text is
 /// `old`.
-fn store(source: &str, line: usize, old: &str) -> Result<Option<UnreadStore>, String> {
+pub(super) fn store(source: &str, line: usize, old: &str) -> Result<Option<UnreadStore>, String> {
     let owners = extract_owners(Path::new("app/svc.py"), source);
     let owner = owners
         .iter()
