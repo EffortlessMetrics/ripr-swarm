@@ -1646,6 +1646,18 @@ fn assert_withheld(packet: &Value, reason: &str) {
     assert!(limitation.contains(reason), "{reason}: {packet}");
 }
 
+/// A hold that names its own way out does not also send the caller to
+/// `ripr pilot`, whose commands would be refused for the same reason
+/// (#21582 item 8).
+fn assert_withheld_with_own_route(packet: &Value, reason: &str, route: &str) {
+    assert_withheld(packet, reason);
+    let limitation = packet["command_route_limitation"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(limitation.contains(route), "{route}: {limitation}");
+    assert!(!limitation.contains("ripr pilot"), "{limitation}");
+}
+
 /// #20435 controls: a replayed prepare answers for the workspace as it is now.
 /// The command is withdrawn when the tree turns dirty, `HEAD` moves or the
 /// base moves, and offered again once that is undone or re-analyzed, while the
@@ -1662,7 +1674,11 @@ fn replayed_prepare_reads_the_durable_command_again() -> Result<(), String> {
     fixture.write_all(&[("README.md", "edited\n".to_string())])?;
     let committed = json!({ "source": "committed" });
     let (id, dirty) = refresh_and_prepare(&mut mcp, committed.clone())?;
-    assert_withheld(&dirty, "uncommitted README.md");
+    assert_withheld_with_own_route(
+        &dirty,
+        "uncommitted README.md",
+        "commit or stash the change, then run ripr_refresh and call ripr_prepare_repair again",
+    );
     fixture.write_all(&[("README.md", "fixture\n".to_string())])?;
     let (_, restored) = refresh_and_prepare(&mut mcp, committed.clone())?;
     assert_offered(&restored);
@@ -1674,16 +1690,33 @@ fn replayed_prepare_reads_the_durable_command_again() -> Result<(), String> {
     fixture.write_all(&[("README.md", "fixture\n".to_string())])?;
     assert_offered(&prepare(&mut mcp)?);
 
+    // The default build directory is gone: the reason names the directory to
+    // create under the root, and creating it brings the command back.
+    let target = fixture.0.join("target");
+    std::fs::remove_dir_all(&target).map_err(|e| format!("remove target: {e}"))?;
+    assert_withheld_with_own_route(
+        &prepare(&mut mcp)?,
+        "default build directory `target/` under the root, wherever CARGO_TARGET_DIR points",
+        "create the directory `target/` under the root, then call ripr_prepare_repair again",
+    );
+    std::fs::create_dir(&target).map_err(|e| format!("create target: {e}"))?;
+    assert_offered(&prepare(&mut mcp)?);
+
     fixture.git(&["commit", "-qm", "empty", "--allow-empty"])?;
-    assert_withheld(
+    assert_withheld_with_own_route(
         &prepare(&mut mcp)?,
         "HEAD is not the commit this snapshot analyzed",
+        "run ripr_refresh, then call ripr_prepare_repair again",
     );
     let (_, refreshed) = refresh_and_prepare(&mut mcp, committed)?;
     assert_offered(&refreshed);
 
     fixture.git(&["branch", "-f", "main", "HEAD"])?;
-    assert_withheld(&prepare(&mut mcp)?, "the base no longer names the commit");
+    assert_withheld_with_own_route(
+        &prepare(&mut mcp)?,
+        "the base no longer names the commit",
+        "run ripr_refresh, then call ripr_prepare_repair again",
+    );
 
     // The stored transaction carries no route to go stale.
     let attempt = refreshed["attempt"]["attempt_id"]
