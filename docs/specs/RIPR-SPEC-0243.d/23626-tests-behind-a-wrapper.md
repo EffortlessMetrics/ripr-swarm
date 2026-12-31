@@ -6,7 +6,9 @@ callback of a function of that file, as negotiator's
 `whenAccept("*", function () { it(..) })`. That function must call `describe`,
 `suite` or `context` and run what it is given, or hand it to the suite. A test
 of such a file counts under the rules for any other test; a file that mentions
-a mock does not count, because its mocks are not read here. The reading gives
+a mock does not count, because its mocks are not read here. A call of the
+changed function itself in such a test counts too, because the related-test
+graph does not read it. The reading gives
 no credit and relates no test. It turns "no test path" into "cannot tell" and
 names the file.
 

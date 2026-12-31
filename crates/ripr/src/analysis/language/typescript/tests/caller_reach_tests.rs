@@ -175,6 +175,56 @@ fn a_test_behind_a_function_of_the_file_counts() -> Result<(), String> {
     Ok(())
 }
 
+/// The wrapped test calls the changed function itself (#23626).
+#[test]
+fn a_direct_call_behind_a_function_of_the_file_counts() -> Result<(), String> {
+    let class = "class Size {\n  constructor(n) { this.n = n; }\n  wide(n) {\n    return n + 1;\n  }\n}\nmodule.exports = Size;\n";
+    let width = "function width(n) {\n  return n + 1;\n}\nmodule.exports = width;\n";
+    for (label, source, suite, call, expected) in [
+        (
+            "wrapped-direct",
+            width,
+            "describe",
+            "assert.equal(it2(1), 2)",
+            UNKNOWN,
+        ),
+        (
+            "wrapped-context",
+            width,
+            "context",
+            "assert.equal(it2(1), 2)",
+            UNKNOWN,
+        ),
+        (
+            "wrapped-method",
+            class,
+            "describe",
+            "assert.equal(new it2(1).wide(1), 2)",
+            UNKNOWN,
+        ),
+        ("wrapped-direct-unchecked", width, "describe", "it2(1)", GAP),
+        (
+            "wrapped-direct-other",
+            width,
+            "describe",
+            "assert.equal(1, 1)",
+            GAP,
+        ),
+    ] {
+        let test = format!(
+            "const assert = require(\"assert\");\nconst it2 = require(\"../lib/changed\");\nwhen(1, function () {{\n  it(\"adds\", function () {{ {call}; }});\n}});\nfunction when(n, func) {{\n  {suite}(\"when \" + n, function () {{ func(); }});\n}}\n"
+        );
+        let files = [("lib/changed.js", source), ("test/when.js", test.as_str())];
+        let found = finding(label, "lib/changed.js", &files)?;
+        assert_eq!(found.class, expected, "{label}: {:?}", found.missing);
+        let named = found.missing.iter().any(|line| {
+            line.contains("`test/when.js` uses") && line.contains("through a function of its own")
+        });
+        assert_eq!(named, expected == UNKNOWN, "{label}: {:?}", found.missing);
+    }
+    Ok(())
+}
+
 /// A function is there before the first statement runs (#23626).
 #[test]
 fn an_export_above_its_function_is_kept() -> Result<(), String> {
@@ -183,6 +233,10 @@ fn an_export_above_its_function_is_kept() -> Result<(), String> {
     for (label, taken) in [
         ("above-whole", "const run = require(\"..\");"),
         ("above-member", "const { run } = require(\"..\");"),
+        (
+            "above-read",
+            "const lib = require(\"..\");\nconst run = (o) => lib.run(o);",
+        ),
     ] {
         let test = format!("{taken}\ntest(\"a\", () => {{ expect(run({{ n: 1 }})).toBe(2); }});\n");
         let files = [
