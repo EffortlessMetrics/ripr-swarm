@@ -1044,6 +1044,32 @@ fn collect_nested_callback_assertions(
     if !awaited && !returned {
         collect_done_callback_assertions(call, source, context, out);
     }
+    if (awaited || returned)
+        && let Some(polled) = super::wait_for::polled_callback(call, &context.bindings.wait_for)
+    {
+        // `waitFor` awaits a promise its callback returns, so a returned
+        // assertion is not floating here.
+        let body = AssertionContext {
+            returns_to_runner: true,
+            expression_body: polled.expression,
+            ..context.nested()
+        };
+        let mut polled_assertions = Vec::new();
+        for statement in polled.settled_statements() {
+            collect_expect_assertions_in_statement(
+                statement,
+                source,
+                &body,
+                &mut polled_assertions,
+            );
+        }
+        out.extend(
+            polled_assertions
+                .into_iter()
+                .filter(|assertion| context.bindings.wait_for.settles(assertion)),
+        );
+        return;
+    }
     let Some(member) = call.callee.as_member_expression() else {
         return;
     };
@@ -2311,6 +2337,9 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// `test.step(name, body)` runs `body` inside the test (RIPR-SPEC-0243
     /// rule 16).
     playwright_tests: Vec<String>,
+    /// Names that reach a `waitFor` that polls until its callback passes
+    /// (RIPR-SPEC-0243 rule 31).
+    wait_for: super::wait_for::WaitForBindings,
     /// Whether the test being read was registered through one of
     /// `node_test_locals`; set only by `for_registration`, so any other
     /// path reads no context assert.
@@ -2564,6 +2593,11 @@ impl TypeScriptAssertionBindings {
         bindings
             .node_test_locals
             .retain(|local| !reexported.iter().any(|name| name == local));
+        // `export { waitFor } from "@testing-library/react"` binds none either.
+        let reexported = super::wait_for::reexported_names(statements);
+        bindings.wait_for = bindings
+            .wait_for
+            .without_shadowed(|local| reexported.iter().any(|name| name == local));
         // `expect.extend({ equal() { ... } })` can replace a chai terminal
         // on the shared assertion object, so a file that extends its Vitest
         // `expect` keeps only the Jest-matcher reading.
@@ -2597,6 +2631,9 @@ impl TypeScriptAssertionBindings {
         }
         if module == "@playwright/test" && imported == Some("test") && !namespace {
             self.playwright_tests.push(local.clone());
+        }
+        if !namespace {
+            self.wait_for.bind(module, imported, &local);
         }
         if NODE_ASSERT_MODULES.contains(&module) {
             let flavor = if module.ends_with("/strict") {
@@ -2735,6 +2772,7 @@ impl TypeScriptAssertionBindings {
                 .filter(|local| !is_shadowed(local))
                 .cloned()
                 .collect(),
+            wait_for: self.wait_for.without_shadowed(&is_shadowed),
             node_test_runner: self.node_test_runner,
             tap_runner: self.tap_runner,
             ava_tests: self

@@ -318,7 +318,14 @@ fn declared_workspace_type(function: &FunctionSummary, index: &RustIndex) -> Opt
     let modules = index
         .call_identity_memos
         .receiver_pin_syntax
-        .item_nesting(index, &function.file, &function.name, function.start_line)?
+        .item_nesting(
+            index,
+            &function.file,
+            &function.name,
+            function.start_line,
+            None,
+            false,
+        )?
         .modules;
     names_the_declaration(&returned, &function.file, modules, index).then_some(returned)
 }

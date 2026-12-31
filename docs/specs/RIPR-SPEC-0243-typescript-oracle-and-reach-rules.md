@@ -80,6 +80,8 @@ Linked issues:
   activates it)
 - #12459 (an exact test of an added string guard stays weak)
 
+- #21732 (assertions of an awaited `waitFor` callback; rule 31)
+
 Linked PRs:
 
 - #6686 (TypeScript verdict corpus; mutation evidence for rule 10)
@@ -911,10 +913,11 @@ imports, look-alike specifiers and same-named local helpers stay unbound.
   only assertion-like code is in the dormant callback reads `static_unknown`
   (RIPR-SPEC-0246 rule 4). This is not general generator execution, iterator
   consumption or promise type analysis.
-- An assertion inside a nested callback (`forEach`, `waitFor`, `act`, a
+- An assertion inside a nested callback (`forEach`, `act`, a
   subtest) or inside a declaration initializer is not collected, except
-  the three forms RIPR-SPEC-0246 rule 2 names.
-  When the only statement of a parameterless test arrow is
+  the three forms RIPR-SPEC-0246 rule 2 names and the polling `waitFor`
+  callbacks rule 31 reads.
+  For a `waitFor` that rule 31 does not read, when the only statement of a parameterless test arrow is
   `await waitFor(() => expect(owner(...)).toBe(...))`, the finding names
   `typescript_test_extraction_partial` at the inner assertion (#6594).
   This also covers other recognized direct matcher calls and a callback
@@ -3399,6 +3402,87 @@ from owner credit when a body-local destructuring names it
 `ImportAliasOwnerCall` relation; a default import keeps its
 `ImportedOwnerCall` relation, which the import record proves.
 
+**Rule 30. `result.current` of a rendered hook reads the hook call
+(#21694).** A Testing Library hook test reads the hook's return value as
+`result.current`: `renderHook(() => useThing(1))` renders a component whose
+body is the callback and stores what it last returned. Before any relation or
+guard reads a test, an asserted read of that value is rewritten, in the
+test's analysis view, into the callback's call (`expect(result.current.label)`
+reads as `expect(useThing(1).label)`), so every rule applies to it as it does
+to the direct call: an exact assertion on the changed field or value is
+credited, a sibling field or a truthiness check is not, and the rules that
+read the call's arguments see them. The test must establish the reading:
+
+- `renderHook` is imported under its own name from `@testing-library/react`,
+  `@testing-library/react-hooks`, `@testing-library/react-native`,
+  `@testing-library/preact` or `@testing-library/preact-hooks`. A project
+  module that exports a `renderHook`, a renamed or namespace import, and a
+  declaration in the test file or in an enclosing `describe` promise no such
+  contract and keep the
+  assertion's own spelling.
+- The test body calls `renderHook` once, in a `const` declaration that binds
+  either the `result` property (`const { result } = ...`,
+  `const { result: hook } = ...`) or the whole return value
+  (`const view = ...`, read as `view.result.current`).
+- The first argument is a parameterless concise arrow whose whole body is one
+  call, on one line, through a name or a member path (`() => useThing(1)`). A
+  block body, a callback with parameters (its inputs come from
+  `initialProps`), and a body that wraps, negates, indexes or combines the
+  call are not read.
+- Nothing can replace `renderHook`: no `jest.mock` / `vi.mock` of the test
+  file (or a setup file) names that package, no namespace or default import
+  binds it, no analyzed source spells `renderHook` as a quoted string (a
+  `spyOn` names its member that way), no `__mocks__/@testing-library/`
+  stand-in is among the analyzed sources, and none of the usual config
+  files (`package.json`, `tsconfig.json`, `tsconfig.base.json`, `jsconfig.json`,
+  `jest.config.*`, `vitest.config.*`, `vite.config.*`, `babel.config.*`,
+  `.babelrc`) in the test's directory or above it, up to the analysis root,
+  spells `testing-library` inside the value of a `moduleNameMapper`, `alias`
+  or `paths` key (a whole key; a package name such as `tsconfig-paths` is
+  not one). A mapping value that is not a literal object or array there (a
+  variable, a call) refuses when the file mentions `testing-library` at
+  all. This is a text read of those names only: a pattern that matches the
+  package without spelling it, or a config under another name, is not seen.
+- Only assertions follow the render: the declaration binds the result alone
+  (`const { result } = ..`, `const { result: hook } = ..` or `const view =
+  ..`), the `renderHook` call ends its line, and every later line starts with
+  `expect(` with an argument that makes no call, continues a matcher chain
+  or closes one, holds one statement, and has no callback, no assignment,
+  no `++`, `--` or `delete` and no comma that joins a second expression. A returned function called
+  (`result.current.open()`), `act`, a rerender, a store written, a timer
+  advance or a wait can change the hook's state between the render and the
+  assertion, and a direct call does not model that, so such a test keeps its
+  own spelling.
+- Outside its declaration, every use of the bound name is an asserted pure
+  read: `expect(` directly followed by `<name>.current` and then only plain
+  members, non-null marks and literal number indexes up to the end of the
+  argument (`expect(result.current.items[0].label)`). Any other use keeps
+  the assertion's own spelling: a rebinding, a shadowing declaration (a rest
+  binding included), a write through `current` in any spelling (inside an
+  `expect` argument too), an alias or destructure of `current`, a result or
+  `current` handed to a call, an asserted expression with a call or an
+  operator in it, and a `toSatisfy` matcher, which runs the test's own
+  function on the value. Another object's `result` member and a member named
+  `expect` are not the bound name or the assertion entry.
+- The callback holds the test's only call of the hook, and every assertion
+  that reads the value compares it with a literal. A second call or a
+  computed expected value (`toBe(useThing(1))`, `toBe(expected)`) is read by
+  rules whose facts were taken from the test as written.
+
+In the rewritten view the callback's own copy of the call is dropped, so the
+rules that count a test's calls of the owner see the calls a direct test
+would make. The rendered evidence names the hook call as the observed
+expression.
+
+The rewrite is made once per run on the extracted tests and is not stored in
+the fact cache. The test keeps the body as its file spells it beside the
+rewritten one, and the rules that find a test's text in its file (to read
+what else the file does, or the loop a test sits in) use that spelling, so a
+rewritten test changes nothing for them or for the other tests of its file.
+It does not apply to a test that drives the hook before asserting, to effect
+edits (#20694), to a helper that wraps `renderHook` (#18016) or to a
+`renderHook` a project module re-exports.
+
 In JSX and TSX tests, bare calls must occur in code. Text such as
 `<b>price(1)</b>` and quoted attribute values do not supply that evidence
 (#7365). A quote or apostrophe in JSX text can hide a real call from the
@@ -5205,6 +5289,52 @@ drops to `weakly_exposed`, not `exposed`. A read of a moved child
 that is not an object literal keep the existing credit. The alias
 form of the sibling rule (`const cfg = f(); expect(cfg.verbose)`, #14856) reads
 `weakly_exposed` and its changed-field control (`cfg.retries`) stays `exposed`.
+
+**Rule 31. An awaited `waitFor` supplies its callback's assertions
+(#21732).** Testing Library's `waitFor(callback)` and Vitest's
+`vi.waitFor(callback)` call the callback again until it stops throwing, await
+a promise it returns, and reject when it never passes. A test that awaits or
+returns one therefore fails unless every unconditional assertion of the
+callback held in one attempt. Those a passing attempt settles are collected as
+the test's own, and every other rule reads them as if they stood in the test
+body. The test must establish the reading:
+
+- `waitFor` is a named import (under any local name) from
+  `@testing-library/dom`, `react`, `react/pure`, `react-native`, `preact`,
+  `vue`, `svelte`, `angular` or `@solidjs/testing-library`, or a member of the
+  `vi` (or `vitest`) export of `vitest`. A `waitFor` from a project module,
+  from `@testing-library/react-hooks` (which reads the callback's return
+  value), an ambient `vi`, and a name the file, suite or test re-declares
+  promise no such contract and are not read. A project's own re-export of
+  Testing Library is one of them: following it is not part of this rule.
+- The call is the operand of `await`, or is returned to the runner. A floating
+  or `void` call, one kept in a variable, and one with a chained `.catch` are
+  not read. A `try` with a swallowing handler withholds it as it withholds
+  any awaited assertion.
+- The callback is an inline arrow or function without parameters that is not
+  a generator. Only its leading expression statements, declarations and
+  `return` argument are read: a branch, loop, `try` or block ends the walk,
+  because it can skip an assertion or return before one.
+
+A passing attempt says less than one check after the code has settled: a
+check that something has not happened, or of how many calls there are so far
+or which is the last, can pass on the first attempt and fail later. A
+negated check (`.not`, `notStrictEqual`, `t.not`) and the call-count,
+last-call and last-return matchers inside the callback are therefore not
+collected. A value the test already holds (`result.current.status`, a queried
+element) can pass through the expected one before it settles on another, so
+only two observations are: a mock's recorded calls, which stay recorded, and a
+fresh call of a function the file imports, `owner(args)`, with an optional
+`await` and member path. An imported getter of changing state
+(`expect(getTotal())`) is read as such a call; its passing attempt can be an
+intermediate one, as with the direct spelling. The reader that finds a changed
+callback argument unread, or the same on both versions for the test's input,
+reads the callback's statements in place of the `waitFor`: `run(2, send)` with
+`await waitFor(() => expect(send).toHaveBeenCalledWith(4))` is no witness of
+`send(q * 2)` becoming `send(q + 2)`. (Before this limit was set, an
+exact check of `result.current.data` credited an unrelated changed call in
+refinedev/refine `useLogout` and `useForgotPassword`, through the effect
+reading #20694 tracks.)
 
 **A line no exact test reaches earns no exact credit (#21282).** It is asked
 after every rule that reads a shape of its own. `menu.add(false)` returns at
@@ -7625,6 +7755,14 @@ keys); do not take the next number.
   and resolved entries are asserted before any class. Fixtures
   `ts_cross_module_reach_chain` and `ts_cross_module_reach_shadowed` pin the
   production `check` output.
+
+- #21732 (rule 31): `crates/ripr/tests/typescript_wait_for.rs` pins the
+  credited spellings against the same assertion outside `waitFor`, and each
+  refusal (unawaited, caught, conditional, early exit, negated, call count,
+  last call, floating inner matcher, a value the test already holds, project,
+  `react-hooks`, re-declared and shadowed `waitFor`). Fixtures `typescript_wait_for_awaited_payload` and
+  `typescript_wait_for_unawaited_payload` pin the production `check` output
+  and are RIPR-SPEC-0108 honesty-corpus cases.
 
 ## Implementation Mapping
 

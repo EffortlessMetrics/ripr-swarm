@@ -246,6 +246,9 @@ fn a_python_record_the_shared_validator_refuses_is_not_a_start() -> Result<(), S
     if startable_python_gap_record(&output, &config, &finding).is_some() {
         return Err("a refused record must not be a printed start".to_string());
     }
+    if !startable_python_finding_ids(&output, &config).is_empty() {
+        return Err("a refused record must not be listed as a start".to_string());
+    }
     Ok(())
 }
 
@@ -255,6 +258,7 @@ fn a_python_start_sees_every_finding_that_shares_its_gap() {
     let output = crate::app::tests::check_output_with(vec![finding.clone(), finding.clone()]);
     let config = crate::config::RiprConfig::default();
     assert!(startable_python_gap_record(&output, &config, &finding).is_none());
+    assert!(startable_python_finding_ids(&output, &config).is_empty());
 }
 
 #[test]
