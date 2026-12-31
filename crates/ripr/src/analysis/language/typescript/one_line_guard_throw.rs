@@ -31,6 +31,8 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 
 /// The braced reading of one changed one-line guarded throw.
 pub(crate) struct BracedGuardThrow {
