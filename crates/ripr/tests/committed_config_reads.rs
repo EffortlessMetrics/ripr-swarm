@@ -302,7 +302,10 @@ fn each_spelling_of_the_root_reads_the_commit() -> Done {
     let absolute = repo.root.join("sub");
     let absolute = absolute.to_str().ok_or("the root is not UTF-8")?;
     let above = ["sub", "sub/../sub", absolute].map(|root| ("", root));
-    let spellings = [&above[..], &[("sub", "."), ("sub", "../sub")]].concat();
+    #[cfg(unix)]
+    repo.link("sub", "alias")?;
+    let linked: &[(&str, &str)] = if cfg!(unix) { &[("", "alias")] } else { &[] };
+    let spellings = [&above[..], &[("sub", "."), ("sub", "../sub")], linked].concat();
     let read = || {
         spellings
             .iter()
@@ -311,9 +314,20 @@ fn each_spelling_of_the_root_reads_the_commit() -> Done {
     };
     let clean = read()?;
     assert!(clean.iter().all(|findings| !findings.is_empty()));
-    repo.write("sub/Cargo.toml", &UNRUN.replace("test = false\n", ""))?;
-    for ((spelling, clean), dirty) in spellings.iter().zip(clean).zip(read()?) {
-        assert_eq!(dirty, clean, "{spelling:?} read the uncommitted manifest");
+    let edits = [
+        (
+            "sub/Cargo.toml",
+            Some(&*UNRUN.replace("test = false\n", "")),
+        ),
+        ("sub/src/lib.rs", None),
+    ];
+    for edit in edits {
+        repo.with_edit(edit, || {
+            for ((spelling, clean), dirty) in spellings.iter().zip(&clean).zip(read()?) {
+                assert_eq!(&dirty, clean, "{spelling:?} read the uncommitted {edit:?}");
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
