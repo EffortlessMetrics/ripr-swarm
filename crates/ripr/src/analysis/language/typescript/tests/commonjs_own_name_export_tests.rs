@@ -94,6 +94,10 @@ fn a_name_that_may_hold_another_value_is_not_the_owner() -> Result<(), String> {
             "module.exports.triple = triple;\nmodule.exports = triple;\n",
         ),
         (
+            "replaced-in-a-branch",
+            "module.exports = triple;\nmodule.exports.triple = triple;\nif (process.env.OLD) module.exports = other;\n",
+        ),
+        (
             "assigned",
             "module.exports = triple;\nmodule.exports.triple = triple;\nObject.assign(triple, { triple: other });\n",
         ),
@@ -154,7 +158,7 @@ fn the_text_of_a_regular_expression_is_no_code() -> Result<(), String> {
         ),
         (
             "after-the-pattern",
-            "const RX = /x/; module.exports = other;\n",
+            "const RX = /x/; if (process.env.OLD) module.exports = other;\n",
             ExposureClass::NoStaticPath,
         ),
     ] {

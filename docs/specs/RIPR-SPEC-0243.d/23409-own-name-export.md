@@ -13,6 +13,7 @@ not the owner when the property may hold something else:
 - it is written a second time, anywhere in the file;
 - `module.exports.parse = parse` stands before `module.exports = parse`, which
   throws that object away;
+- the file assigns `module.exports` a second time;
 - the file writes `exports[..]` or `parse[..]`, or hands either object to
   `Object.assign`, `defineProperty` or `defineProperties`;
 - outside its write, the file names the property other than to call it (it can

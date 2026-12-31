@@ -49,6 +49,17 @@ pub(super) fn own_name_writes(
     let [(_, write)] = writes.as_slice() else {
         return None;
     };
+    // A second `module.exports = ..` may hand out something else.
+    let whole = |text: &str| {
+        let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        let writes = compact.match_indices("module.exports=");
+        writes
+            .filter(|(at, found)| !compact[at + found.len()..].starts_with('='))
+            .count()
+    };
+    if whole(code) > 1 {
+        return None;
+    }
     // Outside that statement nothing may write the property.
     let rest = super::super::tests_extract::blank_ranges(code, std::slice::from_ref(write));
     let compact: String = rest.chars().filter(|ch| !ch.is_whitespace()).collect();
