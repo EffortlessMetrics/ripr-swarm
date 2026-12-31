@@ -3,7 +3,7 @@ use super::super::OmittedGateSources;
 use super::*;
 
 /// One file for every field a declaring file can set.
-const FILES: [(&str, &str); 11] = [
+const FILES: [(&str, &str); 12] = [
     ("src/lib.rs", "mod plain;\n#[cfg(unix)]\nmod gated;\n"),
     (
         "src/a.rs",
@@ -24,8 +24,9 @@ const FILES: [(&str, &str); 11] = [
         "#[cfg(test)]\nmod f3;\n#[cfg(unix)]\nuse crate::real as api;\nmacro_rules! n { () => { mod out; }; }\n",
     ),
     ("src/g.rs", "mod broken {\n"),
-    ("src/h.rs", "pub fn nothing() {}\n"),
+    ("src/h.rs", "#[cfg(unix)]\nuse std::fmt::Write as api;\n"),
     ("src/i.rs", "use crate::paths as core;\n"),
+    ("src/k.rs", "#[path = \"k\"]\nmod turned { mod within; }\n"),
     ("src/j.rs", "include!(core::concat!(\"a\", \"b\"));\n"),
 ];
 
@@ -77,12 +78,19 @@ fn a_stored_reading_equals_the_reading_from_source() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dir);
 
     // Every stored field is set by some file, so none can be dropped unseen.
-    let form = ModuleDeclarations {
-        unreadable: false,
-        ..from_source.clone()
+    // The files are merged as read, before the whole reading is settled.
+    let mut merged = ModuleDeclarations::default();
+    for (file, source) in FILES {
+        merged.merge_declaring(ModuleDeclarations::read_declaring_file(
+            Path::new(file),
+            source,
+        ));
     }
-    .to_stored()
-    .ok_or("the merged reading has a stored form")?;
+    assert!(merged.unreadable, "the broken file is read");
+    merged.unreadable = false;
+    let form = merged
+        .to_stored()
+        .ok_or("the merged reading has a stored form")?;
     let empty = StoredModuleReading::default();
     assert_ne!(form.gated, empty.gated);
     assert_ne!(form.gated_names, empty.gated_names);
@@ -90,11 +98,7 @@ fn a_stored_reading_equals_the_reading_from_source() -> Result<(), String> {
     assert_ne!(form.declared, empty.declared);
     assert_ne!(form.modules, empty.modules);
     assert!(form.macro_scopes.contains(&Some("pkg".to_owned())));
-    assert!(
-        form.retargeted
-            && form.unread_include
-            && form.retarget_opaque == from_source.retarget_opaque
-    );
+    assert!(form.retargeted && form.unread_include && form.retarget_opaque);
     assert_ne!(form.sysroot_gated, empty.sysroot_gated);
     assert!(form.sysroot_shadowed && form.binds_sysroot && form.qualified_concat_include);
     assert_ne!(form.retarget_targets, empty.retarget_targets);
@@ -102,7 +106,6 @@ fn a_stored_reading_equals_the_reading_from_source() -> Result<(), String> {
     assert_ne!(form.concat_shadowed, empty.concat_shadowed);
     assert_ne!(form.bare_concat_include, empty.bare_concat_include);
 
-    assert!(from_source.unreadable, "the broken file is read");
     assert_eq!(first, from_source);
     assert_eq!(second, from_source);
     assert_eq!(one_by_one, 0);
