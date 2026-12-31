@@ -358,6 +358,7 @@ fn run_ripr(args: &[&str]) -> Output {
     Command::new(bin)
         .args(args)
         .env("RIPR_PROGRESS", "1")
+        .env_remove("RIPR_SUPPRESSION_POLICY")
         .output()
         .unwrap()
 }
@@ -422,6 +423,7 @@ fn spawn_command(
     if let Some(current_dir) = current_dir {
         command.current_dir(current_dir);
     }
+    command.env_remove("RIPR_SUPPRESSION_POLICY");
     for (name, value) in env {
         command.env(name, value);
     }
@@ -20281,8 +20283,11 @@ fn init_ci_github_dry_run_prints_config_and_workflow_without_writing() -> Result
         "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md\n"
     ));
     assert!(stdout.contains(
-        "  # Repository variables: Settings > Secrets and variables > Actions > Variables.\n  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
+        "  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
+    assert!(
+        stdout.contains("  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(stdout.contains("continue-on-error: true"));
     assert!(stdout.contains("RIPR_UPLOAD_SARIF"));
     assert!(stdout.contains("actions/upload-artifact@v7"));
@@ -20360,8 +20365,11 @@ fn init_ci_github_writes_non_blocking_report_workflow() -> Result<(), String> {
         "the adopter has no local CI guide; the generated header must give its public URL"
     );
     assert!(workflow.contains(
-        "  # Repository variables: Settings > Secrets and variables > Actions > Variables.\n  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
+        "  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
+    assert!(
+        workflow.contains("  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(!workspace.join("docs/CI.md").exists());
     assert!(workflow.contains("pull_request:"));
     assert!(workflow.contains("workflow_dispatch:"));
