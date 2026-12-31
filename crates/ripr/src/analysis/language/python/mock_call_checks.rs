@@ -17,11 +17,14 @@
 //! when that part changed. An argument that has one value on both lines for the
 //! input of the test (`n > 5` made `n > 3`, with `10`) did not change for it,
 //! and no check of the call counts then, `assert_called_once_with` included.
+//! Where that is not known, `assert_called_once_with` keeps the credit it has
+//! without this module, and the other checks count unless the argument is a
+//! condition.
 
 use super::approx_band::parse_expression;
-use super::argument_values::{Names, Value, is_condition, value_of};
+use super::argument_values::{Names, Unknown, is_condition, value_of};
 use super::effect_alignment::{
-    ChangedEffect, owner_call_arguments, statement_call, visible_rewrite,
+    ChangedEffect, owner_call_arguments, owner_call_spreads, statement_call, visible_rewrite,
 };
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::no_behavior::split_top_level_args;
@@ -66,7 +69,8 @@ impl OwnerCall {
                 && uses.calls == 1
                 && uses.bare == 0
                 && uses.bindings == 0
-                && uses.stores == 0,
+                && uses.stores == 0
+                && !uses.escapes,
             locals: bound_once(&body, &stores),
             assigned: stores.into_keys().collect(),
         })
@@ -75,43 +79,62 @@ impl OwnerCall {
     /// The values the owner's names have in one call of the test.
     fn names(&self, owner: &PythonOwner, test: &PythonTest, call: usize) -> Names {
         let mut names = Names::new();
-        let outer = parse_test_function_scope(&test.body_text)
-            .map(|(_, body)| {
-                let mut outer = Names::new();
-                for (name, value) in bound_once(&body, &stores(&body)) {
-                    let value = value_of(&value, &outer);
-                    keep(&mut outer, name, value);
-                }
-                outer
-            })
-            .unwrap_or_default();
+        let outer = names_of_test(test);
+        let spreads = owner_call_spreads(test, owner)
+            .get(call)
+            .is_none_or(|spreads| *spreads);
         for parameter in &owner.parameters {
-            if self.assigned.contains(&parameter.name) {
-                continue;
-            }
-            let given = owner_call_arguments(test, owner, &parameter.name, false)
+            let name = parameter.name.clone();
+            let given = owner_call_arguments(test, owner, &name, false)
                 .get(call)
                 .and_then(|(_, argument)| *argument);
-            let value = given
-                .and_then(parse_expression)
-                .and_then(|given| value_of(&given, &outer));
-            keep(&mut names, parameter.name.clone(), value);
+            if self.assigned.contains(&name) || spreads {
+                names.bind(name, None, Unknown::Other);
+            } else if let Some(given) = given {
+                let given = parse_expression(given);
+                let value = given.as_ref().and_then(|given| value_of(given, &outer));
+                let unknown = match given {
+                    Some(Expr::Name(given)) => Unknown::Given(given.id.to_string()),
+                    _ => Unknown::Other,
+                };
+                names.bind(name, value, unknown);
+            } else {
+                let default = parameter.default.as_deref().and_then(parse_expression);
+                let value = default.and_then(|default| value_of(&default, &Names::new()));
+                names.bind(name, value, Unknown::Default);
+            }
         }
         for (name, value) in &self.locals {
             let value = value_of(value, &names);
-            keep(&mut names, name.clone(), value);
+            names.bind(name.clone(), value, Unknown::Other);
         }
         names
     }
 }
 
-/// A list may change after it is bound, so its value is not kept.
-fn keep(names: &mut Names, name: String, value: Option<Value>) {
-    if let Some(value) = value
-        && !matches!(value, Value::List(_))
-    {
-        names.insert(name, value);
+/// The names a test binds once, and the literals its module binds once.
+fn names_of_test(test: &PythonTest) -> Names {
+    let mut names = Names::new();
+    let Some((parameters, body)) = parse_test_function_scope(&test.body_text) else {
+        return names;
+    };
+    let stores = stores(&body);
+    let rebinding = &test.constant_rebinding;
+    for constant in rebinding.module_constants.iter() {
+        if !rebinding.rebinds(&constant.name)
+            && !parameters.contains(&constant.name)
+            && !stores.contains_key(&constant.name)
+        {
+            let value =
+                parse_expression(&constant.value).and_then(|value| value_of(&value, &Names::new()));
+            names.bind(constant.name.clone(), value, Unknown::Other);
+        }
     }
+    for (name, value) in bound_once(&body, &stores) {
+        let value = value_of(&value, &names);
+        names.bind(name, value, Unknown::Other);
+    }
+    names
 }
 
 /// How often `body` assigns each plain name.
@@ -143,7 +166,7 @@ fn bound_once(body: &[Stmt], stores: &BTreeMap<String, usize>) -> Vec<(String, E
 }
 
 /// Whether some call of the owner that hands on `local` gives the changed
-/// call other arguments than the old line did, as far as can be read.
+/// call other arguments than the old line did, or may do so.
 pub(super) fn call_differs(
     owner_call: &OwnerCall,
     test: &PythonTest,
@@ -157,8 +180,13 @@ pub(super) fn call_differs(
         .enumerate()
         .filter(|(_, (_, argument))| local.is_none() || *argument == local)
         .any(|(call, _)| {
-            Changed::of(line, old_line, &owner_call.names(owner, test, call))
-                .is_none_or(|changed| changed.seen_by(&Part::Call))
+            Changed::of(
+                line,
+                old_line,
+                &owner_call.names(owner, test, call),
+                may_differ,
+            )
+            .is_none_or(|changed| changed.seen_by(&Part::Call))
         })
 }
 
@@ -176,7 +204,12 @@ enum Changed {
 }
 
 impl Changed {
-    fn of(line: &str, old_line: Option<&str>, names: &Names) -> Option<Self> {
+    fn of(
+        line: &str,
+        old_line: Option<&str>,
+        names: &Names,
+        changed: fn(&str, &str, &Names) -> bool,
+    ) -> Option<Self> {
         let (callee, arguments) = statement_call(line.trim())?;
         let Some(old_line) = old_line else {
             return Some(Self::Whole);
@@ -186,14 +219,19 @@ impl Changed {
             return Some(Self::Whole);
         }
         let (new, old) = (arguments_of(arguments)?, arguments_of(old_arguments)?);
+        let differ = |old: Option<&String>, new: Option<&String>| match (old, new) {
+            (Some(old), Some(new)) => old != new && changed(old, new, names),
+            (None, None) => false,
+            _ => true,
+        };
         let positional = (0..new.0.len().max(old.0.len()))
-            .filter(|index| differ(old.0.get(*index), new.0.get(*index), names))
+            .filter(|index| differ(old.0.get(*index), new.0.get(*index)))
             .collect();
         let keywords = new
             .1
             .keys()
             .chain(old.1.keys())
-            .filter(|name| differ(old.1.get(*name), new.1.get(*name), names))
+            .filter(|name| differ(old.1.get(*name), new.1.get(*name)))
             .cloned()
             .collect();
         Some(Self::Parts {
@@ -246,24 +284,27 @@ fn arguments_of(text: &str) -> Option<Arguments> {
     Some(found)
 }
 
-fn differ(old: Option<&String>, new: Option<&String>, names: &Names) -> bool {
-    match (old, new) {
-        (Some(old), Some(new)) => old != new && values_differ(old, new, names),
-        (None, None) => false,
+/// Whether two expressions are not known to give one value for this input.
+fn may_differ(old: &str, new: &str, names: &Names) -> bool {
+    match (parse_expression(old), parse_expression(new)) {
+        (Some(old), Some(new)) => names.differ(&old, &new) != Some(false),
         _ => true,
     }
 }
 
 /// Whether two expressions give two values for this input. A condition whose
-/// value is not known may well give one, so it does not count.
+/// value is not known may well give one, and so may a default that is not
+/// read: neither counts.
 fn values_differ(old: &str, new: &str, names: &Names) -> bool {
     let (Some(old_expr), Some(new_expr)) = (parse_expression(old), parse_expression(new)) else {
         return false;
     };
-    match (value_of(&old_expr, names), value_of(&new_expr, names)) {
-        (Some(old), Some(new)) => !old.equals(&new),
-        _ => !(is_condition(&old_expr) || is_condition(&new_expr)) && visible_rewrite(old, new),
-    }
+    names.differ(&old_expr, &new_expr).unwrap_or_else(|| {
+        ![&old_expr, &new_expr]
+            .iter()
+            .any(|side| is_condition(side) || names.is_unread_default(side))
+            && visible_rewrite(old, new)
+    })
 }
 
 /// What one test reads of the changed call.
@@ -306,7 +347,12 @@ impl MockCallChecks {
         let ChangedEffect::CallOnParameter { method, .. } = effect else {
             return None;
         };
-        let changed = Changed::of(line, old_line, &owner_call.names(owner, test, 0))?;
+        let changed = Changed::of(
+            line,
+            old_line,
+            &owner_call.names(owner, test, 0),
+            values_differ,
+        )?;
         let (parameters, body) = parse_test_function_scope(&test.body_text)?;
         if repeats(&body) {
             return None;

@@ -2471,9 +2471,13 @@ mutant calibrates the rule; ripr reports only the static shape.
       arguments that differ for the input of the test. Where both lines'
       argument can be worked out from the literals of the test's call
       (`argument_values.rs`: arithmetic, comparisons, `and` / `or`, plain
-      builtins and text methods), the two values decide: `n > 5` made
-      `n > 3` does not credit with `n = 10`. A condition that cannot be
-      worked out does not credit; any other argument keeps the text rule.
+      builtins and text methods, literal defaults, and literals the test
+      file binds once), the two values decide: `n > 5` made `n > 3` does not
+      credit with `n = 10`. Two parameters given the same name (`f(c, x, x)`)
+      hold one value. Where the values are not known,
+      `assert_called_once_with` keeps the credit it has under the text rule.
+      For the other checks a condition or an unread default then does not
+      credit, and any other argument keeps the text rule.
     - `self.a = ...` or an augmented assignment in a method owner:
       `L.a`, where `L` is a local bound to the owner's class whose
       method the test calls (rule 9's bound receiver).

@@ -46,8 +46,19 @@ impl Drop for Scratch {
 /// The class of `new`, made from `old`, in a function `f(client, n)` whose
 /// other lines are `rest`; `lines` follow `def test_b():` and `c = Mock()`.
 fn class_of(old: &str, new: &str, rest: &str, lines: &[&str]) -> Result<String, String> {
+    class_in(("client, n", "def test_b():"), old, new, rest, lines)
+}
+
+/// [`class_of`], with the parameters of `f` and the lines that open the test.
+fn class_in(
+    (parameters, head): (&str, &str),
+    old: &str,
+    new: &str,
+    rest: &str,
+    lines: &[&str],
+) -> Result<String, String> {
     let test = format!(
-        "from unittest import mock\nfrom unittest.mock import ANY, Mock, call\n\nfrom pkg.lib import f\n\n\ndef more(c):\n    c.send(1, timeout=5)\n\n\ndef test_b():\n    c = Mock()\n    {}\n",
+        "from unittest import mock\nfrom unittest.mock import ANY, Mock, call\n\nfrom pkg.lib import f\n\n\ndef more(c):\n    c.send(1, timeout=5)\n\n\n{head}\n    c = Mock()\n    {}\n",
         lines.join("\n    ")
     );
     let diff = format!(
@@ -61,7 +72,7 @@ fn class_of(old: &str, new: &str, rest: &str, lines: &[&str]) -> Result<String, 
         ("pkg/__init__.py", ""),
         (
             "pkg/lib.py",
-            &format!("def f(client, n):\n    {new}\n{rest}"),
+            &format!("def f({parameters}):\n    {new}\n{rest}"),
         ),
         ("tests/test_lib.py", &test),
         ("change.diff", &diff),
@@ -183,6 +194,7 @@ fn another_call_of_the_method_may_meet_the_check() -> Result<(), String> {
     for rest in [
         "    client.send(n, timeout=5)\n",
         "    other = client\n    other.send(n, timeout=5)\n",
+        "    send = client.send\n    send(n, timeout=5)\n",
         "    more(client, n)\n\n\ndef more(c, n):\n    c.send(n, timeout=5)\n",
     ] {
         assert_eq!(
@@ -273,5 +285,96 @@ fn an_argument_with_one_value_on_both_lines_earns_no_credit() -> Result<(), Stri
             );
         }
     }
+    Ok(())
+}
+
+const TEST: &str = "def test_b():";
+
+/// Main credits `assert_called_once_with` there, and each test does notice.
+#[test]
+fn an_input_that_is_not_known_takes_no_credit_away() -> Result<(), String> {
+    let check = "c.send.assert_called_once_with(False)";
+    for (parameters, head, call) in [
+        ("client, n", "N = 4\n\n\ndef test_b():", "f(c, N)"),
+        ("client, n=4", TEST, "f(c)"),
+        ("client, n", TEST, "f(c, int('4'))"),
+        ("client, n", TEST, "f(c, more.__defaults__ or 4)"),
+        (
+            "client, n",
+            "import pytest\n\n\n@pytest.mark.parametrize('x', [1, 4])\ndef test_b(x):",
+            "f(c, x)",
+        ),
+    ] {
+        assert_eq!(
+            class_in(
+                (parameters, head),
+                "client.send(n > 3)",
+                "client.send(n > 5)",
+                "",
+                &[call, check]
+            )?,
+            "exposed",
+            "{call}"
+        );
+    }
+    // A default and a constant of the test file are read.
+    for (parameters, head, call) in [
+        ("client, n", "N = 4\n\n\ndef test_b():", "f(c, N)"),
+        ("client, n=4", TEST, "f(c)"),
+    ] {
+        assert_eq!(
+            class_in(
+                (parameters, head),
+                "client.send(n > 3)",
+                "client.send(n > 5)",
+                "",
+                &[call, "c.send.assert_called_with(False)"]
+            )?,
+            "exposed",
+            "{call}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_value_under_two_names_earns_no_credit() -> Result<(), String> {
+    for (parameters, lines) in [
+        ("client, n, m=3", vec!["f(c, 3)"]),
+        ("client, n, m", vec!["x = object()", "f(c, x, x)"]),
+        ("client, n, m=len", vec!["f(c, len)"]),
+    ] {
+        let value = if lines.len() == 2 {
+            "x"
+        } else if parameters.ends_with('3') {
+            "3"
+        } else {
+            "len"
+        };
+        let check = format!("c.send.assert_called_with({value})");
+        let mut lines = lines;
+        lines.push(&check);
+        assert_eq!(
+            class_in(
+                (parameters, TEST),
+                "client.send(n)",
+                "client.send(m)",
+                "",
+                &lines
+            )?,
+            "weakly_exposed",
+            "{parameters}"
+        );
+    }
+    assert_eq!(
+        class_in(
+            ("client, n, m=4", TEST),
+            "client.send(n)",
+            "client.send(m)",
+            "",
+            &["f(c, 3)", "c.send.assert_called_with(4)"]
+        )?,
+        "exposed"
+    );
     Ok(())
 }
