@@ -1826,8 +1826,14 @@ project that may lead to the changed class. That is a name such a file supplies,
 used by the method, by what it calls in its class or file, by a dunder method or
 by a decorator or metaclass. An imported function is no such name when it, and
 all it calls through further imports, can be read and uses no name of the changed
-file, no method of the changed name and no empty table (`format_filename` of
-click's `utils.py`). It stays as well when the file writes the method as an
+file, no method of the changed name and no value that another place may supply
+(`format_filename` of click's `utils.py`). Such a value is a module or class name
+bound to `None`, a list, dict or set, empty or not, or the result of a call other
+than a known fixed one (`CURRENT = ContextVar("current")`, but not
+`WORD = re.compile("q")`), a name some function rebinds with `global`, and a
+function under `@singledispatch`. What a method of the class stores in a field
+that nothing it runs reads (`self.show_color = resolve_color_default()`) does not
+count. It stays as well when the file writes the method as an
 attribute.
 
 The two owner-name branches and the `alias` branch read the name only in

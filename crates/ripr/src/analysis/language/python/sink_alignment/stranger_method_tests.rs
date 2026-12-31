@@ -348,7 +348,9 @@ fn a_class_that_reads_a_table_the_changed_class_is_in_keeps_its_credit() -> Resu
             "assert message == 'q'",
         ])
     };
-    let table = "REGISTRY = {0: 'q'}";
+    // Any list or dict counts as filled from elsewhere. A tuple does not, so the
+    // rows with one show what the statements of this file do.
+    let table = "REGISTRY = ('q',)";
     for (table, source, statement, kept) in [
         (table, OWNER, "REGISTRY[0] = NoOption('q')", true),
         (table, OWNER, "REGISTRY.append(NoOption)", true),
@@ -373,6 +375,8 @@ fn a_class_that_reads_a_table_the_changed_class_is_in_keeps_its_credit() -> Resu
         ("REGISTRY = {}", OWNER, "", true),
         ("REGISTRY: dict = dict()", OWNER, "", true),
         ("REGISTRY = OTHER = []", OWNER, "", true),
+        ("REGISTRY = {0: 'q'}", OWNER, "", true),
+        ("REGISTRY = ['q']", OWNER, "", true),
         // The table holds nothing of the changed class.
         (table, OWNER, "", false),
         (table, OWNER, "REGISTRY[0] = FileError('q')", false),
@@ -471,6 +475,103 @@ fn a_method_that_runs_code_of_another_file_keeps_its_credit() -> Result<(), Stri
             true,
         ),
         ("HOOK = None", returns("HOOK()"), "", true),
+        (
+            "from contextvars import ContextVar\n\nNOW = ContextVar('now')",
+            returns("NOW.get().show()"),
+            "",
+            true,
+        ),
+        (
+            "VIEWS = ({'q': str}, 1)",
+            returns("VIEWS[0]['q']()"),
+            "",
+            true,
+        ),
+        (
+            "import re\n\nWORD = re.compile('q')",
+            returns("WORD.sub('q', self.message)"),
+            "",
+            false,
+        ),
+        (
+            "NOW = 'q'\n\n\ndef use(value):\n    global NOW\n    NOW = value",
+            returns("str(NOW)"),
+            "",
+            true,
+        ),
+        (
+            "import functools\n\n\n@functools.singledispatch\ndef old(m):\n    return m",
+            returns("old(self.message)"),
+            "",
+            true,
+        ),
+        (
+            "class Views:\n    known = {'q': str}",
+            returns("Views.known['q']()"),
+            "",
+            true,
+        ),
+        (
+            "",
+            format!(
+                "    known = {{'q': str}}\n\n{}",
+                returns("self.known['q']()")
+            ),
+            "",
+            true,
+        ),
+        // The field is set from another file, and something reads it.
+        (
+            "import other",
+            format!(
+                "    def __init__(self, message):\n        self.message = message\n        self.view = other.view()\n\n{}",
+                returns("self.view.show()")
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    def __init__(self, message):\n        self.message = message\n        self.view = other.view()\n\n{}",
+                returns("vars(self)['view'].show()")
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    def __init__(self, message):\n        self.message = message\n        self.kept = self.view = other.view()\n\n{own}"
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    def __init__(self, message):\n        self.view = other.view()\n        self.message = self.view.show()\n\n{own}"
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other\n\n\nclass Box:\n    def __init__(self):\n        self.view = other.view()",
+            returns("str(Box())"),
+            "",
+            true,
+        ),
+        // The method does not read the field.
+        (
+            "import other",
+            format!(
+                "    def __init__(self, message):\n        self.message = message\n        self.view = other.view()\n\n{own}"
+            ),
+            "",
+            false,
+        ),
+        // A table that the method does not read.
+        ("", format!("    known = {{'q': str}}\n\n{own}"), "", false),
         (
             "import other\n\n\ndef old(m):\n    return other.legacy()",
             returns("old(self.message)"),
