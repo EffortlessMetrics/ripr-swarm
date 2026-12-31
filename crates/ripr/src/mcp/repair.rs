@@ -1579,6 +1579,30 @@ pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::works
         })
         .collect();
     snapshot.uncompared_sources = uncompared;
+    // A finding keeps a bounded window of its related tests. An item bound to
+    // no seam is compared over the files of the kept rows only, so a test
+    // outside the window can change unseen (#21582).
+    let unlisted = snapshot
+        .items
+        .iter()
+        .filter(|item| {
+            !snapshot.card_producers.as_ref().is_some_and(|producers| {
+                producers
+                    .bindings
+                    .iter()
+                    .any(|binding| binding.item_finding_id == item.finding_id)
+            })
+        })
+        .filter_map(|item| {
+            let finding = snapshot
+                .findings
+                .iter()
+                .find(|finding| finding.id == item.finding_id)?;
+            let (kept, matched) = (finding.related_tests.len(), finding.related_tests_total());
+            (matched > kept).then(|| (item.canonical_id.clone(), (kept, matched)))
+        })
+        .collect();
+    snapshot.unlisted_related_tests = unlisted;
 }
 
 /// The drift half of [`prepare_custody`], shared by the evidence reads
@@ -1650,6 +1674,14 @@ pub(super) fn uncompared_source_note(path: &Path) -> String {
     )
 }
 
+/// The limitation line of an item bound to no seam whose finding matched
+/// more related-test rows than it kept (#21582).
+pub(super) fn unlisted_related_tests_note(kept: usize, matched: usize) -> String {
+    format!(
+        "source custody is not checked for the related tests this item does not list ({kept} of {matched} matched rows are kept), so a later change to one of them is not detected; run ripr_refresh after editing tests"
+    )
+}
+
 /// #15240: never mint (or replay) a ready transaction over source that
 /// changed after the snapshot captured it, as observed when this check
 /// reads the files (a point-in-time check, like the card's; the server does
@@ -1672,10 +1704,7 @@ fn prepare_custody(
 ) -> Result<Vec<String>, AttemptFailure> {
     let mut custody_notes: Vec<String> = Vec::new();
     super::repair_card::refuse_source_moved_during_refresh(snapshot, item, "repair preparation")?;
-    let uncompared = snapshot.uncompared_source(item);
-    if let Some(path) = uncompared {
-        custody_notes.push(uncompared_source_note(path));
-    }
+    custody_notes.extend(snapshot.custody_gap_note(item));
     // A workspace with no card producers still compares preview sources.
     if snapshot.card_producers.is_none()
         && let Some(root) = root
