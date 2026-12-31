@@ -110,17 +110,7 @@ fn finding_with_files_in(
 
 #[test]
 fn parser_only_decoys_cannot_supply_aggregation_discrimination() -> Result<(), String> {
-    // The retained `json!(format!(..))` at line 101 nests a macro inside
-    // `json!`, which execution admission (#8927, RIPR-SPEC-0197 MacroArgument)
-    // refuses file-wide, so on the verbatim file every assertion is refused and
-    // `with == control` would prove nothing about the decoys. Bind the value
-    // first on the same line (line numbers unchanged) so the real assertions are
-    // admitted and the decoy comparison is discriminating again.
-    let source = SOURCE.replace_checked(
-        "json!(format!(\"{:x}\", Sha256::digest(&bytes)))",
-        "{ let hex = format!(\"{:x}\", Sha256::digest(&bytes)); json!(hex) }",
-    );
-    let source = source.as_str();
+    let source = SOURCE;
     let with = effect(source, DIFF, ".or_default()")?;
     let without = source.replace_checked("assert_eq!(parse_note(&oriented), expected);", "let _ = parse_note(&oriented);").replace_checked("assert_eq!(\n            parse_note(&format!(\"{oriented} {MODULE_AMBIGUOUS_PARENT_NEXT_STEP}\")),\n            expected\n        );", "let _ = parse_note(&format!(\"{oriented} {MODULE_AMBIGUOUS_PARENT_NEXT_STEP}\"));");
     assert_ne!(without, source);
@@ -195,27 +185,20 @@ fn parser_only_decoys_cannot_supply_aggregation_discrimination() -> Result<(), S
 }
 
 /// The verbatim retained module nests `format!` inside `json!` (line 101).
-/// Execution admission (#8927) refuses that file-wide. Neither the call nor
-/// the file shows that the macro leaves the test, so the refusal is an
-/// analyzer limit (#20465): `static_unknown`, with no credit for any
-/// assertion, decoy or real.
+/// What that call expands to reaches only the assertions among its own
+/// arguments (#23459), so the module reads as if the value were bound first.
 #[test]
-fn nested_macro_argument_refuses_every_assertion_in_the_retained_module() -> Result<(), String> {
-    let with = effect(SOURCE, DIFF, ".or_default()")?;
-    assert_eq!(with["classification"], "static_unknown", "{with}");
-    assert_eq!(with["ripr"]["discriminate"]["state"], "no", "{with}");
-    let rows = with["related_tests"]
-        .as_array()
-        .ok_or("missing related tests")?;
-    assert!(
-        rows.iter().all(|r| {
-            matches!(
-                r["miss"].as_str(),
-                Some("assertion_not_credited" | "assertion_inert" | "assertion_admission_unproven")
-            )
-        }),
-        "{with}"
+fn a_nested_macro_argument_leaves_the_rest_of_the_module_as_read() -> Result<(), String> {
+    let bound_first = SOURCE.replace_checked(
+        "json!(format!(\"{:x}\", Sha256::digest(&bytes)))",
+        "{ let hex = format!(\"{:x}\", Sha256::digest(&bytes)); json!(hex) }",
     );
+    let nested = effect(SOURCE, DIFF, ".or_default()")?;
+    let control = effect(&bound_first, DIFF, ".or_default()")?;
+    assert_eq!(nested["classification"], "reachable_unrevealed", "{nested}");
+    assert_eq!(nested["classification"], control["classification"]);
+    assert_eq!(nested["ripr"], control["ripr"]);
+    assert_eq!(nested["related_tests"], control["related_tests"]);
     Ok(())
 }
 

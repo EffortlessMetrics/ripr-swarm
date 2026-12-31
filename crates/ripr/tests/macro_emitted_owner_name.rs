@@ -195,10 +195,10 @@ fn macro_calls_in_the_test_body_keep_the_class_the_body_scan_gives_them() -> Res
 }
 
 #[test]
-fn a_proptest_shaped_macro_stays_unknown_as_before() -> Result<(), String> {
-    // A test declared inside an unseen item macro was already withheld by the
-    // macro-generated-test handling; this change neither adds nor lifts that.
+fn a_proptest_shaped_macro_leaves_the_test_beside_it_credited() -> Result<(), String> {
+    // The macro may rebind `assert_eq!` only for the test in its arguments:
+    // rustc refuses the bare call outside the expansion (E0659, #23459).
     let items = "    proptest! { #[test] fn p(x in 0..9) { assert_eq!(render(x), render(x)); } }\n";
-    assert_eq!(class_of("", items, CALLS)?, ExposureClass::StaticUnknown);
+    assert_eq!(class_of("", items, CALLS)?, ExposureClass::Exposed);
     Ok(())
 }

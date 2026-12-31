@@ -1460,10 +1460,11 @@ fn a_sibling_library_macro_naming_assert_eq_leaves_a_tested_library_its_credit()
 }
 
 #[test]
-fn a_macro_naming_assert_eq_in_the_test_file_still_withholds_credit() -> Result<(), String> {
-    // Control: the macro's own arguments may hold the test, so a site in
-    // the test's file keeps refusing, as before.
-    let lib = format!("external::declare!(assert_eq);\n{OWNER}{UNIT_TESTS}");
+fn a_macro_naming_assert_eq_around_the_test_still_withholds_credit() -> Result<(), String> {
+    // Control: here the macro's own arguments hold the test, so its expansion
+    // may give that test another `assert_eq!`. Beside the test it cannot: rustc
+    // refuses a name that is both macro-expanded and in the prelude (#23459).
+    let lib = format!("{OWNER}external::declare! {{ assert_eq;\n{UNIT_TESTS}}}\n");
     let fixture = TempCrate::create_in(
         WORKSPACE,
         &[
@@ -1473,7 +1474,7 @@ fn a_macro_naming_assert_eq_in_the_test_file_still_withholds_credit() -> Result<
             ("b/src/lib.rs", "pub fn g() {}\n"),
         ],
         "a/src/lib.rs",
-        2,
+        1,
     )?;
     for mode in MODES {
         let finding = fixture.finding_in(mode.clone())?;

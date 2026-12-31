@@ -614,7 +614,16 @@ pub(crate) struct MacroBindingSite {
     /// consumer that can establish the file's module ancestry may confine the
     /// site to those descendants; one that cannot treats it as workspace-wide.
     pub(crate) module_local: bool,
+    /// For a [`MacroBindingKind::MacroArgument`] site with no `scope`: the
+    /// outermost macro call that holds it (#23459). A name the macro prelude
+    /// has too can be rebound silently only inside that call and in files the
+    /// expansion mounts. `None` where the call sits in a macro definition and
+    /// so runs elsewhere.
+    pub(crate) call: Option<CallSpan>,
 }
+
+/// First and last line, then first and last byte, of a macro call.
+pub(crate) type CallSpan = ((usize, usize), (u32, u32));
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum MacroBindingKind {
@@ -649,6 +658,10 @@ pub(crate) enum MacroBindingKind {
     Definition,
     /// A `use` that brings the trusted name into scope.
     Import,
+    /// `extern crate other as std;`: every path of the crate that starts with
+    /// this standard root (the text) leads to another crate, `use
+    /// std::assert_eq;` in another file too.
+    StandardRootAlias(String),
     /// A drop-in import (`use pretty_assertions::assert_eq`) whose crate no
     /// read manifest pins to the registry package; the text is the crate.
     UnverifiedDropIn(String),
@@ -1433,7 +1446,7 @@ pub(crate) fn trusted_macro_binding_sites_in_context(
     if macro_binding_scan_needed(source, &extra) {
         for (name, site) in scan(&extra, &extra, &BoundNames::default()) {
             if !confined_pass_through_site(&site) {
-                extra_bound.insert(&name, site.scope_bytes);
+                extra_bound.insert(&name, bound_bytes(&name, &site));
             }
         }
     }
@@ -1504,6 +1517,7 @@ fn macro_binding_ambiguity_sets(
             scope_bytes: None,
             crate_local: false,
             module_local: false,
+            call: None,
         };
         let union: NamedMacroSites = trusted
             .iter()
@@ -1549,7 +1563,7 @@ fn macro_binding_ambiguity_sets(
     let mut union_bound = BoundNames::default();
     for (name, site) in &union {
         if !confined_pass_through_site(site) {
-            union_bound.insert(name, site.scope_bytes);
+            union_bound.insert(name, bound_bytes(name, site));
         }
     }
     // #11613: unless the names interacted in the union scan, a per-name query
@@ -1578,6 +1592,37 @@ fn macro_binding_ambiguity_sets(
         })
         .collect();
     (union, singletons)
+}
+
+/// The bytes in which `site` binds `name` for a later macro call: its scope,
+/// or the macro call that may expand to the binding where `name` is in the
+/// core prelude, since rustc refuses the bare name outside that call (#23459).
+fn bound_bytes(name: &str, site: &MacroBindingSite) -> Option<(u32, u32)> {
+    site.scope_bytes.or_else(|| {
+        site.call
+            .filter(|_| is_core_prelude_macro(name))
+            .map(|(_, bytes)| bytes)
+    })
+}
+
+/// The outermost macro call at or around `node`, or `None` where `node` sits
+/// in a macro definition: its body runs at each call, wherever that is. `None`
+/// too in a file that says `macro_use`: a macro that `#[macro_use] extern crate`
+/// brings in replaces the standard one without a word from rustc.
+fn outermost_call(source: &str, node: &SyntaxNode) -> Option<SyntaxNode> {
+    if source.contains("macro_use") {
+        return None;
+    }
+    let mut outermost = None;
+    for ancestor in node.ancestors() {
+        if ast::MacroRules::can_cast(ancestor.kind()) || ast::MacroDef::can_cast(ancestor.kind()) {
+            return None;
+        }
+        if ast::MacroCall::can_cast(ancestor.kind()) {
+            outermost = Some(ancestor);
+        }
+    }
+    outermost
 }
 
 /// Whether `site` is a mention inside an audited pass-through call's
@@ -1735,6 +1780,7 @@ fn macro_binding_sites_in_tree(
                         scope_bytes: None,
                         crate_local,
                         module_local: false,
+                        call: None,
                     },
                 )
             })
@@ -1853,15 +1899,12 @@ fn macro_binding_sites_in_tree(
                 name != "self"
                     && !(matches!(name, "std" | "core" | "alloc") && drop_in_verified(name))
             })
-            && let Some(rename) = krate.rename()
-            && rename.name().is_some_and(|name| {
-                matches!(
-                    name.text().trim_start_matches("r#"),
-                    "std" | "core" | "alloc"
-                )
-            })
+            && let Some(alias) = krate.rename().and_then(|rename| rename.name())
+            && let root = alias.text().trim_start_matches("r#").to_string()
+            && matches!(root.as_str(), "std" | "core" | "alloc")
         {
-            ambiguous.extend(all(line_of(node), MacroBindingKind::Import, false));
+            let kind = MacroBindingKind::StandardRootAlias(root);
+            ambiguous.extend(all(line_of(node), kind, false));
         }
         // An extern-crate alias or module in another file can defeat this
         // import's root even when that file never mentions `json` itself.
@@ -1875,6 +1918,7 @@ fn macro_binding_sites_in_tree(
                     scope_bytes: None,
                     crate_local: false,
                     module_local: false,
+                    call: None,
                 },
             ));
         }
@@ -1899,6 +1943,7 @@ fn macro_binding_sites_in_tree(
                         scope_bytes: None,
                         crate_local: false,
                         module_local: false,
+                        call: None,
                     },
                 ));
             }
@@ -1913,6 +1958,7 @@ fn macro_binding_sites_in_tree(
                     scope_bytes: None,
                     crate_local: false,
                     module_local: false,
+                    call: None,
                 },
             ));
         }
@@ -1954,6 +2000,7 @@ fn macro_binding_sites_in_tree(
                         scope_bytes: scoped.map(|(_, bytes)| bytes),
                         crate_local: !is_exported_macro(node),
                         module_local: false,
+                        call: None,
                     },
                 ));
             }
@@ -2010,6 +2057,7 @@ fn macro_binding_sites_in_tree(
                         scope_bytes: None,
                         crate_local,
                         module_local: false,
+                        call: None,
                     },
                 ));
             }
@@ -2337,6 +2385,7 @@ fn macro_binding_sites_in_tree(
                         }
                 })
                 .and_then(|_| scope_of(Some(call.syntax().clone())));
+            let whole_call = outermost_call(source, node).and_then(|outer| scope_of(Some(outer)));
             for token in &tokens {
                 let name = token.text().trim_start_matches("r#");
                 if trusted.contains(&name)
@@ -2359,6 +2408,7 @@ fn macro_binding_sites_in_tree(
                             scope_bytes: confined.map(|(_, bytes)| bytes),
                             crate_local: confined.is_some(),
                             module_local: false,
+                            call: whole_call.filter(|_| confined.is_none()),
                         },
                     ));
                 }
@@ -2536,6 +2586,7 @@ fn macro_binding_sites_in_tree(
                                         scope_bytes: Some(scope_bytes),
                                         crate_local: private,
                                         module_local: false,
+                                        call: None,
                                     },
                                 )
                             }),
@@ -2629,6 +2680,7 @@ fn macro_binding_sites_in_tree(
                                 scope_bytes: scoped.map(|(_, bytes)| bytes),
                                 crate_local: private,
                                 module_local: false,
+                                call: None,
                             },
                         ));
                     }
@@ -2644,7 +2696,7 @@ fn macro_binding_sites_in_tree(
     // own calls opaque in turn.
     let mut bound = known_bound.clone();
     for (name, site) in &ambiguous {
-        bound.insert(name, site.scope_bytes);
+        bound.insert(name, bound_bytes(name, site));
     }
     let mut reported = BTreeSet::new();
     // Calls spelled as tokens inside another call's tree (`dbg!(vec!(..))`)
@@ -2737,7 +2789,14 @@ fn macro_binding_sites_in_tree(
                     && macro_binding_ambiguity_token_may_bind_name(token, call.as_ref())
                 {
                     names.names_interact.set(true);
-                    bound.insert(name, None);
+                    let whole_call =
+                        outermost_call(source, node).and_then(|outer| scope_of(Some(outer)));
+                    bound.insert(
+                        name,
+                        whole_call
+                            .filter(|_| is_core_prelude_macro(name))
+                            .map(|(_, bytes)| bytes),
+                    );
                     let line = line_of(node);
                     if !reported.insert((name.to_string(), line, path.clone())) {
                         continue;
@@ -2751,6 +2810,7 @@ fn macro_binding_sites_in_tree(
                             scope_bytes: None,
                             crate_local: false,
                             module_local: false,
+                            call: whole_call,
                         },
                     ));
                 }
@@ -3690,6 +3750,12 @@ pub(crate) const CORE_PRELUDE_MACROS: &[&str] = &[
     "unreachable",
     "write",
     "writeln",
+];
+
+/// The trusted macro names that only `std`'s macro prelude adds. A
+/// `#![no_std]` crate lacks them unless it imports them.
+pub(crate) const STD_ONLY_PRELUDE_MACROS: &[&str] = &[
+    "vec", "format", "print", "println", "eprint", "eprintln", "dbg",
 ];
 
 /// Whether `name` is in [`CORE_PRELUDE_MACROS`].

@@ -3185,7 +3185,7 @@
         },
         {
           "type": "expected_class",
-          "class": "static_unknown"
+          "class": "reachable_unrevealed"
         }
       ]
     },

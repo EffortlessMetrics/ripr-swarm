@@ -8745,11 +8745,16 @@ pub(in crate::analysis) struct ReboundSites {
     /// #16197: files holding a site that binds the name only through a macro
     /// expansion, each with whether the site may reach a test in that file.
     expansion: std::collections::BTreeSet<(std::path::PathBuf, bool)>,
+    /// #23459: the lines of each macro call that may hold such a site and the
+    /// test itself.
+    calls: std::collections::BTreeSet<(std::path::PathBuf, (usize, usize))>,
+    /// #23470: files with a named import of such a name at their top.
+    imports: std::collections::BTreeSet<std::path::PathBuf>,
 }
 
 impl ReboundSites {
     pub(super) fn is_empty(&self) -> bool {
-        !self.anywhere && self.expansion.is_empty()
+        !self.anywhere && self.expansion.is_empty() && self.imports.is_empty()
     }
 
     /// Whether a site may rebind the name for a call in one of `tests`.
@@ -8759,11 +8764,20 @@ impl ReboundSites {
         tests: impl IntoIterator<Item = &'a TestSummary>,
     ) -> bool {
         self.anywhere
-            || (!self.expansion.is_empty()
+            || (!self.is_empty()
                 && tests.into_iter().any(|test| {
                     self.expansion.iter().any(|(holding, own_file)| {
                         super::owner_pin::expansion_site_reaches(
                             holding, *own_file, &test.file, index,
+                        )
+                    }) || self.calls.iter().any(|(holding, lines)| {
+                        *holding == test.file && super::owner_pin::call_may_hold_test(*lines, test)
+                    }) || self.imports.iter().any(|holding| {
+                        super::owner_pin::import_reaches(
+                            holding,
+                            &test.file,
+                            index,
+                            &std::collections::BTreeSet::new(),
                         )
                     })
                 }))
@@ -8785,7 +8799,7 @@ fn file_rebound_sites(
     names: &[&str],
     module_resolved: ModuleResolved<'_>,
     reuse: Option<&crate::analysis::seam_cache::RepoMacroSiteScanCache>,
-) -> Option<Vec<crate::analysis::syntax::MacroBindingSite>> {
+) -> Option<Vec<(String, crate::analysis::syntax::MacroBindingSite)>> {
     if file
         .macro_candidates
         .as_deref()
@@ -8795,19 +8809,14 @@ fn file_rebound_sites(
     }
     // #11613: a file whose text a stored scan holds is not parsed again, so
     // a repeat check after an edit reads the edited files.
-    Some(
-        super::owner_pin::stored_macro_binding_sites(
-            reuse,
-            &file.source,
-            index.macro_scope_crates(),
-            names,
-            &|line, declaration| module_resolved(path, line, declaration),
-            &|krate| index.drop_in_manifests.verified_root(path, krate),
-        )
-        .into_iter()
-        .map(|(_, site)| site)
-        .collect(),
-    )
+    Some(super::owner_pin::stored_macro_binding_sites(
+        reuse,
+        &file.source,
+        index.macro_scope_crates(),
+        names,
+        &|line, declaration| module_resolved(path, line, declaration),
+        &|krate| index.drop_in_manifests.verified_root(path, krate),
+    ))
 }
 
 impl ReboundSites {
@@ -8817,9 +8826,13 @@ impl ReboundSites {
     fn absorb(
         &mut self,
         path: &std::path::Path,
-        sites: &[crate::analysis::syntax::MacroBindingSite],
+        sites: &[(String, crate::analysis::syntax::MacroBindingSite)],
     ) -> bool {
-        for site in sites {
+        for (name, site) in sites {
+            if super::owner_pin::file_import_site(name, site) {
+                self.imports.insert(path.to_path_buf());
+                continue;
+            }
             if !super::owner_pin::binds_through_expansion(site) {
                 self.anywhere = true;
                 return true;
@@ -8828,6 +8841,9 @@ impl ReboundSites {
                 path.to_path_buf(),
                 super::owner_pin::expansion_reaches_own_file(site),
             ));
+            if let Some((lines, _)) = site.call {
+                self.calls.insert((path.to_path_buf(), lines));
+            }
         }
         false
     }

@@ -128,10 +128,14 @@ mod root_type_rival_receiver;
 mod rstest_string_case_columns;
 #[path = "rust_assertion_provider_macro_inventory.rs"]
 mod rust_assertion_provider_macro_inventory;
+#[path = "rust_beside_a_macro_call.rs"]
+mod rust_beside_a_macro_call;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
+#[path = "rust_import_in_other_file.rs"]
+mod rust_import_in_other_file;
 #[path = "rust_include_compilation_unit.rs"]
 mod rust_include_compilation_unit;
 #[path = "rust_local_named_like_callee.rs"]

@@ -336,7 +336,6 @@ fn field_retained_opaque_blocker_is_not_masked_by_an_earlier_glob() -> Result<()
 fn field_assertion_rebindings_refuse_credit_and_disclose_the_site() -> Result<(), String> {
     for (prefix, extra) in [
         ("macro_rules! assert_eq { ($($t:tt)*) => {} }", vec![]),
-        ("emit!(assert_eq);", vec![]),
         (
             "use other::assert_eq;",
             vec![
@@ -433,10 +432,6 @@ fn visible_macro_rebindings_and_unknown_placement_still_refuse_credit() -> Resul
     for (label, files) in [
         ("real local shadow", vec![("tests/pin.rs", shadow.as_str())]),
         (
-            "same crate expansion",
-            vec![("tests/pin.rs", opaque.as_str())],
-        ),
-        (
             "imported assertion",
             vec![
                 ("tests/pin.rs", imported.as_str()),
@@ -454,20 +449,25 @@ fn visible_macro_rebindings_and_unknown_placement_still_refuse_credit() -> Resul
                 ),
             ],
         ),
-        (
-            "shared fuzz source",
-            vec![
-                ("tests/pin.rs", shared.as_str()),
-                ("fuzz/Cargo.toml", BIN),
-                ("fuzz/parse_version.rs", FUZZ),
-            ],
-        ),
     ] {
         let finding = Subject::new(&files)?.finding()?;
         assert_ne!(finding["classification"], "exposed", "{label}: {finding}");
         if label == "real local shadow" {
             assert_eq!(finding["classification"], "reachable_unrevealed");
         }
+    }
+    // rustc refuses the bare call beside such an expansion (E0659, #23459),
+    // in the test's own file and in one it mounts.
+    for files in [
+        vec![("tests/pin.rs", opaque.as_str())],
+        vec![
+            ("tests/pin.rs", shared.as_str()),
+            ("fuzz/Cargo.toml", BIN),
+            ("fuzz/parse_version.rs", FUZZ),
+        ],
+    ] {
+        let finding = Subject::new(&files)?.finding()?;
+        assert_eq!(finding["classification"], "exposed", "{finding}");
     }
     Ok(())
 }
@@ -783,23 +783,9 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
     );
     let bridged = format!("{declared}[workspace]\nmembers = ['bridge']\n");
     let own_file = format!("{unit}{FEATURE}");
-    for (label, manifest, bridge, lib, class, site) in [
-        (
-            "declared [[test]] path",
-            &declared,
-            false,
-            &unit,
-            "exposed",
-            None,
-        ),
-        (
-            "autodiscovered test",
-            &package,
-            false,
-            &unit,
-            "exposed",
-            None,
-        ),
+    for (label, manifest, bridge, lib, class) in [
+        ("declared [[test]] path", &declared, false, &unit, "exposed"),
+        ("autodiscovered test", &package, false, &unit, "exposed"),
         // #16197: a sibling package mounts the test crate as its library,
         // which can export what the wrapper expands to. The unit test is
         // compiled outside that expansion, where rustc refuses a rebound
@@ -811,16 +797,14 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
             true,
             &unit,
             "weakly_exposed",
-            None,
         ),
-        // Control: the wrapper in the unit test's own file may hold the test.
+        // #23459: the same holds in the wrapper's own file.
         (
             "wrapper in the unit test's file",
             &package,
             false,
             &own_file,
-            "static_unknown",
-            Some("`rgtest!` at src/lib.rs:"),
+            "exposed",
         ),
     ] {
         let mut files = vec![
@@ -843,10 +827,7 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
         let finding = Subject::new(&files)?.finding()?;
         let text = finding.to_string();
         assert_eq!(finding["classification"], class, "{label}: {finding}");
-        match site {
-            Some(site) => assert!(text.contains(site), "{label}: {finding}"),
-            None => assert!(!text.contains("`rgtest!` at"), "{label}: {finding}"),
-        }
+        assert!(!text.contains("`rgtest!` at"), "{label}: {finding}");
     }
     Ok(())
 }
