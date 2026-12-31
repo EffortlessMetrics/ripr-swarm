@@ -122,7 +122,8 @@ fn only_the_workspace_type(
         }
         for statement in &summary.public_uses {
             let local = reexports_library_module(statement, &summary.modules);
-            for import in flattened_use_paths(statement) {
+            // The summary keeps a declaration without its `;`.
+            for import in flattened_use_paths(&format!("{statement};")) {
                 let path = segments(&import.path);
                 let (Some(first), Some(last)) = (path.first(), path.last()) else {
                     return false;
