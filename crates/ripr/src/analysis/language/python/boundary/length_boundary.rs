@@ -1419,6 +1419,9 @@ fn row_length(row: &CallRow, parameter: &str, length_of_none: Option<usize>) -> 
     if let Some(length) = row.lengths.get(parameter) {
         return Some(*length);
     }
+    if row.text.contains(super::PARAMETRIZE_ROW_MARKER) {
+        return None;
+    }
     if passes_none(row, parameter) {
         return length_of_none;
     }

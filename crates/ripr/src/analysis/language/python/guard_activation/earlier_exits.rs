@@ -22,11 +22,12 @@ use super::super::arm_activation::builtin_classes_intact;
 use super::super::arm_activation::{ScalarKind, scalar_kind};
 use super::super::boundary::{CallRow, literal_value};
 use super::super::guard_atoms::{RowSubject, guard_condition_holds, row_subject};
-use super::super::module_constants::PythonModuleConstant;
+use super::super::module_constants::{PythonModuleConstant, mentions_identifier};
 use super::super::module_parse::parse_module_shared;
 use super::super::oracles::constant_truth;
 use super::compare_literal_values;
 use rustpython_parser::ast::{self, Expr, Mod, Pattern, Ranged, Stmt};
+use rustpython_parser::{Mode, parse};
 
 /// The exits that stand between the owner header and a changed line.
 #[derive(Default)]
@@ -57,8 +58,8 @@ enum ExitKind {
     /// `match SUBJECT:` with at least one leaving `case`.
     Match {
         subject: String,
-        /// Per case: its pattern, its guard presence and whether it leaves.
-        cases: Vec<(Pattern, String, bool, bool)>,
+        /// Per case: pattern, display text, optional guard, whether it leaves, body line span.
+        cases: Vec<(Pattern, String, Option<String>, bool, usize, usize)>,
     },
 }
 
@@ -73,8 +74,8 @@ impl EarlierExit {
                 "{subject} matches {}",
                 cases
                     .iter()
-                    .filter(|(_, _, _, leaves)| *leaves)
-                    .map(|(_, pattern, _, _)| pattern.as_str())
+                    .filter(|(_, _, _, leaves, _, _)| *leaves)
+                    .map(|(_, pattern, _, _, _, _)| pattern.as_str())
                     .collect::<Vec<_>>()
                     .join(" | ")
             )),
@@ -141,16 +142,24 @@ impl EarlierExit {
             ExitKind::Condition(condition) => {
                 guard_condition_holds(owner, condition, self.line, row, constants, owner_source)
             }
-            ExitKind::Loop { name, .. } => guard_condition_holds(
-                owner,
-                &format!("len({}) > 0", name.as_ref()?),
-                self.line,
+            ExitKind::Loop { iterable, .. } => super::loop_iterable::loop_iterable_enters(
+                iterable,
                 row,
                 constants,
+                owner,
                 owner_source,
+                self.line,
             ),
             ExitKind::Match { subject, cases } => {
                 if !owner.parameters.iter().any(|p| p.name == *subject) {
+                    return None;
+                }
+                if match_subject_used_before(owner_source, owner.start_line, self.line, subject) {
+                    return None;
+                }
+                if cases.iter().any(|(pattern, ..)| {
+                    matches!(pattern, Pattern::MatchMapping(_))
+                }) {
                     return None;
                 }
                 let value = row_subject(owner, subject, self.line, row, constants, owner_source)?;
@@ -158,19 +167,51 @@ impl EarlierExit {
                 let mut may_leave = false;
                 let mut may_pass = false;
                 let mut taken = false;
-                for (pattern, _, guarded, leaves) in cases {
+                for (pattern, _, guard, leaves, _, _) in cases {
                     let matched = pattern_matches(pattern, &value, owner_source, builtins);
                     if matched == Some(false) {
                         continue;
                     }
-                    if *leaves {
-                        may_leave = true;
-                    } else {
-                        may_pass = true;
+                    let mut case_applies = matched == Some(true);
+                    let mut guard_unproven = false;
+                    if case_applies && let Some(guard_text) = guard {
+                        match substitute_match_guard(pattern, subject, guard_text, &value) {
+                            None => {
+                                guard_unproven = true;
+                                case_applies = false;
+                            }
+                            Some(guard_text) => match super::condition_holds(
+                                &guard_text,
+                                self.line,
+                                row,
+                                constants,
+                                owner_source,
+                                owner.start_line,
+                            ) {
+                                Some(false) => continue,
+                                Some(true) => {}
+                                None => {
+                                    guard_unproven = true;
+                                    case_applies = false;
+                                }
+                            },
+                        }
                     }
-                    if matched == Some(true) && !guarded {
+                    if case_applies {
+                        if *leaves {
+                            may_leave = true;
+                        } else {
+                            may_pass = true;
+                        }
                         taken = true;
                         break;
+                    }
+                    if matched.is_none() || (guard_unproven && matched == Some(true)) {
+                        if *leaves {
+                            may_leave = true;
+                        } else {
+                            may_pass = true;
+                        }
                     }
                 }
                 // No case certainly taken: the row may fall past them all.
@@ -280,8 +321,123 @@ fn pattern_matches(
                 _ => None,
             }
         }
-        Pattern::MatchMapping(_) | Pattern::MatchStar(_) => None,
+        Pattern::MatchMapping(_) => None,
+        Pattern::MatchStar(_) => None,
     }
+}
+
+fn substitute_match_guard(
+    pattern: &Pattern,
+    subject: &str,
+    guard: &str,
+    value: &RowSubject,
+) -> Option<String> {
+    let RowSubject::Scalar(scalar) = value else {
+        return None;
+    };
+    let capture = match_capture_name(pattern);
+    let mut allowed = std::collections::HashSet::new();
+    allowed.insert(subject);
+    if let Some(name) = capture {
+        allowed.insert(name);
+    }
+    let Mod::Expression(expression) = parse(guard, Mode::Expression, "<guard>").ok()? else {
+        return None;
+    };
+    let mut names = Vec::new();
+    expr_guard_names(expression.body.as_ref(), &mut names);
+    if names.iter().any(|name| !allowed.contains(name.as_str())) {
+        return None;
+    }
+    let mut replacements = Vec::new();
+    if let Some(name) = capture {
+        replacements.push((name, scalar.as_str()));
+    }
+    if capture != Some(subject) {
+        replacements.push((subject, scalar.as_str()));
+    }
+    Some(super::super::caplog_text::replace_identifiers(
+        guard,
+        &replacements,
+    ))
+}
+
+fn expr_guard_names(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Name(name) => out.push(name.id.to_string()),
+        Expr::Attribute(attribute) => expr_guard_names(&attribute.value, out),
+        Expr::BoolOp(boolean) => {
+            for value in &boolean.values {
+                expr_guard_names(value, out);
+            }
+        }
+        Expr::BinOp(binary) => {
+            expr_guard_names(&binary.left, out);
+            expr_guard_names(&binary.right, out);
+        }
+        Expr::UnaryOp(unary) => expr_guard_names(&unary.operand, out),
+        Expr::Compare(compare) => {
+            expr_guard_names(&compare.left, out);
+            for comparator in &compare.comparators {
+                expr_guard_names(comparator, out);
+            }
+        }
+        Expr::Call(call) => {
+            expr_guard_names(&call.func, out);
+            for argument in &call.args {
+                expr_guard_names(argument, out);
+            }
+            for keyword in &call.keywords {
+                expr_guard_names(&keyword.value, out);
+            }
+        }
+        Expr::Subscript(subscript) => {
+            expr_guard_names(&subscript.value, out);
+            expr_guard_names(&subscript.slice, out);
+        }
+        Expr::IfExp(ifexp) => {
+            expr_guard_names(&ifexp.test, out);
+            expr_guard_names(&ifexp.body, out);
+            expr_guard_names(&ifexp.orelse, out);
+        }
+        _ => {}
+    }
+}
+
+fn match_capture_name(pattern: &Pattern) -> Option<&str> {
+    match pattern {
+        Pattern::MatchAs(as_pattern) => {
+            as_pattern
+                .name
+                .as_ref()
+                .map(|name| name.as_str())
+                .or_else(|| {
+                    as_pattern
+                        .pattern
+                        .as_ref()
+                        .and_then(|inner| match_capture_name(inner))
+                })
+        }
+        _ => None,
+    }
+}
+
+fn match_subject_used_before(
+    owner_source: &str,
+    owner_start: usize,
+    match_line: usize,
+    subject: &str,
+) -> bool {
+    let body_start = super::def_header_end(owner_source, owner_start, match_line.saturating_add(1))
+        .unwrap_or(owner_start);
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let end = match_line.min(lines.len());
+    if body_start >= end {
+        return false;
+    }
+    lines[body_start..end]
+        .iter()
+        .any(|line| mentions_identifier(line, subject))
 }
 
 /// The exits above 1-based `changed_line` within its innermost function.
@@ -391,6 +547,8 @@ fn descend(body: &[Stmt], target: usize, source: &str, found: &mut EarlierExits)
                 );
             }
             Stmt::Match(node) => {
+                let offset = usize::from(node.range().start());
+                push_match_exit(node, source, offset, found);
                 for case in &node.cases {
                     descend_if_inside(&case.body, target, source, found);
                 }
@@ -474,29 +632,156 @@ fn read_exit(statement: &Stmt, source: &str, found: &mut EarlierExits) {
         Stmt::AsyncFor(node) => {
             read_loop(&node.target, &node.iter, &node.body, source, offset, found)
         }
-        Stmt::Match(node) if node.cases.iter().any(|case| block_leaves(&case.body)) => {
-            let Some(subject) = slice(&node.subject) else {
-                return;
-            };
-            let cases = node
-                .cases
-                .iter()
-                .map(|case| {
-                    let range = std::ops::Range::<usize>::from(case.pattern.range());
-                    (
-                        case.pattern.clone(),
-                        source.get(range).unwrap_or("_").to_string(),
-                        case.guard.is_some(),
-                        block_leaves(&case.body),
-                    )
-                })
-                .collect();
-            found.conditional.push(EarlierExit {
-                line: line_index_of(source, offset),
-                kind: ExitKind::Match { subject, cases },
-            });
-        }
+        Stmt::Match(node) => push_match_exit(node, source, offset, found),
         _ => {}
+    }
+}
+
+fn push_match_exit(node: &ast::StmtMatch, source: &str, offset: usize, found: &mut EarlierExits) {
+    if !node.cases.iter().any(|case| block_leaves(&case.body)) {
+        return;
+    }
+    let slice = |expr: &Expr| {
+        source
+            .get(std::ops::Range::<usize>::from(expr.range()))
+            .filter(|text| !text.contains('\n'))
+            .map(str::to_string)
+    };
+    let Some(subject) = slice(&node.subject) else {
+        return;
+    };
+    let cases = node
+        .cases
+        .iter()
+        .map(|case| {
+            let range = std::ops::Range::<usize>::from(case.pattern.range());
+            let pattern_line =
+                line_index_of(source, usize::from(case.pattern.range().start())).saturating_add(1);
+            let body_first = case
+                .body
+                .first()
+                .map(|stmt| line_index_of(source, usize::from(stmt.range().start())))
+                .unwrap_or(pattern_line)
+                .saturating_add(1);
+            let case_first = pattern_line.min(body_first);
+            let body_last = case
+                .body
+                .last()
+                .map(|stmt| line_index_of(source, usize::from(stmt.range().end())))
+                .unwrap_or(0)
+                .saturating_add(1);
+            (
+                case.pattern.clone(),
+                source.get(range).unwrap_or("_").to_string(),
+                case.guard
+                    .as_ref()
+                    .and_then(|guard| slice(guard).map(|text| text.to_string())),
+                block_leaves(&case.body),
+                case_first,
+                body_last,
+            )
+        })
+        .collect();
+    found.conditional.push(EarlierExit {
+        line: line_index_of(source, offset),
+        kind: ExitKind::Match { subject, cases },
+    });
+}
+
+impl EarlierExit {
+    /// When the changed line sits in a leaving `case` body, whether the row is
+    /// shown not to run that arm: `Some(true)` excluded, `Some(false)` reaches
+    /// it, `None` when evidence is insufficient or this exit does not apply.
+    pub(super) fn match_arm_excludes_row(
+        &self,
+        changed_line: usize,
+        owner: &PythonOwner,
+        row: &CallRow,
+        constants: &[PythonModuleConstant],
+        owner_source: &str,
+    ) -> Option<bool> {
+        let ExitKind::Match { subject, cases } = &self.kind else {
+            return None;
+        };
+        for (pattern, _, guard, leaves, body_first, body_last) in cases {
+            if guard.is_none()
+                || !*leaves
+                || changed_line < *body_first
+                || changed_line > *body_last
+            {
+                continue;
+            }
+            if !owner.parameters.iter().any(|p| p.name == *subject) {
+                return None;
+            }
+            let value = row_subject(owner, subject, self.line, row, constants, owner_source)?;
+            let builtins = builtin_classes_intact(owner, owner_source);
+            let matched = pattern_matches(pattern, &value, owner_source, builtins);
+            match matched {
+                Some(false) => return Some(true),
+                None => return None,
+                Some(true) => {}
+            }
+            let guard_text = guard.as_ref()?;
+            let spelled = substitute_match_guard(pattern, subject, guard_text, &value)?;
+            match super::condition_holds(
+                &spelled,
+                self.line,
+                row,
+                constants,
+                owner_source,
+                owner.start_line,
+            ) {
+                Some(false) => return Some(true),
+                Some(true) => return Some(false),
+                None => return None,
+            }
+        }
+        None
+    }
+
+    /// Whether the changed line sits in a leaving case body (guarded or not).
+    pub(super) fn match_changed_line_inside_leaving_case(&self, changed_line: usize) -> bool {
+        match &self.kind {
+            ExitKind::Match { cases, .. } => {
+                cases
+                    .iter()
+                    .any(|(_, _, _, leaves, body_first, body_last)| {
+                        *leaves && changed_line >= *body_first && changed_line <= *body_last
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn match_guarded_arm_covers_changed_line(&self, changed_line: usize) -> bool {
+        match &self.kind {
+            ExitKind::Match { cases, .. } => {
+                cases
+                    .iter()
+                    .any(|(_, _, guard, leaves, body_first, body_last)| {
+                        guard.is_some()
+                            && *leaves
+                            && changed_line >= *body_first
+                            && changed_line <= *body_last
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the changed line sits in this `match` (case header or body).
+    /// Passage through that same `match` is not an earlier exit that must be
+    /// proved before the edit can run.
+    pub(super) fn match_encloses_changed_line(&self, changed_line: usize) -> bool {
+        match &self.kind {
+            ExitKind::Match { cases, .. } => {
+                cases.iter().any(|(_, _, _, _, case_first, body_last)| {
+                    changed_line >= *case_first && changed_line <= *body_last
+                })
+            }
+            _ => false,
+        }
     }
 }
 

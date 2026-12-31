@@ -2398,13 +2398,18 @@ fn literal_assignment(
         return None;
     };
     let text = text_for_range(source, value.range());
+    let value = literal_value(&text).or_else(|| {
+        arithmetic
+            .then(|| super::integer_expression::folded_integer(&text))
+            .flatten()
+    });
+    let value = value.or_else(|| {
+        let trimmed = text.trim();
+        matches!(trimmed, "[]" | "()" | "{}").then(|| trimmed.to_string())
+    });
     Some(PythonModuleConstant {
         name: name.id.to_string(),
-        value: literal_value(&text).or_else(|| {
-            arithmetic
-                .then(|| super::integer_expression::folded_integer(&text))
-                .flatten()
-        })?,
+        value: value?,
         line: line_for_range_start(source, stmt.range()),
     })
 }

@@ -67,6 +67,7 @@ use crate::{
     domain::{OracleStrength, OwnerKind, ValueContext},
     value_origins::LocatedValueFact as ValueFact,
 };
+use rustpython_parser::ast::Ranged;
 use std::collections::BTreeMap;
 
 mod after_guards;
@@ -2715,6 +2716,7 @@ type BoundArguments = (
     CaseArguments,
     BTreeMap<String, Vec<String>>,
     BTreeMap<String, Vec<String>>,
+    BTreeMap<String, String>,
     bool,
     LoopArguments,
     BTreeMap<String, usize>,
@@ -2729,6 +2731,7 @@ type LoopArguments = Vec<(String, Vec<String>)>;
 type ArgumentDisplays<'a> = (
     &'a BTreeMap<String, Vec<String>>,
     &'a BTreeMap<String, Vec<String>>,
+    &'a BTreeMap<String, String>,
     &'a BTreeMap<String, usize>,
 );
 
@@ -2766,6 +2769,9 @@ pub(super) struct CallRow {
     /// display (`d` in `score({"k": 2})`), for the `dict.get` fallback rule
     /// (#16203).
     pub(super) dict_keys: BTreeMap<String, Vec<String>>,
+    /// The source text of each dict display above, for `match` mapping patterns
+    /// (#21452).
+    pub(super) dict_displays: BTreeMap<String, String>,
     /// The item count of each owner parameter bound to a list or tuple
     /// display, whatever its items are (`length_boundary.rs`, #20255).
     pub(super) lengths: BTreeMap<String, usize>,
@@ -2786,6 +2792,7 @@ impl CallRow {
             rename(&mut self.bindings, from, to);
             rename(&mut self.elements, from, to);
             rename(&mut self.dict_keys, from, to);
+            rename(&mut self.dict_displays, from, to);
             rename(&mut self.lengths, from, to);
         }
     }
@@ -3134,8 +3141,16 @@ fn candidate_call_rows(
                                 false,
                             )
                         });
-                        let Some((bindings, _, elements, dict_keys, unread_name, _, lengths)) =
-                            bound.filter(|(_, items, ..)| items.is_empty())
+                        let Some((
+                            bindings,
+                            _,
+                            elements,
+                            dict_keys,
+                            dict_displays,
+                            unread_name,
+                            _,
+                            lengths,
+                        )) = bound.filter(|(_, items, ..)| items.is_empty())
                         else {
                             gaps = true;
                             unbound = true;
@@ -3154,6 +3169,7 @@ fn candidate_call_rows(
                             bindings,
                             elements,
                             dict_keys,
+                            dict_displays,
                             lengths,
                             call_start,
                         });
@@ -3165,6 +3181,7 @@ fn candidate_call_rows(
                     case_arguments,
                     elements,
                     dict_keys,
+                    dict_displays,
                     mut unread_name,
                     loop_arguments,
                     lengths,
@@ -3199,11 +3216,12 @@ fn candidate_call_rows(
                                 case_arguments,
                                 elements,
                                 dict_keys,
+                                dict_displays,
                                 unread_name,
                                 _,
                                 lengths,
                             )) = bind_call_arguments(
-                                owner,
+                                called,
                                 constants,
                                 candidate.test,
                                 skip,
@@ -3222,11 +3240,14 @@ fn candidate_call_rows(
                                     })
                                 });
                             case_rows.push(parametrize_case_row(
-                                &candidate.test.file,
-                                line,
-                                &shown,
+                                ParametrizeCaseInputs {
+                                    test: candidate.test,
+                                    file: &candidate.test.file,
+                                    line,
+                                    text: &shown,
+                                },
                                 &bindings,
-                                (&elements, &dict_keys, &lengths),
+                                (&elements, &dict_keys, &dict_displays, &lengths),
                                 &case_arguments,
                                 (index, case),
                             ));
@@ -3281,11 +3302,14 @@ fn candidate_call_rows(
                             .collect();
                         rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
                             let mut row = parametrize_case_row(
-                                &candidate.test.file,
-                                line,
-                                &text,
+                                ParametrizeCaseInputs {
+                                    test: candidate.test,
+                                    file: &candidate.test.file,
+                                    line,
+                                    text: &text,
+                                },
                                 &bindings,
-                                (&elements, &dict_keys, &lengths),
+                                (&elements, &dict_keys, &dict_displays, &lengths),
                                 &case_arguments,
                                 (index, case),
                             );
@@ -3308,6 +3332,7 @@ fn candidate_call_rows(
                         bindings,
                         elements: elements.clone(),
                         dict_keys: dict_keys.clone(),
+                        dict_displays: dict_displays.clone(),
                         lengths: lengths.clone(),
                         call_start,
                     })),
@@ -3554,6 +3579,7 @@ fn bind_call_arguments(
     let mut bindings = BTreeMap::new();
     let mut elements = BTreeMap::new();
     let mut dict_keys = BTreeMap::new();
+    let mut dict_displays = BTreeMap::new();
     let mut lengths = BTreeMap::new();
     let mut case_arguments = Vec::new();
     let mut unread_name = false;
@@ -3599,9 +3625,18 @@ fn bind_call_arguments(
         bound_names.push(name.clone());
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(name.clone(), keys);
+            dict_displays.insert(name.clone(), value.trim().to_string());
         }
         if let Some(length) = length_boundary::display_length(value) {
             lengths.insert(name.clone(), length);
+            if length == 0 && literal_elements(value).is_none() {
+                elements.insert(name.clone(), Vec::new());
+            }
+        } else if provably_empty_collection_argument(test, value) == Some(0) {
+            lengths.insert(name.clone(), 0);
+            if literal_elements(value).is_none() {
+                elements.insert(name.clone(), Vec::new());
+            }
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
@@ -3631,12 +3666,20 @@ fn bind_call_arguments(
                     from_default: false,
                 },
             );
-        } else if let Some(value) = super::test_local_literal::test_module_constant(test, value) {
-            bindings.insert(
-                name,
-                Binding {
-                    value,
-                    from_default: false,
+        } else if let Some(constant_value) =
+            super::test_local_literal::test_module_constant(test, value)
+        {
+            bind_literal_argument_fields(
+                test,
+                &name,
+                &constant_value,
+                argument_container_stable(test, value),
+                LiteralBindTargets {
+                    bindings: &mut bindings,
+                    elements: &mut elements,
+                    dict_keys: &mut dict_keys,
+                    dict_displays: &mut dict_displays,
+                    lengths: &mut lengths,
                 },
             );
         } else if test
@@ -3686,6 +3729,7 @@ fn bind_call_arguments(
         case_arguments,
         elements,
         dict_keys,
+        dict_displays,
         unread_name,
         loop_arguments,
         lengths,
@@ -3739,45 +3783,252 @@ pub(super) fn literal_elements(text: &str) -> Option<Vec<String>> {
 /// before the call.
 pub(super) const PARAMETRIZE_ROW_MARKER: &str = " [parametrize ";
 
+/// Whether a named test input's container value is still what the decorator or
+/// module constant gave at the owner call (#21452; see `guard_or_len_tests`).
+fn argument_container_stable(test: &PythonTest, name: &str) -> bool {
+    !test_body_binds_local(test, name)
+        && !case_name_may_be_rebound(&test.body_text, name)
+        && length_boundary::named_once(&test.body_text, name)
+        && !parametrize_arg_mutated_inplace(&test.body_text, name)
+}
+
+fn parametrize_arg_container_stable(test: &PythonTest, argname: &str) -> bool {
+    argument_container_stable(test, argname)
+}
+
+fn parametrize_arg_mutated_inplace(text: &str, name: &str) -> bool {
+    let Some(body) = test_body_after_header(text) else {
+        return true;
+    };
+    [
+        "extend", "append", "insert", "clear", "pop", "remove", "sort", "reverse",
+    ]
+    .into_iter()
+    .any(|method| body.contains(&format!("{name}.{method}")))
+        || body.contains(&format!("{name} +="))
+        || body.contains(&format!("{name} *="))
+}
+
+/// Item count of a closed empty collection literal or call (`[]`, `set()`,
+/// `range(0)`, `iter([])`, `[x for x in []]`, ...). None when not provably empty.
+pub(super) fn empty_collection_length(text: &str) -> Option<usize> {
+    let compact: String = text.split_whitespace().collect();
+    if matches!(
+        compact.as_str(),
+        "[]" | "()" | "{}" | "set()" | "list()" | "dict()" | "range(0)" | "range(0,0)"
+    ) || compact == "iter([])"
+    {
+        return Some(0);
+    }
+    if let Some(length) = length_boundary::display_length(text) {
+        return (length == 0).then_some(0);
+    }
+    let trimmed = text.trim();
+    let parsed = rustpython_parser::parse(
+        trimmed,
+        rustpython_parser::Mode::Expression,
+        "<empty-collection>",
+    )
+    .ok()
+    .and_then(|module| {
+        let rustpython_parser::ast::Mod::Expression(expression) = module else {
+            return None;
+        };
+        Some(expression.body)
+    });
+    let parsed = parsed?;
+    let rustpython_parser::ast::Expr::ListComp(comp) = parsed.as_ref() else {
+        return None;
+    };
+    let [generator] = comp.generators.as_slice() else {
+        return None;
+    };
+    if !generator.ifs.is_empty() {
+        return None;
+    }
+    let source = if trimmed.len() == text.len() {
+        text
+    } else {
+        trimmed
+    };
+    let iter_text = source.get(
+        usize::from(generator.iter.range().start())..usize::from(generator.iter.range().end()),
+    )?;
+    (empty_collection_length(iter_text.trim()) == Some(0)).then_some(0)
+}
+
+fn shadowed_empty_builtin_call(test: &PythonTest, compact: &str) -> bool {
+    let builtin = match compact {
+        "set()" => "set",
+        "list()" => "list",
+        "dict()" => "dict",
+        "tuple()" => "tuple",
+        "iter([])" => "iter",
+        "range(0)" | "range(0,0)" => "range",
+        _ => return false,
+    };
+    super::related_tests::builtin_is_shadowed(test, builtin)
+}
+
+/// Like [`empty_collection_length`], but refuses when the test body shadows the
+/// builtin a zero-argument call would use (`def set(): ...; f(set())`).
+fn provably_empty_collection_argument(test: &PythonTest, text: &str) -> Option<usize> {
+    let length = empty_collection_length(text)?;
+    if length == 0 {
+        let compact: String = text.split_whitespace().collect();
+        if shadowed_empty_builtin_call(test, &compact) {
+            return None;
+        }
+    }
+    Some(length)
+}
+
+/// Whether a provably empty collection literal still denotes length zero when
+/// setup, autouse fixtures, or helpers may mutate module containers
+/// (`implicit_reach`).
+pub(super) fn empty_collection_implicit_reach_safe(text: &str) -> bool {
+    let compact: String = text.split_whitespace().collect();
+    if matches!(
+        compact.as_str(),
+        "()" | "range(0)" | "range(0,0)" | "frozenset()" | "iter([])"
+    ) {
+        return true;
+    }
+    let trimmed = text.trim();
+    let parsed = rustpython_parser::parse(
+        trimmed,
+        rustpython_parser::Mode::Expression,
+        "<implicit-reach-empty>",
+    )
+    .ok()
+    .and_then(|module| {
+        let rustpython_parser::ast::Mod::Expression(expression) = module else {
+            return None;
+        };
+        Some(expression.body)
+    });
+    let Some(parsed) = parsed else {
+        return false;
+    };
+    let rustpython_parser::ast::Expr::ListComp(comp) = parsed.as_ref() else {
+        return false;
+    };
+    let [generator] = comp.generators.as_slice() else {
+        return false;
+    };
+    if !generator.ifs.is_empty() {
+        return false;
+    }
+    let source = if trimmed.len() == text.len() {
+        text
+    } else {
+        trimmed
+    };
+    let Some(iter_text) = source.get(
+        usize::from(generator.iter.range().start())..usize::from(generator.iter.range().end()),
+    ) else {
+        return false;
+    };
+    empty_collection_implicit_reach_safe(iter_text.trim())
+}
+
+struct LiteralBindTargets<'a> {
+    bindings: &'a mut BTreeMap<String, Binding>,
+    elements: &'a mut BTreeMap<String, Vec<String>>,
+    dict_keys: &'a mut BTreeMap<String, Vec<String>>,
+    dict_displays: &'a mut BTreeMap<String, String>,
+    lengths: &'a mut BTreeMap<String, usize>,
+}
+
+/// Bind literal argument displays into a call row's maps.
+fn bind_literal_argument_fields(
+    test: &PythonTest,
+    parameter: &str,
+    value: &str,
+    container_stable: bool,
+    targets: LiteralBindTargets<'_>,
+) {
+    let LiteralBindTargets {
+        bindings,
+        elements,
+        dict_keys,
+        dict_displays,
+        lengths,
+    } = targets;
+    if container_stable {
+        if let Some(keys) = super::call_variant::literal_dict_keys(value) {
+            dict_keys.insert(parameter.to_string(), keys);
+            dict_displays.insert(parameter.to_string(), value.trim().to_string());
+        }
+        if provably_empty_collection_argument(test, value) == Some(0) {
+            lengths.insert(parameter.to_string(), 0);
+            if literal_elements(value).is_none() {
+                elements.insert(parameter.to_string(), Vec::new());
+            }
+        }
+        if let Some(literals) = literal_elements(value) {
+            elements.insert(parameter.to_string(), literals);
+        }
+    }
+    if let Some(value) =
+        literal_value(value).or_else(|| super::integer_expression::folded_integer(value))
+    {
+        bindings.insert(
+            parameter.to_string(),
+            Binding {
+                value,
+                from_default: false,
+            },
+        );
+    }
+}
+
+struct ParametrizeCaseInputs<'a> {
+    test: &'a PythonTest,
+    file: &'a std::path::Path,
+    line: usize,
+    text: &'a str,
+}
+
 /// One call row per parametrize case: each paired owner parameter binds the
 /// case's argvalue when it is a literal and stays unresolved otherwise.
 fn parametrize_case_row(
-    file: &std::path::Path,
-    line: usize,
-    text: &str,
+    inputs: ParametrizeCaseInputs<'_>,
     bindings: &BTreeMap<String, Binding>,
-    (elements, dict_keys, lengths): ArgumentDisplays<'_>,
+    (elements, dict_keys, dict_displays, lengths): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
     (index, case): (usize, &BTreeMap<String, String>),
 ) -> CallRow {
+    let ParametrizeCaseInputs {
+        test,
+        file,
+        line,
+        text,
+    } = inputs;
     let mut bindings = bindings.clone();
     let mut elements = elements.clone();
     let mut dict_keys = dict_keys.clone();
+    let mut dict_displays = dict_displays.clone();
+    let mut lengths = lengths.clone();
     let mut shown = Vec::new();
     for (parameter, argname) in case_arguments {
         let Some(value) = case.get(argname) else {
             continue;
         };
         shown.push(format!("{argname}={value}"));
-        if let Some(literals) = literal_elements(value) {
-            elements.insert(parameter.clone(), literals);
-        }
-        if let Some(keys) = super::call_variant::literal_dict_keys(value) {
-            dict_keys.insert(parameter.clone(), keys);
-        }
-        // A row spelled `1024 * 1024` binds the value it computes
-        // (`integer_expression.rs`).
-        if let Some(value) =
-            literal_value(value).or_else(|| super::integer_expression::folded_integer(value))
-        {
-            bindings.insert(
-                parameter.clone(),
-                Binding {
-                    value,
-                    from_default: false,
-                },
-            );
-        }
+        bind_literal_argument_fields(
+            test,
+            parameter,
+            value,
+            parametrize_arg_container_stable(test, argname),
+            LiteralBindTargets {
+                bindings: &mut bindings,
+                elements: &mut elements,
+                dict_keys: &mut dict_keys,
+                dict_displays: &mut dict_displays,
+                lengths: &mut lengths,
+            },
+        );
     }
     CallRow {
         expansion: Some(CaseExpansion {
@@ -3791,6 +4042,7 @@ fn parametrize_case_row(
         bindings,
         elements,
         dict_keys,
+        dict_displays,
         lengths: lengths.clone(),
         call_start: None,
     }

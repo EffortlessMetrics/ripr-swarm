@@ -238,7 +238,6 @@ pub(super) fn test_module_constant(test: &PythonTest, name: &str) -> Option<Stri
     if !is_simple_python_identifier(name)
         || rebinding.rebinds(name)
         || rebinding.module_opaque
-        || rebinding.implicit_reach
         || rebinding.edited_in_diff
         || rebinding.assigns_attribute(name)
         || REPLACERS
@@ -250,11 +249,19 @@ pub(super) fn test_module_constant(test: &PythonTest, name: &str) -> Option<Stri
     if !body_never_binds(test, name) {
         return None;
     }
-    rebinding
+    let constant = rebinding
         .module_constants
         .iter()
-        .find(|constant| constant.name == name)
-        .map(|constant| constant.value.clone())
+        .find(|constant| constant.name == name)?;
+    if rebinding.implicit_reach {
+        let Some(0) = super::boundary::empty_collection_length(&constant.value) else {
+            return None;
+        };
+        if !super::boundary::empty_collection_implicit_reach_safe(&constant.value) {
+            return None;
+        }
+    }
+    Some(constant.value.clone())
 }
 
 /// Whether the parsed test body binds `name` nowhere, in any scope.

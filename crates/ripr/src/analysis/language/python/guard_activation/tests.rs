@@ -18,6 +18,7 @@ fn test_row(bindings: &[(&str, &str)]) -> CallRow {
         text: "quote(..)".to_string(),
         elements: std::collections::BTreeMap::new(),
         dict_keys: std::collections::BTreeMap::new(),
+        dict_displays: std::collections::BTreeMap::new(),
         lengths: Default::default(),
         call_start: None,
         bindings: bindings
@@ -914,5 +915,30 @@ fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
     let edited = long.replace("rate = rate + 1", "pass");
     assert!(owner_binding_lines(&edited, &owner, "rate").is_empty());
     assert_eq!(scans() - start, 2);
+    Ok(())
+}
+
+#[test]
+fn match_arm_excludes_row_when_guard_is_proven_false() -> Result<(), String> {
+    let owner_src = "def pick(value):\n    match value:\n        case value if value == \"a\":\n            return 1\n    return 0\n";
+    let owner = extract_owners(std::path::Path::new("src/subject.py"), owner_src)
+        .into_iter()
+        .find(|owner| owner.name == "pick")
+        .ok_or_else(|| "pick owner must parse".to_string())?;
+    let exits = super::earlier_exits::earlier_exits(&owner, owner_src, 4);
+    let exit = exits
+        .conditional
+        .first()
+        .ok_or_else(|| "expected a match exit".to_string())?;
+    let row = test_row(&[("value", "'x'")]);
+    assert!(
+        exit.match_guarded_arm_covers_changed_line(4),
+        "changed line must sit in the guarded leaving case body"
+    );
+    assert_eq!(
+        exit.match_arm_excludes_row(4, &owner, &row, &[], owner_src),
+        Some(true),
+        "guard value == \"a\" must fail for value='x' without rewriting string literals"
+    );
     Ok(())
 }
