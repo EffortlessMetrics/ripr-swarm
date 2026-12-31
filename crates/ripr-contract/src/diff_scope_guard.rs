@@ -16,6 +16,11 @@ const DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX: &str = "diff_scope_oversized:";
 
 /// Override name for the maximum number of changed lines accepted by the parser.
 pub const DIFF_CHANGED_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_LINES";
+/// How many times the changed-line limit the files ripr does not analyze may
+/// carry together (#23517). Their lines cost memory only, and one regenerated
+/// lockfile or translation set is larger than any reviewed source change, so
+/// they must not refuse the source files beside them.
+pub const OTHER_FILE_LINE_FACTOR: usize = 10;
 /// Override name for the maximum number of changed or indexed files.
 pub const DIFF_INDEX_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
 /// Override name for the maximum Rust changed lines.
@@ -38,6 +43,10 @@ enum DiffScopeGuardKind {
     },
     CopiedAtLeastChangedLines {
         configured_limit: usize,
+        observed_at_least: usize,
+    },
+    AtLeastOtherChangedLines {
+        ceiling: usize,
         observed_at_least: usize,
     },
     RustIndexedFiles {
@@ -104,6 +113,17 @@ impl DiffScopeOversized {
         Self {
             kind: DiffScopeGuardKind::CopiedAtLeastChangedLines {
                 configured_limit,
+                observed_at_least,
+            },
+        }
+    }
+
+    /// The changed lines of files ripr does not analyze exceeded their own
+    /// ceiling, [`OTHER_FILE_LINE_FACTOR`] times the changed-line limit.
+    pub fn at_least_other_changed_lines(ceiling: usize, observed_at_least: usize) -> Self {
+        Self {
+            kind: DiffScopeGuardKind::AtLeastOtherChangedLines {
+                ceiling,
                 observed_at_least,
             },
         }
@@ -228,6 +248,18 @@ impl fmt::Display for DiffScopeOversized {
                  remaining copied lines and analysis was not run. Repair route: reduce the diff \
                  scope, run a narrower diff, or raise the limit via \
                  {DIFF_CHANGED_LINE_LIMIT_ENV}=<number>."
+            ),
+            DiffScopeGuardKind::AtLeastOtherChangedLines {
+                ceiling,
+                observed_at_least,
+            } => write!(
+                formatter,
+                "{DIFF_SCOPE_OVERSIZED_DISPLAY_PREFIX} at least {observed_at_least} changed lines in files \
+                 ripr does not analyze (such as JSON or lockfiles) exceed their limit ({ceiling}, \
+                 {OTHER_FILE_LINE_FACTOR} times {DIFF_CHANGED_LINE_LIMIT_ENV}); reading stopped before the remaining lines and \
+                 analysis was not run. Repair route: leave those files out with \
+                 `--exclude <glob>` (for example `--exclude '**/*.json'`) on `ripr check`, or raise \
+                 the limit via {DIFF_CHANGED_LINE_LIMIT_ENV}=<number>."
             ),
             DiffScopeGuardKind::RustIndexedFiles { files, scope_limit } => write!(
                 formatter,

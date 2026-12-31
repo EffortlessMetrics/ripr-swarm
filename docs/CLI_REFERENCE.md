@@ -1906,10 +1906,12 @@ Progress:
 Environment variables:
   RIPR_MAX_DIFF_CHANGED_LINES             Maximum added plus removed diff lines recorded
                                           while parsing a unified diff before check
-                                          stops with diff_scope_oversized (language-
-                                          neutral; per-language adapter limits may
-                                          still apply). With --json, stdout carries a
-                                          non-consumable limited artifact.
+                                          stops with diff_scope_oversized. Counts the
+                                          files ripr analyzes, in every language (per-
+                                          language adapter limits may still apply); all
+                                          other files, such as JSON or lockfiles, share
+                                          10 times as much. With --json, stdout carries
+                                          a non-consumable limited artifact.
                                           Default: 100000.
   RIPR_MAX_DIFF_CHANGED_RUST_LINES        Maximum added plus removed Rust diff lines
                                           analyzed. A larger diff degrades into a

@@ -46,6 +46,80 @@ use crate::diff_scope_guard::DIFF_INDEX_FILE_LIMIT_ENV as DIFF_FILE_LIMIT_ENV;
 /// which stay independently in force.
 pub(crate) const DEFAULT_DIFF_CHANGED_LINE_LIMIT: usize = 100_000;
 pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_LINE_LIMIT_ENV;
+use crate::diff_scope_guard::{DiffScopeOversized, OTHER_FILE_LINE_FACTOR};
+
+/// The changed lines kept so far, against one ceiling for the files ripr
+/// analyzes and a higher one for all others (#23517).
+pub(super) struct ChangedLineBudget {
+    limit: usize,
+    analyzed: usize,
+    other: usize,
+}
+
+impl ChangedLineBudget {
+    pub(super) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            analyzed: 0,
+            other: 0,
+        }
+    }
+
+    fn is_analyzed(path: &Path) -> bool {
+        crate::analysis::route(path).is_some()
+    }
+
+    /// The lines counted for files of the kind `path` is.
+    fn count(&mut self, path: &Path) -> &mut usize {
+        if Self::is_analyzed(path) {
+            &mut self.analyzed
+        } else {
+            &mut self.other
+        }
+    }
+
+    fn ceiling(&self, path: &Path) -> usize {
+        if Self::is_analyzed(path) {
+            self.limit
+        } else {
+            self.limit.saturating_mul(OTHER_FILE_LINE_FACTOR)
+        }
+    }
+
+    /// Count `lines` more changed lines of `path`.
+    pub(super) fn add(&mut self, path: &Path, lines: usize) {
+        let count = self.count(path);
+        *count = count.saturating_add(lines);
+    }
+
+    /// Give back `lines` counted for `path`, which other lines replace.
+    pub(super) fn give_back(&mut self, path: &Path, lines: usize) {
+        let count = self.count(path);
+        *count = count.saturating_sub(lines);
+    }
+
+    /// How many more lines of `path` fit.
+    pub(super) fn room(&mut self, path: &Path) -> usize {
+        self.ceiling(path).saturating_sub(*self.count(path))
+    }
+
+    /// Refuse once the files of the kind `path` is are past their ceiling.
+    /// `analyzed` words the refusal for files ripr analyzes.
+    pub(super) fn check(
+        &mut self,
+        path: &Path,
+        analyzed: impl Fn(usize, usize) -> DiffScopeOversized,
+    ) -> Result<(), CoreError> {
+        let (count, ceiling) = (*self.count(path), self.ceiling(path));
+        if count <= ceiling {
+            Ok(())
+        } else if Self::is_analyzed(path) {
+            Err(analyzed(ceiling, count).into())
+        } else {
+            Err(DiffScopeOversized::at_least_other_changed_lines(ceiling, count).into())
+        }
+    }
+}
 
 /// The effective changed-line ceiling. An invalid value (non-numeric, zero,
 /// non-UTF-8) is an error through the shared positive-limit policy, never an
