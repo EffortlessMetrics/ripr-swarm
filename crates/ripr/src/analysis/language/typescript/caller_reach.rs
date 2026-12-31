@@ -343,9 +343,11 @@ impl<'a> CallerReachIndex<'a> {
         // does not know: `withSize((s) => { expect(s.of(5)).toBe(7) })`.
         let asserts = |test: &&TypeScriptTest| {
             !test.assertions.is_empty()
-                || ["expect(", "assert"]
-                    .iter()
-                    .any(|word| test.body_text.contains(word))
+                || ["expect(", "assert"].iter().any(|word| {
+                    // Without the functions that nothing runs.
+                    let runs = test.reach_body_text.as_ref();
+                    runs.unwrap_or(&test.body_text).contains(word)
+                })
         };
         for test in tests.iter().filter(asserts) {
             asserting
