@@ -26,7 +26,7 @@ pub(super) fn spelling(code: &SyntaxNode) -> String {
         Some(ast::Expr::MethodCallExpr(call)) => {
             let hands_on = call
                 .name_ref()
-                .is_some_and(|name| SAME_VALUE_METHODS.contains(&name.text().as_str()))
+                .is_some_and(|name| SAME_VALUE_METHODS.contains(&&*name.text()))
                 && call.arg_list().is_none_or(|list| list.args().count() == 0);
             if let Some(receiver) = call.receiver().filter(|_| hands_on) {
                 return spelling(receiver.syntax());
@@ -73,9 +73,13 @@ fn part(element: SyntaxElement) -> Option<String> {
 fn literal_spelling(literal: &ast::Literal) -> String {
     let value = match literal.kind() {
         ast::LiteralKind::IntNumber(number) => number.value().ok().map(|value| value.to_string()),
-        ast::LiteralKind::FloatNumber(number) => {
-            number.value().ok().map(|value| format!("{value:?}"))
-        }
+        ast::LiteralKind::FloatNumber(number) => number
+            .split_into_parts()
+            .0
+            .replace('_', "")
+            .parse::<f64>()
+            .ok()
+            .map(|value| format!("{value:?}")),
         ast::LiteralKind::String(text) => text.value().ok().map(|value| format!("{value:?}")),
         _ => None,
     };
