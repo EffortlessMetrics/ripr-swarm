@@ -41,10 +41,10 @@ pub(crate) use module_ancestors::{
     declares_module_named, enclosing_module_files, enclosing_module_files_where,
 };
 pub(crate) use mut_parameter::mut_parameter_unwritten_at;
+#[cfg(test)]
 pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
 pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
-#[cfg(test)]
 pub(crate) use owner_pin::TRUSTED_ATTRIBUTE_CRATES;
 pub(crate) use owner_pin::attribute_ignores_test;
 pub(crate) use owner_pin::cfg_if_module_name;
