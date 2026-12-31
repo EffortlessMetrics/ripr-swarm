@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/tests/named_scope_test_crate.rs::an_attribute_that_loads_no_file_keeps_a_test_crate_to_itself",
+  "crates/ripr/tests/output_for_named_scope_test_crate.rs::an_attribute_that_loads_no_file_keeps_a_test_crate_to_itself",
   "crates/ripr/src/analysis/workspace/named_dependent_scope/tests.rs::a_cfg_attr_that_never_says_path_composes_nothing",
 ]
 code = ["crates/ripr/src/analysis/workspace/named_dependent_scope.rs"]

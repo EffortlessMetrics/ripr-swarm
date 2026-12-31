@@ -62,10 +62,8 @@ mod other_receiver_method;
 mod out_parameter_oracle;
 #[path = "output_determinism.rs"]
 mod output_determinism;
-
-#[path = "named_scope_test_crate.rs"]
-mod named_scope_test_crate;
-
+#[path = "output_for_named_scope_test_crate.rs"]
+mod output_for_named_scope_test_crate;
 #[path = "output_names_input_refusal.rs"]
 mod output_names_input_refusal;
 #[path = "output_profile_properties.rs"]
