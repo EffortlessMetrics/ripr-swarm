@@ -1694,6 +1694,37 @@ fn a_doc_link_or_line_comment_is_not_an_unseen_caller_of_a_method() {
     }
 }
 
+/// #23384: the names of one line share what is read of that line, so each is
+/// judged by what stands before it.
+#[test]
+fn each_name_of_a_line_is_read_at_its_own_place() {
+    for (source, names) in [
+        ("// a(); b(); */ c(); d();\n", vec!["c", "d"]),
+        ("// a(); \" b(); c();\n// d();\n", vec!["b", "c"]),
+        ("// a(); \\\n// b();\n// c();\n", vec!["b"]),
+        ("/// `a()` b() `c()`\n", vec!["b"]),
+        (
+            "x![\"a\", vec!(\"b\", twice!(\"c\"), \"d\")];\n\"e\"\n",
+            vec!["x", "a", "vec", "twice", "c", "d"],
+        ),
+    ] {
+        let read: Vec<&str> = free_function_namings(source).collect();
+        assert_eq!(read, names, "{source}");
+    }
+}
+
+/// #23384: reading the line again for each name took minutes here.
+#[test]
+fn a_line_of_many_names_is_read_once() {
+    let many = 100_000;
+    let comment = format!("// {}\n", "ab, ".repeat(many));
+    assert_eq!(free_function_namings(&comment).count(), 0);
+    let table = format!("twice![{}];\n", "\"ab\", ".repeat(many));
+    assert_eq!(count_identifier_outside_fn_definition(&table, "ab"), many);
+    let named = free_function_namings(&table).filter(|name| *name == "ab");
+    assert_eq!(named.count(), many);
+}
+
 #[test]
 fn includes_external_docs_many_answers_like_the_single_form() {
     let sources = [

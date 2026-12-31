@@ -1255,7 +1255,7 @@ pub(in crate::analysis) fn names_identifier_outside_fn_definition(
 
 /// How many times `source` names `name` as a whole identifier outside a `fn`
 /// definition (see [`names_identifier_outside_fn_definition`]), leaving out a
-/// comment that cannot run (see [`on_line_comment_that_cannot_run`]).
+/// comment that cannot run (see [`MentionLine::cannot_run`]).
 fn count_identifier_outside_fn_definition(source: &str, name: &str) -> usize {
     if name.is_empty() || !source.contains(name) {
         return 0;
@@ -1286,20 +1286,23 @@ pub(super) fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> 
 /// `use .. as` alias), or it is the whole path of a quoted string assigned with `=`
 /// (`#[serde(default = "kb")]`) or passed to a non-transparent macro
 /// (`twice!("kb")`), which names a function by
-/// string. `"4.1 kb"` is prose: it has a space before the name. A mention
-/// followed by one of those tokens on a whole-line comment where it cannot
-/// run is not a reference (see [`on_line_comment_that_cannot_run`]).
-fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
+/// string. `"4.1 kb"` is prose: it has a space before the name. The caller
+/// has already left out a mention on a whole-line comment where it cannot run
+/// (see [`MentionLine::cannot_run`]); `line` is the line of this one.
+fn reference_shaped_outside_code(
+    source: &str,
+    at: usize,
+    ident: &str,
+    line: &mut MentionLine,
+) -> bool {
     let after = &source[at + ident.len()..];
     let trimmed = after.trim_start();
-    if trimmed.starts_with(['(', ')', ',', ';', '}', ']', ':']) {
-        return !on_line_comment_that_cannot_run(source, at);
-    }
-    if trimmed
-        .strip_prefix("as")
-        .is_some_and(|rest| rest.chars().next().is_some_and(|c| c.is_whitespace()))
+    if trimmed.starts_with(['(', ')', ',', ';', '}', ']', ':'])
+        || trimmed
+            .strip_prefix("as")
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
     {
-        return !on_line_comment_that_cannot_run(source, at);
+        return true;
     }
     let path_start = source[..at]
         .trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
@@ -1317,63 +1320,144 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
     // A whole-string path passed to a macro (`twice!("kb")`) may dispatch by
     // name; only a transparent macro (`assert_eq!("kb", ..)`, `format!`) takes
     // the quoted word as a label. Without a macro on the line it is a label.
-    let line = before_quote.rsplit('\n').next().unwrap_or(before_quote);
-    let Some(bang) = line.rfind("!(").or_else(|| line.rfind("![")) else {
+    let Some(bang) = line.last_macro_before(source, before_quote.len()) else {
         return false;
     };
-    let macro_name = line[..bang]
+    let macro_name = source[..bang]
         .trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_')
         .len();
-    !TRANSPARENT_TEST_MACROS.contains(&&line[macro_name..bang])
+    !TRANSPARENT_TEST_MACROS.contains(&&source[macro_name..bang])
 }
 
-/// Whether byte `at` of `source`, a mention the mask places outside code,
-/// sits on a whole-line comment where it cannot run (#19141):
-///
-/// - on a line that starts with a plain `//` (`////` included), when no
-///   `*/`, `"` or `\` stands between that `//` and the mention and the line
-///   above does not end in a `\`. The line may be a real line comment, or a line
-///   of a block doc comment or doc string, where it is doctest text. There a
-///   line starts in code, in a block comment or in a string: in code the
-///   `//` comments out the rest of the line, and the other two need a `*/`
-///   or a quote before the mention to end (`/* c\n// */ kb();`). In a doc
-///   string a `\` can spell either by escape, and a `\` line continuation
-///   would glue the `//` to other text.
-/// - on a `///` or `//!` doc line, only when one backtick opens the path the
-///   mention ends (`` `kb()` ``, `` [`crate::kb()`] ``). A backtick is not a
-///   Rust token, so a name written directly after one is never code that
-///   compiles, whether the line is prose, sits inside a fenced or indented
-///   doctest, or is joined to a doc block this scan cannot see (an inner doc,
-///   a `#[doc = ..]` attribute, a macro). Nothing about the surrounding doc
-///   block is read, so nothing about it can be misread.
-///
-/// Fail closed: a doc-line mention with no backtick before it (prose such as
-/// `See kb() for details` as much as a doctest call), a double backtick, a
-/// trailing comment after code, a block-comment line and a string line that
-/// do not start with `//` answer `false`, so the mention keeps counting as a
-/// naming. The line is read by its text alone, so a `//` line of a string
-/// literal is read as Rust even when something that is not Rust consumes
-/// the string.
-fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
-    let line_start = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
-    let line_end = source[at..]
-        .find('\n')
-        .map_or(source.len(), |newline| at + newline);
-    if doc_line_text(&source[line_start..line_end]).is_none() {
-        // Not a doc line: inert only when it is a plain `//` comment line
-        // that nothing before the mention can turn back into code.
-        let before = &source[line_start..at];
-        let continued = source[..line_start]
+/// What the readings of one mention need of its line, kept for the next one.
+/// Mentions come in source order, so each line is read a fixed number of times
+/// however many names stand on it.
+#[derive(Default)]
+struct MentionLine {
+    /// The line's bytes in the source, without its newline.
+    range: std::ops::Range<usize>,
+    kind: MentionLineKind,
+    /// How far the search for macro calls has come, and the last ones found.
+    macros_read_to: usize,
+    last_paren_macro: Option<usize>,
+    last_bracket_macro: Option<usize>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum MentionLineKind {
+    #[default]
+    Other,
+    Doc,
+    /// A line that starts with a plain `//`. A mention that starts at or
+    /// before this byte cannot run.
+    Comment(usize),
+}
+
+impl MentionLine {
+    /// Whether byte `at` of `source`, a mention the mask places outside code,
+    /// sits on a whole-line comment where it cannot run (#19141):
+    ///
+    /// - on a line that starts with a plain `//` (`////` included), when no
+    ///   `*/`, `"` or `\` stands between that `//` and the mention and the line
+    ///   above does not end in a `\`. The line may be a real line comment, or a line
+    ///   of a block doc comment or doc string, where it is doctest text. There a
+    ///   line starts in code, in a block comment or in a string: in code the
+    ///   `//` comments out the rest of the line, and the other two need a `*/`
+    ///   or a quote before the mention to end (`/* c\n// */ kb();`). In a doc
+    ///   string a `\` can spell either by escape, and a `\` line continuation
+    ///   would glue the `//` to other text.
+    /// - on a `///` or `//!` doc line, only when one backtick opens the path the
+    ///   mention ends (`` `kb()` ``, `` [`crate::kb()`] ``). A backtick is not a
+    ///   Rust token, so a name written directly after one is never code that
+    ///   compiles, whether the line is prose, sits inside a fenced or indented
+    ///   doctest, or is joined to a doc block this scan cannot see (an inner doc,
+    ///   a `#[doc = ..]` attribute, a macro). Nothing about the surrounding doc
+    ///   block is read, so nothing about it can be misread.
+    ///
+    /// Fail closed: a doc-line mention with no backtick before it (prose such as
+    /// `See kb() for details` as much as a doctest call), a double backtick, a
+    /// trailing comment after code, a block-comment line and a string line that
+    /// do not start with `//` answer `false`, so the mention keeps counting as a
+    /// naming. The line is read by its text alone, so a `//` line of a string
+    /// literal is read as Rust even when something that is not Rust consumes
+    /// the string.
+    fn cannot_run(&mut self, source: &str, at: usize) -> bool {
+        self.move_to(source, at);
+        match self.kind {
+            MentionLineKind::Other => false,
+            MentionLineKind::Comment(until) => at <= until,
+            MentionLineKind::Doc => {
+                let before_path = source[self.range.start..at].trim_end_matches(|c: char| {
+                    crate::analysis::is_name_letter(c) || c == '_' || c == ':'
+                });
+                before_path.ends_with('`') && !before_path.ends_with("``")
+            }
+        }
+    }
+
+    /// Read the line that holds byte `at`, unless it is this one.
+    fn move_to(&mut self, source: &str, at: usize) {
+        if !self.range.is_empty() && self.range.contains(&at) {
+            return;
+        }
+        // From the last line's end, so that a long line is not read again.
+        let from = if self.range.end <= at {
+            self.range.end
+        } else {
+            0
+        };
+        let start = source[from..at]
+            .rfind('\n')
+            .map_or(from, |newline| from + newline + 1);
+        let end = source[at..]
+            .find('\n')
+            .map_or(source.len(), |newline| at + newline);
+        let line = &source[start..end];
+        let continued = source[..start]
             .trim_end_matches(['\n', '\r'])
             .ends_with('\\');
-        return before.trim_start().starts_with("//")
-            && !before.contains("*/")
-            && !before.contains(['"', '\\'])
-            && !continued;
+        let kind = if doc_line_text(line).is_some() {
+            MentionLineKind::Doc
+        } else if line.trim_start().starts_with("//") && !continued {
+            // The first `"`, `\` or whole `*/` may turn the rest into code.
+            let until = [
+                line.find(['"', '\\']),
+                line.find("*/").map(|close| close + 1),
+            ];
+            MentionLineKind::Comment(
+                start + until.into_iter().flatten().min().unwrap_or(line.len()),
+            )
+        } else {
+            MentionLineKind::Other
+        };
+        *self = Self {
+            range: start..end,
+            kind,
+            macros_read_to: start,
+            last_paren_macro: None,
+            last_bracket_macro: None,
+        };
     }
-    let before_path = source[line_start..at]
-        .trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == ':');
-    before_path.ends_with('`') && !before_path.ends_with("``")
+
+    /// Where the last `!(` that ends by byte `to` stands on this line, or else
+    /// the last `![`.
+    fn last_macro_before(&mut self, source: &str, to: usize) -> Option<usize> {
+        for (offset, pair) in source.as_bytes()[..to]
+            .get(self.macros_read_to..)
+            .unwrap_or_default()
+            .windows(2)
+            .enumerate()
+        {
+            match pair {
+                b"!(" => self.last_paren_macro = Some(self.macros_read_to + offset),
+                b"![" => self.last_bracket_macro = Some(self.macros_read_to + offset),
+                _ => {}
+            }
+        }
+        // The last byte may start a pair that the next mention completes.
+        self.macros_read_to = self.macros_read_to.max(to.saturating_sub(1));
+        self.last_paren_macro.or(self.last_bracket_macro)
+    }
 }
 
 /// The text after the `///` or `//!` marker when `line` is a doc-comment
@@ -1517,14 +1601,15 @@ fn free_function_namings(source: &str) -> impl Iterator<Item = &str> {
 /// (#19141, #21271), so it is left out.
 fn identifier_namings(source: &str) -> impl Iterator<Item = (&str, bool)> {
     let masked = mask_comments_and_strings(source);
+    let mut line = MentionLine::default();
     identifiers_outside_fn_definition(source).filter_map(move |ident| {
         let at = ident.as_ptr() as usize - source.as_ptr() as usize;
         let in_code = masked.get(at..at + ident.len()) == Some(ident);
-        if !in_code && on_line_comment_that_cannot_run(source, at) {
+        if !in_code && line.cannot_run(source, at) {
             return None;
         }
         let free = super::related_tests::name_may_denote_free_function_at(source, at, ident)
-            && (in_code || reference_shaped_outside_code(source, at, ident));
+            && (in_code || reference_shaped_outside_code(source, at, ident, &mut line));
         Some((ident, free))
     })
 }
