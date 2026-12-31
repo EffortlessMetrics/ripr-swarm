@@ -1474,10 +1474,9 @@ verify=complete|outcome=O|findings=N|exposed=N
   follow and that names no `missing=` value is not counted: its row,
   class count and `limits=` entry stay, and `stop=` says to read the related
   tests before adding one (#20570). It is absent when a confirmed gap is listed (those
-  findings then appear only in `limits=`), for preview records when the
-  analysis is incomplete (no limited records are listed then; reach-limited
-  `open=` rows still print and still count), and for exposed or
-  static-limited preview findings. It never adds to
+  findings then appear only in `limits=`), and for exposed or static-limited
+  preview findings. An incomplete analysis lists and counts the same records
+  (#21275), under `stop=analysis incomplete; ...`. It never adds to
   `gaps=`: preview and reach-limited evidence stays advisory.
 - `CHANGED EXPRESSION` is the probe expression. For a match-arm probe that
   carries only the arm head (`Size::Medium =>`), it is followed by the arm's
