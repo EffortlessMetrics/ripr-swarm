@@ -1,0 +1,9 @@
+# A moved `mod.rs` takes its folder of modules along (#23212), RIPR-SPEC-0172.
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/rust_moved_module.rs::a_moved_folder_keeps_its_modules_below_it",
+  "crates/ripr/tests/rust_moved_module.rs::a_moved_file_that_owns_no_folder_keeps_the_doubt",
+  "crates/ripr/src/analysis/classify/call_identity/moved_modules/tests.rs::an_inline_module_without_modules_loads_no_file",
+]
+code = ["crates/ripr/src/analysis/classify/call_identity/moved_modules.rs"]

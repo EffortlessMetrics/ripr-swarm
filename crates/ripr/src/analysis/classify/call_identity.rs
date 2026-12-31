@@ -117,6 +117,7 @@ type SiblingForwardKey = (String, Vec<String>);
 mod free_fn_files;
 mod loaded_test_file;
 mod local_macro_items;
+mod moved_modules;
 mod rename_spellings;
 mod sibling_forward;
 mod spelled_inherent_owner;
@@ -947,18 +948,21 @@ impl std::fmt::Debug for CallIdentityMemos {
 /// off) and how the package splits `src/` between its crates.
 struct PackageCallIdentityShape {
     remaps_module_paths: bool,
-    /// A `tests/` file remaps only modules of its own directory
-    /// ([`path_attributes_stay_in_test_dir`]): that moves no module of an
+    /// A `tests/` file remaps only modules below its package's `tests/`
+    /// ([`path_attributes_climb_at_most`]): that moves no module of an
     /// owner outside `tests/`, so only owners under `tests/` turn the rule off.
     remaps_test_modules: bool,
+    /// The module segments of every file a `#[path]` of the package moves,
+    /// when all of them settle ([`moved_modules`], #21838).
+    moved: Option<BTreeMap<String, Vec<String>>>,
     /// A file of the package invokes `include!`, which can compile another
     /// file's items (a `tests/` file into the library, a `src/` file into an
     /// integration test) into a crate its location does not show.
     includes_source: bool,
     /// A `#[path]` of the package may name a file outside the directory of
-    /// the file that declares it ([`path_literals_stay_below`]), so it can
-    /// mount a `tests/` file into the library or a `src/` file into an
-    /// integration test.
+    /// the file that declares it, or outside `tests/` for a test file
+    /// ([`path_literals_climb_at_most`]), so it can mount a `tests/` file into
+    /// the library or a `src/` file into an integration test.
     mounts_outside_directory: bool,
     layout: CrateLayout,
 }
@@ -971,6 +975,8 @@ struct CallIdentityFileReading {
     /// A `#[path]` remap that may move a module: `Some(true)` when it only
     /// rearranges an integration-test crate.
     remap: Option<bool>,
+    /// The moves behind a remap outside `tests/`, when each is readable.
+    moves: Option<Vec<moved_modules::ModuleMove>>,
     root: Option<(CrateRootSource, std::sync::Arc<str>)>,
 }
 
@@ -985,11 +991,15 @@ fn read_call_identity_file(
     facts: crate::analysis::facts::FileFactsView<'_>,
 ) -> CallIdentityFileReading {
     let source = &facts.data().source;
+    let climb = directories_below_tests(path);
     let remap = (has_path_attribute(source)
         && !path_attributes_only_select_cfg_alternatives(source))
-    // A `tests/` file whose remaps stay in its own directory can only
+    // A `tests/` file whose remaps stay in `tests/` can only
     // rearrange that integration-test crate (#12771).
-    .then(|| under_tests_dir(path) && path_attributes_stay_in_test_dir(source));
+    .then(|| under_tests_dir(path) && path_attributes_climb_at_most(source, climb));
+    let moves = (remap == Some(false))
+        .then(|| moved_modules::module_moves(path, source))
+        .flatten();
     let root = if under_tests_dir(path) {
         None
     } else {
@@ -1002,8 +1012,10 @@ fn read_call_identity_file(
     CallIdentityFileReading {
         package: package_key_in(index, path),
         includes_source: source_includes_a_file(source),
-        mounts_outside_directory: has_path_attribute(source) && !path_literals_stay_below(source),
+        mounts_outside_directory: has_path_attribute(source)
+            && !path_literals_climb_at_most(source, climb),
         remap,
+        moves,
         root,
     }
 }
@@ -1020,6 +1032,7 @@ fn scan_call_identity_shapes(
     // Per package: (a `#[path]` that may move any module, a `#[path]` that
     // only rearranges an integration-test crate).
     let mut remaps: BTreeMap<Option<String>, (bool, bool)> = BTreeMap::new();
+    let mut moves: BTreeMap<Option<String>, Vec<_>> = BTreeMap::new();
     let mut includes: BTreeSet<Option<String>> = BTreeSet::new();
     let mut mounts: BTreeSet<Option<String>> = BTreeSet::new();
     let mut libs: BTreeMap<Option<String>, Vec<std::sync::Arc<str>>> = BTreeMap::new();
@@ -1028,6 +1041,7 @@ fn scan_call_identity_shapes(
     // so they fan out where that is safe; the fold below stays in index order.
     let read_file = |(path, facts): (&PathBuf, _)| read_call_identity_file(index, path, facts);
     let files: Vec<_> = index.files().iter().collect();
+    let paths: Vec<&PathBuf> = files.iter().map(|(path, _)| *path).collect();
     let read: Vec<CallIdentityFileReading> = if super::owner_pin::scan_fans_out() {
         use rayon::prelude::*;
         // A reading asks the member-crate authority for the file's package,
@@ -1045,7 +1059,7 @@ fn scan_call_identity_shapes(
     } else {
         files.into_iter().map(read_file).collect()
     };
-    for file in read {
+    for (path, file) in paths.into_iter().zip(read) {
         let package = file.package;
         remaps.entry(package.clone()).or_insert((false, false));
         if file.includes_source {
@@ -1060,6 +1074,10 @@ fn scan_call_identity_shapes(
                 flags.1 = true;
             } else {
                 flags.0 = true;
+                moves
+                    .entry(package.clone())
+                    .or_default()
+                    .push((path.clone(), file.moves));
             }
         }
         match file.root {
@@ -1085,6 +1103,9 @@ fn scan_call_identity_shapes(
             let shape = PackageCallIdentityShape {
                 remaps_module_paths,
                 remaps_test_modules,
+                moved: moves.get(&package).and_then(|declared| {
+                    moved_modules::moved_module_segments(index, package.as_deref(), declared)
+                }),
                 includes_source: includes.contains(&package),
                 mounts_outside_directory: mounts.contains(&package),
                 layout: CrateLayout {
@@ -1199,6 +1220,7 @@ fn call_identity_shape(
             std::sync::Arc::new(PackageCallIdentityShape {
                 remaps_module_paths: false,
                 remaps_test_modules: false,
+                moved: None,
                 includes_source: false,
                 mounts_outside_directory: false,
                 layout: CrateLayout {
@@ -1669,7 +1691,7 @@ impl OwnerCallIdentity {
                 rivals.push(function);
             }
         }
-        if (rivals.is_empty() && !solo) || package_remaps_owner_module_paths(index, owner) {
+        if (rivals.is_empty() && !solo) || package_moves_are_unsettled(index, owner) {
             return None;
         }
         let layout = CrateLayout::new(index, owner_package.as_deref());
@@ -2297,6 +2319,27 @@ fn package_remaps_owner_module_paths(index: &RustIndex, owner: &FunctionSummary)
     shape.remaps_module_paths || (shape.remaps_test_modules && under_tests_dir(&owner.file))
 }
 
+/// [`package_remaps_owner_module_paths`] for a reader that takes module paths
+/// from [`definition_module_path_in`] and [`file_module_segments_in`], which
+/// give a moved file its real path once every move of the package settles
+/// (#21838).
+fn package_moves_are_unsettled(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    package_remaps_owner_module_paths(index, owner)
+        && (under_tests_dir(&owner.file)
+            || call_identity_shape(index, package_key_in(index, &owner.file).as_deref())
+                .moved
+                .is_none())
+}
+
+/// The module segments a settled `#[path]` gives `file` (#21838).
+fn moved_module_segments_of(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
+    call_identity_shape(index, package_key_in(index, file).as_deref())
+        .moved
+        .as_ref()?
+        .get(&super::related_tests::normalize_path(file))
+        .cloned()
+}
+
 /// Whether `source` invokes `include!` (not `include_str!` or
 /// `include_bytes!`, which yield a value and no item). A source that
 /// spells an invocation and does not parse cleanly counts.
@@ -2366,12 +2409,38 @@ pub(super) fn is_plain_integration_test_file(index: &RustIndex, file: &Path) -> 
     under_tests_dir(file) && package_compiles_files_in_place(index, file)
 }
 
+/// How many directories lie between a file under a package's `tests/` and that
+/// `tests/` itself: 1 for `tests/retry/main.rs`, 0 for `tests/retry.rs` and for
+/// a file of no such place. A `#[path]` may climb that far and still name only
+/// files of integration-test crates (#23178).
+fn directories_below_tests(file: &Path) -> usize {
+    if !under_tests_dir(file) {
+        return 0;
+    }
+    let normalized = super::related_tests::normalize_path(file);
+    let package = package_key(file).unwrap_or_default();
+    normalized
+        .strip_prefix(&package)
+        .and_then(|inner| inner.strip_prefix("tests/"))
+        .map_or(0, |inner| inner.matches('/').count())
+}
+
+/// Whether a `#[path]` value is relative, has no drive and no backslash, and
+/// climbs with at most `climb` leading `..` segments.
+fn path_value_climbs_at_most(value: &str, climb: usize) -> bool {
+    let up = value.split('/').take_while(|part| *part == "..").count();
+    !(value.is_empty()
+        || value.starts_with('/')
+        || value.contains(['\\', ':', '"'])
+        || up > climb
+        || value.split('/').skip(up).any(|part| part == ".."))
+}
+
 /// Whether every `path = ..` in `source` is followed by a string literal
-/// that stays below the declaring file's directory: not empty, not absolute,
-/// no drive, backslash or `..` segment. A raw scan, so a `#[path]` inside a
+/// that [`path_value_climbs_at_most`] accepts. A raw scan, so a `#[path]` inside a
 /// macro body or a `cfg_attr` is read too; a `path =` with any other value
 /// fails closed, and one in a comment or string can only fail closed.
-fn path_literals_stay_below(source: &str) -> bool {
+fn path_literals_climb_at_most(source: &str, climb: usize) -> bool {
     let mut rest = source;
     while let Some(at) = rest.find("path") {
         let before = &rest[..at];
@@ -2394,11 +2463,7 @@ fn path_literals_stay_below(source: &str) -> bool {
         else {
             return false;
         };
-        if literal.is_empty()
-            || literal.starts_with('/')
-            || literal.contains(['\\', ':'])
-            || literal.split('/').any(|segment| segment == "..")
-        {
+        if !path_value_climbs_at_most(literal, climb) {
             return false;
         }
     }
@@ -2564,14 +2629,15 @@ fn path_attributes_only_select_cfg_alternatives(source: &str) -> bool {
 }
 
 /// Whether every `#[path]` in a `tests/` file is a plain `#[path = ".."]` on
-/// a module declaration whose literal stays below the declaring directory: no
-/// `..` segment, no absolute or drive path, no backslash (#12771). Such a remap
-/// only mounts files below that directory into its integration-test crate, so
+/// a module declaration whose literal climbs at most `climb` directories, the
+/// distance to the package's `tests/` ([`path_value_climbs_at_most`], #12771,
+/// #23178). Such a remap
+/// only mounts files of `tests/` into its integration-test crate, so
 /// it cannot move the module path of an owner or rival read from `src/`
 /// (a file mounted from a nested `src/` under `tests/` is classified by its
 /// own package key, as it was before this rule). A `#[path]` inside a macro body, a `cfg_attr` carrier, a
 /// parse error or any other shape fails closed (`false`).
-fn path_attributes_stay_in_test_dir(source: &str) -> bool {
+fn path_attributes_climb_at_most(source: &str, climb: usize) -> bool {
     use ra_ap_syntax::{
         AstNode,
         ast::{self, HasAttrs},
@@ -2595,18 +2661,10 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
             if !attribute_sets_path(&text) {
                 continue;
             }
-            let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
-            let Some(value) = compact
-                .strip_prefix("#[path=\"")
-                .and_then(|rest| rest.strip_suffix("\"]"))
-            else {
+            let Some(value) = path_attribute_literal(&attr) else {
                 return false;
             };
-            if value.is_empty()
-                || value.starts_with('/')
-                || value.contains(['\\', ':', '"'])
-                || value.split('/').any(|segment| segment == "..")
-            {
+            if !path_value_climbs_at_most(&value, climb) {
                 return false;
             }
             accepted += 1;
@@ -2621,8 +2679,30 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
     accepted > 0 && total == accepted
 }
 
+/// The file name a `#[path = "file.rs"]` holds, its escapes read as rustc
+/// reads them.
+fn path_attribute_literal(attr: &ra_ap_syntax::ast::Attr) -> Option<String> {
+    use ra_ap_syntax::{AstNode, AstToken, ast};
+    let compact: String = attr.to_string().split_whitespace().collect();
+    if !(compact.starts_with("#[path=\"") && compact.ends_with("\"]")) {
+        return None;
+    }
+    let mut literals = attr
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| ast::String::cast(element.into_token()?));
+    let literal = literals.next()?;
+    literals.next().is_none().then_some(())?;
+    literal.value().ok().map(|value| value.into_owned())
+}
+
 pub(super) fn has_path_attribute(source: &str) -> bool {
-    let bytes = source.as_bytes();
+    if !source.contains("path") {
+        return false;
+    }
+    // A bracket in a string (`feature = "a]"`) closes no attribute.
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let bytes = masked.as_bytes();
     let skip_space = |mut at: usize| {
         while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
             at += 1;
@@ -2684,11 +2764,52 @@ fn ident_char_at(text: &str, at: usize) -> bool {
         .is_some_and(is_ident_char)
 }
 
-/// Whether the attribute text holds `path =` as a whole word.
+/// Whether the attribute, with or without its `#[..]`, is `path = ..`, or a
+/// `cfg_attr` that introduces it. A `path` argument of another attribute
+/// (`utoipa::path(get, path = "/pets")`, `template(path = "x.html")`) moves
+/// no module (#23145). An attribute that does not start with its name, such as
+/// one with a comment there or a macro's `$name`, keeps the word reading.
 fn attribute_sets_path(attribute: &str) -> bool {
+    if !attribute_names_path(attribute) {
+        return false;
+    }
+    let inner = attribute.trim_start();
+    let inner = inner.strip_prefix('#').map_or(inner, str::trim_start);
+    let inner = inner.strip_prefix('!').map_or(inner, str::trim_start);
+    let inner = match inner.strip_prefix('[') {
+        Some(body) => body.trim_end().strip_suffix(']').unwrap_or(body),
+        None => inner,
+    }
+    .trim_start();
+    let name = inner.strip_prefix("r#").unwrap_or(inner);
+    let end = name
+        .find(|ch: char| !is_ident_char(ch))
+        .unwrap_or(name.len());
+    match &name[..end] {
+        "" => true,
+        "path" => crate::analysis::extract::mask_comments_and_strings(&name[end..])
+            .trim_start()
+            .starts_with('='),
+        // rustc refuses `unsafe(path = "x.rs")`, so it proves nothing.
+        "unsafe" => true,
+        "cfg_attr" => {
+            let plain = name.replace("r#cfg_attr", "cfg_attr");
+            plain.contains("unsafe")
+                || crate::analysis::facts::cfg_predicates::attributes_conditionally_introduce_path(
+                    [format!("#[{plain}]")],
+                )
+        }
+        _ => false,
+    }
+}
+
+/// Whether the attribute text holds `path =` as a whole word.
+fn attribute_names_path(attribute: &str) -> bool {
+    // A comment may stand before the `=`.
+    let attribute = crate::analysis::extract::mask_comments_and_strings(attribute);
     attribute.match_indices("path").any(|(start, _)| {
         let end = start + "path".len();
-        if ident_char_before(attribute, start) {
+        if ident_char_before(&attribute, start) {
             return false;
         }
         let tail = attribute[end..].trim_start();
@@ -2730,6 +2851,9 @@ pub(super) fn definition_module_path_in(
     if let Some(mounted) = mounted_flat_bin(index, &function.file) {
         return module_path_from(mounted.segments, function, false);
     }
+    if let Some(segments) = moved_module_segments_of(index, &function.file) {
+        return module_path_from(segments, function, false);
+    }
     match custom_lib_root_reading(index, &function.file) {
         CustomRootReading::Placed(segments) => module_path_from(segments, function, false),
         CustomRootReading::Unplaced => None,
@@ -2743,6 +2867,9 @@ pub(super) fn definition_module_path_in(
 fn file_module_segments_in(index: &RustIndex, file: &Path) -> Option<Vec<String>> {
     if let Some(mounted) = mounted_flat_bin(index, file) {
         return Some(mounted.segments);
+    }
+    if let Some(segments) = moved_module_segments_of(index, file) {
+        return Some(segments);
     }
     match custom_lib_root_reading(index, file) {
         CustomRootReading::Placed(segments) => Some(segments),
@@ -5013,7 +5140,8 @@ impl CrateLayout {
         {
             return CrateClass::Crate(shape);
         }
-        let Some(first) = file_module_segments(file).and_then(|segments| segments.first().cloned())
+        let Some(first) =
+            file_module_segments_in(index, file).and_then(|segments| segments.first().cloned())
         else {
             return CrateClass::Ambiguous;
         };
