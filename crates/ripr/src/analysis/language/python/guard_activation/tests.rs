@@ -881,6 +881,18 @@ fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
     // mapping pattern's own line does not end the header.
     let split = "def quote(total):\n    match rows():\n        case {\n            \"a\": 1,\n            \"b\": Point(x=total, y=1),\n        }:\n            pass\n    if total > 1000:\n        return 42\n";
     assert!(parameter_rebound_before(split, 1, 7, "total"));
+    for comment in [
+        "# it's the box",
+        "# 12\" ruler",
+        "# see (note",
+        "# 1) the pair",
+    ] {
+        let commented = split.replacen("case {", &format!("case {{  {comment}"), 1);
+        assert!(
+            parameter_rebound_before(&commented, 1, 7, "total"),
+            "{comment}"
+        );
+    }
     // The guard stays readable below such a call.
     let row = test_row(&[("total", "100.0")]);
     let source = "def quote(total):\n    value = lookup(total, {})\n    if total > 1000:\n        return 42\n";

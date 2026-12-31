@@ -226,8 +226,8 @@ bind:
   class pattern `Point(x=word, y=1)` captures inside what reads as a call, a
   name after `as`, a name behind an open string or a comment mark, and any
   line with a triple quote. A `case` header split over lines is read as one
-  header up to the colon outside all of its brackets, so a mapping pattern's
-  own `"a": 1,` line does not end it. Still missed: a class pattern on a
+  header up to the colon outside all of its brackets, comments left out, so a
+  mapping pattern's own `"a": 1,` line does not end it. Still missed: a class pattern on a
   continuation line of a multi-line `case` header where only the single-line
   scan is used (the loop-entry and lookup-table readers), and, as before, a
   target list split over lines with no `=` on the name's line.

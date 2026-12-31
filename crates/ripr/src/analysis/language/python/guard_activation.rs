@@ -2132,7 +2132,9 @@ fn multiline_header_end(lines: &[&str], start: usize, end: usize) -> Option<usiz
         .unwrap_or(first);
     let closes_with = if head.starts_with("for ") && !outside_brackets(head, " in ") {
         " in "
-    } else if case_header_opens(head) && !outside_brackets(head, ":") {
+    } else if case_header_opens(head)
+        && !outside_brackets(super::arm_activation::strip_comment(head), ":")
+    {
         ":"
     } else {
         return None;
@@ -2143,7 +2145,14 @@ fn multiline_header_end(lines: &[&str], start: usize, end: usize) -> Option<usiz
             // own (`case {` / `"a": 1,` / `"b": Point(x=name, y=1),` / `}:`),
             // so the closing colon is read against every bracket the header
             // has opened so far (review on #23716).
-            outside_brackets(&joined_header_text(lines, start, *index), closes_with)
+            // A comment is dropped line by line first: its quote or bracket
+            // (`# it's the box`, `# see (note`) is not the header's.
+            let joined = lines[start..=*index]
+                .iter()
+                .map(|raw| super::arm_activation::strip_comment(raw).trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            outside_brackets(&joined, closes_with)
         } else {
             outside_brackets(lines[*index].trim(), closes_with)
         }
