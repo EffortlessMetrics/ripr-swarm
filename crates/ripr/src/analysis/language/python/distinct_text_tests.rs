@@ -5,6 +5,7 @@ use super::call_chain_tests::classify;
 use super::deleted_lines_tests::analyze_with_test;
 use super::distinct_text::{
     DistinctTextUse, FileLiterals, TextEdit, distinct_text_use, stands_in_data_file,
+    stands_in_data_file_beside_cache,
 };
 use super::owners_tests::extract_tests;
 use crate::domain::ExposureClass;
@@ -454,10 +455,21 @@ fn what_ripr_wrote_and_installed_packages_do_not_supply_the_text() -> Result<(),
     let used = pinned_by(DIRECT).ok_or("the check must pin the text")?;
     let held = "said: is not a valid Python name\n";
     let report = "{\"canonical_gap_id\": \"g\", \"line\": \"is not a valid Python name\"}";
+    let stored = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/python_distinct_text_compared_exactly/expected/human.txt");
+    let mut saved = std::fs::read_to_string(stored).map_err(|error| error.to_string())?;
+    saved.push_str(held);
     for (files, wanted) in [
         (vec![("target/ripr/cache/facts/a.json", held)], false),
         (vec![("sub/target/ripr/reports/a.json", held)], false),
         (vec![("report.json", report)], false),
+        (vec![("out.txt", saved.as_str())], false),
+        (vec![("change.diff", held)], false),
+        (vec![("fix.patch", held)], false),
+        (vec![("htmlcov/names_py.html", held)], false),
+        (vec![("rc/repo-compact-classified-seams/a.json", held)], false),
+        (vec![("tests/data/change.diff", held)], true),
+        (vec![("rc/said.json", held)], true),
         (vec![("node_modules/x/said.json", held)], false),
         (vec![("env/pyvenv.cfg", ""), ("env/said.json", held)], false),
         (vec![("env/said.json", held)], true),
@@ -472,7 +484,12 @@ fn what_ripr_wrote_and_installed_packages_do_not_supply_the_text() -> Result<(),
             std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
             std::fs::write(&path, text).map_err(|error| error.to_string())?;
         }
-        let found = stands_in_data_file(root.path(), Path::new("names.py"), &used);
+        let found = stands_in_data_file_beside_cache(
+            root.path(),
+            Path::new("names.py"),
+            &used,
+            &root.path().join("rc"),
+        );
         assert_eq!(found, wanted, "{files:?}");
     }
     Ok(())

@@ -1051,9 +1051,10 @@ lines keep their own findings. A file that is
 not Python and holds the text in or below the folder of the test or of the
 changed file refuses the reading too, and so does a data file or template
 (JSON, YAML, TOML, INI, CSV, text, XML, HTML, gettext) anywhere else in the
-project, `docs` and build folders apart. What ripr wrote (`target/ripr`, a saved JSON
-report), `node_modules` and virtual environments are not searched, also beside a
-module in the project root (#23533). A test that reads a file (`open`,
+project, `docs` and build folders apart. What ripr wrote (`target/ripr`, its cache
+folder, a saved report), a `.diff` or `.patch` in the project root, `htmlcov`,
+`node_modules` and virtual environments are not searched, also beside a module in
+the project root (#23533). A test that reads a file (`open`,
 `read_text`, `read_bytes`, `readlines`), itself or through a name of its file
 or a `conftest.py` that it uses, is refused as well: it may check a document. Texts from installed packages are not
 checked, nor is code that rewrites the new text back into the old one.
