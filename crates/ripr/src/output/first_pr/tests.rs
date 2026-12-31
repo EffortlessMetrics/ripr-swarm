@@ -6264,3 +6264,78 @@ fn a_selected_saved_ledger_is_recorded_with_stable_slashes_on_windows() {
     // A Unix backslash is a literal file byte, not a separator.
     assert_eq!(super::recorded_locator(pushed, false), pushed);
 }
+
+/// #22585: the next command ripr prints passes absolute paths, and VS Code
+/// refuses a packet that records one.
+#[test]
+fn packet_paths_inside_the_root_are_recorded_relative_to_it() -> Result<(), String> {
+    let root = temp_repo("first-pr-packet-paths")?;
+    let other = temp_repo("first-pr-packet-paths-other")?;
+    let at = |base: &Path, path: &str| base.join(path).to_string_lossy().into_owned();
+    let options = |base: &Path| FirstPrOptions {
+        root: root.to_string_lossy().into_owned(),
+        check_output: Some(at(base, DEFAULT_CHECK_OUTPUT)),
+        gap_ledger: at(base, DEFAULT_GAP_LEDGER),
+        first_action: at(base, DEFAULT_FIRST_ACTION),
+        review_comments: at(base, DEFAULT_REVIEW_COMMENTS),
+        agent_packet: at(base, DEFAULT_AGENT_PACKET),
+        gate_decision: at(base, DEFAULT_GATE_DECISION),
+        receipts_dir: at(base, DEFAULT_RECEIPTS_DIR),
+        ..FirstPrOptions::default()
+    };
+    let paths = |root: &Path, options: &FirstPrOptions| {
+        let packet = render_start_here_packet(root, options);
+        let mut paths: Vec<String> = packet["artifacts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|artifact| &artifact["path"])
+            .chain(packet.pointer("/selected/artifact/path"))
+            .chain(
+                [
+                    "check_output",
+                    "gap_ledger",
+                    "first_action",
+                    "review_comments",
+                    "agent_packet",
+                    "gate_decision",
+                    "receipts_dir",
+                ]
+                .map(|input| &packet["inputs"][input]),
+            )
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        paths.sort();
+        paths
+    };
+
+    let defaults = FirstPrOptions {
+        check_output: Some(DEFAULT_CHECK_OUTPUT.to_string()),
+        root: root.to_string_lossy().into_owned(),
+        ..FirstPrOptions::default()
+    };
+    let relative = paths(&root, &defaults);
+    assert!(relative.len() >= 13, "{relative:?}");
+    assert_eq!(paths(&root, &options(&root)), relative);
+    // The command names the resolved root, whatever the caller typed.
+    let resolved = root.canonicalize().map_err(|error| error.to_string())?;
+    assert_eq!(paths(&root, &options(&resolved)), relative);
+
+    // Outside the root, or through a `..`, the path keeps its spelling.
+    for outside in [other.clone(), root.join("../elsewhere")] {
+        let prefix = outside.to_string_lossy().into_owned();
+        for path in paths(&root, &options(&outside)) {
+            assert!(
+                path.starts_with(&prefix) || relative.contains(&path),
+                "{path}"
+            );
+        }
+        let packet = render_start_here_packet(&root, &options(&outside));
+        assert_eq!(
+            packet["inputs"]["check_output"],
+            json!(at(&outside, DEFAULT_CHECK_OUTPUT))
+        );
+    }
+    Ok(())
+}
