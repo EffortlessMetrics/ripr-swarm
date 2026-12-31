@@ -639,22 +639,24 @@ fn with_old_constant(seam: &RepoSeam, name: &str, before: &str) -> Option<String
     if crate::domain::declared_const_name(before) != Some(name) {
         return None;
     }
-    let replacement = evaluated_const_declaration_line(before).map(|value| value.to_string()).or_else(|| {
-        let parse = parse_clean_source_file(before.trim())?;
-        let value = parse.tree().syntax().children().find_map(|item| {
-            ast::Const::cast(item.clone())
-                .and_then(|item| item.body())
-                .or_else(|| ast::Static::cast(item).and_then(|item| item.body()))
+    let replacement = evaluated_const_declaration_line(before)
+        .map(|value| value.to_string())
+        .or_else(|| {
+            let parse = parse_clean_source_file(before.trim())?;
+            let value = parse.tree().syntax().children().find_map(|item| {
+                ast::Const::cast(item.clone())
+                    .and_then(|item| item.body())
+                    .or_else(|| ast::Static::cast(item).and_then(|item| item.body()))
+            })?;
+            let simple = match &value {
+                ast::Expr::Literal(_) => true,
+                ast::Expr::PrefixExpr(prefix) => {
+                    matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
+                }
+                _ => false,
+            };
+            simple.then(|| value.syntax().text().to_string())
         })?;
-        let simple = match &value {
-            ast::Expr::Literal(_) => true,
-            ast::Expr::PrefixExpr(prefix) => {
-                matches!(prefix.expr(), Some(ast::Expr::Literal(_)))
-            }
-            _ => false,
-        };
-        simple.then(|| value.syntax().text().to_string())
-    })?;
     let condition = seam_condition(seam)?;
     let mut text = condition.syntax().text().to_string();
     let start = condition.syntax().text_range().start();

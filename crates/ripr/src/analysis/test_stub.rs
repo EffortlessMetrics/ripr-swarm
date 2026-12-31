@@ -1830,9 +1830,7 @@ fn separating_boundary_literals(
     if let Some(literal) = comparison_with_file_const_limits(new, source) {
         if let Some((left, value)) = super::classify::threshold_move_separating_input(was, &literal)
         {
-            if let Some(inputs) =
-                separating::writable_inputs_for_compared_quantity(&left, value)
-            {
+            if let Some(inputs) = separating::writable_inputs_for_compared_quantity(&left, value) {
                 return inputs;
             }
             if left

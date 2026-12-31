@@ -521,7 +521,8 @@ fn len_lt(v: &str, max: usize) -> bool {
 
 #[test]
 fn computed_const_evaluates_old_limit_for_was_and_input() -> Result<(), String> {
-    let source = "const MAX: i64 = 2 * 6;\npub fn f(v: i64) -> i64 {\n    if v >= MAX { 1 } else { 2 }\n}\n";
+    let source =
+        "const MAX: i64 = 2 * 6;\npub fn f(v: i64) -> i64 {\n    if v >= MAX { 1 } else { 2 }\n}\n";
     let diff = const_diff("const MAX: i64 = 2 * 5;", "const MAX: i64 = 2 * 6;");
     let root = scratch_stub_crate("computed-max", source)?;
     let config = RiprConfig::default();
@@ -559,11 +560,7 @@ fn computed_const_evaluates_old_limit_for_was_and_input() -> Result<(), String> 
 }
 
 fn ge_i64(v: i64, max: i64) -> i64 {
-    if v >= max {
-        1
-    } else {
-        2
-    }
+    if v >= max { 1 } else { 2 }
 }
 
 #[test]
@@ -587,11 +584,7 @@ fn affine_v_plus_one_uses_solved_parameter_not_symbolic_max() -> Result<(), Stri
 }
 
 fn ge_v_plus_one(v: i64, max: i64) -> i64 {
-    if v + 1 >= max {
-        1
-    } else {
-        2
-    }
+    if v + 1 >= max { 1 } else { 2 }
 }
 
 #[test]

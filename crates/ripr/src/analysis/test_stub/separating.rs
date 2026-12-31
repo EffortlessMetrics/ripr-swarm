@@ -980,19 +980,18 @@ pub(super) fn writable_inputs_for_compared_quantity(
     let compared = squash(compared);
     if let Some(receiver) = compared.strip_suffix(".len()") {
         let receiver = receiver.trim();
-        return (!receiver.is_empty()).then(|| {
-            vec![(
-                receiver.to_string(),
-                string_of(separating_value, "x"),
-            )]
-        });
+        return (!receiver.is_empty())
+            .then(|| vec![(receiver.to_string(), string_of(separating_value, "x"))]);
     }
     let expr = parse_condition(&compared)?;
     match expr {
         ast::Expr::PathExpr(path) => {
             let name = path.syntax().text().to_string();
-            (name.chars().next().is_some_and(|ch| ch.is_ascii_lowercase()))
-                .then(|| vec![(name, separating_value.to_string())])
+            (name
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_lowercase()))
+            .then(|| vec![(name, separating_value.to_string())])
         }
         ast::Expr::BinExpr(binary) => {
             let op = binary.op_token()?;
@@ -1000,7 +999,11 @@ pub(super) fn writable_inputs_for_compared_quantity(
             let rhs = binary.rhs()?.syntax().text().to_string();
             let offset = rhs.trim().replace('_', "").parse::<i128>().ok()?;
             let param = lhs.trim();
-            if !param.chars().next().is_some_and(|ch| ch.is_ascii_lowercase()) {
+            if !param
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_lowercase())
+            {
                 return None;
             }
             let value = match op.text() {
