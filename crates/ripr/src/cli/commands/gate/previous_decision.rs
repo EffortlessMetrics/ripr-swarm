@@ -6,11 +6,9 @@ use crate::output::gate::{DEFAULT_GATE_OUT, GATE_DECISION_MARKDOWN_TITLE, markdo
 use crate::output::path::human_path;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
-/// The decision reports on disk before the command starts, each with the time
-/// it was written.
-pub(super) struct PreviousDecision(Vec<(PathBuf, SystemTime)>);
+/// The decision reports on disk before the command starts.
+pub(super) struct PreviousDecision(Vec<PathBuf>);
 
 impl PreviousDecision {
     /// Read the destinations from the arguments themselves, because the
@@ -33,15 +31,18 @@ impl PreviousDecision {
             [out, out_md]
                 .into_iter()
                 .filter(|path| crate::atomic_file::ensure_relative_output_contained(path).is_ok())
-                .filter_map(|path| written_at(&path).map(|time| (path, time)))
+                .filter(|path| is_plain_file(path))
                 .collect(),
         )
     }
 
-    /// Remove each report the command did not replace, and say so.
-    pub(super) fn withdraw(self) {
-        for (path, before) in self.0 {
-            if written_at(&path) != Some(before) || !is_gate_decision(&path) {
+    /// Remove each report that is not among those the command wrote (`written`), and
+    /// say so. File times cannot tell: two runs may fall in one tick.
+    pub(super) fn withdraw(self, written: &[PathBuf]) {
+        let written: Vec<PathBuf> = written.iter().filter_map(|path| resolved(path)).collect();
+        for path in self.0 {
+            let replaced = resolved(&path).is_none_or(|path| written.contains(&path));
+            if replaced || !is_plain_file(&path) || !is_gate_decision(&path) {
                 continue;
             }
             let shown = human_path(&path);
@@ -57,9 +58,13 @@ impl PreviousDecision {
     }
 }
 
-fn written_at(path: &Path) -> Option<SystemTime> {
-    let metadata = std::fs::symlink_metadata(path).ok()?;
-    metadata.is_file().then(|| metadata.modified().ok())?
+fn is_plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+}
+
+/// One spelling for each file, however the arguments wrote its path.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(path).ok()
 }
 
 /// Whether the file is a report this command writes. `--out` can name any

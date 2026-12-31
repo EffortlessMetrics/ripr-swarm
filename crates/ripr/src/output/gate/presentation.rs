@@ -271,7 +271,8 @@ pub(crate) fn gate_decision_status(report: &GateDecisionReport) -> &str {
 }
 
 /// The warnings that name changed files nothing was judged in: not parsed,
-/// not on disk, or in a language ripr does not read.
+/// not on disk, or in a language ripr does not read. A list that cannot be
+/// read counts too: which files it names is then unknown.
 pub(crate) fn gate_decision_unjudged_files(report: &GateDecisionReport) -> Vec<&str> {
     const DISCLOSURES: [&str; 3] = [
         "parser_declined_files",
@@ -283,9 +284,10 @@ pub(crate) fn gate_decision_unjudged_files(report: &GateDecisionReport) -> Vec<&
         .iter()
         .map(String::as_str)
         .filter(|warning| {
-            DISCLOSURES
-                .iter()
-                .any(|name| warning.starts_with(&format!("analysis_scope lists {name}")))
+            DISCLOSURES.iter().any(|name| {
+                warning.starts_with(&format!("analysis_scope lists {name}"))
+                    || warning.starts_with(&format!("analysis_scope has a malformed {name}"))
+            })
         })
         .collect()
 }

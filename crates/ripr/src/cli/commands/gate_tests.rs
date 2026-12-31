@@ -1375,6 +1375,11 @@ fn a_gate_run_that_ends_early_leaves_no_older_decision() -> Result<(), String> {
     assert!(evaluate(&[]).is_err());
     let written = std::fs::read_to_string(&out).map_err(|err| format!("read: {err}"))?;
     assert!(written.contains("config_error"), "{written}");
+    // Also when both runs write the same text within one tick of the clock.
+    for _ in 0..3 {
+        assert!(evaluate(&[]).is_err());
+        assert!(out.is_file() && out_md.is_file());
+    }
 
     // Any other file the arguments name stays.
     let other = dir.join("notes.json");

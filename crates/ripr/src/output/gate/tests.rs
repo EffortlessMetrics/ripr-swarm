@@ -7021,7 +7021,13 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
         let mut doc: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
         doc["analysis_scope"]["excluded_languages"] = value;
         let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
-        serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+        let report = e2e_gate_report_with_files(Some(&doc), None, None, &[])?;
+        // The console names what was not judged whenever the report does.
+        assert_eq!(
+            gate_decision_unjudged_files(&report).is_empty(),
+            report.status == "pass"
+        );
+        serde_json::from_str(&render_gate_decision_json(&report)?).map_err(|e| e.to_string())
     };
     assert_eq!(with_excluded(json!([]))?["status"], "pass");
     for (value, named) in [

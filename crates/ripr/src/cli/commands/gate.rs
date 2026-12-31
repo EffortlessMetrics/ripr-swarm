@@ -61,9 +61,10 @@ pub(in crate::cli) fn gate(args: &[String]) -> Result<(), CommandError> {
     // #21223: only a run that ends early, on a usage error or before the
     // evaluation, can leave an older decision in place.
     let previous = PreviousDecision::read(rest);
+    let mut written = Vec::new();
     let result = match subcommand {
-        "evaluate" => gate_evaluate(rest, evaluate_label),
-        "check" => gate_check(rest),
+        "evaluate" => gate_evaluate(rest, evaluate_label, &mut written),
+        "check" => gate_check(rest, &mut written),
         _ => {
             return Err(CommandError::from(unknown_value(
                 "gate subcommand",
@@ -73,24 +74,30 @@ pub(in crate::cli) fn gate(args: &[String]) -> Result<(), CommandError> {
         }
     };
     if result.is_err() {
-        previous.withdraw();
+        previous.withdraw(&written);
     }
     result
 }
 
 const GATE_SUBCOMMANDS: &[&str] = &["evaluate", "check"];
 
-fn gate_evaluate(args: &[String], command: &str) -> Result<(), CommandError> {
+fn gate_evaluate(
+    args: &[String],
+    command: &str,
+    written: &mut Vec<PathBuf>,
+) -> Result<(), CommandError> {
     let options = parse_gate_options_for(args, command)?;
-    evaluate_and_write(&options, &GuidanceOrigin::EarlierCommand)
+    evaluate_and_write(&options, &GuidanceOrigin::EarlierCommand, written)
 }
 
 /// Evaluate a parsed gate request, write both reports, and map the decision
 /// onto the exit contract. Shared by `gate evaluate` and `gate check` so the
-/// two commands cannot drift into separate decision or exit paths.
+/// two commands cannot drift into separate decision or exit paths. Each report
+/// this run wrote is added to `written`.
 fn evaluate_and_write(
     options: &GateOptions,
     guidance_origin: &GuidanceOrigin,
+    written: &mut Vec<PathBuf>,
 ) -> Result<(), CommandError> {
     crate::atomic_file::ensure_report_output_contained(&options.input.root)?;
     // Surface the missing-input requirement directly instead of burying it
@@ -140,7 +147,9 @@ fn evaluate_and_write(
     let rendered_json = output::gate::render_gate_decision_json(&report)?;
     let rendered_md = output::gate::render_gate_decision_markdown(&report);
     write_text_file(&options.out, &rendered_json)?;
+    written.push(options.out.clone());
     write_text_file(&options.out_md, &rendered_md)?;
+    written.push(options.out_md.clone());
     println!("Wrote {}", output::path::human_path(&options.out));
     println!("Wrote {}", output::path::human_path(&options.out_md));
     // #21204: seams the review cap left out got no decision. Say so here as
@@ -388,7 +397,7 @@ struct GateCheckPlan {
 /// and the gate's `config_error` path (exit 2) decides, naming that failure. A producer
 /// that writes an incomplete or refused document is likewise a
 /// `config_error`. No decision is derived here; `evaluate_and_write` owns it.
-fn gate_check(args: &[String]) -> Result<(), CommandError> {
+fn gate_check(args: &[String], written: &mut Vec<PathBuf>) -> Result<(), CommandError> {
     gate_check_with_producer(args, super::review_comments)
 }
 
@@ -419,7 +428,7 @@ fn gate_check_with_producer(
         // The evaluator writes the same failure into its config_error report
         // (#20358). stderr already printed it above, so the exit message points
         // there instead of repeating it (#15257).
-        return evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRunFailed(error)).map_err(|failure| match failure {
+        return evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRunFailed(error), written).map_err(|failure| match failure {
             CommandError::Failure(message)
                 if message.starts_with("ripr gate decision is config_error") =>
             {
@@ -431,7 +440,7 @@ fn gate_check_with_producer(
             other => other,
         });
     }
-    evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRun)
+    evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRun, written)
 }
 
 /// Refuse destinations that would overwrite each other. review-comments
