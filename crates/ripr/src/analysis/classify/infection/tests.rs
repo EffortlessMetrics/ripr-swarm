@@ -130,7 +130,7 @@ fn an_unmapped_local_operand_names_the_input_that_would_settle_it() {
         "boundary operand `unit` is a local or computed value ripr cannot map to the related tests' inputs, so it cannot tell which side of the boundary a test reaches",
     );
     assert!(local.ends_with(
-        "activation/infection is unknown; a related test that passes literal inputs on each side of the boundary would let ripr decide"
+        "activation/infection is unknown; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs"
     ));
     // A reason that is not about an operand keeps its own ending.
     let other = unresolved_boundary_summary("a compared argument is computed");
@@ -455,6 +455,7 @@ fn an_rstest_fixture_input_reads_unknown_through_the_owner_reading() {
                 receiver_discriminants: None,
                 receiver_constructors: None,
                 receiver_constructors_baseline: None,
+                moved_constant: None,
                 index: &crate::analysis::RustIndex::default(),
             },
             false,
@@ -770,6 +771,7 @@ fn local_predicate_evidence(
             receiver_discriminants: None,
             receiver_constructors: None,
             receiver_constructors_baseline: None,
+            moved_constant: None,
             index: &crate::analysis::RustIndex::default(),
         },
         true,
@@ -825,6 +827,7 @@ fn added_string_arm_evidence_with(
             receiver_discriminants: None,
             receiver_constructors: None,
             receiver_constructors_baseline: None,
+            moved_constant: None,
             index: &crate::analysis::RustIndex::default(),
         },
         other_callers,

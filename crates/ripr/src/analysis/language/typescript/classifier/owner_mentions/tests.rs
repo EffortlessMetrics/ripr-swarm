@@ -207,6 +207,26 @@ fn a_test_file_that_loads_the_module_its_own_way_may_run_the_owner() {
     }
 }
 
+/// A barrel whose default export holds a copy of the whole module.
+const TOOLKIT: &[(&str, &str)] = &[
+    (
+        "src/tail.ts",
+        "export const tail = (v: number[]) => v.slice(1);",
+    ),
+    (
+        "src/compat.ts",
+        "export { f } from './m';\nexport { tail } from './tail';",
+    ),
+    (
+        "src/toolkit.ts",
+        "import * as compat from './compat';\nexport const toolkit = ((v: any) => v) as any;\nObject.assign(toolkit, compat);\ntoolkit.tail.placeholder = toolkit;\n",
+    ),
+    (
+        "src/index.ts",
+        "export * from './compat';\nexport { toolkit as default } from './toolkit';",
+    ),
+];
+
 #[test]
 fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
     let owner = super::super::super::tests::test_owner("f", "src/m.ts");
@@ -334,6 +354,103 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
                 ("src/m.ts", "export const h = other;"),
                 ("tests/g.test.ts", "import { h } from '../src/m';"),
             ],
+            false,
+        ),
+        (
+            "another name of a barrel that copies the module",
+            [
+                TOOLKIT,
+                &[(
+                    "tests/g.test.ts",
+                    "import { tail } from '../src';\ntail([1]);",
+                )],
+            ]
+            .concat(),
+            false,
+        ),
+        (
+            "the owner as a member of that copy",
+            [
+                TOOLKIT,
+                &[("tests/g.test.ts", "import _ from '../src';\n_.f(5);")],
+            ]
+            .concat(),
+            true,
+        ),
+        (
+            "every member of that copy",
+            [
+                TOOLKIT,
+                &[(
+                    "tests/g.test.ts",
+                    "import _ from '../src';\nfor (const g of Object.values(_)) g(5);",
+                )],
+            ]
+            .concat(),
+            true,
+        ),
+        (
+            "a copy that a function gets",
+            [
+                TOOLKIT,
+                &[
+                    ("src/toolkit.ts", "export const run = wrap(toolkit);"),
+                    ("tests/g.test.ts", "import { run } from '../src/toolkit';"),
+                ],
+            ]
+            .concat(),
+            true,
+        ),
+        (
+            "a quoted dot and three dots",
+            vec![
+                (
+                    "docs/index.js",
+                    "import G from './G.vue';\nexport const other = 1;",
+                ),
+                (
+                    "src/n.ts",
+                    "export const cut = (s: string) => s.split('.').join('...') === '../index.js';",
+                ),
+                ("tests/g.test.ts", "import { cut } from '../src/n';"),
+            ],
+            false,
+        ),
+        (
+            "a component that an index file loads",
+            vec![
+                (
+                    "docs/index.js",
+                    "import G from './G.vue';\nexport const other = 1;",
+                ),
+                ("tests/g.test.ts", "import { other } from '../docs';"),
+            ],
+            true,
+        ),
+        (
+            "a build, for another function",
+            vec![
+                ("src/n.ts", "export const other = 1;"),
+                ("tests/g.test.ts", "import { other } from '../dist/m';"),
+            ],
+            false,
+        ),
+        (
+            "a build, for the owner",
+            vec![("tests/g.test.ts", "import { f } from '../dist/m';")],
+            true,
+        ),
+        (
+            "a build, member by member",
+            vec![(
+                "tests/g.test.ts",
+                "import * as m from '../dist/m';\nfor (const k of Object.keys(m)) m[k](5);",
+            )],
+            true,
+        ),
+        (
+            "a test of types alone",
+            vec![("tests/g.test-d.ts", "import { f } from '../src/m';")],
             false,
         ),
         (

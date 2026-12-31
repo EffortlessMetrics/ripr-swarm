@@ -78,6 +78,8 @@ mod python_plain_case_base;
 mod python_preview_refusal_circle;
 #[path = "python_raising_call_api.rs"]
 mod python_raising_call_api;
+#[path = "python_rebound_operand_20310.rs"]
+mod python_rebound_operand_20310;
 #[path = "python_receiver_rebound_targets.rs"]
 mod python_receiver_rebound_targets;
 #[path = "python_repair_attempt.rs"]

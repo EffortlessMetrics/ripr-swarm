@@ -15,7 +15,7 @@
 //! the old allowance ([`MacroHops::any_test`]).
 
 use super::{
-    IMPLICIT_DISPATCH_METHODS, ReachGraph, identifier_runs, is_ascii_ident_byte,
+    IMPLICIT_DISPATCH_METHODS, ReachGraph, identifier_runs, is_name_byte,
     test_call_is_own_fn_declaration,
 };
 use crate::analysis::facts::{FunctionContainer, TestFact};
@@ -81,7 +81,7 @@ impl<'a> ReachGraph<'a> {
     /// depth, over call names and macro bodies.
     pub(super) fn macro_hops(&self, owner_name: &str) -> MacroHops<'a> {
         let mut hops = MacroHops::default();
-        if !owner_name.bytes().all(is_ascii_ident_byte) {
+        if !owner_name.bytes().all(is_name_byte) {
             hops.any_test = true;
             return hops;
         }
@@ -243,7 +243,7 @@ fn read_carried<'a>(source: &'a str, carried: &mut HashMap<&'a str, Vec<Option<&
     for keyword in ["use", "const", "static"] {
         for (start, _) in masked.match_indices(keyword) {
             let after = start + keyword.len();
-            if (start > 0 && is_ascii_ident_byte(bytes[start - 1]))
+            if (start > 0 && is_name_byte(bytes[start - 1]))
                 || !bytes.get(after).is_some_and(u8::is_ascii_whitespace)
             {
                 continue;
@@ -255,7 +255,9 @@ fn read_carried<'a>(source: &'a str, carried: &mut HashMap<&'a str, Vec<Option<&
             if keyword == "use" {
                 let words: Vec<&str> = item
                     .split(|character: char| {
-                        !(character.is_ascii_alphanumeric() || character == '_' || character == '$')
+                        !(crate::analysis::is_name_letter(character)
+                            || character == '_'
+                            || character == '$')
                     })
                     .filter(|word| !word.is_empty())
                     .collect();
@@ -312,7 +314,7 @@ fn declared_fns(body: &str) -> Vec<DeclaredFn<'_>> {
     let mut functions = Vec::new();
     for (start, _) in masked.match_indices("fn") {
         let after = start + 2;
-        let word = (start == 0 || !is_ascii_ident_byte(bytes[start - 1]))
+        let word = (start == 0 || !is_name_byte(bytes[start - 1]))
             && bytes.get(after).is_some_and(u8::is_ascii_whitespace);
         if !word {
             continue;
@@ -325,7 +327,7 @@ fn declared_fns(body: &str) -> Vec<DeclaredFn<'_>> {
         };
         let name_length = bytes[name_start..]
             .iter()
-            .take_while(|byte| is_ascii_ident_byte(**byte))
+            .take_while(|byte| is_name_byte(**byte))
             .count();
         let end = item_end(bytes, name_start);
         // Masking keeps every byte offset, so the body slices the same.

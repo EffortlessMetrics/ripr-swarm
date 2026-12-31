@@ -1,0 +1,24 @@
+{
+  "id": "python_conditional_def_skipped_by_conftest_never_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_conditional_def_skipped_by_conftest",
+  "vector": "a_conftest_fixture_that_skips_where_the_definition_is_missing",
+  "control": "must_stay_static_unknown",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    }
+  ]
+}

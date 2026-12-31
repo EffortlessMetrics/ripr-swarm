@@ -145,7 +145,7 @@ fn unsafe_table_uses_with(
 
 fn all_mentioned(source: &str, watched: &dyn Fn(&str) -> bool) -> BTreeSet<String> {
     source
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty() && watched(word))
         .map(str::to_string)
         .collect()
