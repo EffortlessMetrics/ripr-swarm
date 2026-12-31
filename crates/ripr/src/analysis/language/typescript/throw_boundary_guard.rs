@@ -26,6 +26,9 @@ use plain_code::{Kind, Module, Rest, argument_is, read_rest};
 /// Matchers that assert only that the call throws (or rejects).
 const THROW_MATCHERS: [&str; 2] = ["toThrow", "toThrowError"];
 
+mod advice;
+pub(crate) use advice::ts_boundary_throw_argument;
+
 fn is_identifier_char(c: char) -> bool {
     crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
