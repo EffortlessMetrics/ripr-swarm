@@ -41,7 +41,6 @@ use std::path::PathBuf;
 #[path = "transitive_reach/cross_module_dispatch_table.rs"]
 mod cross_module_dispatch_table;
 
-#[path = "transitive_reach/base_class_hook.rs"]
 mod base_class_hook;
 
 const MAX_TRANSITIVE_DEPTH: usize = 5;

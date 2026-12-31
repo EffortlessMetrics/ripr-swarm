@@ -29,7 +29,6 @@ use crate::analysis::language::python::related_tests::{
 use crate::analysis::language::python::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 
-#[path = "base_class_hook/project_base.rs"]
 mod project_base;
 
 pub(super) const ANALYZER_ROUTE: &str = "analysis/python-base-class-hook-reach";
