@@ -484,10 +484,13 @@ files, so an edit that lands after the check is caught by a later call. The chec
 seam's evidence files plus, for every item, its own file, its fix-site file
 and its related test files (#21582). A Rust item keeps at most 8 related
 tests, so a file that only a dropped one lives in is compared for a Rust item
-bound to a seam and not for one bound to none; Python, TypeScript and
+bound to a seam only where the seam's own evidence files hold it, and not for
+one bound to none; Python, TypeScript and
 JavaScript items compare every related test file. An item bound to no seam
 whose finding matched more related-test rows than it kept therefore reads
 `not_checked` (below), since a test outside the kept rows can change unseen.
+The count is of rows, not files, so such an item reads `not_checked` even when
+every dropped row sits in a compared file, and a refresh does not clear it.
 Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)

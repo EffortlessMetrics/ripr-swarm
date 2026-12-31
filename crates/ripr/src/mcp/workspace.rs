@@ -701,7 +701,7 @@ pub(crate) struct Snapshot {
     /// compares (#20432), filled once at commit by
     /// `repair::record_uncompared_sources`.
     pub(super) uncompared_sources: BTreeMap<String, PathBuf>,
-    /// Canonical item id to (kept, matched) related-test rows, for an item
+    /// Finding id to (kept, matched) related-test rows, for an item
     /// bound to no seam whose finding matched more rows than it kept
     /// (#21582): the tests outside the window are compared by no read.
     pub(super) unlisted_related_tests: BTreeMap<String, (usize, usize)>,
@@ -846,7 +846,7 @@ impl Snapshot {
             return Some(super::repair::uncompared_source_note(path));
         }
         self.unlisted_related_tests
-            .get(&item.canonical_id)
+            .get(&item.finding_id)
             .map(|&(kept, matched)| super::repair::unlisted_related_tests_note(kept, matched))
     }
 }

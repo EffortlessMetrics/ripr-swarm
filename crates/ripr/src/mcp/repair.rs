@@ -1581,25 +1581,28 @@ pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::works
     snapshot.uncompared_sources = uncompared;
     // A finding keeps a bounded window of its related tests. An item bound to
     // no seam is compared over the files of the kept rows only, so a test
-    // outside the window can change unseen (#21582).
+    // outside the window can change unseen (#21582). Keyed by finding: items
+    // that share a canonical id are bound one by one (#20431).
     let unlisted = snapshot
         .items
         .iter()
-        .filter(|item| {
-            !snapshot.card_producers.as_ref().is_some_and(|producers| {
+        .filter_map(|item| {
+            let bound = snapshot.card_producers.as_ref().is_some_and(|producers| {
                 producers
                     .bindings
                     .iter()
                     .any(|binding| binding.item_finding_id == item.finding_id)
-            })
-        })
-        .filter_map(|item| {
+            });
             let finding = snapshot
                 .findings
                 .iter()
                 .find(|finding| finding.id == item.finding_id)?;
-            let (kept, matched) = (finding.related_tests.len(), finding.related_tests_total());
-            (matched > kept).then(|| (item.canonical_id.clone(), (kept, matched)))
+            let rows = unlisted_related_rows(
+                bound,
+                finding.related_tests.len(),
+                finding.related_tests_total(),
+            )?;
+            Some((item.finding_id.clone(), rows))
         })
         .collect();
     snapshot.unlisted_related_tests = unlisted;
@@ -1674,11 +1677,25 @@ pub(super) fn uncompared_source_note(path: &Path) -> String {
     )
 }
 
+/// The (kept, matched) related-test rows of an item whose reads cannot
+/// compare every related test (#21582): it is bound to no seam and its
+/// finding matched more rows than it kept. A bound item is compared through
+/// its seam's evidence files. A finding that lists no row at all dropped
+/// them on purpose (an unowned literal), so its total says nothing here.
+pub(super) fn unlisted_related_rows(
+    bound: bool,
+    kept: usize,
+    matched: usize,
+) -> Option<(usize, usize)> {
+    (!bound && kept > 0 && matched > kept).then_some((kept, matched))
+}
+
 /// The limitation line of an item bound to no seam whose finding matched
-/// more related-test rows than it kept (#21582).
+/// more related-test rows than it kept (#21582). A refresh does not clear
+/// it: the same finding keeps the same rows.
 pub(super) fn unlisted_related_tests_note(kept: usize, matched: usize) -> String {
     format!(
-        "source custody is not checked for the related tests this item does not list ({kept} of {matched} matched rows are kept), so a later change to one of them is not detected; run ripr_refresh after editing tests"
+        "source custody is not checked for the related tests this item does not list ({kept} of {matched} matched rows are kept; the rest may sit in other files), so a later change to one of them is not detected; after editing tests, commit your edits and run ripr_refresh, or run ripr_refresh with source: \"worktree\". This line stays while the item lists fewer rows than matched"
     )
 }
 
@@ -1704,6 +1721,7 @@ fn prepare_custody(
 ) -> Result<Vec<String>, AttemptFailure> {
     let mut custody_notes: Vec<String> = Vec::new();
     super::repair_card::refuse_source_moved_during_refresh(snapshot, item, "repair preparation")?;
+    let uncompared = snapshot.uncompared_source(item);
     custody_notes.extend(snapshot.custody_gap_note(item));
     // A workspace with no card producers still compares preview sources.
     if snapshot.card_producers.is_none()

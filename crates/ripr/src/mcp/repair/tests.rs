@@ -1400,8 +1400,9 @@ fn unbound_item_with_unlisted_related_tests_reads_not_checked() -> Result<(), St
             .map_err(|failure| failure.detail)?;
         Ok(document["limitations"].as_array().is_some_and(|lines| {
             lines.iter().any(|line| {
-                line.as_str()
-                    .is_some_and(|line| line.contains("does not list (1 of 12 matched rows"))
+                line.as_str().is_some_and(|line| {
+                    line.contains("does not list (1 of 12 matched rows are kept")
+                })
             })
         }))
     };
@@ -1439,6 +1440,12 @@ fn unbound_item_with_unlisted_related_tests_reads_not_checked() -> Result<(), St
     {
         return Err(format!("prepare must carry the same limitation: {packet}"));
     }
+    // The rule itself: a bound item is compared through its seam, and a
+    // finding that lists no row dropped them on purpose.
+    assert_eq!(super::unlisted_related_rows(false, 8, 12), Some((8, 12)));
+    assert_eq!(super::unlisted_related_rows(true, 8, 12), None);
+    assert_eq!(super::unlisted_related_rows(false, 0, 3), None);
+    assert_eq!(super::unlisted_related_rows(false, 8, 8), None);
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(())
 }
