@@ -1,0 +1,9 @@
+# A service folder without a project file names its modules (#23619), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_service_folder.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/related_tests/project_names.rs",
+]

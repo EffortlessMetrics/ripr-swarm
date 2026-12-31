@@ -26,13 +26,20 @@ pub(super) const PYTHON_PROJECT_MARKERS: [&str; 5] = [
     "tox.ini",
 ];
 
+/// Files whose directory is on `sys.path` while its tests run although no
+/// project file says so: a service is run and tested from the directory of
+/// its `requirements.txt`, Django from that of `manage.py`, and pytest inserts
+/// the directory of a `conftest.py` that is no package. Read only for a file
+/// below no [`PYTHON_PROJECT_MARKERS`] directory.
+const RUN_DIRECTORY_MARKERS: [&str; 2] = ["requirements.txt", "manage.py"];
+
 /// The project markers of an installable project, whose packages a sibling
 /// project installs and imports by their package names (#17534). `pytest.ini`
 /// and `tox.ini` only configure a test run.
 const INSTALLABLE_PROJECT_MARKERS: [&str; 3] = ["pyproject.toml", "setup.py", "setup.cfg"];
 
-/// The deepest non-root ancestor directory of `file` that holds a project
-/// marker. The repository root is excluded: its project-relative names are the
+/// The deepest non-root ancestor directory of `file` that `has_marker` admits.
+/// The repository root is excluded: its project-relative names are the
 /// full dotted paths [`owner_module_paths`] already yields.
 fn nearest_project_root(
     file: &Path,
@@ -106,6 +113,8 @@ pub(in crate::analysis::language::python) fn apply_project_module_names<'a>(
 /// once so a caller applying names file by file does not rebuild them per file.
 pub(in crate::analysis::language::python) struct ProjectNameIndex {
     marker_cache: BTreeMap<PathBuf, bool>,
+    /// The same for [`RUN_DIRECTORY_MARKERS`] and `conftest.py`.
+    run_directory_cache: BTreeMap<PathBuf, bool>,
     files_by_module: BTreeMap<String, Vec<(PathBuf, PathBuf)>>,
     /// Package initializers by their repository-relative module path, to find
     /// the file behind each recorded re-exporting package.
@@ -139,6 +148,7 @@ impl ProjectNameIndex {
     ) -> Self {
         let mut index = Self {
             marker_cache: BTreeMap::new(),
+            run_directory_cache: BTreeMap::new(),
             files_by_module: BTreeMap::new(),
             init_files: BTreeMap::new(),
             names_by_file: BTreeMap::new(),
@@ -300,6 +310,18 @@ impl ProjectNameIndex {
                 PYTHON_PROJECT_MARKERS
                     .iter()
                     .any(|marker| is_present(&dir.join(marker)))
+            })
+        })
+        .or_else(|| {
+            let cache = &mut self.run_directory_cache;
+            nearest_project_root(file, &mut |dir: &Path| {
+                *cache.entry(dir.to_path_buf()).or_insert_with(|| {
+                    RUN_DIRECTORY_MARKERS
+                        .iter()
+                        .any(|marker| is_present(&dir.join(marker)))
+                        || is_present(&dir.join("conftest.py"))
+                            && !is_present(&dir.join("__init__.py"))
+                })
             })
         })
     }
