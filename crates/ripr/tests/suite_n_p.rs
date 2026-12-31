@@ -146,6 +146,8 @@ mod predicate_owner_value_masked;
 mod predicate_record_field_masked;
 #[path = "preview_language_diff_reads_no_rust.rs"]
 mod preview_language_diff_reads_no_rust;
+#[path = "printed_error_message.rs"]
+mod printed_error_message;
 #[path = "private_inherent_receiver.rs"]
 mod private_inherent_receiver;
 #[path = "probe_read_trace.rs"]
