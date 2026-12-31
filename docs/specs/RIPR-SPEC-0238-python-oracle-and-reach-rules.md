@@ -757,6 +757,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `test` segment, or a module under a directory that holds a test. A reader in a file RIPR did not read is not
    seen, nor an unrelated test reaching the container through a production
    function that looks the module up by string.
+   A changed argument that the class of the error only stores
+   (`self.status = status` in its `__init__`, which gives its base other
+   arguments) leaves the class, `str()`, `repr()` and `args` as they were
+   (#21907). When every strong error assertion on a direct call of the owner
+   reads nothing else of the caught error, the finding is `weakly_exposed`
+   and names the attribute as the missing check. The class and
+   its bases must be readable in the owner's file and use the parameter and the
+   attribute nowhere else; a caught error that is kept in a local, passed on or
+   read by any other name keeps the credit, and so does a test of a function
+   that calls the owner.
 3. **A fluent helper chain is a custom helper.** A call statement whose
    callee chain contains a call whose last segment starts with `assert_`
    or equals `assert_that` (`assert_that(x).is_equal_to(y)`) assigns

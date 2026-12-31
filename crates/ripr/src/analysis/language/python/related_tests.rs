@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+mod class_tie;
+pub(super) use class_tie::class_no_related_test_names;
 pub(super) mod rival_definition_modules;
 pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitionsForName};
 
@@ -26,6 +28,8 @@ pub(super) use rival_definition_modules::{RivalDefinitionModules, RivalDefinitio
 mod assignment_counts_tests;
 #[cfg(test)]
 mod bound_receiver_tests;
+#[cfg(test)]
+mod class_tie_tests;
 #[cfg(test)]
 mod fstring_call_tests;
 #[cfg(test)]
@@ -265,6 +269,10 @@ pub(super) struct RelatedCandidateMemo<'a> {
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
     mention_texts: Option<Vec<String>>,
+    /// The reading of code that leads from a test to an owner no test relates
+    /// to (#21456), and its answer per owner. `None` outside a diff run.
+    caller_reach_index: Option<super::caller_reach::CallerReachIndex<'a>>,
+    caller_reach: HashMap<OwnerKey, Option<super::caller_reach::CallerReach>>,
 }
 
 type OwnerKey = (PathBuf, usize, usize, String);
@@ -336,6 +344,22 @@ impl<'a> RelatedCandidateMemo<'a> {
             .cross_module_over_cap
             .entry(owner_key(owner))
             .or_insert_with(|| cross_module_callers_exceed_cap(owner, owners))
+    }
+
+    pub(super) fn read_caller_reach(&mut self, index: super::caller_reach::CallerReachIndex<'a>) {
+        self.caller_reach_index = Some(index);
+    }
+
+    /// A test file whose code leads to the owner, once per run (#21456).
+    pub(super) fn caller_reach(
+        &mut self,
+        owner: &PythonOwner,
+    ) -> Option<super::caller_reach::CallerReach> {
+        let index = self.caller_reach_index.as_ref()?;
+        self.caller_reach
+            .entry(owner_key(owner))
+            .or_insert_with(|| index.reach(owner))
+            .clone()
     }
 
     /// [`helper_caller_chain_cut`] for the owner, once per run (#18927).
@@ -445,6 +469,7 @@ fn related_test_candidates_with<'a>(
         all_tests.iter().enumerate().filter_map(relate).collect()
     };
     sort_related_candidates(&mut candidates);
+    class_tie::list_tied_tests_first(&mut candidates, owner);
     candidates
 }
 
@@ -2802,8 +2827,21 @@ fn related_test_relation_by_name(
         }
         // A value helper resolves its own module's imports (#15350), so the
         // test's binding of the name to another module does not decide it.
-        return value_helper_calls_owner(test, owner)
-            .then_some(PythonRelationKind::HelperOwnerCall);
+        if value_helper_calls_owner(test, owner) {
+            return Some(PythonRelationKind::HelperOwnerCall);
+        }
+        // The bare name is foreign, but an import alias or qualified spelling
+        // can still call the owner (#22256).
+        if import_alias_calls_owner(test, owner, true) {
+            return Some(PythonRelationKind::ImportAliasCall);
+        }
+        if construct_call_invokes_owner(test, owner) {
+            return Some(PythonRelationKind::ConstructCall);
+        }
+        if local_binding_calls_owner(test, owner) {
+            return Some(PythonRelationKind::LocalBinding);
+        }
+        return None;
     }
     // A bare `sum(...)` in a test that never binds `sum` is Python's builtin,
     // not a workspace function of that name (#17858).
@@ -2825,7 +2863,7 @@ fn related_test_relation_by_name(
     {
         return Some(PythonRelationKind::SyntacticCall);
     }
-    if import_alias_calls_owner(test, owner) {
+    if import_alias_calls_owner(test, owner, false) {
         return Some(PythonRelationKind::ImportAliasCall);
     }
     let route = api_client_route_calls_owner(test, owner);
@@ -2886,9 +2924,7 @@ fn related_test_relation_by_name(
 /// Whether a request of the test's Django client leads to the owner
 /// (`django_routes.rs`, #22527).
 fn requests_django_view(test: &PythonTest, owner: &PythonOwner) -> bool {
-    test.django_views
-        .iter()
-        .any(|(file, view)| *file == owner.file && *view == owner.qualified_name)
+    test.django_requests.lead_to(owner)
 }
 
 /// Whether a same-file value helper the test calls (`value_helpers.rs`,
@@ -2924,7 +2960,8 @@ fn value_helper_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
         view.fixture_defs.clear();
         view.value_helpers.clear();
         !bare_name_bound_to_other_module(&view, owner)
-            && (body_calls_owner(&view.body_text, owner) || import_alias_calls_owner(&view, owner))
+            && (body_calls_owner(&view.body_text, owner)
+                || import_alias_calls_owner(&view, owner, false))
     })
 }
 
@@ -2955,6 +2992,36 @@ fn imports_owner_name(imported: &str, owner_name: &str) -> bool {
         || imported
             .strip_suffix(owner_name)
             .is_some_and(|prefix| prefix.ends_with('.'))
+}
+
+/// Whether a bare call spelled with `owner.name` in this test file resolves to
+/// the owner (#22256). False when the owner is imported only under an alias and
+/// the bare name is bound from another module or rebound in the test body.
+pub(super) fn test_binds_bare_owner_name(test: &PythonTest, owner: &PythonOwner) -> bool {
+    if owner.owner_kind != Some(OwnerKind::Function) || owner.qualified_name != owner.name {
+        return test.file == owner.file;
+    }
+    if test.file == owner.file {
+        return true;
+    }
+    if test_rebinds_import_alias(test, &owner.name) {
+        return false;
+    }
+    let mut stars = test
+        .imports
+        .iter()
+        .filter(|import| import.imported == "*")
+        .peekable();
+    if stars.peek().is_some()
+        && stars.all(|import| import_source_module_matches_owner(import, owner, &test.file))
+    {
+        return true;
+    }
+    test.imports.iter().any(|import| {
+        import.imported == owner.name
+            && import.alias == owner.name
+            && import_source_module_matches_owner(import, owner, &test.file)
+    })
 }
 
 /// Whether the test imports the free-function owner's name (under any alias)
@@ -3013,12 +3080,11 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
             && contains_attribute_call(&test.body_text, receiver, &owner.name)
     };
     imports_name_from_rival
+        && !test_binds_bare_owner_name(test, owner)
         && !test.imports.iter().any(|import| {
-            (import_source_module_matches_owner(import, owner, &test.file)
-                && (import.imported == owner.name || import.imported == "*"))
-                || ((imported_module_matches_owner(import, owner, &test.file)
-                    || imports_owner_module(import, owner))
-                    && (calls_through(&import.alias) || calls_through(&import.imported)))
+            ((imported_module_matches_owner(import, owner, &test.file)
+                || imports_owner_module(import, owner))
+                && (calls_through(&import.alias) || calls_through(&import.imported)))
                 || submodule_receivers(import, owner, &test.file)
                     .iter()
                     .any(|receiver| calls_through(receiver))
@@ -4023,6 +4089,11 @@ fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonO
     if !body_calls_owner(&test.body_text, owner) {
         return false;
     }
+    // Every `.get(` is a Django client request that another relation reads
+    // (#22567).
+    if test.django_requests.spell_only_requests(owner) {
+        return calls_by_bare_name(test, owner);
+    }
     let is_method = matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
@@ -4033,6 +4104,11 @@ fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonO
     {
         return true;
     }
+    calls_by_bare_name(test, owner)
+}
+
+/// Whether the test calls the owner's name with no receiver before it.
+fn calls_by_bare_name(test: &PythonTest, owner: &PythonOwner) -> bool {
     contains_call_name(&test.body_text, &owner.name)
         || (owner.qualified_name != owner.name
             && contains_call_name(&test.body_text, &owner.qualified_name))
@@ -4481,7 +4557,11 @@ fn plain_assignment_counts(body_text: &str) -> std::collections::HashMap<&str, u
     counts
 }
 
-fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
+fn import_alias_calls_owner(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    require_owner_module_for_name_import: bool,
+) -> bool {
     // A method/classmethod cannot be imported directly by its bare name, so the
     // `import.imported == owner.name` branch would only ever match a same-named
     // free function in an unrelated module — a false relation that then feeds a
@@ -4505,7 +4585,12 @@ fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
         (!is_method_owner
             && import.imported == owner.name
             && import.alias != owner.name
-            && import_module_may_be_owners(import, owner, &test.file)
+            && (if require_owner_module_for_name_import {
+                import_source_module_matches_owner(import, owner, &test.file)
+            } else {
+                import_module_may_be_owners(import, owner, &test.file)
+            })
+            && !test_rebinds_import_alias(test, &import.alias)
             && calls(&|text| contains_call_name(text, &import.alias)))
             || (imported_module_matches_owner(import, owner, &test.file)
                 // A parameter, fixture or assignment named like the module

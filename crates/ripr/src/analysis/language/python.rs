@@ -355,6 +355,7 @@ mod bool_oracle;
 mod boundary;
 mod call_chain;
 mod call_failure;
+mod caller_reach;
 mod caller_rows;
 mod caplog_text;
 mod cast_only;
@@ -1186,11 +1187,10 @@ struct PythonTest {
     /// pass (`collection_config.rs`); `false` until then.
     #[serde(skip)]
     warning_may_fail: bool,
-    /// The Django views the test's client requests lead to, as file and
-    /// qualified name (`Price.get` for a class). Filled by the workspace pass
-    /// (`django_routes.rs`, #22527); empty until then.
+    /// Where the test's Django client requests lead. Filled by the workspace
+    /// pass (`django_routes.rs`, #22527); empty until then.
     #[serde(skip)]
-    django_views: Vec<(PathBuf, String)>,
+    django_requests: django_routes::DjangoRequests,
 }
 
 impl PythonTest {
@@ -2429,7 +2429,7 @@ impl PythonAdapter {
         // these aliases (#14144, #14145).
         route_apps::apply_route_app_aliases(&mut all_owners, &route_apps_by_file);
         // Django keeps its routes apart from the views (#22527).
-        django_routes::attach_django_views(
+        django_routes::attach_django_requests(
             &mut all_tests,
             &changed_files
                 .iter()
@@ -2901,6 +2901,10 @@ impl PythonAdapter {
         let mut candidate_line_count = 0;
         let mut value_origins = crate::value_origins::ValueOrigins::default();
         let mut related_memo = related_tests::RelatedCandidateMemo::default();
+        related_memo.read_caller_reach(caller_reach::CallerReachIndex::new(
+            &workspace_read.sources,
+            &all_tests,
+        ));
         let mut changed_count: usize = 0;
         // #18053: changed test files, and whether any other routed Python
         // file changed (production, absent, or excluded/generated before this

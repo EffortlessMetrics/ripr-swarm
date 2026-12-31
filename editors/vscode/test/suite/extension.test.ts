@@ -4084,12 +4084,24 @@ suite('Extension Smoke', () => {
     // `ripr check` is admitted as the next step of a manual-review packet only.
     const reviewCommand = 'ripr check --root . --base origin/main --format human-full';
     const manualSelected = manualReviewPacket().selected as Record<string, unknown>;
-    const misplacedReviewCommands: Record<string, unknown>[] = [
-      {
+    // A blocked packet keeps its state, and the editor offers none of its commands (#22585).
+    const blockedWithReview = await readFirstPrPacketStatus(workspaceRoot, firstPrReadFile(workspaceRoot, {
+      'target/ripr/reports/start-here.json': firstPrPacket({
         status: 'blocked',
         selected: { state: 'blocked_artifact', next_command: reviewCommand },
         commands: { next: reviewCommand }
-      },
+      })
+    }));
+    assert.strictEqual(blockedWithReview.state, 'blocked');
+    for (const command of [
+      blockedWithReview.nextCommand,
+      blockedWithReview.verifyCommand,
+      blockedWithReview.receiptCommand
+    ]) {
+      assert.strictEqual(command, undefined, JSON.stringify(blockedWithReview));
+    }
+
+    const misplacedReviewCommands: Record<string, unknown>[] = [
       {
         ...manualReviewPacket(),
         selected: { ...manualSelected, verify_command: reviewCommand }
