@@ -57,7 +57,7 @@ Evidence
   - related test src/m.test.ts:4 returns the expected value uses strong exact value oracle: expect(...).toBe(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Related tests reach `f` with a strong oracle, but no strong assertion observes a `f(...)` call at the changed predicate boundary `text.length == 3`; inputs on one side of the boundary do not discriminate the changed comparison
+  - Related tests reach `f` with a strong oracle, but the changed predicate boundary `text.length == 3` reads `text`, which `f` sets itself; ripr does not follow it back to a call argument, so it cannot say whether a test reaches that boundary
   - missing discriminator text.length == 3: changed TypeScript equality-boundary at line 3 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
@@ -86,10 +86,10 @@ TypeScript repair packet (advisory)
   next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `text.length == 3`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  TypeScript preview advisory: `f` sets `text` itself, so ripr cannot tell which input makes `text.length == 3` true at the changed line. Check whether an existing test already uses such an input; if none does, add one with an exact assertion on the result. Confirm it by running the test against the old and the new code: ripr may keep reporting this change after that test is added. No repair packet is emitted
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_computed_local_boundary_away_control/input --diff <cwd>/fixtures/typescript_computed_local_boundary_away_control/diff.patch --mode fast probe:src_m.ts:typescript_preview:4b1c546b
   ripr context --root <cwd>/fixtures/typescript_computed_local_boundary_away_control/input --diff <cwd>/fixtures/typescript_computed_local_boundary_away_control/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:4b1c546b
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
