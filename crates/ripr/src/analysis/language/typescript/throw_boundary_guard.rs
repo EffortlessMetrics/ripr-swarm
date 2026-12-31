@@ -213,8 +213,8 @@ struct ChangedThrow {
     /// The literal message of a built-in error, which `toThrow("..")` reads as
     /// a substring.
     message: Option<String>,
-    /// The owner's file, when the code after the guard may throw: a helper
-    /// there can throw the same message.
+    /// The owner's file, when the code after the guard may throw and uses a
+    /// function or an object of that file, which can throw the same message.
     beside: Option<String>,
     /// On the version where the boundary input passes the guard, the code after
     /// it may throw as well, such as `new Array(n - 101)`. Only the message, or
@@ -394,10 +394,11 @@ fn changed_throw_guard(
             names.as_ref(),
         );
         let after = source.get(branch.span.end as usize..)?;
-        let rest_calls = after.contains('`') || {
-            let code = ts_mask_literals_and_comments(after);
-            code.contains('(') || code.split(|c| !is_identifier_char(c)).any(|w| w == "new")
-        };
+        let code = ts_mask_literals_and_comments(after);
+        let rest_calls = after.contains('`')
+            || code.contains('(')
+            || code.split(|c| !is_identifier_char(c)).any(|w| w == "new");
+        let uses_file = names.as_ref().is_none_or(|names| names.is_used_in(&code));
         let integer_snapshot = match &branch.test {
             Expression::LogicalExpression(join) => {
                 Some(integer_error_snapshot(join, &throw.argument, source)?)
@@ -407,7 +408,7 @@ fn changed_throw_guard(
         Some(ChangedThrow {
             class,
             message,
-            beside: matches!(rest, Rest::MayThrow)
+            beside: (uses_file && matches!(rest, Rest::MayThrow))
                 .then(|| module.clone())
                 .flatten(),
             rest,

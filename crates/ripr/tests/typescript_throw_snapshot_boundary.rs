@@ -460,6 +460,16 @@ fn a_message_that_the_file_holds_twice_does_not_name_this_guard() -> Result<(), 
                 counts,
                 "{thrown}: {assertion}"
             );
+            // Code that does not use the helper cannot throw its error.
+            let slots = guard.replace("prepare(size)", "new Array(size - 1)");
+            let row = edited_beside(
+                &beside,
+                &slots.replacen("<=", "<", 1),
+                &slots,
+                assertion,
+                "vitest",
+            )?;
+            assert_eq!(row["classification"], "exposed", "{thrown}: {assertion}");
         }
     }
     Ok(())

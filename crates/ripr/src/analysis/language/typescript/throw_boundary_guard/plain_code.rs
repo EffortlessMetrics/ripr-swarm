@@ -156,6 +156,18 @@ impl<'x, 'a> Module<'x, 'a> {
         Some(())
     }
 
+    /// Whether `code` calls a name of the file or reads a member of one.
+    pub(super) fn is_used_in(&self, code: &str) -> bool {
+        self.names.iter().any(|(name, _)| {
+            code.match_indices(name).any(|(at, _)| {
+                !code[..at].ends_with(super::is_identifier_char)
+                    && code[at + name.len()..]
+                        .trim_start()
+                        .starts_with(['(', '.', '?', '<'])
+            })
+        })
+    }
+
     /// `None` for a name the file does not declare. A name declared twice is
     /// not read.
     fn get(&self, name: &str) -> Option<TopLevel<'x, 'a>> {

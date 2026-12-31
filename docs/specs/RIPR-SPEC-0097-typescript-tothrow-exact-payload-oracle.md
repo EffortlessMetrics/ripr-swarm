@@ -307,8 +307,8 @@ another value's member and every unlisted shape are not plain. Without a call
 or a `new` such code cannot throw a `RangeError`, so that class counts there;
 `Error`, `TypeError` and `ReferenceError` do not. The message, an inline
 snapshot that holds the class and the message, and a class of the project count
-anyway, except that over code that may throw a text the owner's file holds
-twice names no single error. One rare case stays credited: a helper after the
+anyway. The exception is code that may throw and calls something of the owner's
+file: a text which that file holds twice then names no single error. One rare case stays credited: a helper after the
 guard from another file that throws the same message, or one that throws the
 same class of the project.
 
