@@ -181,6 +181,11 @@ fn given_a_typing_marker_handed_on_by_a_workspace_module_then_the_method_is_hand
         "try:\n    from typing import override\nexcept ImportError:\n    from typing_extensions import override\n".to_string(),
         "try:\n    from typing import override\nexcept ImportError:\n    def override(method):\n        \"\"\"Doc.\"\"\"\n        return method\n".to_string(),
         "from typing_extensions import override\n".to_string(),
+        // The fallback sets what the typing modules' own marker sets.
+        "try:\n    from typing import override\nexcept ImportError:\n    def override(method, /):\n        try:\n            method.__override__ = True\n        except (AttributeError, TypeError):\n            pass\n        return method\n".to_string(),
+        "try:\n    from typing import override\nexcept ImportError:\n    def override(method):\n        method.__override__ = True\n        return method\n".to_string(),
+        // Another function of the module does not count for the name.
+        format!("{COMPAT}\ndef same(method):\n    return method\n"),
         "from typing import final as override\n".to_string(),
         COMPAT.replace("else:", "elif sys.version_info >= (3, 8):"),
     ] {
@@ -214,6 +219,22 @@ fn given_a_marker_module_that_may_bind_another_function_then_the_limit_stays() {
             "        return method",
             "        method.done = True\n        return method",
         ),
+        fallback.replace("return method", "return wrap"),
+        fallback.replace("def override(method)", "def override(method=None)"),
+        fallback.replace("def override(method)", "def override(method, *rest)"),
+        fallback.replace("def override(method)", "def override(method, **rest)"),
+        fallback.replace("def override(method)", "def override(method, *, other)"),
+        fallback.replace("        return method", "        method.__override__ = wrap\n        return method"),
+        fallback.replace("        return method", "        other.__override__ = True\n        return method"),
+        fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError:\n            return wrap\n        return method"),
+        // An identity function of another name beside a rebinding.
+        format!("{COMPAT}\ndef same(method):\n    return method\n\noverride = wrap\n"),
+        // Writes behind the walk.
+        format!("{COMPAT}\nimport sys\nsys.override = wrap\n"),
+        "from typing import TYPE_CHECKING\n\nif TYPE_CHECKING:\n    from typing import override\nelse:\n    def __getattr__(name):\n        return wrap\n".to_string(),
+        format!("{COMPAT}\nimport inspect\ninspect.currentframe().f_globals['override'] = wrap\n"),
+        format!("{COMPAT}\nsys._getframe().f_globals['override'] = wrap\n"),
+        format!("{COMPAT}\nfrom sys import modules\nmodules[__name__] = Other()\n"),
         // A binding beside the accepted ones.
         format!("{COMPAT}\noverride = wrap\n"),
         format!("{COMPAT}\ndef install():\n    global override\n    override = wrap\n"),

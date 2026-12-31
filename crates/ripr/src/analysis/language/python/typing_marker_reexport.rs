@@ -9,9 +9,11 @@
 //! The recognizer is closed. Every binding of the name in that module, in any
 //! scope, is a `final` / `override` import from `typing` or
 //! `typing_extensions`, or an undecorated function that only returns its one
-//! argument, and each stands at the top level or under an `if` / `try` there.
+//! argument (it may set `__override__` or `__final__` on it first, as the
+//! typing modules do), and each stands at the top level or under an `if` / `try` there.
 //! At least one is the import. Nothing in the module may rebind the name
-//! behind the walk (a `global`, a walrus, a star import, a namespace write),
+//! behind the walk (a `global`, a walrus, a star import, a namespace write, a
+//! module `__getattr__`, a frame's globals, `modules`),
 //! and the workspace holds no top-level `typing` module of its own.
 
 use super::module_constants::ModuleBindingFacts;
@@ -20,6 +22,15 @@ use std::path::PathBuf;
 
 const TYPING_MODULES: [&str; 2] = ["typing", "typing_extensions"];
 const MARKERS: [&str; 2] = ["final", "override"];
+const OPAQUE_WORDS: [&str; 5] = [
+    "__getattr__",
+    "f_globals",
+    "currentframe",
+    "_getframe",
+    "modules",
+];
+/// What the typing modules' own markers set on the function.
+const MARKER_ATTRIBUTES: [&str; 2] = ["__final__", "__override__"];
 
 /// Whether `name` in the module `statements` (read from `source`) is only
 /// ever a typing marker or a function that returns its argument. `bindings`
@@ -34,6 +45,14 @@ pub(super) fn hands_on_typing_marker<'a>(
     let mut forms = Forms::default();
     count_forms(statements, name, &mut forms);
     if forms.imports == 0 || forms.imports + forms.identities != bindings {
+        return false;
+    }
+    // A module `__getattr__` answers for a name that only a type checker
+    // sees bound; a frame or a swapped module object writes behind the walk.
+    if OPAQUE_WORDS
+        .iter()
+        .any(|word| super::module_constants::mentions_identifier(source, word))
+    {
         return false;
     }
     let facts = ModuleBindingFacts::of(source, statements);
@@ -110,10 +129,39 @@ fn only_returns_its_argument(definition: &ast::StmtFunctionDef) -> bool {
     let Some((Stmt::Return(returned), before)) = definition.body.split_last() else {
         return false;
     };
-    matches!(returned.value.as_deref(), Some(Expr::Name(value))
-        if value.id.as_str() == parameter.def.arg.as_str())
-        && before.iter().all(|statement| {
-            matches!(statement, Stmt::Expr(expression)
-                if matches!(expression.value.as_ref(), Expr::Constant(_)))
+    let argument = parameter.def.arg.as_str();
+    matches!(returned.value.as_deref(), Some(Expr::Name(value)) if value.id.as_str() == argument)
+        && before.iter().all(|statement| match statement {
+            Stmt::Expr(expression) => matches!(expression.value.as_ref(), Expr::Constant(_)),
+            // `try: method.__override__ = True` / `except (AttributeError,
+            // TypeError): pass`, as the typing modules write it.
+            Stmt::Try(attempt) => {
+                attempt.orelse.is_empty()
+                    && attempt.finalbody.is_empty()
+                    && attempt
+                        .body
+                        .iter()
+                        .all(|statement| sets_marker_attribute(statement, argument))
+                    && attempt
+                        .handlers
+                        .iter()
+                        .all(|ast::ExceptHandler::ExceptHandler(handler)| {
+                            handler.name.is_none()
+                                && matches!(handler.body.as_slice(), [Stmt::Pass(_)])
+                        })
+            }
+            other => sets_marker_attribute(other, argument),
         })
+}
+
+/// `method.__override__ = True`.
+fn sets_marker_attribute(statement: &Stmt, argument: &str) -> bool {
+    let Stmt::Assign(assign) = statement else {
+        return false;
+    };
+    matches!(assign.targets.as_slice(), [Expr::Attribute(target)]
+        if MARKER_ATTRIBUTES.contains(&target.attr.as_str())
+            && matches!(target.value.as_ref(), Expr::Name(receiver) if receiver.id.as_str() == argument))
+        && matches!(assign.value.as_ref(), Expr::Constant(constant)
+            if matches!(constant.value, ast::Constant::Bool(true)))
 }
