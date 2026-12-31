@@ -108,10 +108,12 @@ through the reverse path-dependency adjacency:
   package without dependents gets, and an `exposed` finding for the same probe
   replaces the first one. That second reading is taken only when no path
   dependency, dev-dependencies included, leads from the changed package to the
-  package of the other type, directly or through further packages: with such a
-  path its tests may mean either type. Dependencies that are not all known
-  count as such a path. Every other finding, and every limitation of the run,
-  stays that of the first reading.
+  package of the other type, directly or through further packages, or when no
+  file of the changed package takes the type's name from a dependency (#23404):
+  none imports it through one, by name, under an alias or by a glob, and none
+  spells it after a dependency's path. Otherwise its tests may mean either
+  type. Dependencies that are not all known count as such a use. Every other
+  finding, and every limitation of the run, stays that of the first reading.
 
 The manifest inventory is read locally; no Cargo invocation, no registry
 metadata, and no network access is added.

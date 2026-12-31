@@ -1,0 +1,13 @@
+# A crate is read alone when it never takes its type's name from a dependency (#23404), RIPR-SPEC-0171.
+[[extend]]
+id = "RIPR-SPEC-0171"
+tests = [
+  "crates/ripr/tests/dependency_same_named_type.rs::a_crates_own_type_keeps_its_tests_beside_its_dependencys",
+  "crates/ripr/tests/dependency_same_named_type.rs::a_test_of_the_dependencys_type_gives_no_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/dependency_type_name.rs",
+  "crates/ripr/src/analysis/classify/related_tests.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/analysis/language/rust/own_package.rs",
+]

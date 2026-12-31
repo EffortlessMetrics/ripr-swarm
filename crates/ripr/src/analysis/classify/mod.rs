@@ -29,6 +29,7 @@ mod const_readers;
 mod context;
 mod custom_eq;
 mod decision;
+mod dependency_type_name;
 mod derived_value;
 mod diff_touched;
 mod discarded_owner_value;
@@ -202,6 +203,7 @@ pub(in crate::analysis) use decision::{
     exact_oracle_gap_next_step, is_unsafe_obligation, missing_evidence, recommended_next_step,
     recommended_next_step_with_boundary, self_comparison_next_step, stop_reasons,
 };
+pub(in crate::analysis) use dependency_type_name::owner_type_name_may_come_from_a_dependency;
 pub(in crate::analysis) use diff_touched::{ChangedLineCounts, DiffTouchedTests};
 pub(in crate::analysis) use effect_carrier::{EffectObservation, EffectStateCarrier};
 pub(in crate::analysis) use element_field_pin::{
@@ -354,7 +356,6 @@ pub(in crate::analysis) use refusal_miss::{
 };
 pub(in crate::analysis) use related_tests::DependentPackageAdmission;
 pub(in crate::analysis) use related_tests::enters_chain_by_name_alone;
-pub(in crate::analysis) use related_tests::package_may_name;
 pub(in crate::analysis) use related_tests::{
     DependencyEdgeContext, RelatedTestCandidateIndex,
     assertion_calls_only_a_free_function_namesake, assertion_pins_display_string,
@@ -367,6 +368,7 @@ pub(in crate::analysis) use related_tests::{
     owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
     requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
 };
+pub(in crate::analysis) use related_tests::{package_may_name, path_dependency_names};
 pub(in crate::analysis) use removed_owner_lines::{
     one_line_tail_change, whole_body_tail_lost_its_old_return,
 };

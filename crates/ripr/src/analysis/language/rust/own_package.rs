@@ -3,14 +3,15 @@
 //! The main pass also indexes the packages that depend on the changed one. A
 //! type of theirs that shares its name with the changed method's type leaves
 //! that name with two meanings, so the changed package's own tests are no
-//! longer known to call the changed method. When no dependency of the changed package,
-//! dev-dependencies included, leads to the package of that type, nothing in the
-//! changed package can name it, so what its own tests show is what a run over
-//! that package alone reads.
+//! longer known to call the changed method. Nothing in the changed package names
+//! that type when no dependency of it, dev-dependencies included, leads to the
+//! type's package, or when none of its files takes the name from a dependency
+//! (#23404). What its own tests show is then what a run over that package alone
+//! reads.
 
 use super::super::LanguageDiffResult;
 use crate::analysis::classify;
-use crate::analysis::facts::RustIndex;
+use crate::analysis::facts::{FunctionImplContext, FunctionSummary, RustIndex};
 use crate::analysis::workspace;
 use crate::domain::{ExposureClass, Finding};
 use std::collections::BTreeSet;
@@ -31,9 +32,10 @@ pub(super) fn shadowed_packages(
     findings: &[Finding],
     changed: &[PathBuf],
     composed_elsewhere: impl Fn(&Path) -> bool,
-    may_name: impl Fn(&Path, &Path) -> bool,
+    may_name: impl Fn(&FunctionSummary, &str, &Path) -> bool,
 ) -> BTreeSet<String> {
     let mut asked = BTreeSet::new();
+    let mut types = BTreeSet::new();
     let mut shadowed = BTreeSet::new();
     for finding in findings {
         if finding.class == ExposureClass::Exposed {
@@ -63,10 +65,20 @@ pub(super) fn shadowed_packages(
         {
             continue;
         }
+        // Every method of one type gets the same answer.
+        if let FunctionImplContext::Impl { self_type } = &function.impl_context
+            && !types.insert((package.clone(), self_type.clone()))
+        {
+            continue;
+        }
         let rivals = classify::owner_type_declared_outside(index, function, |file| {
             holds(Some(&package), file)
         });
-        if !rivals.is_empty() && !rivals.iter().any(|rival| may_name(&function.file, rival)) {
+        if !rivals.is_empty()
+            && !rivals
+                .iter()
+                .any(|rival| may_name(function, &package, rival))
+        {
             shadowed.insert(package);
         }
     }

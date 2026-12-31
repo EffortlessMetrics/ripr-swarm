@@ -4819,6 +4819,29 @@ pub(in crate::analysis) fn package_may_name(
     false
 }
 
+/// The names by which the package of `user` declares its path dependencies, or
+/// `None` when they are not all known (#23404).
+pub(in crate::analysis) fn path_dependency_names(
+    adjacency: &PathDependencyAdjacency,
+    manifest_dir_prefixes: &[String],
+    user: &Path,
+) -> Option<BTreeSet<String>> {
+    let user = nearest_manifest_identity(manifest_dir_prefixes, user)?;
+    if adjacency.status() != PathDependencyGraphStatus::Complete {
+        return None;
+    }
+    Some(
+        adjacency
+            .forward_neighbors(&user)
+            .into_iter()
+            .flatten()
+            .filter_map(|target| adjacency.forward_dependency_declarations(&user, target))
+            .flatten()
+            .map(|(_, name)| name.replace('-', "_"))
+            .collect(),
+    )
+}
+
 pub(super) fn nearest_manifest_identity(
     manifest_dir_prefixes: &[String],
     file: &Path,

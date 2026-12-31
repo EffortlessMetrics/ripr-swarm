@@ -5135,10 +5135,19 @@ impl RustAdapter {
                 &findings,
                 &changed_rust_paths,
                 |path| external_module_packages.contains_key(path),
-                |user, target| {
+                |method, package, target| {
                     let (prefixes, adjacency) =
                         dependencies.get_or_init(|| workspace_dependencies(&options.root));
-                    classify::package_may_name(adjacency, prefixes, user, target)
+                    classify::package_may_name(adjacency, prefixes, &method.file, target)
+                        && classify::path_dependency_names(adjacency, prefixes, &method.file)
+                            .is_none_or(|names| {
+                                classify::owner_type_name_may_come_from_a_dependency(
+                                    &index,
+                                    method,
+                                    |file| own_package::holds(Some(package), file),
+                                    &names,
+                                )
+                            })
                 },
             )
         } else {
