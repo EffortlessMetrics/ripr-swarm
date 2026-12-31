@@ -8,7 +8,7 @@
 //! comparisons, conditionals and `Math.min` / `Math.max` / `Math.abs` /
 //! `Math.floor` / `Math.ceil` / `Math.trunc`, both sides can be evaluated
 //! exactly. Anything else (a free identifier, a call, a non-literal
-//! argument, mixed-type coercion) is unsupported and evaluates to `None`, so
+//! argument, coercion other than `"a" + 1`) is unsupported and evaluates to `None`, so
 //! the caller keeps the existing verdict. Rule 18 uses it only to withdraw
 //! credit by showing two expressions agree. Two rules grant on `Some(false)`
 //! only, when the two sides are shown to differ on the asserted literal
@@ -1001,6 +1001,10 @@ fn binary_value(operator: BinaryOperator, left: Val, right: Val) -> Option<Val> 
     match (operator, left, right) {
         (Op::Addition, Val::Num(a), Val::Num(b)) => finite(a + b),
         (Op::Addition, Val::Str(a), Val::Str(b)) => Some(Val::Str(a + &b)),
+        // `"id-" + 7`: adding to text joins the two as text.
+        (Op::Addition, a @ Val::Str(_), b) | (Op::Addition, a, b @ Val::Str(_)) => {
+            Some(Val::Str(to_text(&a)? + &to_text(&b)?))
+        }
         (Op::Subtraction, Val::Num(a), Val::Num(b)) => finite(a - b),
         (Op::Multiplication, Val::Num(a), Val::Num(b)) => finite(a * b),
         (Op::Division, Val::Num(a), Val::Num(b)) => finite(a / b),

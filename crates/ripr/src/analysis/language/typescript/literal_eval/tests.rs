@@ -200,8 +200,15 @@ fn unsupported_inputs_stay_unknown() {
     assert_eq!(agree("f(n)", "f(n) + 1", &params, &["1"]), None);
     assert_eq!(agree("n + 1", "n + 2", &params, &["seed"]), None);
     assert_eq!(agree("n + 1", "n + 2", &params, &[]), None);
-    // mixed-type coercion is not modelled
-    assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), None);
+    // mixed-type coercion is not modelled, except joining to text
+    assert_eq!(agree("n - 1", "n - 2", &params, &["\"a\""]), None);
+    assert_eq!(agree("n + 1", "n + 2", &params, &["\"a\""]), Some(false));
+    assert_eq!(agree("n + 1", "n + \"1\"", &params, &["\"a\""]), Some(true));
+    assert_eq!(
+        agree("1 + n", "1 + n + \"\"", &params, &["\"a\""]),
+        Some(true)
+    );
+    assert_eq!(agree("n + 0.5", "n + 1", &params, &["\"a\""]), None);
 }
 
 /// #19680: `replaceAll` edited to `replace` agrees on an input with one
