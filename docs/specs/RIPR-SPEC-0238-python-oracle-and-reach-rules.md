@@ -2474,6 +2474,21 @@ mutant calibrates the rule; ripr reports only the static shape.
       builtins and text methods), the two values decide: `n > 5` made
       `n > 3` does not credit with `n = 10`. A condition that cannot be
       worked out does not credit; any other argument keeps the text rule.
+    - `p.a = v`, `p[k] = v` (or `+=` / `-=`) or `p.append(v)` on an owner
+      parameter `p` (`argument_state.rs`, #23296): the same part of the local
+      `L` the test passes as `p`. The changed line and its old line write the
+      same part, the line is a statement of the body itself with no `return`
+      before it, and the owner is no generator or coroutine, never rebinds or
+      stores `p`, and after the line neither writes that part again, calls
+      another method on `p` nor hands `p` on. The test has no loop,
+      comprehension, `lambda` or nested definition, binds `L` once, calls the
+      owner once, and afterwards only reads `L`. An exact comparison (`==`, or
+      `is` with a constant) of `L.a`, `L[k]` or `L.get(k)` then credits, and a
+      bare truth check does when one line writes a true value and the other a
+      false one. A whole `L == {..}` credits an item, a whole `L == [..]` an
+      appended value; `L[-1]` or `L[i]` does where the list starts out known
+      and nothing else is appended. The two lines must write different values
+      for the input of the test, read as for a mock's arguments above.
     - `self.a = ...` or an augmented assignment in a method owner:
       `L.a`, where `L` is a local bound to the owner's class whose
       method the test calls (rule 9's bound receiver).

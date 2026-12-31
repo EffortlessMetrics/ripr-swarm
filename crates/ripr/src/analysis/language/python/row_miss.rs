@@ -109,6 +109,7 @@ pub(super) struct RowMissChange<'a> {
     /// The result fields the change leaves alone (#21283).
     pub(super) fields_apart: Option<&'a super::sink_alignment::field_apart::FieldsApart>,
     pub(super) owner_call: Option<&'a super::mock_call_checks::OwnerCall>,
+    pub(super) argument_write: Option<&'a super::argument_state::ArgumentWrite>,
     /// The changed store reaches no result and no test reads it (#17962).
     pub(super) unread_store: bool,
     pub(super) focus: &'a PythonAssertionFocus,
@@ -341,6 +342,7 @@ fn strong_row_miss(
             self_returned_fields: change.self_returned_fields,
             fields_apart: change.fields_apart,
             owner_call: change.owner_call,
+            argument_write: change.argument_write,
             unread_store: change.unread_store,
         },
         SinkAlignmentChange {
@@ -382,6 +384,7 @@ fn strong_row_miss(
             self_returned_fields: change.self_returned_fields,
             fields_apart: change.fields_apart,
             owner_call: change.owner_call,
+            argument_write: change.argument_write,
             unread_store: change.unread_store,
         },
     );

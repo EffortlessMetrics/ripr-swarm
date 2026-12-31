@@ -1081,6 +1081,7 @@ fn build_behavior_item(
             self_returned_fields: &[],
             fields_apart: None,
             owner_call: None,
+            argument_write: None,
             unread_store: false,
         },
     );

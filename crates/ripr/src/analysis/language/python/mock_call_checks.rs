@@ -36,6 +36,12 @@ pub(super) struct OwnerCall {
     /// The owner makes that call in one place, at most once per run, and lets
     /// nothing else make it.
     one: bool,
+    names: OwnerNames,
+}
+
+/// What the names of an owner stand for.
+#[derive(Clone, Debug)]
+pub(super) struct OwnerNames {
     /// Names the owner assigns.
     assigned: BTreeSet<String>,
     /// Locals its body binds once, outside any block, with what.
@@ -60,26 +66,35 @@ impl OwnerCall {
             .collect();
         let (_, body) = parse_test_function_scope(&lines.join("\n"))?;
         let uses = Uses::of(&body, receiver, method);
-        let stores = stores(&body);
         Some(Self {
             one: !repeats(&body)
                 && uses.calls == 1
                 && uses.bare == 0
                 && uses.bindings == 0
                 && uses.stores == 0,
-            locals: bound_once(&body, &stores),
-            assigned: stores.into_keys().collect(),
+            names: OwnerNames::of(&body),
         })
+    }
+}
+
+impl OwnerNames {
+    pub(super) fn of(body: &[Stmt]) -> Self {
+        let stores = stores(body);
+        Self {
+            locals: bound_once(body, &stores),
+            assigned: stores.into_keys().collect(),
+        }
     }
 
     /// The values the owner's names have in one call of the test.
-    fn names(&self, owner: &PythonOwner, test: &PythonTest, call: usize) -> Names {
+    pub(super) fn values(&self, owner: &PythonOwner, test: &PythonTest, call: usize) -> Names {
         let mut names = Names::new();
         let outer = parse_test_function_scope(&test.body_text)
             .map(|(_, body)| {
                 let mut outer = Names::new();
                 for (name, value) in bound_once(&body, &stores(&body)) {
-                    keep(&mut outer, name, value_of(&value, &outer));
+                    let value = value_of(&value, &outer);
+                    keep(&mut outer, name, value);
                 }
                 outer
             })
@@ -97,7 +112,8 @@ impl OwnerCall {
             keep(&mut names, parameter.name.clone(), value);
         }
         for (name, value) in &self.locals {
-            keep(&mut names, name.clone(), value_of(value, &names));
+            let value = value_of(value, &names);
+            keep(&mut names, name.clone(), value);
         }
         names
     }
@@ -113,7 +129,7 @@ fn keep(names: &mut Names, name: String, value: Option<Value>) {
 }
 
 /// How often `body` assigns each plain name.
-fn stores(body: &[Stmt]) -> BTreeMap<String, usize> {
+pub(super) fn stores(body: &[Stmt]) -> BTreeMap<String, usize> {
     let mut stores = BTreeMap::new();
     visit_exprs_in_statements(body, &mut |expr| {
         if let Expr::Name(name) = expr
@@ -126,7 +142,7 @@ fn stores(body: &[Stmt]) -> BTreeMap<String, usize> {
 }
 
 /// `name = value` statements of the body itself, for names it binds once.
-fn bound_once(body: &[Stmt], stores: &BTreeMap<String, usize>) -> Vec<(String, Expr)> {
+pub(super) fn bound_once(body: &[Stmt], stores: &BTreeMap<String, usize>) -> Vec<(String, Expr)> {
     body.iter()
         .filter_map(|statement| match statement {
             Stmt::Assign(assign) => match assign.targets.as_slice() {
@@ -155,7 +171,7 @@ pub(super) fn call_differs(
         .enumerate()
         .filter(|(_, (_, argument))| local.is_none() || *argument == local)
         .any(|(call, _)| {
-            Changed::of(line, old_line, &owner_call.names(owner, test, call))
+            Changed::of(line, old_line, &owner_call.names.values(owner, test, call))
                 .is_none_or(|changed| changed.seen_by(&Part::Call))
         })
 }
@@ -254,7 +270,7 @@ fn differ(old: Option<&String>, new: Option<&String>, names: &Names) -> bool {
 
 /// Whether two expressions give two values for this input. A condition whose
 /// value is not known may well give one, so it does not count.
-fn values_differ(old: &str, new: &str, names: &Names) -> bool {
+pub(super) fn values_differ(old: &str, new: &str, names: &Names) -> bool {
     let (Some(old_expr), Some(new_expr)) = (parse_expression(old), parse_expression(new)) else {
         return false;
     };
@@ -265,6 +281,7 @@ fn values_differ(old: &str, new: &str, names: &Names) -> bool {
 }
 
 /// What one test reads of the changed call.
+#[derive(Debug)]
 pub(super) struct MockCallChecks {
     changed: Changed,
     /// The mock and the method the owner calls on it (empty for `mock(..)`).
@@ -303,7 +320,7 @@ impl MockCallChecks {
         let ChangedEffect::CallOnParameter { method, .. } = effect else {
             return None;
         };
-        let changed = Changed::of(line, old_line, &owner_call.names(owner, test, 0))?;
+        let changed = Changed::of(line, old_line, &owner_call.names.values(owner, test, 0))?;
         let (parameters, body) = parse_test_function_scope(&test.body_text)?;
         if repeats(&body) {
             return None;
@@ -513,7 +530,7 @@ fn index(key: &Constant) -> Option<usize> {
     }
 }
 
-fn is_name(expr: &Expr, name: &str) -> bool {
+pub(super) fn is_name(expr: &Expr, name: &str) -> bool {
     matches!(expr, Expr::Name(found) if found.id.as_str() == name)
 }
 
@@ -561,7 +578,7 @@ fn pins_arguments(call: &ast::ExprCall) -> bool {
             .all(|keyword| keyword.arg.is_some() && is_pinned(&keyword.value))
 }
 
-fn is_pinned(expr: &Expr) -> bool {
+pub(super) fn is_pinned(expr: &Expr) -> bool {
     let mut pinned = true;
     walk_expr(expr, &mut |inner| {
         pinned &= match inner {
@@ -588,7 +605,7 @@ fn is_pinned(expr: &Expr) -> bool {
 
 /// A loop, comprehension, lambda or nested definition: a call written once
 /// may run more often, or somewhere else.
-fn repeats(body: &[Stmt]) -> bool {
+pub(super) fn repeats(body: &[Stmt]) -> bool {
     let mut found = false;
     visit_statements(body, &mut |statement| {
         found |= matches!(

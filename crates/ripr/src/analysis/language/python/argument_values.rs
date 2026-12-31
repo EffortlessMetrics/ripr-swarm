@@ -46,7 +46,7 @@ impl Value {
         }
     }
 
-    fn truthy(&self) -> bool {
+    pub(super) fn truthy(&self) -> bool {
         match self {
             Self::None => false,
             Self::Bool(value) => *value,
@@ -57,7 +57,7 @@ impl Value {
         }
     }
 
-    fn integer(&self) -> Option<i128> {
+    pub(super) fn integer(&self) -> Option<i128> {
         match self {
             Self::Int(value) => Some(*value),
             Self::Bool(value) => Some(i128::from(*value)),
