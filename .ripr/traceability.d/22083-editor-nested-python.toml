@@ -1,0 +1,8 @@
+# The editor notices nested Python packages (#22083).
+[[extend]]
+id = "RIPR-SPEC-0026"
+tests = [
+  "crates/ripr/src/lsp/backend/nested_python_watch_tests.rs::nested_python_package_markers_are_detection_inputs",
+  "crates/ripr/src/lsp/backend/nested_python_watch_tests.rs::a_deleted_python_package_folder_may_change_detection",
+  "crates/ripr/src/lsp/backend/nested_python_watch_tests.rs::a_new_nested_python_package_turns_python_on_without_a_restart",
+]
