@@ -2728,7 +2728,12 @@ fn path_attributes_stay_in_test_dir(source: &str) -> bool {
 }
 
 pub(super) fn has_path_attribute(source: &str) -> bool {
-    let bytes = source.as_bytes();
+    if !source.contains("path") {
+        return false;
+    }
+    // A bracket in a string (`feature = "a]"`) closes no attribute.
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let bytes = masked.as_bytes();
     let skip_space = |mut at: usize| {
         while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
             at += 1;
@@ -2790,11 +2795,52 @@ fn ident_char_at(text: &str, at: usize) -> bool {
         .is_some_and(is_ident_char)
 }
 
-/// Whether the attribute text holds `path =` as a whole word.
+/// Whether the attribute, with or without its `#[..]`, is `path = ..`, or a
+/// `cfg_attr` that introduces it. A `path` argument of another attribute
+/// (`utoipa::path(get, path = "/pets")`, `template(path = "x.html")`) moves
+/// no module (#23145). An attribute that does not start with its name, such as
+/// one with a comment there or a macro's `$name`, keeps the word reading.
 fn attribute_sets_path(attribute: &str) -> bool {
+    if !attribute_names_path(attribute) {
+        return false;
+    }
+    let inner = attribute.trim_start();
+    let inner = inner.strip_prefix('#').map_or(inner, str::trim_start);
+    let inner = inner.strip_prefix('!').map_or(inner, str::trim_start);
+    let inner = match inner.strip_prefix('[') {
+        Some(body) => body.trim_end().strip_suffix(']').unwrap_or(body),
+        None => inner,
+    }
+    .trim_start();
+    let name = inner.strip_prefix("r#").unwrap_or(inner);
+    let end = name
+        .find(|ch: char| !is_ident_char(ch))
+        .unwrap_or(name.len());
+    match &name[..end] {
+        "" => true,
+        "path" => crate::analysis::extract::mask_comments_and_strings(&name[end..])
+            .trim_start()
+            .starts_with('='),
+        // rustc refuses `unsafe(path = "x.rs")`, so it proves nothing.
+        "unsafe" => true,
+        "cfg_attr" => {
+            let plain = name.replace("r#cfg_attr", "cfg_attr");
+            plain.contains("unsafe")
+                || crate::analysis::facts::cfg_predicates::attributes_conditionally_introduce_path(
+                    [format!("#[{plain}]")],
+                )
+        }
+        _ => false,
+    }
+}
+
+/// Whether the attribute text holds `path =` as a whole word.
+fn attribute_names_path(attribute: &str) -> bool {
+    // A comment may stand before the `=`.
+    let attribute = crate::analysis::extract::mask_comments_and_strings(attribute);
     attribute.match_indices("path").any(|(start, _)| {
         let end = start + "path".len();
-        if ident_char_before(attribute, start) {
+        if ident_char_before(&attribute, start) {
             return false;
         }
         let tail = attribute[end..].trim_start();
