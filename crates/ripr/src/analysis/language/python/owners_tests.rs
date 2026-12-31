@@ -3262,7 +3262,7 @@ pub(super) fn imported_mixin_uses(
 /// (`replaced_checks.rs`, #20122).
 pub(super) fn apply_replaced_checks(source: &str, statements: &[Stmt], tests: &mut [PythonTest]) {
     let scope = ScopeClasses::of(statements);
-    let mut before_case: BTreeMap<&str, Vec<&ast::StmtClassDef>> = BTreeMap::new();
+    let mut before_case = BTreeMap::new();
     for test in tests {
         // Nothing to withhold: a class that replaces the one `assertTrue` its
         // test calls already grades it as a smoke check (#17331).
@@ -3280,11 +3280,11 @@ pub(super) fn apply_replaced_checks(source: &str, statements: &[Stmt], tests: &m
         let Some((&class, _)) = scope.defs.get_key_value(class) else {
             continue;
         };
-        let classes = before_case
-            .entry(class)
-            .or_insert_with(|| scope.classes_before_case(class));
+        let class = before_case.entry(class).or_insert_with(|| {
+            super::replaced_checks::TestClass::new(scope.classes_before_case(class))
+        });
         if super::replaced_checks::may_replace_the_check(
-            classes,
+            class,
             statements,
             source,
             &test.body_text,
