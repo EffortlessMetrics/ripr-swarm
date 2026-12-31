@@ -25,7 +25,9 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
+mod change_kind;
 mod possible_gaps;
+mod preview_action;
 mod python_declaration;
 mod removal_action;
 mod repeats;
@@ -351,7 +353,7 @@ pub(crate) fn lead_finding<'a>(
         })
         .filter(|finding| file_role_rank(finding, root, &role_context) == 0)
         .collect();
-    findings
+    let ranked: Vec<(TriageRank<'_>, &'a Finding)> = findings
         .iter()
         .copied()
         .filter(|finding| finding.is_candidate_actionable())
@@ -361,8 +363,17 @@ pub(crate) fn lead_finding<'a>(
                 finding,
             )
         })
-        .reduce(|best, next| if next.0 < best.0 { next } else { best })
-        .map(|(_, finding)| finding)
+        .collect();
+    let lead = ranked
+        .iter()
+        .copied()
+        .reduce(|best, next| if next.0 < best.0 { next } else { best })?;
+    // #21212: the kind of change decides which line leads, not which finding of
+    // that line: the first one keeps its test stub and its next step.
+    ranked
+        .iter()
+        .find(|(rank, _)| rank.without_change_kind() == lead.0.without_change_kind())
+        .map(|(_, finding)| *finding)
 }
 
 /// #21212: the gap that would lead if `lead` were not an unexplained missing
@@ -906,8 +917,9 @@ pub(crate) fn render_human_triage(
                             // #8630: named limitations refuse projection before
                             // packet validation. Internal missing fields are
                             // diagnostics, not inputs the operator can fill.
-                            out.push_str(&format!(
-                                "  Safe next action: preview-language evidence is advisory; no repair packet is emitted because of the named static limitation: {why}; `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n"
+                            out.push_str(&preview_action::unrouted(
+                                preview_action::CHECK_BY_HAND,
+                                &format!(", because of the named static limitation: {why};"),
                             ));
                         }
                     }
@@ -973,6 +985,16 @@ pub(crate) fn render_human_triage(
                     "  Safe next action: against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand, or change a remaining file and re-run\n",
                     super::escape_terminal_display(&deleted)
                 ));
+            } else if output.analysis_outcome.as_ref().is_some_and(|outcome| {
+                outcome.limitations.iter().any(|limitation| {
+                    limitation.kind
+                        == crate::analysis_outcome::AnalysisLimitationKind::RequestedScopeExcluded
+                })
+            }) {
+                // #20768: files did change, and the scope note above names them.
+                out.push_str(
+                    "  Safe next action: the changed files named in the scope note above were left out of this check; if one is hand-written, take its mark or pattern away and re-run\n",
+                );
             } else if let Some(base) = output.base.as_deref()
                 && crate::output::analyzed_revisions::is_working_tree_read(output)
             {
@@ -1069,7 +1091,8 @@ pub(crate) fn render_human_triage(
             }
         }
     }
-    if let (Some(finding), Some(digest)) = (triage.selected, digest) {
+    if let (Some(finding), Some(mut digest)) = (triage.selected, digest) {
+        preview_action::drop_repeated_step(finding, out, &mut digest);
         out.push_str(&digest);
         if let Some(FindingDrillIn::Commands(navigation)) = drill_in {
             // #13502: a candidate-tree subject cannot be replayed by `explain`.
@@ -1206,8 +1229,13 @@ pub(crate) fn render_human_triage(
                             ) {
                             "no repair start offered: several spots share this line. The test below targets the changed comparison.".to_string()
                         } else {
-                            let advisory =
-                                refusal.advisory(&navigation.repair_command(&finding.id));
+                            // #17731: the reason quotes the shared adapter
+                            // ("TypeScript preview has ..."); a JavaScript
+                            // finding names JavaScript here as in its block.
+                            let advisory = super::sections::name_finding_language(
+                                finding,
+                                refusal.advisory(&navigation.repair_command(&finding.id)),
+                            );
                             repeats::refusal_line(out, advisory)
                         };
                         out.push_str(&format!("  {line}\n"));
@@ -1506,7 +1534,7 @@ pub(crate) fn render_human_triage(
                 Some(FindingDrillIn::Commands(navigation))
                     if !navigation.finding_routes_withheld()
             );
-        let compact = possible_gaps::block(&output.root, &compact, explain_shown);
+        let compact = possible_gaps::block(&output.root, &output.findings, &compact, explain_shown);
         out.push_str(&compact.text);
         if let Some(command) = stub_template {
             out.push_str("  Write a test for a listed row, replacing TEST_ID with its Test id:\n");
@@ -1912,6 +1940,18 @@ pub(super) fn hand_written_test_advice(finding: &Finding) -> Option<String> {
 /// What the hand-written test calls and asserts, from the stub refusal when
 /// one names a narrower shape and from the changed line's kind otherwise.
 fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
+    // #23112: a test runs a program, it does not call its `main`.
+    if finding.recommended_next_step.as_deref() == Some(crate::domain::PROGRAM_ENTRY_NEXT_STEP)
+        || (finding.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::RustSubprocessBinaryReachUnresolved)
+            && finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with(".rs::main")))
+    {
+        return "run the built program from a test under `tests/` with arguments or input that reach the changed line, and check its output or exit code".to_string();
+    }
     let formatter_step: String;
     let shape: &str = match finding.probe.family {
         // The changed field sits in a value the owner does not return
@@ -1966,6 +2006,10 @@ fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
                 "write a small type in the test whose `Display::fmt` calls the function, format it with {inputs}, and assert the exact text each time"
             );
             &formatter_step
+        }
+        // #22540: nothing but the printed help shows the changed words.
+        _ if stub_refusal == TestStubRefusal::HelpText.reason() => {
+            "if these words matter to a user or a script, print the command's help in the test and assert the changed text in it; otherwise no test is needed"
         }
         // #14349: the input pair depends on the changed predicate's shape.
         // Only an ordering comparison has a limit to sit below, on and above.
@@ -2192,6 +2236,7 @@ fn hidden_finding_reason(finding: &Finding) -> String {
     // limit text as its hover, MCP and full CLI explanation (#11821).
     let limit_reason = finding
         .static_limit_kind
+        .filter(|_| !crate::output::next_step::partial_reach_search(finding))
         .map(|kind| kind.describe_for_family(&finding.probe.family));
     let reason: &str = limit_reason
         .as_deref()
@@ -2603,8 +2648,8 @@ pub(super) fn finding_line_text(finding: &Finding) -> String {
 /// (#15335), because the head anchor points at code that was never removed;
 /// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
-    match finding.base_line {
-        Some(old) => format!(" (old line {old})"),
+    match finding.old_line_text() {
+        Some(old) => format!(" ({old})"),
         None => format!(":{}", finding_line_text(finding)),
     }
 }
@@ -2920,9 +2965,6 @@ const EXPOSED_PREVIEW_SAFE_ACTION: &str = "  Safe next action: preview-language 
 /// ran) and names the manual step. Readiness is only read here, never
 /// decided.
 fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str) -> String {
-    let language = finding
-        .language
-        .map_or("preview-language", LanguageId::display_name);
     let manual_step = match finding.class {
         // A missing static path or unknown class is a visibility limit, not
         // proof that a test is absent or weak. Inspect existing observations
@@ -2930,7 +2972,7 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
         ExposureClass::NoStaticPath
         | ExposureClass::StaticUnknown
         | ExposureClass::InfectionUnknown
-        | ExposureClass::PropagationUnknown => "check by hand whether a test observes this change",
+        | ExposureClass::PropagationUnknown => preview_action::CHECK_BY_HAND,
         _ if crate::output::typescript_preview_card::unactivated_typescript_input(finding)
             .is_some() =>
         {
@@ -2954,13 +2996,14 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
     let specific = specific
         .strip_prefix("is not agent-packet eligible: ")
         .unwrap_or(specific);
+    // An input that ripr can name is the better first step.
+    let manual_step = crate::output::typescript_preview_card::typescript_input_gap(finding)
+        .map_or(manual_step, |input| input.manual_step());
     let reason = super::sections::name_finding_language(
         finding,
         one_line(&super::evidence_lines::plain_internal_wording(specific)),
     );
-    format!(
-        "  Safe next action: this {language} preview finding's repair packet is not ready ({reason}); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`\n"
-    )
+    preview_action::unrouted(manual_step, &format!(" ({reason}):"))
 }
 
 /// #7384: TypeScript named limitations are additive evidence lines of the
@@ -3030,7 +3073,8 @@ fn typescript_named_limitation_why(finding: &Finding) -> Option<String> {
         .evidence
         .iter()
         .find_map(|line| line.strip_prefix("typescript_limitation_why: "))
-        .map(str::to_string)
+        // It quotes an import specifier, so keep it on the one row (#17514).
+        .map(crate::output::path::prose_path_text)
 }
 
 /// Shared reason a Python preview finding has no complete repair packet
@@ -3168,16 +3212,21 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
         );
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
-        return format!(
-            "  Safe next action: an analysis limit ({}) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n",
-            super::evidence_lines::plain_static_limit(kind.as_str())
+        return preview_action::unrouted(
+            preview_action::CHECK_BY_HAND,
+            &format!(
+                ", because of an analysis limit ({}):",
+                super::evidence_lines::plain_static_limit(kind.as_str())
+            ),
         );
     }
     let (reason, manual_step) = python_no_repair_card_reason_and_step(finding);
     let manual_step =
         crate::output::gap_vocabulary::python_manual_step(&finding.missing, manual_step);
-    format!(
-        "  Safe next action: this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`\n"
+    let folded = preview_action::unlinked_owner_step(finding);
+    preview_action::unrouted(
+        folded.as_deref().unwrap_or(manual_step),
+        &format!(" ({reason}):"),
     )
 }
 
@@ -3448,8 +3497,21 @@ struct TriageRank<'a> {
     /// #21460: 1 for a Python line that declares something. It stands above
     /// the code it introduces, so without this key it won the path tie below.
     declares: u8,
+    /// #21212: a possible gap at a changed condition, then one at a changed
+    /// field value. Without this key the first line of the first file won.
+    change_kind: u8,
     path: &'a std::path::Path,
     line: usize,
+}
+
+impl TriageRank<'_> {
+    /// Equal for two findings of one line that tie on every other key.
+    fn without_change_kind(self) -> Self {
+        Self {
+            change_kind: 0,
+            ..self
+        }
+    }
 }
 
 fn triage_rank<'a>(
@@ -3527,6 +3589,7 @@ fn triage_rank<'a>(
         negated_confidence: -(finding.confidence * 100.0) as i32,
         class: class_rank,
         declares: u8::from(python_declaration::is_python_declaration(finding)),
+        change_kind: change_kind::change_kind_rank(finding),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,
     }

@@ -10,6 +10,7 @@ mod always_failing;
 mod fallible_check;
 mod literal_json;
 mod literal_range;
+mod panic_guard;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
@@ -22,19 +23,22 @@ use literal_json::{
 mod macro_exit;
 mod ready_task;
 mod slice_table;
+mod table_rows;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
+pub(crate) use panic_guard::PanicGuard;
 pub(crate) use slice_table::{
     EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
     may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
 };
+use table_rows::row_array;
 mod process_readings;
 pub(crate) use process_readings::enable_process_assertion_readings;
 
 use super::parse_clean_source_file;
 use super::ra::{
     LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
-    is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
-    use_tree_binds_name,
+    is_expect_test_comparison, slice_macro_call_text, slice_text,
+    std_macro_explicit_root_unrebound, std_macro_root_is_unrebound, use_tree_binds_name,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -86,6 +90,9 @@ struct FunctionAssertions {
     comparison_clean: bool,
     assertions: BTreeMap<AssertionKey, Result<(), AssertionContextRefusal>>,
     macros: BTreeSet<String>,
+    /// #20216: the test's `if <call> { panic!(..) }` guards. Each one's
+    /// verdict is in `assertions` under its key.
+    panic_guards: Vec<PanicGuard>,
     /// Assertions of test-local check helpers this test calls on an eager
     /// path (#6482).
     helper_assertions: BTreeMap<AssertionKey, BorrowedAssertion>,
@@ -489,6 +496,24 @@ impl OwnerPinAssertions {
             .filter(|facts| facts.body == BodyFingerprint::of(body))
             .and_then(|facts| facts.tolerance.as_ref())
             .map_or(&[], |tolerance| tolerance.calls.as_slice())
+    }
+
+    /// #20216: the `if <call> { panic!(..) }` guards of `function` as its
+    /// source spells them, when the scan read the same function text or its
+    /// alias-written form. Whether a guard runs is [`Self::refusal`]'s answer
+    /// for its key.
+    pub(crate) fn panic_guards(&self, function: (usize, usize, &str), body: &str) -> &[PanicGuard] {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))
+            .filter(|facts| {
+                let fingerprint = BodyFingerprint::of(body);
+                facts.body == fingerprint
+                    || facts
+                        .aliased
+                        .as_ref()
+                        .is_some_and(|form| form.body == fingerprint)
+            })
+            .map_or(&[], |facts| facts.panic_guards.as_slice())
     }
 
     /// Whether some `use` or `extern crate` of the file binds `test`,
@@ -2069,7 +2094,24 @@ fn macro_binding_sites_in_tree(
                             _ => false,
                         }
                     });
-                if standard_extern_crate {
+                // #21534: a registry crate whose exported macros were audited
+                // (`#[macro_use] extern crate anyhow;`) exports no trusted name,
+                // so it cannot rebind one. The manifest and lock must prove the
+                // package and an audited version; a renamed or attributed
+                // import keeps the refusal.
+                let audited_extern_crate = attr
+                    .syntax()
+                    .parent()
+                    .and_then(ast::ExternCrate::cast)
+                    .filter(|krate| krate.rename().is_none() && krate.attrs().count() == 1)
+                    .and_then(|krate| krate.name_ref())
+                    .and_then(|name| {
+                        crate::analysis::facts::drop_in::macro_use_exports_key(
+                            name.text().trim_start_matches("r#"),
+                        )
+                    })
+                    .is_some_and(|key| drop_in_verified(&key));
+                if standard_extern_crate || audited_extern_crate {
                     continue;
                 }
                 if !resolved {
@@ -5302,7 +5344,13 @@ fn owner_pin_assertions_with_matches(
     result.file_binds_test = file_binds_test_name(parse.tree().syntax());
     let lines = LineIndex::new(source);
     let empty_macros = local_empty_macros(parse.tree().syntax());
+    // Read once for the file, and only if a test calls an unread macro.
     let exiting_macros = std::cell::OnceCell::new();
+    let defines_exit = |name: &str| {
+        exiting_macros
+            .get_or_init(|| macro_exit::macros_defined_with_an_exit(parse.tree().syntax()))
+            .contains(name)
+    };
     let json_uses = literal_json_uses(&parse.tree());
     // A guard twin's discrimination assumes its `return Err(..)` is the
     // prelude variant: only then does a changed owner fail the test. A file
@@ -5422,20 +5470,8 @@ fn owner_pin_assertions_with_matches(
                     skip_closure_exits,
                 },
                 operand_try,
+                Some(&defines_exit),
             ) {
-                // #20465: a macro this file defines with an exit in its text.
-                let refusal = match refusal {
-                    AssertionContextRefusal::UnreadMacro(path)
-                        if exiting_macros
-                            .get_or_init(|| {
-                                macro_exit::macros_defined_with_an_exit(parse.tree().syntax())
-                            })
-                            .contains(macro_exit::last_segment(&path)) =>
-                    {
-                        AssertionContextRefusal::OpaqueMacro(path)
-                    }
-                    refusal => refusal,
-                };
                 if let AssertionContextRefusal::OpaqueMacro(ref path)
                 | AssertionContextRefusal::UnreadMacro(ref path) = refusal
                 {
@@ -5505,6 +5541,7 @@ fn owner_pin_assertions_with_matches(
                         skip_closure_exits: false,
                     },
                     operand_try,
+                    None,
                 )
                 .is_none()
                 && function.attrs().all(|attr| {
@@ -5665,6 +5702,27 @@ fn owner_pin_assertions_with_matches(
                     .push(guard.syntax().clone());
             }
         }
+        // #20216: the same check written as `if !gate(100) { panic!(..) }`,
+        // under a key no assertion text can spell. Only a test's own body
+        // lends one.
+        let mut panic_guards = Vec::new();
+        if is_test_function(&function) {
+            for guard in function
+                .syntax()
+                .descendants()
+                .filter_map(ast::IfExpr::cast)
+            {
+                let line = lines.line(guard.syntax().text_range().start());
+                let Some(fact) = panic_guard::panic_guard(&guard, line) else {
+                    continue;
+                };
+                candidates
+                    .entry((fact.line, fact.key.clone()))
+                    .or_default()
+                    .push(guard.syntax().clone());
+                panic_guards.push(fact);
+            }
+        }
         let macros = invoked_macro_names(function.syntax());
         let first_return = first_execution_exit(&body, &function, &process_names);
         let mut assertions = admitted_assertions(candidates, &function, first_return);
@@ -5735,6 +5793,7 @@ fn owner_pin_assertions_with_matches(
                 comparison_clean,
                 assertions,
                 macros,
+                panic_guards,
                 helper_assertions,
                 helper_refusals,
                 aliased,
@@ -7090,9 +7149,6 @@ fn hands_exit_through_pointer(
     else {
         return false;
     };
-    if node_cfg_disabled(call.syntax(), test.syntax()) {
-        return false;
-    }
     let Some(arguments) = call.arg_list() else {
         return false;
     };
@@ -7101,7 +7157,9 @@ fn hands_exit_through_pointer(
     let hands_exiting = arguments.args().any(|argument| {
         pointer_argument_path(&argument).is_some_and(|spelled| exiting.contains(&spelled))
     });
-    if !hands_exiting {
+    // The attribute reading walks every enclosing node's children, so only a
+    // call that hands a helper over asks for it.
+    if !hands_exiting || node_cfg_disabled(call.syntax(), test.syntax()) {
         return false;
     }
     let root = test
@@ -9947,7 +10005,7 @@ fn is_identifier(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// Whether an rstest attribute on `test` leaves each generated test running
@@ -10717,6 +10775,7 @@ fn has_escape(
             skip_closure_exits: false,
         },
         OperandTry::MayLeave,
+        None,
     )
 }
 
@@ -10768,7 +10827,15 @@ fn operand_try_at(call: &SyntaxNode, body: &SyntaxNode, operand_try: OperandTry)
 }
 
 /// [`has_escape`] with `plain_nested` names also read as plain nested
-/// expansions in a macro operand.
+/// expansions in a macro operand. `defines_exit` says whether this file
+/// defines a macro of that name with an exit in its text (#20465); with it, a
+/// later such macro is named before an earlier unread one (#21552). A caller
+/// that only asks whether there is an escape passes `None` and stops at the
+/// first.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "eight independent scan inputs; the struct for the allowances already groups what belongs together"
+)]
 fn has_escape_among(
     body: &SyntaxNode,
     trusted: &[&str],
@@ -10777,13 +10844,15 @@ fn has_escape_among(
     plain_nested: &[&str],
     allowed: EscapeAllowances,
     operand_try: OperandTry,
+    defines_exit: Option<&dyn Fn(&str) -> bool>,
 ) -> Option<AssertionContextRefusal> {
-    body.descendants().find_map(|node| {
+    let mut first_unread: Option<AssertionContextRefusal> = None;
+    for node in body.descendants() {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
             // ambiguity is checked by the shared binding authority at admission.
             if resolves_empty_local(&call, empty) {
-                return None;
+                continue;
             }
             let path = call
                 .path()
@@ -10800,11 +10869,19 @@ fn has_escape_among(
                             .token_tree()
                             .is_some_and(|tree| literal_json_tree(&tree)))
             {
-                return Some(if macro_exit::call_shows_an_exit(&call) {
-                    AssertionContextRefusal::OpaqueMacro(path)
-                } else {
-                    AssertionContextRefusal::UnreadMacro(path)
-                });
+                if macro_exit::call_shows_an_exit(&call)
+                    || defines_exit
+                        .is_some_and(|defines_exit| defines_exit(macro_exit::last_segment(&path)))
+                {
+                    return Some(AssertionContextRefusal::OpaqueMacro(path));
+                }
+                if defines_exit.is_none() {
+                    return Some(AssertionContextRefusal::UnreadMacro(path));
+                }
+                if first_unread.is_none() {
+                    first_unread = Some(AssertionContextRefusal::UnreadMacro(path));
+                }
+                continue;
             }
             // Macro operands are opaque to AST descendant walks. Refuse
             // hidden exits and nested expansion, but not boolean negation.
@@ -10819,6 +10896,7 @@ fn has_escape_among(
             }) {
                 return Some(AssertionContextRefusal::MacroOperandExit(path));
             }
+            continue;
         }
 
         // Root returns are checked against the actual invocation's statement
@@ -10833,12 +10911,15 @@ fn has_escape_among(
             node.ancestors()
                 .any(|parent| ast::ClosureExpr::can_cast(parent.kind()))
         };
-        (!allowed.skip_closure_exits
+        if !allowed.skip_closure_exits
             && (ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind()))
             && in_closure()
-            || ast::YieldExpr::can_cast(node.kind()))
-        .then_some(AssertionContextRefusal::ClosureExit)
-    })
+            || ast::YieldExpr::can_cast(node.kind())
+        {
+            return Some(AssertionContextRefusal::ClosureExit);
+        }
+    }
+    first_unread
 }
 
 /// Whether `node` holds anything the shared owner-pin escape authority
@@ -11197,7 +11278,7 @@ fn cfg_if_macro_use_modules(tree: &ast::TokenTree) -> Option<Vec<(TextSize, Stri
                     .text()
                     .trim_start_matches("r#")
                     .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
             {
                 return None;
             }
@@ -11248,10 +11329,15 @@ fn names_candidate_assertion(path: &str) -> bool {
 fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
     // The parser keeps the spacing of `std :: assert_eq`.
     let path: String = path.split_whitespace().collect();
-    path.rsplit("::")
-        .next()
-        .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
-        && std_macro_root_is_unrebound(&path, call.syntax())
+    let Some(leaf) = path.rsplit("::").next() else {
+        return false;
+    };
+    if !(STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf)) {
+        return false;
+    }
+    let unrooted = path.strip_prefix("::").unwrap_or(path.as_str());
+    matches!(unrooted.split_once("::"), Some(("std" | "core", inner)) if !inner.contains("::"))
+        && std_macro_explicit_root_unrebound(&path, call.syntax())
 }
 
 /// Macros of the async test crates that yield a value and cannot leave the
@@ -11830,7 +11916,9 @@ pub(crate) fn dereferenced_identifier(argument: &str) -> &str {
         Some(rest)
             if !rest.is_empty()
                 && !rest.starts_with(|ch: char| ch.is_ascii_digit())
-                && rest.chars().all(|ch| ch.is_alphanumeric() || ch == '_') =>
+                && rest
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_') =>
         {
             rest
         }
@@ -11852,7 +11940,30 @@ struct ForEachTable {
 /// `?`, `break`, `continue`, `yield`, inner closure or process exit that
 /// could end the test (or the closure) after the first call or row. Macro
 /// arguments are token trees, so the exits are also matched as tokens.
+///
+/// Every assertion under a closure asks this about the same body, so the last
+/// answer is kept.
 fn body_runs_to_completion(body: &ast::Expr) -> bool {
+    thread_local! {
+        static LAST_BODY: std::cell::RefCell<Option<(SyntaxNode, bool)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let known = LAST_BODY.with(|last| {
+        last.borrow()
+            .as_ref()
+            .filter(|(read, _)| read == body.syntax())
+            .map(|(_, runs)| *runs)
+    });
+    known.unwrap_or_else(|| {
+        let runs = reads_no_early_end(body);
+        LAST_BODY.with(|last| last.replace(Some((body.syntax().clone(), runs))));
+        runs
+    })
+}
+
+fn reads_no_early_end(body: &ast::Expr) -> bool {
+    #[cfg(test)]
+    BODY_END_SCANS.with(|count| count.set(count.get() + 1));
     if body.syntax().descendants().any(|node| {
         matches!(
             node.kind(),
@@ -12222,84 +12333,6 @@ fn closure_call_rows(
     }
     let call = calls.first()?.clone();
     Some(ClosureCallRows { call, calls })
-}
-
-/// The array `table` iterates when `rows_hold` accepts it: written inline
-/// (`for row in [..]`, `&[..]`) or bound once by a plain `let` in the
-/// statement list that holds the loop and named nowhere else in the test.
-fn row_array(
-    table: &ast::ForExpr,
-    function: &ast::Fn,
-    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
-) -> Option<ast::ArrayExpr> {
-    let mut iterable = table.iterable()?;
-    while let ast::Expr::RefExpr(reference) = &iterable {
-        if reference.mut_token().is_some() || reference.raw_token().is_some() {
-            return None;
-        }
-        iterable = reference.expr()?;
-    }
-    match iterable {
-        ast::Expr::ArrayExpr(rows) => rows_hold(&rows).then_some(rows),
-        ast::Expr::PathExpr(path) => {
-            let name = path
-                .path()
-                .filter(|path| path.qualifier().is_none())
-                .and_then(|path| path.segment())
-                .and_then(|segment| segment.name_ref())
-                .map(|name| name.text().to_string())?;
-            bound_rows(table, function, &name, rows_hold)
-        }
-        _ => None,
-    }
-}
-
-fn bound_rows(
-    table: &ast::ForExpr,
-    function: &ast::Fn,
-    name: &str,
-    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
-) -> Option<ast::ArrayExpr> {
-    let scope = table
-        .syntax()
-        .ancestors()
-        .find(|node| ast::StmtList::can_cast(node.kind()))?;
-    // The binding and the loop's iterable are the name's only two tokens:
-    // no shadowing, mutation, alias or second use can change the rows.
-    if name.starts_with("r#")
-        || function
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| token.text().trim_start_matches("r#") == name)
-            .count()
-            != 2
-    {
-        return None;
-    }
-    scope
-        .children()
-        .filter_map(ast::LetStmt::cast)
-        .filter(|binding| {
-            binding.syntax().text_range().end() <= table.syntax().text_range().start()
-                && binding.let_else().is_none()
-                && !binding
-                    .syntax()
-                    .children()
-                    .any(|node| ast::Attr::can_cast(node.kind()))
-                && matches!(
-                    binding.pat(),
-                    Some(ast::Pat::IdentPat(pattern))
-                        if pattern.mut_token().is_none()
-                            && pattern.ref_token().is_none()
-                            && pattern.at_token().is_none()
-                            && pattern.name().is_some_and(|bound| bound.text() == name)
-                )
-        })
-        .find_map(|binding| match binding.initializer() {
-            Some(ast::Expr::ArrayExpr(rows)) if rows_hold(&rows) => Some(rows),
-            _ => None,
-        })
 }
 
 /// The values a constant-row table gives `name` (RIPR-SPEC-0186, #5328):
@@ -12912,7 +12945,11 @@ impl RowTable {
     /// The table whose row pattern is held by `node`: the `for` itself, or
     /// the closure parameter of a `for_each` table.
     fn of(node: &SyntaxNode) -> Option<Self> {
-        if let Some(table) = ast::ForExpr::cast(node.clone()) {
+        let holder = match ast::RefPat::cast(node.clone()) {
+            Some(row) if row.mut_token().is_none() => node.parent()?,
+            _ => node.clone(),
+        };
+        if let Some(table) = ast::ForExpr::cast(holder) {
             return Some(Self::For(table));
         }
         let param = ast::Param::cast(node.clone())?;
@@ -12923,9 +12960,14 @@ impl RowTable {
         Some(Self::ForEach(closure))
     }
 
+    /// The row pattern, without the `&` of a table read by reference
+    /// (`for &(input, want) in &rows`).
     fn pat(&self) -> Option<ast::Pat> {
         match self {
-            Self::For(table) => table.pat(),
+            Self::For(table) => match table.pat()? {
+                ast::Pat::RefPat(row) if row.mut_token().is_none() => row.pat(),
+                row => Some(row),
+            },
             Self::ForEach(closure) => closure.param_list()?.params().next()?.pat(),
             // Each parameter is its own column; see `column_of_call_rows`.
             Self::Called(_) => None,
@@ -13401,7 +13443,7 @@ fn std_thread_item(path: &ast::PathExpr, function: &ast::Fn) -> Option<String> {
     };
     if !item
         .chars()
-        .all(|character| character.is_alphanumeric() || character == '_')
+        .all(|character| crate::analysis::is_name_letter(character) || character == '_')
     {
         return None;
     }
@@ -14149,6 +14191,14 @@ mod closure_invocation_tests;
 mod closure_call_rows_tests;
 
 #[cfg(test)]
+thread_local! {
+    static BODY_END_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod long_test_tests;
+
+#[cfg(test)]
 mod for_each_table_tests;
 
 #[cfg(test)]
@@ -14182,3 +14232,6 @@ mod scan_per_name_work_tests;
 
 #[cfg(test)]
 mod empty_macro_names_tests;
+
+#[cfg(test)]
+mod has_escape_among_tests;

@@ -249,6 +249,7 @@ fn nested_owner_records_whether_the_enclosing_body_calls_it() -> Result<(), Stri
             "def returns_callable(n):\n    def inner4(m):\n        return m\n    return inner4\n\n",
             "def unused_sibling(n):\n    def inner5(m):\n        return m\n    def unused():\n        return inner5(n)\n    return n\n\n",
             "def rebound(n):\n    def inner6(m):\n        return m\n    inner6 = lambda m: 2\n    return inner6(n)\n\n",
+            "def rebound_return(n):\n    def inner8(m):\n        return m\n    inner8 = lambda m: 2\n    return inner8\n\n",
             "def used_sibling(n):\n    def inner7(m):\n        return m\n    def helper():\n        return inner7(n)\n    return helper()\n",
         ),
     );
@@ -277,7 +278,26 @@ fn nested_owner_records_whether_the_enclosing_body_calls_it() -> Result<(), Stri
     );
     assert!(
         !flag("returns_callable.inner4")?,
-        "returning the nested def without calling it stays fail-closed"
+        "returning the nested def without calling it stays fail-closed for parent-call reach"
+    );
+    let returned = |qualified: &str| -> Result<bool, String> {
+        owners
+            .iter()
+            .find(|owner| owner.qualified_name == qualified)
+            .map(|owner| owner.nested_returned_by_parent)
+            .ok_or_else(|| format!("owner {qualified} missing"))
+    };
+    assert!(
+        returned("returns_callable.inner4")?,
+        "returning only the nested def marks nested_returned_by_parent"
+    );
+    assert!(
+        !returned("rebound_return.inner8")?,
+        "a rebound nested name is not a stable factory return"
+    );
+    assert!(
+        !returned("calls.inner")?,
+        "a nested def the parent calls is not a factory return"
     );
     assert!(
         !flag("unused_sibling.inner5")?,

@@ -5949,3 +5949,35 @@ fn the_owner_file_is_forbidden_unless_it_is_the_edit_surface() -> Result<(), Str
     }
     Ok(())
 }
+
+/// #22077: a root package whose workspace `default-members` omits it must still
+/// get a suggested command Cargo runs for that package, not the defaults.
+#[test]
+fn suggested_test_command_targets_the_owning_package_manifest() -> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|err| format!("tempdir: {err}"))?;
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"rootpkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         [workspace]\nmembers = [\"crates/b\"]\ndefault-members = [\"crates/b\"]\n",
+    )
+    .map_err(|err| format!("write root Cargo.toml: {err}"))?;
+    let entry = weakly_gripped_classified();
+    let root_text = root.path().to_string_lossy().into_owned();
+    let json = render_agent_seam_packet_json_with_context(
+        &entry,
+        PacketCommandContext::Standalone { root: &root_text },
+    );
+    let value = parsed_envelope(&json)?;
+    let packet = &value["packets"][0];
+    let recommended_name = packet["recommended_test"]["name"]
+        .as_str()
+        .ok_or_else(|| format!("packet has no recommended test name: {json}"))?;
+    assert_eq!(
+        packet["suggested_test_command"],
+        serde_json::json!(format!(
+            "cargo test --manifest-path Cargo.toml -p rootpkg {}",
+            crate::agent::loop_commands::shell_arg(recommended_name)
+        ))
+    );
+    Ok(())
+}

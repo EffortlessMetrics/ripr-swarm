@@ -26,7 +26,6 @@
 //! assignment all refuse.
 
 use super::mock_payload_guard::{identifier_offsets, is_identifier_part, owner_body_from_mask};
-use super::ts_mask_literals_and_comments;
 
 /// `true` when the changed statement `line_text` of the owner `owner_source`
 /// is a top-level `return` or `const` whose value reaches the first `return`.
@@ -40,7 +39,7 @@ pub(super) fn default_reaches_result(
 
 fn reaches_result(owner_source: &str, line_text: &str, params: &[String]) -> Option<()> {
     let head = line_text.trim();
-    let masked = ts_mask_literals_and_comments(owner_source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(owner_source);
     if masked.len() != owner_source.len() {
         return None;
     }
@@ -162,6 +161,45 @@ fn reaches_result(owner_source: &str, line_text: &str, params: &[String]) -> Opt
             && has_top_level(&after[1..], ':')
     };
     admitted.then_some(())
+}
+
+/// `true` when the statement that starts line `line_index` of the masked owner
+/// is one of the owner body's own statements: outside every bracket pair, and
+/// not the braceless arm of an `if`, `else`, loop, `case` or label. Every call
+/// that gets that far runs it, whatever its input. An unclear shape refuses.
+pub(super) fn is_owner_body_statement(masked: &str, line_index: usize) -> bool {
+    let Some(body) = owner_body_from_mask(masked) else {
+        return false;
+    };
+    let mut base = masked.len() - body.len();
+    let mut text = body.as_str();
+    // An arrow with a block body: the statements are inside its braces.
+    if let Some(block) = text.trim_start().strip_prefix('{') {
+        base += text.len() - block.len();
+        text = block;
+    }
+    let mut lines = masked.split_inclusive('\n');
+    let above: usize = lines.by_ref().take(line_index).map(str::len).sum();
+    let Some(line) = lines.next() else {
+        return false;
+    };
+    let Some(at) = (above + line.len() - line.trim_start().len()).checked_sub(base) else {
+        return false;
+    };
+    let Some(tree) = Tree::new(text) else {
+        return false;
+    };
+    if at >= tree.text.len() || !tree.enclosing(at).is_empty() {
+        return false;
+    }
+    let before = tree.text[..at].trim_end();
+    if before.ends_with(')') {
+        // `if (..)`, `for (..)`, `for await (..)`: the line is its arm.
+        return tree.pair_closing_at(before.len() - 1).is_some_and(|open| {
+            !["if", "for", "while", "with", "await"].contains(&trailing_word(&tree.text[..open]))
+        });
+    }
+    !before.ends_with(':') && !["else", "do"].contains(&trailing_word(before))
 }
 
 /// `true` when `target` occurs in `text` outside every bracket pair.

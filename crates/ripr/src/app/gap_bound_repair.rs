@@ -155,7 +155,7 @@ pub(crate) fn default_check_output(
         retry
     });
     let git_timeout = input.git_timeout;
-    let mut output = super::check_with_progress_core(input, config, scope, None)
+    let mut output = super::check_with_progress_core(input, config, scope, None, false)
         .map_err(|error| error.to_string())?;
     if let Some(retry) = rescope_input
         && super::diff_source::last_commit_fallback_applies(&output, root, git_timeout)
@@ -164,7 +164,7 @@ pub(crate) fn default_check_output(
         // the shown output; this caller shows none of check's stderr, so
         // they are dropped either way.
         let (retried, _disclosures) = crate::analysis::capture_disclosures(|| {
-            super::check_with_progress_core(retry, config, scope, None)
+            super::check_with_progress_core(retry, config, scope, None, false)
         });
         if let Ok(retried) = retried
             && retried
@@ -269,6 +269,40 @@ pub(crate) fn startable_python_gap_record(
     }
 }
 
+/// The ids of every Python finding in `output` that
+/// [`startable_python_gap_record`] admits, for a surface that lists many
+/// findings at once (the editor): the run is rendered once instead of once per
+/// finding. An `exposed` finding never starts a repair, as in `ripr check`.
+pub(crate) fn startable_python_finding_ids(
+    output: &super::CheckOutput,
+    config: &crate::config::RiprConfig,
+) -> std::collections::BTreeSet<String> {
+    let may_start = |finding: &Finding| {
+        finding.class != crate::domain::ExposureClass::Exposed
+            && crate::output::python_repair_card::python_repair_card(finding).is_some()
+    };
+    if !output.findings.iter().any(may_start) {
+        return std::collections::BTreeSet::new();
+    }
+    let mut candidates = output.clone();
+    candidates.findings.retain(may_start);
+    let check_json = crate::output::json::render_with_config(&candidates, config, None);
+    let records = python_check_records(&check_json, &output.root.to_string_lossy());
+    candidates
+        .findings
+        .iter()
+        .filter(|finding| {
+            finding.canonical_gap.as_ref().is_some_and(|gap| {
+                matches!(
+                    resolve_python_gap_start(&output.findings, &records, &gap.id),
+                    GapStartLookup::Ready(_)
+                )
+            })
+        })
+        .map(|finding| finding.id.clone())
+        .collect()
+}
+
 /// Resolve a canonical Python `gap_id` among one check run's `findings`
 /// (#10373). The record is the one the gap ledger projects from the same
 /// run's check JSON (`check_json`, the before snapshot's own bytes) for
@@ -281,6 +315,22 @@ pub(crate) fn lookup_python_gap_start(
     findings: &[Finding],
     check_json: &str,
     root: &str,
+    gap_id: &str,
+) -> GapStartLookup {
+    resolve_python_gap_start(findings, &python_check_records(check_json, root), gap_id)
+}
+
+/// The Python gap records one check run projects, or why it projects none.
+fn python_check_records(check_json: &str, root: &str) -> Result<Vec<GapRecord>, String> {
+    let mut records =
+        crate::output::gap_decision_ledger::check_output_gap_records(check_json, root)?;
+    records.retain(|record| record.language == "python");
+    Ok(records)
+}
+
+fn resolve_python_gap_start(
+    findings: &[Finding],
+    records: &Result<Vec<GapRecord>, String>,
     gap_id: &str,
 ) -> GapStartLookup {
     let mut matching = findings.iter().filter(|finding| {
@@ -304,27 +354,26 @@ pub(crate) fn lookup_python_gap_start(
                 .to_string(),
         };
     }
-    let records =
-        match crate::output::gap_decision_ledger::check_output_gap_records(check_json, root) {
-            Ok(records) => records,
-            Err(error) => {
-                return GapStartLookup::NotReady {
-                    reason: format!("the check findings project no gap records: {error}"),
-                };
-            }
-        };
+    let records = match records {
+        Ok(records) => records,
+        Err(error) => {
+            return GapStartLookup::NotReady {
+                reason: format!("the check findings project no gap records: {error}"),
+            };
+        }
+    };
     let mut records = records
-        .into_iter()
-        .filter(|record| record.language == "python" && record.canonical_gap_id == gap_id);
+        .iter()
+        .filter(|record| record.canonical_gap_id == gap_id);
     let (Some(record), None) = (records.next(), records.next()) else {
         return GapStartLookup::NotReady {
             reason: "the finding projects no single complete Python repair record".to_string(),
         };
     };
-    match validate_agent_gap_record_packet(&record) {
-        Ok(()) => GapStartLookup::Ready(Box::new(record)),
+    match validate_agent_gap_record_packet(record) {
+        Ok(()) => GapStartLookup::Ready(Box::new(record.clone())),
         Err(reason) => GapStartLookup::NotReady {
-            reason: python_not_ready_reason(finding, &record, reason),
+            reason: python_not_ready_reason(finding, record, reason),
         },
     }
 }

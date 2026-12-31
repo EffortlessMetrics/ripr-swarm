@@ -1,0 +1,7 @@
+# RIPR-SPEC-0014: guidance judged beside a gap ledger (#21681, #22086).
+[[extend]]
+id = "RIPR-SPEC-0014"
+tests = [
+  "crates/ripr/tests/check_guidance_parity.rs::a_capped_review_beside_a_gap_ledger_keeps_its_limits",
+  "crates/ripr/src/output/gate/tests.rs::a_ledger_record_for_the_other_seam_of_a_gap_does_not_name_a_finding",
+]

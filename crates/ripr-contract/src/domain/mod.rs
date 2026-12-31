@@ -62,7 +62,8 @@ pub use classification::{
     BUILD_SCRIPT_NO_STATIC_PATH_NEXT_STEP, CALLEE_ONLY_REACH_PREFIX,
     LIMITATION_ANALYZER_ROUTE_PREFIX, LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX,
     LIMITATION_HELPER_BOUNDARY_PREFIX, LIMITATION_LAST_ESTABLISHED_EDGE_PREFIX,
-    LIMITATION_NON_CLAIM_PREFIX, NO_STATIC_PATH_NEXT_STEP, TRANSITIVE_REACH_WITNESS_PREFIX,
+    LIMITATION_NON_CLAIM_PREFIX, NO_STATIC_PATH_NEXT_STEP, REMOVED_FUNCTION_STILL_CALLED,
+    TRANSITIVE_REACH_WITNESS_PREFIX,
 };
 pub use command_spec::{
     CancellationPolicy, CommandAuthorityBoundary, CommandCostClass, CommandExecutionMode,
@@ -73,8 +74,8 @@ pub use command_spec::{
 };
 pub use command_spec::{
     command_tokens, python_pytest_verify_display, python_pytest_verify_display_for,
-    python_unittest_verify_display, shell_quote_file_arg_for_host,
-    verify_config_path_is_package_local,
+    python_pytest_verify_display_for_unittest_label, python_unittest_verify_display,
+    shell_quote_file_arg_for_host, verify_config_path_is_package_local,
 };
 pub use confidence_basis::ConfidenceCap;
 pub use confidence_basis::{
@@ -120,7 +121,7 @@ pub use language::perl_fact_packet_guidance;
 pub use language::{LanguageId, LanguageStatus, OwnerKind, StaticLimitKind};
 pub use language::{
     PERL_FACT_EXPORTER, enablement_tip_keeps_rust, enablement_tip_languages,
-    format_languages_enabled_toml, rust_markers_at,
+    enablement_tip_nested_cargo, format_languages_enabled_toml, rust_markers_at,
 };
 pub use language::{
     PYTEST_VERIFY_INTERPRETERS, PYTEST_VERIFY_PROGRAM, is_pytest_verify_command,

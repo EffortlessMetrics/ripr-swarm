@@ -95,6 +95,8 @@ pub(crate) fn fixture_crate_dir(path: &Path) -> Option<String> {
 /// Reads a manifest as a table. Missing, non-regular, oversized or unparseable
 /// manifests answer `None`: the disclosure only ever under-names.
 fn read_manifest(path: &Path) -> Option<toml::Table> {
+    #[cfg(test)]
+    MANIFEST_READS.with(|reads| reads.set(reads.get() + 1));
     if crate::analysis::committed_source::committed_bytes_at(path).is_none() {
         let metadata = std::fs::metadata(path).ok()?;
         if !metadata.is_file() || metadata.len() > MAX_MANIFEST_BYTES {
@@ -103,6 +105,18 @@ fn read_manifest(path: &Path) -> Option<toml::Table> {
     }
     let text = crate::analysis::committed_source::read_text_at(path).ok()?;
     text.parse::<toml::Table>().ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Manifests [`read_manifest`] was asked for on this thread.
+    static MANIFEST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Manifest reads on this thread so far.
+#[cfg(test)]
+pub(crate) fn manifest_reads() -> usize {
+    MANIFEST_READS.with(std::cell::Cell::get)
 }
 
 /// Whether the crate at `crate_dir` (relative to `root`) declares `trybuild`

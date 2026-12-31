@@ -30,7 +30,7 @@ fn analyze(
     analyze_with_test(label, source, CART_TEST_PY, added, removed)
 }
 
-fn analyze_with_test(
+pub(super) fn analyze_with_test(
     label: &str,
     source: &str,
     test_source: &str,
@@ -2710,5 +2710,34 @@ fn wrapped_import_row_replacing_a_row_keeps_its_pairing() -> Result<(), String> 
         vec![line(2, 2, "    dedent,")],
     )?;
     assert_eq!(base_side(&findings), Vec::new(), "{findings:?}");
+    Ok(())
+}
+
+/// #22550: the two multiline-string readers lexed the whole file again for
+/// each changed line. Only a line that a multiline string holds needs them.
+#[test]
+fn changed_lines_outside_a_string_do_not_scan_the_file_again() -> Result<(), String> {
+    let scans = |rows: usize| -> Result<usize, String> {
+        let mut source = String::from("def capped_total(prices):\n    total = 0\n");
+        let mut removed = Vec::new();
+        for row in 0..rows {
+            let number = row + 3;
+            source.push_str(&format!("    if total >= {row}: total += 1\n"));
+            removed.push(line(
+                number,
+                3,
+                &format!("    if total > {row}: total += 1"),
+            ));
+        }
+        source.push_str("    return total\n");
+        let added: Vec<usize> = (3..3 + rows).collect();
+        let before = super::no_behavior::STRING_LINE_SCANS.get();
+        let findings = analyze("string-scans", &source, &added, removed)?;
+        assert!(findings.len() >= rows, "{} findings", findings.len());
+        Ok(super::no_behavior::STRING_LINE_SCANS.get() - before)
+    };
+    let few = scans(4)?;
+    assert!(few > 0, "the adapter must run on this thread");
+    assert_eq!(few, scans(40)?);
     Ok(())
 }

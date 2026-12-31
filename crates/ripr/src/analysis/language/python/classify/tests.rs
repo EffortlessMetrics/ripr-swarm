@@ -2416,17 +2416,20 @@ fn an_integer_equivalent_rewrite_needs_the_row_its_shifted_bound_moves_to() -> R
     // Controls: a behavior change, and a shift onto the equality point.
     for (new, old, row) in [
         ("amount > 99", "amount >= 99", "(99, 5)"),
-        (
-            "amount > 99 or amount == 7",
-            "amount >= 100 and amount == 7",
-            "(99, 5)",
-        ),
         ("amount < 100", "amount <= 99", "(100, 5)"),
         ("amount >= 100", "amount > 99", "(100, 0)"),
     ] {
         let control = finding(new, old, row)?;
         assert_eq!(control.class, ExposureClass::Exposed, "{new}: {control:?}");
     }
+    // 99 takes the same branch with both conditions, so it notices nothing
+    // (#23015).
+    let missed = finding(
+        "amount > 99 or amount == 7",
+        "amount >= 100 and amount == 7",
+        "(99, 5)",
+    )?;
+    assert_eq!(missed.class, ExposureClass::WeaklyExposed, "{missed:?}");
     // A conditional return: the same rewrite needs the shifted row, but one
     // that also changes a branch value is a behavior change.
     let conditional = |old_else: &str| {
@@ -2472,22 +2475,18 @@ fn parametrize_case_on_boundary_stays_exposed() -> Result<(), String> {
 /// the call. Since #15287 that unread input fails closed to weak.
 #[test]
 fn uncertain_parametrize_cases_fail_closed() -> Result<(), String> {
-    for tests in [
-        "import pytest\nfrom src.subject import bulk_discount\n\nCASES = [(50, 0.0)]\n\n@pytest.mark.parametrize(\"quantity, rate\", CASES)\ndef test_bulk_discount(quantity, rate):\n    assert bulk_discount(quantity) == rate\n",
-        "import pytest\nfrom src.subject import bulk_discount\n\n@pytest.mark.parametrize(\"quantity\", [50])\ndef test_bulk_discount(quantity):\n    quantity = quantity * 2\n    assert bulk_discount(quantity) == 0.0\n",
-    ] {
-        let finding = classify_case(
-            DISCOUNT_SOURCE,
-            tests,
-            2,
-            "    if quantity > 100:",
-            "    if quantity >= 100:",
-        )?;
-        assert_owner(&finding, "bulk_discount");
-        // #15287: argvalues the reader cannot certify are unreadable inputs,
-        // which fail closed instead of keeping the oracle's `exposed`.
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
-    }
+    let tests = "import pytest\nfrom src.subject import bulk_discount\n\n@pytest.mark.parametrize(\"quantity\", [50])\ndef test_bulk_discount(quantity):\n    quantity = quantity * 2\n    assert bulk_discount(quantity) == 0.0\n";
+    let finding = classify_case(
+        DISCOUNT_SOURCE,
+        tests,
+        2,
+        "    if quantity > 100:",
+        "    if quantity >= 100:",
+    )?;
+    assert_owner(&finding, "bulk_discount");
+    // #15287: argvalues the reader cannot certify are unreadable inputs,
+    // which fail closed instead of keeping the oracle's `exposed`.
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{tests}");
     Ok(())
 }
 
@@ -8977,7 +8976,23 @@ def test_pad(args, expected):
     assert pad(*args) == expected
 ",
     )?;
-    assert_eq!(named.class, ExposureClass::StaticUnknown, "{named:?}");
+    assert_eq!(named.class, ExposureClass::Exposed, "{named:?}");
+    let mutated_named = classify_splat_length_module(
+        SPLAT_LENGTH_OWNER,
+        "import pytest
+from src.subject import pad
+ROWS = [([[1, 2]], 'pair')]
+ROWS.append(([[1]], 'other'))
+@pytest.mark.parametrize('args, expected', ROWS)
+def test_pad(args, expected):
+    assert pad(*args) == expected
+",
+    )?;
+    assert_ne!(
+        mutated_named.class,
+        ExposureClass::Exposed,
+        "{mutated_named:?}"
+    );
     Ok(())
 }
 

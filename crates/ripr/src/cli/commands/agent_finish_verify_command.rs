@@ -61,7 +61,7 @@ fn packet_verify_command_line(root: &Path, receipt: &str) -> Option<String> {
     let bound_digest = recorded("/repair_attempt/packet_sha256")?;
     let (text, command_field) = BOUND_PACKETS.iter().find_map(|(artifact, field)| {
         let (bytes, text) =
-            crate::bounded_input::read_artifact_bytes_and_text(root.join(artifact)).ok()?;
+            crate::bounded_input::read_regular_artifact_bytes_and_text(root.join(artifact)).ok()?;
         (sha256(&bytes) == bound_digest).then_some((text, *field))
     })?;
     let packet: serde_json::Value = serde_json::from_str(&text).ok()?;

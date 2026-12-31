@@ -1,8 +1,10 @@
 //! Method calls a function makes through a typed receiver, read from one
 //! module's parse (#19633, extended #11914):
 //!
-//! - `wrapper.indent_only(...)` when `wrapper` binds once to `TextWrapper()`
-//!   in the module or to a once-imported class name;
+//! - `TextWrapper().indent_only(...)` on an object built in place, and
+//!   `wrapper.indent_only(...)` when `wrapper` binds once to `TextWrapper()`
+//!   in the function or in a statement of the module's own body, where the
+//!   class is one of the module or a once-imported class name;
 //! - `out.flags.is_(...)` when `out: Output` and `self.flags = Flags()` in
 //!   `Output.__init__`.
 //!
@@ -16,7 +18,10 @@
 //! nowhere else in the function, or a local the function binds exactly once,
 //! in a statement of its own body, to a direct construction of such a class.
 //! A `nonlocal` or `global` declaration of the receiver's name in the function
-//! drops it. That class's single, undecorated `__init__`
+//! drops it. Or it is a name the module binds exactly once, in a plain
+//! assignment of its own body, to such a construction, that no `global`
+//! declaration, walrus or attribute store of the module names and no parameter
+//! or binding of the function hides. That class's single, undecorated `__init__`
 //! assigns the attribute directly, `self.<attr> = <Class>(...)`, and nothing
 //! in the module stores an attribute of that name again, on any receiver.
 //! Both classes are written without bases, keywords, decorators or an
@@ -249,6 +254,28 @@ pub(super) fn receiver_method_callees(
         }
         imported_bindings.contains_key(class) && !stores.contains_key(method)
     };
+    // `_parser = Parser()` in the module's own body, for a name nothing in the
+    // module binds again (#21667).
+    let module_receivers: Vec<(&str, &str)> = module
+        .iter()
+        .filter_map(|stmt| {
+            let Stmt::Assign(assign) = stmt else {
+                return None;
+            };
+            let ([Expr::Name(name)], Expr::Call(call)) =
+                (assign.targets.as_slice(), assign.value.as_ref())
+            else {
+                return None;
+            };
+            let Expr::Name(constructed) = call.func.as_ref() else {
+                return None;
+            };
+            let class = constructed.id.as_str();
+            (bound_once(name.id.as_str())
+                && (classes.contains_key(class) || imported_bindings.contains_key(class)))
+            .then_some((name.id.as_str(), class))
+        })
+        .collect();
     let mut scan = |qualified: String,
                     args: &ast::Arguments,
                     body: &[Stmt],
@@ -328,10 +355,21 @@ pub(super) fn receiver_method_callees(
                 receivers.push((local, class, assign.range().end()));
             }
         }
+        // An object the module binds once, read by a function that does not
+        // bind its name (#21667).
+        for (name, class) in &module_receivers {
+            if !binds_parameter(args, name) && !rebinds(body, name, false) {
+                receivers.push((*name, *class, TextSize::default()));
+            }
+        }
         // A lambda parameter or a comprehension target of the same name is
         // another object where it is read.
+        let mut shadowed: Vec<String> = Vec::new();
         own_scope_expressions(body, &mut |expr| {
-            let mut shadow = |name: &str| receivers.retain(|(receiver, _, _)| *receiver != name);
+            let mut shadow = |name: &str| {
+                receivers.retain(|(receiver, _, _)| *receiver != name);
+                shadowed.push(name.to_string());
+            };
             match expr {
                 Expr::Lambda(lambda) => {
                     // A walrus in a default runs where the lambda is written.
@@ -368,7 +406,32 @@ pub(super) fn receiver_method_callees(
                 _ => {}
             }
         });
-        if receivers.is_empty() {
+        // `Parser().run(...)`: the class an object built in place is of
+        // (#21667).
+        let built_class = |constructed: &Expr| -> Option<String> {
+            let Expr::Name(constructed) = constructed else {
+                return None;
+            };
+            let name = constructed.id.as_str();
+            let known = classes.contains_key(name) || imported_bindings.contains_key(name);
+            (known
+                && !binds_parameter(args, name)
+                && !rebinds(body, name, false)
+                && !shadowed.iter().any(|bound| bound == name))
+            .then(|| name.to_string())
+        };
+        let mut builds_in_place = false;
+        own_scope_expressions(body, &mut |expr| {
+            builds_in_place |= matches!(
+                expr,
+                Expr::Attribute(method)
+                    if matches!(
+                        method.value.as_ref(),
+                        Expr::Call(construction) if built_class(&construction.func).is_some()
+                    )
+            );
+        });
+        if receivers.is_empty() && !builds_in_place {
             return;
         }
         // A lambda body or a generator expression runs only if something
@@ -411,6 +474,13 @@ pub(super) fn receiver_method_callees(
                     };
                     if callable_method(receiver_class, method_name) {
                         push_callee(&mut callees, receiver_class, method_name);
+                    }
+                }
+                Expr::Call(construction) => {
+                    if let Some(class) = built_class(&construction.func)
+                        && callable_method(&class, method_name)
+                    {
+                        push_callee(&mut callees, &class, method_name);
                     }
                 }
                 Expr::Attribute(attribute) => {

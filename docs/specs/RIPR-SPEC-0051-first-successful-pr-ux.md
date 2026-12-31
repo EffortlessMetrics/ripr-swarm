@@ -102,6 +102,13 @@ bounded, non-writing inspection may be offered when the selected head is live.
 Verified same-root zero-record projection retains its existing recovery route;
 this root check does not establish complete preview-corpus currentness.
 
+At a Cargo root, the missing gap ledger must come from `ripr check --json` when
+`base...head` changes production code of an enabled Python, TypeScript or
+JavaScript adapter and no Rust source or Cargo manifest: the repo-exposure
+report reads Rust alone. When both change, the Rust route stays and a no-action
+reason must say that the other languages were not read. When Git or the
+configuration cannot establish the changed files, the Rust route stays.
+
 The packet must answer these reviewer questions in stable, user-facing terms:
 
 | Question | Required answer |
@@ -481,6 +488,10 @@ Stale or wrong-root artifact:
 
 - Given a stale or wrong-root gap ledger, the packet suppresses repair
   interruption and shows a refresh or rerun command.
+- Given evidence for the current revision that is older than the changed source
+  or the test file it names, the packet reports `stale_artifact` and the command
+  that writes the evidence again. Rust, Python, TypeScript and JavaScript
+  evidence follow the same rule.
 
 Version-mismatched start-here packet:
 

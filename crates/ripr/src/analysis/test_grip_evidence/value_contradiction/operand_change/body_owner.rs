@@ -51,12 +51,13 @@ enum Exit {
 }
 
 impl BodyOwner {
-    /// `edit` is the baseline and the current text of the changed expression.
-    pub(super) fn read(current: &str, baseline: &str, edit: (&str, &str)) -> Option<Self> {
+    /// `edit` is the baseline and the current text of the changed expression,
+    /// which only [`Self::condition_differs`] reads.
+    pub(super) fn read(current: &str, baseline: &str, edit: Option<(&str, &str)>) -> Option<Self> {
         Some(Self {
             current: Body::read(current)?,
             baseline: Body::read(baseline)?,
-            edit: parse_operand(edit.0).zip(parse_operand(edit.1)),
+            edit: edit.and_then(|(before, after)| parse_operand(before).zip(parse_operand(after))),
         })
     }
 

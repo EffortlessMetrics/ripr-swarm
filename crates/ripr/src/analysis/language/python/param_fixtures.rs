@@ -48,8 +48,8 @@ use super::parametrize::PythonParametrizeCases;
 use super::related_tests::text_binds_name;
 use super::source_utils::text_for_range;
 use super::{PythonFramework, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::{Mode, parse};
 use std::collections::BTreeMap;
 
 /// One literal `params=` row: its source text and, for a tuple row, the
@@ -245,6 +245,7 @@ fn literal_param_cases(
     let cases = PythonParametrizeCases {
         cases: cases?,
         dropped_expected_failures: false,
+        inline_only: false,
         may_have_more: false,
     }
     .excluding_body_bindings(unpack.rest)?;
@@ -375,6 +376,7 @@ pub(super) fn unpacked_parametrize_cases(
     let cases = PythonParametrizeCases {
         cases: unpacked?,
         dropped_expected_failures: cases.dropped_expected_failures,
+        inline_only: false,
         may_have_more: cases.may_have_more,
     }
     .excluding_body_bindings(unpack.rest)?;
