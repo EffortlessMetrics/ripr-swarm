@@ -9,8 +9,9 @@
 //! - every input it passes gives both versions the same answer, which the
 //!   caller asks of the rule itself; or
 //! - each of its calls stands alone, or in a check that any returned value
-//!   passes (`is not None`, `isinstance`), or in an `assert` that comes out
-//!   alike for the old and for the new result.
+//!   passes (`is not None`, `isinstance`), or in an `assert`, or a method of
+//!   `unittest`, that comes out alike for the old and for the new result. A
+//!   loop over `range(5)` or a written list is asked for each of its values.
 //!
 //! Everything else may notice, and the credit stays.
 
@@ -59,6 +60,9 @@ struct Calls<'c> {
     method: bool,
     results: Option<&'c Results<'c>>,
 }
+
+/// How many values of a loop are asked one by one.
+const LOOP_LIMIT: usize = 64;
 
 /// The old and the new value of a name in an `assert`.
 type Known = Vec<(String, Value, Value)>;
@@ -119,7 +123,7 @@ impl<'c> Calls<'c> {
     }
 
     /// What one owner call returns on the two versions.
-    fn values(&self, expr: &Expr) -> Option<(Value, Value)> {
+    fn values(&self, expr: &Expr, known: &Known) -> Option<(Value, Value)> {
         let (results, Expr::Call(call)) = (self.results?, expr) else {
             return None;
         };
@@ -127,27 +131,55 @@ impl<'c> Calls<'c> {
         if self.method || !self.is_call(expr) {
             return None;
         }
+        // The name of a loop has one value on both versions.
+        let input = |argument: &Expr| {
+            let old = run(argument, &bindings(known, false))?;
+            (run(argument, &bindings(known, true))? == old).then_some(old)
+        };
         let mut bound: Vec<(String, Value)> = Vec::new();
         for (index, argument) in call.args.iter().enumerate() {
             let parameter = self.owner.parameters.get(index)?;
             if parameter.keyword_only {
                 return None;
             }
-            bound.push((parameter.name.clone(), run(argument, &[])?));
+            bound.push((parameter.name.clone(), input(argument)?));
         }
         for keyword in &call.keywords {
             let name = keyword.arg.as_ref()?.to_string();
-            bound.push((name, run(&keyword.value, &[])?));
+            bound.push((name, input(&keyword.value)?));
         }
         results(&bound)
     }
 
     fn noticed_in(&self, body: &[Stmt]) -> bool {
-        // `result = total(3)`, then an `assert` on `result`.
-        let mut known = Known::new();
+        self.noticed_with(body, Known::new())
+    }
+
+    /// `known` holds `result` of `result = total(3)`, and `n` of a loop.
+    fn noticed_with(&self, body: &[Stmt], mut known: Known) -> bool {
         body.iter().any(|statement| match statement {
             Stmt::Expr(alone) if self.is_call(&alone.value) => {
-                self.arguments_name(&alone.value) || !self.settled(&alone.value)
+                self.arguments_name(&alone.value) || !self.settled(&alone.value, &known)
+            }
+            Stmt::Expr(alone) if asserted(&alone.value).is_some() => {
+                self.touches(&alone.value, &known)
+                    && asserted(&alone.value).is_none_or(|check| !self.passes_alike(&check, &known))
+            }
+            Stmt::For(each) if each.orelse.is_empty() && only_checks(&each.body) => {
+                let (Expr::Name(target), Some(values)) =
+                    (each.target.as_ref(), loop_values(&each.iter))
+                else {
+                    return self.mentions(statement, &mut known);
+                };
+                known.retain(|(name, ..)| name != target.id.as_str());
+                values.into_iter().any(|value| {
+                    let mut known = known.clone();
+                    known.push((target.id.to_string(), value.clone(), value));
+                    self.noticed_with(&each.body, known)
+                })
+            }
+            Stmt::With(with) if is_sub_test(with) && only_checks(&with.body) => {
+                self.noticed_with(&with.body, known.clone())
             }
             Stmt::Assert(check) => {
                 self.touches(&check.test, &known) && !self.passes_alike(&check.test, &known)
@@ -160,7 +192,7 @@ impl<'c> Calls<'c> {
                     return true;
                 }
                 known.retain(|(name, ..)| name != target.id.as_str());
-                match self.values(&assign.value) {
+                match self.values(&assign.value, &known) {
                     Some((old, new)) => {
                         known.push((target.id.to_string(), old, new));
                         false
@@ -177,14 +209,21 @@ impl<'c> Calls<'c> {
                 false
             }
             Stmt::With(with) if self.pins_an_earlier_raise(with) => false,
-            other => {
-                let mut touched = false;
-                visit_exprs_in_statements(std::slice::from_ref(other), &mut |expr| {
-                    touched |= self.touches(expr, &known);
-                });
-                touched
-            }
+            other => self.mentions(other, &mut known),
         })
+    }
+
+    /// Whether a statement that is not read any further may see the change.
+    fn mentions(&self, statement: &Stmt, known: &mut Known) -> bool {
+        let mut touched = false;
+        visit_exprs_in_statements(std::slice::from_ref(statement), &mut |expr| {
+            touched |= self.touches(expr, known);
+            // It may give the name another value.
+            if let Expr::Name(name) = expr {
+                known.retain(|(known, ..)| known != name.id.as_str());
+            }
+        });
+        touched
     }
 
     /// `with pytest.raises(ValueError): total(-1)`. The edited value makes no
@@ -222,11 +261,14 @@ impl<'c> Calls<'c> {
                 .any(|keyword| self.named_in(&keyword.value))
     }
 
+    /// Whether `expr` names the owner, or a name that the change moves.
     fn touches(&self, expr: &Expr, known: &Known) -> bool {
         let mut found = self.named_in(expr);
         walk_expr(expr, &mut |part| {
             found |= matches!(part, Expr::Name(name)
-                if known.iter().any(|(known, ..)| known == name.id.as_str()));
+                if known
+                    .iter()
+                    .any(|(known, old, new)| old != new && known == name.id.as_str()));
         });
         found
     }
@@ -236,6 +278,9 @@ impl<'c> Calls<'c> {
         if self.any_value_passes(test, known) {
             return true;
         }
+        if let Some(alike) = self.every_alike(test, known) {
+            return alike;
+        }
         let mut known = known.clone();
         let Some(test) = self.with_names(test, &mut known) else {
             return false;
@@ -244,10 +289,47 @@ impl<'c> Calls<'c> {
         matches!((side(false), side(true)), (Some(old), Some(new)) if old == new)
     }
 
+    /// Whether each value of `all(total(n) >= 0 for n in range(5))` comes out
+    /// alike. `None` for any other check.
+    fn every_alike(&self, test: &Expr, known: &Known) -> Option<bool> {
+        let Expr::Call(call) = test else {
+            return None;
+        };
+        let ([argument], []) = (call.args.as_slice(), call.keywords.as_slice()) else {
+            return None;
+        };
+        if !matches!(call.func.as_ref(), Expr::Name(name) if matches!(name.id.as_str(), "all" | "any"))
+        {
+            return None;
+        }
+        let (each, generators) = match argument {
+            Expr::GeneratorExp(made) => (&made.elt, &made.generators),
+            Expr::ListComp(made) => (&made.elt, &made.generators),
+            _ => return None,
+        };
+        let [generator] = generators.as_slice() else {
+            return None;
+        };
+        let Expr::Name(target) = &generator.target else {
+            return None;
+        };
+        if generator.is_async || !generator.ifs.is_empty() {
+            return None;
+        }
+        Some(loop_values(&generator.iter)?.into_iter().all(|value| {
+            let mut known = known.clone();
+            known.retain(|(name, ..)| name != target.id.as_str());
+            known.push((target.id.to_string(), value.clone(), value));
+            self.passes_alike(each, &known)
+        }))
+    }
+
     /// Whether `expr` gives a value on both versions. An edited number may raise
     /// on one of them (`10 // (size % 4)`), which any test notices.
-    fn settled(&self, expr: &Expr) -> bool {
-        self.results.is_none() || matches!(expr, Expr::Name(_)) || self.values(expr).is_some()
+    fn settled(&self, expr: &Expr, known: &Known) -> bool {
+        self.results.is_none()
+            || matches!(expr, Expr::Name(_))
+            || self.values(expr, known).is_some()
     }
 
     /// `total(3) is not None`, `isinstance(total(3), int)`.
@@ -263,12 +345,12 @@ impl<'c> Calls<'c> {
                     && matches!(compare.comparators.as_slice(),
                         [Expr::Constant(none)] if matches!(none.value, Constant::None))
                     && returned(&compare.left)
-                    && self.settled(&compare.left)
+                    && self.settled(&compare.left, known)
             }
             Expr::Call(call) => {
                 matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "isinstance")
                     && matches!(call.args.as_slice(), [value, kinds]
-                        if returned(value) && self.settled(value) && !self.touches(kinds, known))
+                        if returned(value) && self.settled(value, known) && !self.touches(kinds, known))
             }
             _ => false,
         }
@@ -278,10 +360,10 @@ impl<'c> Calls<'c> {
     /// two results.
     fn with_names(&self, test: &Expr, known: &mut Known) -> Option<Expr> {
         if self.is_call(test) {
-            let (old, new) = self.values(test)?;
+            let (old, new) = self.values(test, known)?;
             return Some(named(ast::Ranged::range(test), old, new, known));
         }
-        if let Some(member) = one_of(test) {
+        if let Some(member) = one_of(test, known) {
             return self.with_names(&member, known);
         }
         if let Expr::Call(call) = test {
@@ -312,6 +394,7 @@ impl<'c> Calls<'c> {
         }
         Some(test)
     }
+
     /// `abs(total(3))`, as a name for its two results.
     fn with_size(&self, call: &ast::ExprCall, known: &mut Known) -> Option<Expr> {
         let ([argument], []) = (call.args.as_slice(), call.keywords.as_slice()) else {
@@ -355,24 +438,29 @@ fn named(
     })
 }
 
-/// `value in (0, 3)` as `value == 0 or value == 3`.
-fn one_of(test: &Expr) -> Option<Expr> {
+/// `value in (0, 3)` as `value == 0 or value == 3`, and the same for `range(4)`.
+fn one_of(test: &Expr, known: &mut Known) -> Option<Expr> {
     let Expr::Compare(compare) = test else {
         return None;
     };
-    let (
-        [CmpOp::In],
-        [Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. })],
-    ) = (compare.ops.as_slice(), compare.comparators.as_slice())
-    else {
+    let ([CmpOp::In], [members]) = (compare.ops.as_slice(), compare.comparators.as_slice()) else {
         return None;
     };
-    let values = elts.iter().map(|member| {
+    let members = match members {
+        Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
+            elts.clone()
+        }
+        _ => loop_values(members)?
+            .into_iter()
+            .map(|value| named(compare.range, value.clone(), value, known))
+            .collect(),
+    };
+    let values = members.into_iter().map(|member| {
         Expr::Compare(ast::ExprCompare {
             range: compare.range,
             left: compare.left.clone(),
             ops: vec![CmpOp::Eq],
-            comparators: vec![member.clone()],
+            comparators: vec![member],
         })
     });
     Some(Expr::BoolOp(ast::ExprBoolOp {
@@ -380,4 +468,110 @@ fn one_of(test: &Expr) -> Option<Expr> {
         op: ast::BoolOp::Or,
         values: values.collect(),
     }))
+}
+
+/// The values of a written list or tuple, or of `range(..)` of numbers.
+fn loop_values(iterated: &Expr) -> Option<Vec<Value>> {
+    let call = match iterated {
+        Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
+            return (elts.len() <= LOOP_LIMIT)
+                .then(|| elts.iter().map(|value| run(value, &[])).collect())?;
+        }
+        Expr::Call(call) if call.keywords.is_empty() => call,
+        _ => return None,
+    };
+    if !matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "range") {
+        return None;
+    }
+    let mut numbers = Vec::new();
+    for argument in &call.args {
+        let Value::Int(number) = run(argument, &[])? else {
+            return None;
+        };
+        numbers.push(number);
+    }
+    let (start, stop, step) = match numbers.as_slice() {
+        [stop] => (0, *stop, 1),
+        [start, stop] => (*start, *stop, 1),
+        [start, stop, step] if *step != 0 => (*start, *stop, *step),
+        _ => return None,
+    };
+    let mut values = Vec::new();
+    let mut next = start;
+    while if step > 0 { next < stop } else { next > stop } {
+        if values.len() == LOOP_LIMIT {
+            return None;
+        }
+        values.push(Value::Int(next));
+        next = next.checked_add(step)?;
+    }
+    Some(values)
+}
+
+/// Whether the statements only check and call: none gives a name a value or
+/// leaves a loop.
+fn only_checks(body: &[Stmt]) -> bool {
+    body.iter().all(|statement| match statement {
+        Stmt::Assert(_) | Stmt::Expr(_) | Stmt::Pass(_) => true,
+        Stmt::With(with) => is_sub_test(with) && only_checks(&with.body),
+        _ => false,
+    })
+}
+
+/// `with self.subTest(n=n):`
+fn is_sub_test(with: &ast::StmtWith) -> bool {
+    matches!(with.items.as_slice(), [item] if item.optional_vars.is_none()
+        && matches!(&item.context_expr, Expr::Call(call)
+            if expr_full_name(&call.func).as_deref() == Some("self.subTest")
+                && call.args.iter().chain(call.keywords.iter().map(|keyword| &keyword.value))
+                    .all(|argument| matches!(argument, Expr::Name(_) | Expr::Constant(_)))))
+}
+
+/// What a method of `unittest` asks, as the condition of an `assert`:
+/// `self.assertLess(a, b)` is `a < b`.
+fn asserted(expr: &Expr) -> Option<Expr> {
+    let Expr::Call(call) = expr else {
+        return None;
+    };
+    if !call.keywords.is_empty() {
+        return None;
+    }
+    let name = expr_full_name(&call.func)?;
+    let method = name.strip_prefix("self.")?;
+    let first = call.args.first()?;
+    let compare = |op: CmpOp, right: &Expr| {
+        Expr::Compare(ast::ExprCompare {
+            range: call.range,
+            left: Box::new(first.clone()),
+            ops: vec![op],
+            comparators: vec![right.clone()],
+        })
+    };
+    let none = Expr::Constant(ast::ExprConstant {
+        range: call.range,
+        value: Constant::None,
+        kind: None,
+    });
+    match (method, call.args.as_slice()) {
+        ("assertTrue" | "assertFalse", [condition]) => Some(condition.clone()),
+        ("assertIsNone", [_]) => Some(compare(CmpOp::Is, &none)),
+        ("assertIsNotNone", [_]) => Some(compare(CmpOp::IsNot, &none)),
+        ("assertEqual", [_, right]) => Some(compare(CmpOp::Eq, right)),
+        ("assertNotEqual", [_, right]) => Some(compare(CmpOp::NotEq, right)),
+        ("assertGreater", [_, right]) => Some(compare(CmpOp::Gt, right)),
+        ("assertGreaterEqual", [_, right]) => Some(compare(CmpOp::GtE, right)),
+        ("assertLess", [_, right]) => Some(compare(CmpOp::Lt, right)),
+        ("assertLessEqual", [_, right]) => Some(compare(CmpOp::LtE, right)),
+        ("assertIn", [_, right]) => Some(compare(CmpOp::In, right)),
+        ("assertIsInstance", [_, _]) => {
+            let mut call = call.clone();
+            call.func = Box::new(Expr::Name(ast::ExprName {
+                range: call.range,
+                id: ast::Identifier::new("isinstance"),
+                ctx: ast::ExprContext::Load,
+            }));
+            Some(Expr::Call(call))
+        }
+        _ => None,
+    }
 }

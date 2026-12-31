@@ -4571,7 +4571,9 @@ on both versions: every input it passes gives the same answer on both, or each
 of its calls stands alone, stands in a check that any value passes
 (`is not None`, `isinstance`), in an `assert` that comes out alike for the old
 and the new result, or alone under a `raises` for `ValueError`, `TypeError` or
-`KeyError`.
+`KeyError`. The checks of `unittest` (`self.assertLess(total(3), 9)`) are read
+as the `assert` they stand for. In a `for` loop or an `all(..)` over `range(..)`
+of numbers or a written list, each value is tried.
 
 Limit: a function of another module that the owner calls and that calls the
 owner back is not seen, nor is a call through a module fetched at run time
