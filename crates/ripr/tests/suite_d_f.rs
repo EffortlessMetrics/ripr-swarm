@@ -128,6 +128,8 @@ mod field_match_selector;
 mod field_write_loop_and_unread;
 #[path = "field_write_seam.rs"]
 mod field_write_seam;
+#[path = "filter_and_map_by_name.rs"]
+mod filter_and_map_by_name;
 #[path = "finding_identity_contract.rs"]
 mod finding_identity_contract;
 #[path = "first_pr_nested_preview_project.rs"]

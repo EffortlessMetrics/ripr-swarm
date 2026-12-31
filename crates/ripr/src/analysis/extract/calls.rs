@@ -1,8 +1,11 @@
 mod function_alias;
+mod passed_by_name;
 pub(in crate::analysis) mod path_value_map;
 
 use function_alias::add_local_alias_calls;
 pub(crate) use function_alias::local_fn_pointer_call;
+pub(crate) use passed_by_name::method_runs_argument;
+use passed_by_name::{add_passed_by_name_calls, functions_run_by_method};
 use path_value_map::add_path_value_map_calls;
 
 use super::mask_comments_and_strings;
@@ -105,6 +108,7 @@ pub(crate) fn extract_call_facts(body: &str, start_line: usize) -> Vec<CallFact>
     let mut line_property_start = 0;
     let mut line_property_end = 0;
     let mut calls = Vec::new();
+    let mut passed = Vec::new();
     for (offset, (masked_line, original_line)) in masked
         .split_inclusive('\n')
         .zip(body.split_inclusive('\n'))
@@ -157,6 +161,11 @@ pub(crate) fn extract_call_facts(body: &str, start_line: usize) -> Vec<CallFact>
                 && let Some((start, end)) = call_name_bounds_before_paren(scan_line, i)
             {
                 let name = &scan_line[start..end];
+                passed.extend(
+                    functions_run_by_method(scan_line, start, name, i)
+                        .into_iter()
+                        .map(|path| (start_line + offset, path)),
+                );
                 // Facts on one line differ only by name (the text is the
                 // line), so a repeated name is the duplicate the final
                 // dedup would drop; skip it before allocating anything.
@@ -180,6 +189,9 @@ pub(crate) fn extract_call_facts(body: &str, start_line: usize) -> Vec<CallFact>
     }
     add_local_alias_calls(&masked, body, start_line, &mut calls);
     add_path_value_map_calls(&masked, body, start_line, &mut calls);
+    // Last: the dedup below keeps the first fact of a name on a line, and any
+    // fact above says more about the call than this one.
+    add_passed_by_name_calls(&passed, body, &mut calls);
     calls.sort_by(|a, b| a.line.cmp(&b.line).then(a.name.cmp(&b.name)));
     calls.dedup_by(|a, b| a.line == b.line && a.name == b.name);
     calls
