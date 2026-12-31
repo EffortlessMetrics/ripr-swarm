@@ -126,6 +126,7 @@ fn skipped(badge: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn python_only_root_is_limited_not_a_clean_pass() -> Result<(), String> {
     let fx = Fixture::new("py")?;
@@ -163,6 +164,7 @@ fn typescript_only_root_is_limited_not_a_clean_pass() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn shields_for_python_only_root_is_limited() -> Result<(), String> {
     let fx = Fixture::new("py-shields")?;

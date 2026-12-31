@@ -48,6 +48,8 @@ mod process_observation;
 #[path = "support/mcp_scope_contract.rs"]
 mod scope_contract;
 
+// Every test in it needs `/tmp`.
+#[cfg(unix)]
 #[path = "support/mcp_followed_recovery.rs"]
 mod followed_recovery;
 #[cfg(feature = "lang-rust")]
