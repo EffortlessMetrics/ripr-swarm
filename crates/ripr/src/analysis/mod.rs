@@ -284,6 +284,7 @@ pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 pub(crate) use executable_tests::{
     executable_test_function_bodies, executable_test_function_names,
 };
+pub(crate) use test_grip_evidence::ChangedLineReading;
 pub(crate) use workspace::DiffOnlySource;
 pub(crate) use workspace::PathDependencyAdjacency;
 pub(crate) use workspace::SourceRoleContext;

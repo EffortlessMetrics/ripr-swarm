@@ -1,0 +1,13 @@
+# The review card of a changed line reads a moved threshold as `ripr check`
+# does (#20561), under the moved-threshold reading of RIPR-SPEC-0197 (#19067).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/review_moved_threshold_20561.rs::a_raised_threshold_asks_for_the_separating_value_on_both_surfaces",
+  "crates/ripr/tests/review_moved_threshold_20561.rs::a_test_at_a_separating_value_closes_both_surfaces",
+  "crates/ripr/tests/review_moved_threshold_20561.rs::a_raised_strict_threshold_asks_for_the_new_value_on_both_surfaces",
+  "crates/ripr/tests/review_moved_threshold_20561.rs::an_edit_that_moves_no_threshold_keeps_the_head_boundary_and_the_repair_start",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/moved_threshold.rs",
+]
