@@ -3744,7 +3744,9 @@ prove its condition costs an abstention or a gap, never a credit.
    statement between the common prefix and suffix of the old and new line,
    widened to the nearest `;`, `{` or `}`, so one statement of a minified
    line is read alone.
-3. **Edited arm of an unchanged conditional.** `return c ? a : b` where old
+3. **Edited arm of an unchanged conditional.** `return c ? a : b`, also as the
+   body of an arrow function and inside brackets of its own, as Prettier
+   writes `(n) => (c ? a : b)` (#23574), where old
    and new differ in exactly one arm and `c` is one comparison of an owner
    parameter the body never writes (`===`, `!==`, `==`, `!=`, `<`, `<=`,
    `>`, `>=`, either operand order) with a number, a plain string (no quote

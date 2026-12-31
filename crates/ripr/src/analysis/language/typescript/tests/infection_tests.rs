@@ -131,6 +131,50 @@ fn an_arm_some_test_input_enters_stays_weakly_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// #23574: Prettier puts brackets around a conditional that an arrow returns.
+#[test]
+fn a_bracketed_arrow_conditional_reads_like_the_plain_one() -> Result<(), String> {
+    let class = |old: &str, new: &str, assertion: &str| {
+        let source = format!("export const price = (n: number) => {new};\n");
+        finding_for(
+            "arrow-conditional",
+            &source,
+            1,
+            &format!("export const price = (n: number) => {old};"),
+            source.trim_end(),
+            &format!(
+                "import {{ price }} from '../src/price';\ntest('price', () => {{\n  {assertion}\n}});\n"
+            ),
+        )
+        .map(|finding| finding.class)
+    };
+    let enters = "expect(price(5)).toBe(15);";
+    let stays_out = "expect(price(1)).toBe(0);";
+    for (old, new) in [
+        ("n > 3 ? n * 2 : 0", "n > 3 ? n * 3 : 0"),
+        ("(n > 3 ? n * 2 : 0)", "(n > 3 ? n * 3 : 0)"),
+        ("(n > 3 ? n * 2 : 0)", "((n > 3 ? n * 3 : 0))"),
+        ("(n <= 3 ? 0 : (n * 2))", "(n <= 3 ? 0 : (n * 3))"),
+    ] {
+        assert_eq!(class(old, new, enters)?, ExposureClass::Exposed, "{new}");
+        assert_eq!(
+            class(old, new, stays_out)?,
+            ExposureClass::WeaklyExposed,
+            "{new}"
+        );
+    }
+    let (old, new) = ("(n > 3 ? 15 : 0)", "(n > 4 ? 15 : 0)");
+    assert_eq!(
+        class(old, new, "expect(price(4)).toBe(0);")?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(class(old, new, enters)?, ExposureClass::WeaklyExposed);
+    // These brackets hold one arm each, not the whole conditional.
+    let (old, new) = ("(n > 3) ? n * 2 : (0)", "(n > 3) ? n * 3 : (0)");
+    assert_eq!(class(old, new, stays_out)?, ExposureClass::WeaklyExposed);
+    Ok(())
+}
+
 #[test]
 fn isolated_throw_message_after_a_nonzero_return() -> Result<(), String> {
     let source = "export function price(b: number): number {\n  if (b !== 0) return b;\n  throw new Error(\"nope\");\n}\n";
