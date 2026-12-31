@@ -6640,7 +6640,7 @@ fn test_binds_name(body: &str, name: &str, own_header: bool) -> bool {
         // `impl Trait for Type` has no ` in ` before its `{`.
         let header = after.find(['{', ';']).map_or(after, |end| &after[..end]);
         header.find(" in ").is_some_and(|end| names(&header[..end]))
-    }) || after_keyword("as").into_iter().any(|after| declared(after))
+    }) || after_keyword("as").into_iter().any(&declared)
         || after_keyword("fn")
             .into_iter()
             .filter(|after| declared(after))
