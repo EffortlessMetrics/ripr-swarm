@@ -6,8 +6,7 @@ use rustpython_parser::ast::Mod;
 use std::path::Path;
 
 /// The module every row's function `f` stands in.
-const MODULE: &str =
-    "LIMIT = 5\n\n\ndef helper(value, by=10):\n    return value * by\n\n\ndef f():\n";
+const MODULE: &str = "import math\n\nLIMIT = 5\n\n\ndef helper(value, by=10):\n    return value * by\n\n\ndef f():\n";
 
 /// Expressions and their `repr`, printed by Python 3.13.
 const EXPRESSIONS: &[(&str, &str)] = &[
@@ -67,6 +66,14 @@ const EXPRESSIONS: &[(&str, &str)] = &[
     ("sum([1, 2, 3])", "6"),
     (r#"list("ab")"#, "['a', 'b']"),
     ("tuple([1, 2])", "(1, 2)"),
+    (r#"["it's"]"#, r#"["it's"]"#),
+    ("math.floor(-2.5)", "-3"),
+    ("math.floor(True)", "1"),
+    ("math.ceil(2.1)", "3"),
+    ("math.trunc(-2.9)", "-2"),
+    ("math.fabs(-2)", "2.0"),
+    ("math.sqrt(9)", "3.0"),
+    (r#"f"{1!r}{'a'!s}""#, "'1a'"),
     (r#""aB c".lower()"#, "'ab c'"),
     (r#""aB".upper()"#, "'AB'"),
     (r#"" a ".strip()"#, "'a'"),
@@ -112,12 +119,17 @@ const UNREAD_EXPRESSIONS: &[&str] = &[
     r#""a".encode()"#,
     r#"f"{1.5:.1f}""#,
     r#""%s" % 1"#,
+    r#"f"{'\x01'!r}""#,
+    r#""\x7f""#,
     "2 ** 1000",
     r#""a" * 100000"#,
     r#""a" is "a""#,
     r#"float("inf")"#,
     "[1, 2, 3][::2]",
     "{**{}}",
+    "math.sqrt(-1)",
+    "math.floor(1e300)",
+    "math.pi",
 ];
 
 /// Function bodies and the `repr` of what they return, printed by Python 3.13.

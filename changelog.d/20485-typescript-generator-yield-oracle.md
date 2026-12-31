@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: `expect(v).toBe(...)` inside `for (const v of many(...))` now credits an exact-value oracle when a same-file `function*` helper forwards the owner result (`yield pick(a, b)` with call arguments substituted at the site). Negative controls that discard the owner call, assert on another variable, or pass boundary inputs that do not reach the edited comparison stay `weakly_exposed` (#20485).

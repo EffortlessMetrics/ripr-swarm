@@ -26,6 +26,7 @@ use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
 mod possible_gaps;
+mod preview_action;
 mod python_declaration;
 mod removal_action;
 mod repeats;
@@ -291,6 +292,23 @@ impl HumanTriageState {
             Self::MissingScope => "nothing in scope",
         }
     }
+}
+
+/// The plain `State:` words for a preview finding that ripr could not decide:
+/// the answer a Rust finding of these classes gets, then the preview note
+/// (#21212). "Advisory" alone did not say that there is no verdict.
+const UNDECIDED_PREVIEW_LABEL: &str = "ripr cannot tell from reading the code whether tests would notice this (preview language, advisory only)";
+
+fn leads_with_undecided_preview(triage: &HumanTriage<'_>) -> bool {
+    triage.state == HumanTriageState::PreviewLimited
+        && triage.selected.is_some_and(|finding| {
+            matches!(
+                finding.class,
+                ExposureClass::StaticUnknown
+                    | ExposureClass::InfectionUnknown
+                    | ExposureClass::PropagationUnknown
+            )
+        })
 }
 
 /// The plain `State:` words for a top gap whose reach the evidence does not
@@ -657,6 +675,8 @@ pub(crate) fn render_human_triage(
             // is a possible gap. The `top_gap` state id and the canonical
             // next action are unchanged; only the words are.
             UNCONFIRMED_REACH_TOP_GAP_LABEL
+        } else if leads_with_undecided_preview(triage) {
+            UNDECIDED_PREVIEW_LABEL
         } else if selected_no_path_gap(triage) {
             // #21212: such a line leads because it is the likeliest real gap,
             // so the words must not call it undecided, unless the run could
@@ -887,8 +907,9 @@ pub(crate) fn render_human_triage(
                             // #8630: named limitations refuse projection before
                             // packet validation. Internal missing fields are
                             // diagnostics, not inputs the operator can fill.
-                            out.push_str(&format!(
-                                "  Safe next action: preview-language evidence is advisory; no repair packet is emitted because of the named static limitation: {why}; `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n"
+                            out.push_str(&preview_action::unrouted(
+                                preview_action::CHECK_BY_HAND,
+                                &format!(", because of the named static limitation: {why};"),
                             ));
                         }
                     }
@@ -954,6 +975,16 @@ pub(crate) fn render_human_triage(
                     "  Safe next action: against `{base}`, {}; this is not an all-clear for the deleted behavior or the tests it held; review them by hand, or change a remaining file and re-run\n",
                     super::escape_terminal_display(&deleted)
                 ));
+            } else if output.analysis_outcome.as_ref().is_some_and(|outcome| {
+                outcome.limitations.iter().any(|limitation| {
+                    limitation.kind
+                        == crate::analysis_outcome::AnalysisLimitationKind::RequestedScopeExcluded
+                })
+            }) {
+                // #20768: files did change, and the scope note above names them.
+                out.push_str(
+                    "  Safe next action: the changed files named in the scope note above were left out of this check; if one is hand-written, take its mark or pattern away and re-run\n",
+                );
             } else if let Some(base) = output.base.as_deref()
                 && crate::output::analyzed_revisions::is_working_tree_read(output)
             {
@@ -1050,7 +1081,8 @@ pub(crate) fn render_human_triage(
             }
         }
     }
-    if let (Some(finding), Some(digest)) = (triage.selected, digest) {
+    if let (Some(finding), Some(mut digest)) = (triage.selected, digest) {
+        preview_action::drop_repeated_step(finding, out, &mut digest);
         out.push_str(&digest);
         if let Some(FindingDrillIn::Commands(navigation)) = drill_in {
             // #13502: a candidate-tree subject cannot be replayed by `explain`.
@@ -1187,8 +1219,13 @@ pub(crate) fn render_human_triage(
                             ) {
                             "no repair start offered: several spots share this line. The test below targets the changed comparison.".to_string()
                         } else {
-                            let advisory =
-                                refusal.advisory(&navigation.repair_command(&finding.id));
+                            // #17731: the reason quotes the shared adapter
+                            // ("TypeScript preview has ..."); a JavaScript
+                            // finding names JavaScript here as in its block.
+                            let advisory = super::sections::name_finding_language(
+                                finding,
+                                refusal.advisory(&navigation.repair_command(&finding.id)),
+                            );
                             repeats::refusal_line(out, advisory)
                         };
                         out.push_str(&format!("  {line}\n"));
@@ -1948,6 +1985,10 @@ fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
             );
             &formatter_step
         }
+        // #22540: nothing but the printed help shows the changed words.
+        _ if stub_refusal == TestStubRefusal::HelpText.reason() => {
+            "if these words matter to a user or a script, print the command's help in the test and assert the changed text in it; otherwise no test is needed"
+        }
         // #14349: the input pair depends on the changed predicate's shape.
         // Only an ordering comparison has a limit to sit below, on and above.
         ProbeFamily::Predicate => match predicate_test_shape(&finding.probe.expression) {
@@ -2173,6 +2214,7 @@ fn hidden_finding_reason(finding: &Finding) -> String {
     // limit text as its hover, MCP and full CLI explanation (#11821).
     let limit_reason = finding
         .static_limit_kind
+        .filter(|_| !crate::output::next_step::partial_reach_search(finding))
         .map(|kind| kind.describe_for_family(&finding.probe.family));
     let reason: &str = limit_reason
         .as_deref()
@@ -2584,8 +2626,8 @@ pub(super) fn finding_line_text(finding: &Finding) -> String {
 /// (#15335), because the head anchor points at code that was never removed;
 /// every other finding names its candidate line or statement span.
 fn hidden_row_line_text(finding: &Finding) -> String {
-    match finding.base_line {
-        Some(old) => format!(" (old line {old})"),
+    match finding.old_line_text() {
+        Some(old) => format!(" ({old})"),
         None => format!(":{}", finding_line_text(finding)),
     }
 }
@@ -2901,9 +2943,6 @@ const EXPOSED_PREVIEW_SAFE_ACTION: &str = "  Safe next action: preview-language 
 /// ran) and names the manual step. Readiness is only read here, never
 /// decided.
 fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str) -> String {
-    let language = finding
-        .language
-        .map_or("preview-language", LanguageId::display_name);
     let manual_step = match finding.class {
         // A missing static path or unknown class is a visibility limit, not
         // proof that a test is absent or weak. Inspect existing observations
@@ -2911,7 +2950,7 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
         ExposureClass::NoStaticPath
         | ExposureClass::StaticUnknown
         | ExposureClass::InfectionUnknown
-        | ExposureClass::PropagationUnknown => "check by hand whether a test observes this change",
+        | ExposureClass::PropagationUnknown => preview_action::CHECK_BY_HAND,
         _ if crate::output::typescript_preview_card::unactivated_typescript_input(finding)
             .is_some() =>
         {
@@ -2939,9 +2978,7 @@ fn packet_closed_preview_safe_action(finding: &Finding, why_not_actionable: &str
         finding,
         one_line(&super::evidence_lines::plain_internal_wording(specific)),
     );
-    format!(
-        "  Safe next action: this {language} preview finding's repair packet is not ready ({reason}); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`\n"
-    )
+    preview_action::unrouted(manual_step, &format!(" ({reason}):"))
 }
 
 /// #7384: TypeScript named limitations are additive evidence lines of the
@@ -3149,16 +3186,21 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
         );
     }
     if let Some(kind) = finding.static_limit_kind.as_ref() {
-        return format!(
-            "  Safe next action: an analysis limit ({}) keeps this Python preview finding from a repair card, so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`\n",
-            super::evidence_lines::plain_static_limit(kind.as_str())
+        return preview_action::unrouted(
+            preview_action::CHECK_BY_HAND,
+            &format!(
+                ", because of an analysis limit ({}):",
+                super::evidence_lines::plain_static_limit(kind.as_str())
+            ),
         );
     }
     let (reason, manual_step) = python_no_repair_card_reason_and_step(finding);
     let manual_step =
         crate::output::gap_vocabulary::python_manual_step(&finding.missing, manual_step);
-    format!(
-        "  Safe next action: this Python preview finding has no repair card ({reason}), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; {manual_step}, then rerun `ripr check`\n"
+    let folded = preview_action::unlinked_owner_step(finding);
+    preview_action::unrouted(
+        folded.as_deref().unwrap_or(manual_step),
+        &format!(" ({reason}):"),
     )
 }
 

@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_mocked_call_argument.rs|Command::new|1|typescript-preview|#22525: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare tests whose mock ignores the changed argument with tests that observe it; no shell, network, or user-repository mutation.

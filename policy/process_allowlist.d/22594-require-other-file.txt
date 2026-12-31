@@ -1,0 +1,1 @@
+crates/ripr/tests/javascript_require_other_file.rs|Command::new|1|typescript-preview|#22594: integration test runs the worktree-built ripr binary against isolated temp CommonJS projects to check that a require which loads another file earns no credit; no shell, network, or user-repository mutation.

@@ -10,10 +10,11 @@
 //!
 //! The rule reads one line shape: `return <expr>` or `<name> = <expr>`,
 //! where the old and new expressions have the same supported shape except
-//! one or more `int` or `float` literals, and `<expr>` uses only literals,
+//! one or more `int` or `float` literals or comparison operators (`0 <= n <
+//! 10` to `0 <= n <= 10`, #22036), and `<expr>` uses only literals,
 //! owner parameters the body never rebinds, arithmetic, comparisons,
-//! conditional expressions, the unshadowed builtin `round` with one argument
-//! or a bounded non-negative digit count, and one plain f-string replacement
+//! conditional expressions, the unshadowed builtins `bool` and `round`, the
+//! latter with one argument or a bounded non-negative digit count, and one plain f-string replacement
 //! field. Each strong related call (`boundary.rs`) must bind every parameter
 //! the expression names to a literal or pure integer constant; both versions
 //! are evaluated with the module-value evaluator (`module_value.rs`), and
@@ -46,6 +47,7 @@ use super::related_tests::{
     helper_caller_walk_incomplete, helper_owner_call_candidates,
     import_source_module_matches_owner, owner_import_modules_for, owner_module_callees,
 };
+use super::source_utils::SourceText;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
@@ -91,6 +93,21 @@ pub(super) fn python_constant_arithmetic_evidence(
             focus,
         );
     };
+    let names_one_edge = match (&old_expr, &new_expr) {
+        (Expr::Compare(old), Expr::Compare(new)) => {
+            old.ops != new.ops && super::boundary::python_return_comparison(new_line).is_some()
+        }
+        (Expr::IfExp(old), Expr::IfExp(new)) => matches!(
+            (old.test.as_ref(), new.test.as_ref()),
+            (Expr::Compare(old), Expr::Compare(new)) if old.ops != new.ops && new.ops.len() == 1
+        ),
+        _ => false,
+    };
+    if names_one_edge {
+        // `return n < 10` to `return n <= 10`, or `a if n < 10 else b`: the
+        // boundary reading names the one edge itself.
+        return None;
+    }
     let mut params = Vec::new();
     if !readable(&old_expr, &mut params) || !readable(&new_expr, &mut params) {
         return None;
@@ -111,10 +128,12 @@ pub(super) fn python_constant_arithmetic_evidence(
             return None;
         }
     }
-    if calls_round(&old_expr) || calls_round(&new_expr) {
-        // A bare `round` is the builtin only when nothing in the owner's
-        // file rebinds the name.
-        if !owner_source.is_some_and(|source| builtin_names_intact(owner, source, &["round"])) {
+    if calls_builtin(&old_expr) || calls_builtin(&new_expr) {
+        // A bare `round` or `bool` is the builtin only when nothing in the
+        // owner's file rebinds the name.
+        if !owner_source
+            .is_some_and(|source| builtin_names_intact(owner, source, &["round", "bool"]))
+        {
             return None;
         }
     }
@@ -167,6 +186,15 @@ pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize)
     straight_prefix(source, owner, line).is_some()
 }
 
+/// The body of `statement` when it defines the function `name`.
+fn body_of<'a>(statement: &'a Stmt, name: &str) -> Option<&'a [Stmt]> {
+    match statement {
+        Stmt::FunctionDef(function) if function.name.as_str() == name => Some(&function.body),
+        Stmt::AsyncFunctionDef(function) if function.name.as_str() == name => Some(&function.body),
+        _ => None,
+    }
+}
+
 /// The constants bound to plain names before `line`, in order, when `line`
 /// starts a statement of the owner's own body that every call reaches: each
 /// statement before it is `pass`, a bare constant (a docstring) or a
@@ -174,28 +202,23 @@ pub(super) fn runs_on_every_call(source: &str, owner: &PythonOwner, line: usize)
 /// `raise` or raising expression (`1 / (x - 1)`, a call, an attribute store)
 /// can leave first, and the line is not nested in a block. None otherwise.
 fn straight_prefix(source: &str, owner: &PythonOwner, line: usize) -> Option<Vec<(String, Expr)>> {
-    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+    let module = super::module_parse::parse_module_shared(Path::new("<owner>"), source).ok()?;
+    let Mod::Module(module) = module.as_ref() else {
         return None;
     };
-    let line_of = |statement: &Stmt| {
-        let at = usize::from(ast::Ranged::range(statement).start());
-        source.get(..at).map(|head| head.matches('\n').count() + 1)
-    };
-    let owner_def = |statement: &Stmt| match statement {
-        Stmt::FunctionDef(function) if function.name.as_str() == owner.name => {
-            Some(function.body.clone())
-        }
-        Stmt::AsyncFunctionDef(function) if function.name.as_str() == owner.name => {
-            Some(function.body.clone())
-        }
-        _ => None,
-    };
-    let bodies: Vec<Vec<Stmt>> = module
+    let text = SourceText::new(source);
+    let bodies: Vec<&[Stmt]> = module
         .body
         .iter()
         .flat_map(|statement| match statement {
-            Stmt::ClassDef(class) => class.body.iter().filter_map(owner_def).collect(),
-            _ => owner_def(statement).into_iter().collect::<Vec<_>>(),
+            Stmt::ClassDef(class) => class
+                .body
+                .iter()
+                .filter_map(|item| body_of(item, &owner.name))
+                .collect(),
+            _ => body_of(statement, &owner.name)
+                .into_iter()
+                .collect::<Vec<_>>(),
         })
         .collect();
     let constant = |value: &Expr| matches!(value, Expr::Constant(_));
@@ -205,8 +228,8 @@ fn straight_prefix(source: &str, owner: &PythonOwner, line: usize) -> Option<Vec
     };
     bodies.iter().find_map(|body| {
         let mut bound = Vec::new();
-        for statement in body {
-            if line_of(statement) == Some(line) {
+        for statement in *body {
+            if text.line_for_offset(usize::from(ast::Ranged::range(statement).start())) == line {
                 return Some(bound);
             }
             match statement {
@@ -266,8 +289,8 @@ pub(super) fn changed_expression_is_equivalent(
     }
     names.sort();
     names.dedup();
-    if (calls_round(&old_expr) || calls_round(&new_expr))
-        && !builtin_names_intact(owner, source, &["round"])
+    if (calls_builtin(&old_expr) || calls_builtin(&new_expr))
+        && !builtin_names_intact(owner, source, &["round", "bool"])
     {
         return false;
     }
@@ -1778,18 +1801,21 @@ fn shape_difference(old: &Expr, new: &Expr) -> Option<bool> {
             .into_iter(),
         ),
         (Expr::Compare(old), Expr::Compare(new)) => {
-            if old.ops != new.ops || old.comparators.len() != new.comparators.len() {
+            if old.comparators.len() != new.comparators.len() {
                 return None;
             }
-            fold_shape_difference(
+            // `0 <= n < 10` to `0 <= n <= 10` (#22036): the operands stay and
+            // an operator changes.
+            let operands = fold_shape_difference(
                 [(old.left.as_ref(), new.left.as_ref())]
                     .into_iter()
                     .chain(old.comparators.iter().zip(&new.comparators)),
-            )
+            )?;
+            Some(operands || old.ops != new.ops)
         }
         (Expr::Call(old), Expr::Call(new)) => {
-            if !matches!(old.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
-                || !matches!(new.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
+            if modeled_builtin(&old.func).is_none()
+                || modeled_builtin(&old.func) != modeled_builtin(&new.func)
                 || !old.keywords.is_empty()
                 || !new.keywords.is_empty()
                 || old.args.len() != new.args.len()
@@ -1863,7 +1889,7 @@ pub(super) fn statement_expression(line: &str) -> Option<(Option<String>, Expr, 
 }
 
 /// Whether the evaluator models every node of the expression, collecting the
-/// names it reads. Calls other than `round` are refused here, so the
+/// names it reads. Calls other than `round` and `bool` are refused here, so the
 /// evaluator's model, receiver and forwarder paths never apply.
 fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
     match expr {
@@ -1893,11 +1919,12 @@ fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
                     .all(|comparator| readable(comparator, names))
         }
         Expr::Call(call) => {
-            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "round")
-                && call.keywords.is_empty()
-                && match call.args.as_slice() {
-                    [argument] => readable(argument, names),
-                    [argument, digits] => readable(argument, names) && readable(digits, names),
+            call.keywords.is_empty()
+                && match (modeled_builtin(&call.func), call.args.as_slice()) {
+                    (Some(_), [argument]) => readable(argument, names),
+                    (Some("round"), [argument, digits]) => {
+                        readable(argument, names) && readable(digits, names)
+                    }
                     _ => false,
                 }
         }
@@ -1923,22 +1950,30 @@ fn readable(expr: &Expr, names: &mut Vec<String>) -> bool {
     }
 }
 
-fn calls_round(expr: &Expr) -> bool {
+/// The builtin a call names, when the evaluator models it.
+fn modeled_builtin(func: &Expr) -> Option<&str> {
+    match func {
+        Expr::Name(name) if matches!(name.id.as_str(), "round" | "bool") => Some(name.id.as_str()),
+        _ => None,
+    }
+}
+
+fn calls_builtin(expr: &Expr) -> bool {
     match expr {
         Expr::Call(_) => true,
-        Expr::UnaryOp(unary) => calls_round(&unary.operand),
-        Expr::BinOp(binary) => calls_round(&binary.left) || calls_round(&binary.right),
-        Expr::BoolOp(bool_op) => bool_op.values.iter().any(calls_round),
+        Expr::UnaryOp(unary) => calls_builtin(&unary.operand),
+        Expr::BinOp(binary) => calls_builtin(&binary.left) || calls_builtin(&binary.right),
+        Expr::BoolOp(bool_op) => bool_op.values.iter().any(calls_builtin),
         Expr::IfExp(conditional) => {
-            calls_round(&conditional.test)
-                || calls_round(&conditional.body)
-                || calls_round(&conditional.orelse)
+            calls_builtin(&conditional.test)
+                || calls_builtin(&conditional.body)
+                || calls_builtin(&conditional.orelse)
         }
         Expr::Compare(compare) => {
-            calls_round(&compare.left) || compare.comparators.iter().any(calls_round)
+            calls_builtin(&compare.left) || compare.comparators.iter().any(calls_builtin)
         }
-        Expr::JoinedStr(joined) => joined.values.iter().any(calls_round),
-        Expr::FormattedValue(formatted) => calls_round(&formatted.value),
+        Expr::JoinedStr(joined) => joined.values.iter().any(calls_builtin),
+        Expr::FormattedValue(formatted) => calls_builtin(&formatted.value),
         _ => false,
     }
 }
@@ -1976,6 +2011,14 @@ fn run_for_comparison(expr: &Expr, bindings: &[(String, Value)]) -> Option<Value
 }
 
 fn comparison_value(expr: &Expr, scope: &Scope<'_>) -> Option<Value> {
+    // `return bool(n < 10)`: only the whole expression, since the evaluator
+    // does not model the call.
+    if let Expr::Call(call) = expr
+        && modeled_builtin(&call.func) == Some("bool")
+        && let [argument] = call.args.as_slice()
+    {
+        return Some(Value::Bool(evaluate(argument, scope)?.truthy()));
+    }
     let Expr::JoinedStr(joined) = expr else {
         return evaluate(expr, scope);
     };

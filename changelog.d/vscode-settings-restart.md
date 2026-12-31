@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- VS Code: a `ripr` setting changed while the server is still restarting now takes effect. The change was dropped, so the server kept running with the earlier value, or kept running after `ripr.enabled` was turned off. A window with no project now also stays idle when a `ripr` setting changes or a folder without a project is added, instead of starting, and possibly downloading, a server (#21976).

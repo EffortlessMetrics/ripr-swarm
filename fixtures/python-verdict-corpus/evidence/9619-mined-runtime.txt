@@ -1,0 +1,35 @@
+Source: #9619 mined-pattern slice (#6650/#6651); Python 3.10.12 / stdlib unittest / x86_64 Linux.
+Command: python3 -m unittest in an isolated copy of the named subject before or after the recorded one-line diff.
+Full subjects are authored here; excerpts retain every file, so full and excerpt runtime truth use byte-identical projects.
+
+authored-py-mined-traps baseline: exit 0
+Ran 4 tests in 0.000s
+OK
+
+authored-py-mined-decoy-trap baseline: exit 0
+Ran 1 test in 0.000s
+OK
+
+py-mined-control-subtest-varying-fallback after return None: exit 1
+FAIL: test_positive_rows_vary_fallback (tests.test_mined.TestSubtestTables) (items=(), fallback=2)
+Ran 4 tests in 0.000s
+FAILED (failures=1)
+
+py-mined-trap-subtest-shared-fallback after return None: exit 0
+Ran 4 tests in 0.000s
+OK
+
+py-mined-control-imported-mixin-decoy after return None: exit 1
+FAIL: test_missing_uses_default (tests.test_cache_positive.PositiveCacheTest)
+Ran 4 tests in 0.000s
+FAILED (failures=1)
+
+py-mined-trap-same-method-decoy after return None: exit 0
+Ran 1 test in 0.000s
+OK
+
+Static rows at labeling (80b49036a analyzer behavior):
+- py-mined-control-subtest-varying-fallback: credited [exposed], ideal
+- py-mined-trap-subtest-shared-fallback: gap [weakly_exposed], ideal
+- py-mined-control-imported-mixin-decoy: gap [weakly_exposed], false_actionable ledgered under #6650
+- py-mined-trap-same-method-decoy: gap [weakly_exposed], ideal

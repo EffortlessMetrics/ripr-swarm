@@ -953,7 +953,7 @@ and single-platform CI was the root cause enabling both.
   in 25.6 minutes. A sidecar from another report cannot qualify changed bytes even
   when both reports have valid coverage rows. Uploading
   the path with `if-no-files-found: ignore` is not admission.
-- **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. The build step compiles the library test targets first, then the rest of the workspace without `xtask`, then `xtask`: the `ripr` library test is one compiler process that needs most of the runner's memory, and building it beside the integration targets kept it in swap for 21 to 28 minutes against 9 to 10 alone (#20418). Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished. The build step's 45 minute limit and the shard job's 90 minute limit are hang guards set from measurement (#19632): on 2026-12-17, 116 green merge-group builds took 16.6 to 27.8 minutes and green shard jobs up to 59.2, so the former 30 and 60 minute limits ejected an entry whenever a hosted runner was slow. Change the two together.
+- **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, #12777, divided by kind of test target since #20418): two `cargo nextest run --workspace --profile ci` jobs, shard 1 with the library, program and example unit tests and the `xtask` integration tests, shard 2 with the other integration tests, that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, target kind, exit) and a complete JUnit report whose testcases are exactly the tests its programs list, and the programs both shards built are exactly the test targets that the retained `cargo metadata` names, each one once. A target of a kind that neither shard runs is refused. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. Each shard compiles only what it runs. Shard 1 compiles the library test targets first, then its other targets without `xtask`, then `xtask`: the `ripr` library test is one compiler process that needs most of the runner's memory, and building it beside the integration targets kept it in swap for 21 to 28 minutes against 9 to 10 alone (#20418). Each shard writes its program inventory and its test list from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished. The build step's 45 minute limit and the shard job's 90 minute limit are hang guards set from measurement (#19632): on 2026-12-17, 116 green merge-group builds took 16.6 to 27.8 minutes and green shard jobs up to 59.2, so the former 30 and 60 minute limits ejected an entry whenever a hosted runner was slow. Change the two together. The test step's limit is 60 minutes: the first runs divided by kind of target took 27 to 36 minutes for shard 2 on 2026-12-30, and nextest needs 20 more to name a test that hangs at the end (#20418).
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
   Give the verifier a stable download tree and a separate, trusted output
   directory. Use an absolute or relative `--dir` with no `..` or linked
@@ -1228,7 +1228,10 @@ normalization behavior surfaced only on a maintainer's local run.
 - **Contract.** Clippy and test outcomes are advisory and appear in the job
   summary. A missing log or exit status, a missing test executable, or a
   library run whose last result line does not account for every test it
-  started, fails the job. It is not a required check.
+  started, fails the job. A library-test job runs only when every leg of
+  `macos-advisory` succeeded; a failed leg leaves it skipped rather than
+  starting it to fail on an executable that was never handed over. It is not a
+  required check.
 - **Selection.** A daily schedule and explicit `workflow_dispatch` only.
   The retained job predicates do not restore a PR or label subscription.
 
@@ -1640,9 +1643,12 @@ can lose frame names. A profile strip setting or an explicit
 `CARGO_PROFILE_TEST_DEBUG` or `CARGO_PROFILE_TEST_STRIP` takes precedence.
 The option leaves the CLI, library tests and coverage workflow alone.
 
-Hosted Rust gates set `CARGO_PROFILE_DEV_DEBUG=0` before cache restore and Cargo.
-The Docs Gate and VS Code end-to-end jobs use both `CARGO_PROFILE_DEV_DEBUG=0`
-and `CARGO_PROFILE_DEV_STRIP=symbols` to match the workspace test profile.
+The hosted Rust gates, test shards, Focused Tests, Docs Gate and VS Code
+end-to-end jobs set `CARGO_PROFILE_DEV_DEBUG=0` and
+`CARGO_PROFILE_DEV_STRIP=symbols` before any Cargo call, to match the workspace
+test profile. With only one of the two, a `cargo build` beside a test build
+recompiles nearly every dependency: 262 of 268 packages in one test shard
+(#20418).
 Their dev builds lose debug metadata and backtrace symbol names. Changing these
 settings can cause a cold cache. Cargo can reuse compatible dependencies across
 profiles and still rebuilds crates with different feature sets. The Markdown
@@ -1702,6 +1708,11 @@ and reports `full_proof_pending`. The packed job runs
 `target/debug/xtask ci-policy-native ripr` against its prepared workspace.
 Result requires both receipts for the same plan, tree and attempt before
 accepting coverage (#13705).
+Beside the hosted test shards, `ci-policy --covered-by-in-test-shards` leaves the
+test-valued `covered_by` selectors to the shard verifier, which checks them
+against the tests that ran (`--check-covered-by`,
+[RIPR-SPEC-0280](specs/RIPR-SPEC-0280-covered-by-instrument-failure-contract.md)
+Rule 12). A selector that names no test then fails that job instead of the gates.
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses `precommit` with the
@@ -2201,6 +2212,52 @@ Missing objects, timeouts and other failed comparisons produce an explicit
 census cannot produce a complete report. The operator can inspect the evidence
 and coordinate with the PR owner. The command has no GitHub write operation
 and the scheduled watchdog does not invoke it (#14705).
+
+#### Read the queue health report
+
+Run `cargo xtask merge-queue health` to see how the queue behaved over the last
+24 hours. `--hours <n>` accepts 1 to 168. It sends only GraphQL queries and REST
+`GET` requests through an authenticated `gh`, changes nothing on GitHub, and no
+workflow runs it. It writes three files under `--out` (default
+`target/ripr/reports/merge-queue`):
+
+- `queue-health.md` and `queue-health.json`: the report.
+- `queue-health-pages.json`: the answers it was built from. Pass this file to
+  `--input` to rebuild the report without GitHub. A replay keeps the saved
+  clock and can narrow the window but not widen it.
+
+How to read the numbers:
+
+- **Not established (`null`)** means the section is incomplete, and
+  `completeness.reasons` says why. It never means zero. A refused or malformed
+  read also makes the command exit nonzero after it writes the report. Reaching
+  a page or inspection limit does not. An unhealthy queue does not either.
+- **Merges** come from each pull request's merge time. A successful merge also
+  produces a removal event, so **removals without a merge** (`ejections`)
+  exclude those. The JSON lists pull requests where the two sources disagree.
+- **Manual removals** are split into the queue bot, other bots and people. The
+  event does not say why the bot removed an entry, so the report does not call
+  it a failure.
+- **Failed, then cancelled** is a group whose own checks failed before the
+  workflow cancelled the rest of it. **Superseded** is a group stopped by the
+  native queue guard, or one with no failed job that was followed by a group on
+  another base during the same stay in the queue. The guard also stops a group
+  when one ahead of it has already failed. Any other cancelled group is
+  **cause unknown**. At most 100 failed or cancelled runs are inspected, the
+  cancelled ones first; if some are left, these counts and **Failed** are null.
+  When the queue events are missing and a cancelled group needs them to be
+  sorted, only **superseded** and **cause unknown** are null.
+- **Rebuilt groups** counts the extra bases each pull request was tested on
+  during one stay, starting from the first group in the window. Leaving and
+  re-entering the queue starts a new stay. Repeated attempts of one run are
+  counted separately in the JSON.
+- **Run seconds** go from the run's start to its last update. Cancelled groups
+  never count as passing runs.
+- **Queue length** is the length when the command ran, not a history.
+
+The [health tests](../xtask/src/reports/merge_queue/health/tests.rs) cover the
+counting and refusal rules with inline answers. They do not check GitHub's live
+schema.
 
 ### Preview or post one queued conflict notice
 
@@ -2841,11 +2898,23 @@ is reported as a changed-line finding to review by hand, never as a clean
 result. If either command fails, the base/head report is written again. A pull
 request that changed Rust as well keeps the base/head report and its warning.
 
-To honor a repository suppression policy in the gate, add
-`--suppression-policy .ripr/suppressions.toml` here and to the `ripr check`
-step. The default `.ripr/suppressions.toml` is never applied implicitly;
-matching seams move to the `suppressed` array and `ripr gate evaluate` reads
-them as non-blocking. See [coming from cargo-mutants](FROM_CARGO_MUTANTS.md#suppressing-in-ci).
+`ripr reports ci-packet` applies a suppression policy to its `check`, the
+base/head `review-comments` route, and diff SARIF (`check --diff … --format
+sarif`) before `gate evaluate` runs. The preview-language `--gap-ledger` route
+inherits suppression state from the policy-aware `check` output; repo SARIF and
+`review-comments --gap-ledger` do not take `--suppression-policy`. Precedence is
+`--suppression-policy`, then non-empty `RIPR_SUPPRESSION_POLICY`, then
+`[suppressions] path` only when that key is authored in `ripr.toml` (the default
+`.ripr/suppressions.toml` spelling alone does not opt in). An explicit path is
+validated fail-closed and forwarded to child commands without rewriting; a
+non-UTF-8 `RIPR_SUPPRESSION_POLICY` is refused before any step. With no
+override, a missing configured file means no policy is applied. Matching seams
+move to the `suppressed` array and `ripr gate evaluate` reads them as
+non-blocking. The packet writes
+`target/ripr/reports/ci-packet-settings.json` with `selected` and `applied`:
+`applied` is true only after a producer child actually starts with
+`--suppression-policy` on its argv (destination validation and other pre-spawn
+refusals keep `applied` false while `selected` stays true). See [coming from cargo-mutants](FROM_CARGO_MUTANTS.md#suppressing-in-ci).
 
 That renderer writes JSON and Markdown under `target/ripr/review/` and does
 not post to GitHub by itself. Teams replacing a cargo-mutants exit-`2` CI gate
@@ -3028,6 +3097,10 @@ configure the workflow, so changing a mode never means editing the file:
   nothing and leaves findings in artifacts; `plan` computes and uploads a
   comment plan without posting; `inline` publishes inline review comments on
   changed lines.
+- `RIPR_SUPPRESSION_POLICY` optionally overrides the suppression file that
+  `ripr reports ci-packet` applies to its check and review-comments producers.
+  When empty, `ci-packet` applies `[suppressions] path` from `ripr.toml` when
+  that file exists under the checkout.
 - `RIPR_SUMMARY_COMMENT` controls the one summary comment on the pull request
   conversation. `true` (the default) posts a short digest of the changed-behavior
   findings and updates that same comment on every push, so a reviewer sees the

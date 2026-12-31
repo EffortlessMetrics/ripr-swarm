@@ -97,7 +97,10 @@ not hold, or no classified entry is found for a selected shape, the
 also absent once the stub is in its file, after `--write` or when an earlier
 write is found (#20912): the repair starts from the committed test file and
 adds the test itself, so its start would refuse that file as uncommitted, and
-after a commit the suggested test is already there. The projection
+after a commit the suggested test is already there. When the production code
+or the start's test file has uncommitted changes, `uncommitted_files` names
+them, because the start refuses them until they are committed (#20912); the
+key is absent otherwise. The projection
 is computed from the
 classified entry the resolver already loaded; no second inventory pass is
 made and no packet file is read. For explicit `--at --kind`, the existing
@@ -112,7 +115,8 @@ classification grants no repair authority.
 ### Human output (#8727)
 
 After the existing `Write it:` / `Run it:` lines, the human output prints
-`Next repair: <start_command>`. Once the stub is in its file it prints
+`Next repair: <start_command>`, after a `Commit ... first` line when
+`uncommitted_files` is present. Once the stub is in its file it prints
 `Then: fill it in, run it, and rerun` with the `ripr check` command instead
 (#20912). When the placements diverge, a warning
 line follows, naming both files and stating the consequence: writing the

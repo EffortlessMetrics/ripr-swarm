@@ -2211,6 +2211,67 @@ fn diff_only_rust_files_names_build_scripts_and_automation_only() -> Result<(), 
     Ok(())
 }
 
+/// #21746: untracked `build.rs` after a removal commit is diff-only Rust.
+#[test]
+fn untracked_diff_only_rust_files_names_untracked_build_script() -> Result<(), String> {
+    use super::untracked_diff_only_rust_files;
+    use super::workspace::DiffOnlySource;
+    let temp = make_tempdir("untracked-build")?;
+    let root = temp.join("crate");
+    write_file(
+        &root.join("Cargo.toml"),
+        "[package]\nname = 'c'\nversion = '0.1.0'\nedition = '2024'\n",
+    )?;
+    write_file(&root.join("src/lib.rs"), "pub fn a() {}\n")?;
+    write_file(&root.join("build.rs"), "fn main() {}\n")?;
+    crate::git::run_git(&root, &["init", "-q"]).map_err(|err| format!("git init: {err}"))?;
+    crate::git::run_git(&root, &["add", "-A"]).map_err(|err| format!("git add: {err}"))?;
+    crate::git::run_git(
+        &root,
+        &[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+    )
+    .map_err(|err| format!("git commit: {err}"))?;
+    crate::git::run_git(&root, &["rm", "-q", "build.rs"])
+        .map_err(|err| format!("git rm: {err}"))?;
+    crate::git::run_git(
+        &root,
+        &[
+            "-c",
+            "user.email=a@b.c",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "-m",
+            "drop build",
+        ],
+    )
+    .map_err(|err| format!("git commit drop: {err}"))?;
+    write_file(&root.join("build.rs"), "fn main() { println!(\"x\"); }\n")?;
+    write_file(&root.join("notes.txt"), "ignore me\n")?;
+    let named = untracked_diff_only_rust_files(
+        &root,
+        &RiprConfig::default(),
+        Some(std::time::Duration::from_secs(30)),
+    )
+    .map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_dir_all(&temp);
+    assert_eq!(
+        named,
+        vec![(PathBuf::from("build.rs"), DiffOnlySource::BuildScript)]
+    );
+    Ok(())
+}
+
 /// Rewrite `path` with identical content until the inode change time
 /// advances, so ctime-based assertions hold on filesystems with coarse
 /// timestamp granularity. Bounded so a filesystem that never bumps
@@ -6661,6 +6722,48 @@ fn bound_seams_inventory_reuse_keeps_the_repo_seam_limit_fact() -> Result<(), St
     Ok(())
 }
 
+/// RIPR-SPEC-0215, #21684: counting the whole repository for an MCP refresh
+/// needs arm identities, but only inventories that return seams need spans.
+#[test]
+fn repo_seam_limit_counts_match_arms_without_parsing_their_spans() -> Result<(), String> {
+    let _seam_limit_mutators = hold_seam_limit_mutators();
+    let path = PathBuf::from("src/choices.rs");
+    let source =
+        "pub fn choose(n: u8) -> u8 {\n    match n {\n        0 => 1,\n        _ => 2,\n    }\n}\n";
+    let index = index_from_files(&[(path.clone(), source)])?;
+    // The second visit must not count a seam twice.
+    let paths = [path.clone(), path];
+    let full = inventory_seams_from_index(&paths, &index);
+    let arms_with_spans = full
+        .iter()
+        .filter(|seam| seam.kind() == SeamKind::MatchArm && seam.span().is_some())
+        .count();
+    assert_eq!(arms_with_spans, 2, "the fixture must include both arms");
+
+    let before = crate::analysis::syntax::nesting_parse_calls();
+    let (fact, _) = repo_seam_limit_from_index(&paths, &index)?;
+    assert!(
+        fact?.is_none(),
+        "the small inventory must fit the default cap"
+    );
+    assert_eq!(
+        crate::analysis::syntax::nesting_parse_calls() - before,
+        0,
+        "the limit walk must not reparse the file for match-arm geometry"
+    );
+
+    let count = inventory_seams_from_index_bounded(&paths, &index, Some(0))?;
+    assert_eq!(count.total_unique, full.len());
+    assert_eq!(count.peak_retained, 0);
+    assert!(count.seams.is_empty());
+    let retained = inventory_seams_from_index_bounded(&paths, &index, Some(full.len()))?;
+    assert_eq!(
+        retained.seams, full,
+        "returning arms still needs full spans"
+    );
+    Ok(())
+}
+
 /// A bound-seams run's repo seam-limit fact, as `inventory_diff_scoped_bound_seams_at_with_config` reports it.
 type BoundSeamsLimitFact = Option<Result<Option<SeamLimitInfo>, String>>;
 
@@ -6750,6 +6853,7 @@ fn bound_seams_limit_fact_keeps_the_cut_past_the_ceiling_or_with_declined_files(
             return Err(format!("{name}: the cut must still be reported: {fact:?}"));
         };
         assert!(info.is_truncated(), "{name}: {info:?}");
+        assert_eq!(info.analyzed, DEFAULT_REPO_EXPOSURE_SEAM_LIMIT, "{name}");
         assert_eq!(info.source, SeamLimitSource::Default, "{name}");
         // Pin the band, so the declined control cannot pass merely because
         // its total is already past the ceiling (and the positive case, which
