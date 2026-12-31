@@ -120,6 +120,8 @@ mod receiver_state;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
+#[cfg(test)]
+pub(in crate::analysis) use related_tests::find_related_tests;
 mod removed_owner_lines;
 mod returned_equality;
 mod reveal;
@@ -281,15 +283,15 @@ pub(in crate::analysis) use helper_transfer::ChangedRustFiles;
 pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 #[cfg(test)]
 pub(in crate::analysis) use helper_transfer::resolve_chain;
-pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
-    HELPER_RESULT_NOT_FORWARDED, HelperChain, LinkReading, ReturnedLedger,
+    FieldProjectionReceipt, HELPER_RESULT_NOT_FORWARDED, HelperChain, LinkReading, ReturnedLedger,
     ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
     chain_forwards_owner_result, chain_forwards_return_to_observed_hops,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
-    helper_only_reach, hop_reach_keeps_weak_oracle_gap, resolve_chain_for,
-    resolve_chain_noting_private_rule, resolve_chain_without_private_rule, returned_ledger,
-    returned_ledger_caller_is_observed, selected_inherent_calls, single_tuple_field_type,
+    field_projection_receipt, helper_only_reach, hop_reach_keeps_weak_oracle_gap,
+    resolve_chain_for, resolve_chain_noting_private_rule, resolve_chain_without_private_rule,
+    returned_ledger, returned_ledger_caller_is_observed, selected_inherent_calls,
+    single_tuple_field_type,
 };
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{

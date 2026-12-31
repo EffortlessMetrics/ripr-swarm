@@ -2846,10 +2846,16 @@ fn apply_rust_no_static_path_limit(
         if finding.static_limit_kind.is_none() {
             apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
         }
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if needs_owner_named_trait_limit(finding) || needs_untested_trait_method_limit(finding) {
         apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2883,6 +2889,9 @@ fn apply_rust_no_static_path_limit(
                 transitive_reach,
             );
         }
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if !needs_no_static_path_limit(finding) {
@@ -2894,6 +2903,9 @@ fn apply_rust_no_static_path_limit(
             })
         {
             apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions);
+        }
+        if may_name_subprocess_binary_limit(finding) {
+            maybe_apply_subprocess_binary_limit(finding, probe, index, property_macro_mentions);
         }
         return;
     }
@@ -2908,21 +2920,6 @@ fn apply_rust_no_static_path_limit(
     } else if let Some(witness) = transitive_reach.macro_reach_witness(&owner_name) {
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_macro_reach_limit(finding, &owner_name, &witness);
-    } else if let Some(limit) = find_subprocess_binary_test(
-        index,
-        &probe.location.file,
-        property_macro_mentions.subprocess_package_filter(&probe.location.file),
-        || property_macro_mentions.always_built(index),
-    ) {
-        // A test that only another package or a `cfg` build has is no better
-        // than the place where this package's own tests name the program.
-        if !limit.always_built
-            && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
-        {
-            replace_witnessed_no_path_infection_summary(finding);
-        } else {
-            limit.record(finding);
-        }
     } else if oracles::apply_unresolved_property_macro_limit(
         finding,
         &owner_name,
@@ -2932,6 +2929,23 @@ fn apply_rust_no_static_path_limit(
         replace_witnessed_no_path_infection_summary(finding);
         // #11544: unresolved macro reach is not a ruled-out path.
         classifier::withhold_property_macro_no_path_as_unknown(finding);
+    } else if is_binary_source_path(&probe.location.file)
+        && let Some(limit) = find_subprocess_binary_test(
+            index,
+            &probe.location.file,
+            property_macro_mentions.subprocess_package_filter(&probe.location.file),
+            || property_macro_mentions.always_built(index),
+        )
+    {
+        // A test that only another package or a `cfg` build has is no better
+        // than the place where this package's own tests name the program.
+        if !limit.always_built
+            && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
+        {
+            replace_witnessed_no_path_infection_summary(finding);
+        } else {
+            limit.record(finding);
+        }
     } else if let Some(witness) = transitive_reach.deep_transitive_witness(&owner_name) {
         // Last: a chain past five hops never displaces a shallower or more
         // specific witness (#8047).
@@ -2960,7 +2974,86 @@ fn apply_rust_no_static_path_limit(
         apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
     } else if apply_rust_untraced_use_limit(finding, probe, index, property_macro_mentions) {
         replace_witnessed_no_path_infection_summary(finding);
+    } else if !is_binary_source_path(&probe.location.file)
+        && record_subprocess_binary_limit_if_present(finding, probe, index, property_macro_mentions)
+    {
+        // #21526: library owners defer the subprocess note until every witness
+        // that names a traced path, macro route, or package program has run.
+        replace_witnessed_no_path_infection_summary(finding);
     }
+}
+
+/// #21526: subprocess reach is unresolved-reach evidence only; the
+/// `no_static_path` witness chain already names it, so this pass covers
+/// proximity-like findings. `reachable_unrevealed` keeps the #11481 rule that
+/// owner-named tests do not admit [`needs_proximity_reach_limit`], but may still
+/// name the subprocess note when every related row is proximity/name-only.
+fn may_name_subprocess_binary_limit(finding: &Finding) -> bool {
+    needs_static_unknown_reach_limit(finding)
+        || needs_static_unknown_proximity_limit(finding)
+        || needs_proximity_reach_limit(finding)
+        || weak_proximity_only_related_tests(finding)
+}
+
+/// Weak reach with only file/module/name-token related rows (#21526).
+fn weak_proximity_only_related_tests(finding: &Finding) -> bool {
+    finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && !finding.related_tests.is_empty()
+        && finding.related_tests.iter().all(|test| {
+            test.relation_reason.is_some_and(|reason| {
+                classify::is_proximity_only(reason)
+                    || reason == crate::domain::RelationReason::OwnerNamedTest
+            })
+        })
+}
+
+/// Whether a changed owner may receive `rust_subprocess_binary_reach_unresolved`
+/// when integration tests spawn the package binary (#21526).
+fn subprocess_owner_file(index: &RustIndex, owner_file: &Path) -> bool {
+    is_binary_source_path(owner_file)
+        || index.member_crates.package_has_invocable_binary(owner_file)
+}
+
+fn maybe_apply_subprocess_binary_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    property_macro_mentions: &oracles::PropertyMacroMentionIndex<'_>,
+) {
+    if finding.static_limit_kind.is_some() {
+        return;
+    }
+    if record_subprocess_binary_limit_if_present(finding, probe, index, property_macro_mentions) {
+        replace_witnessed_no_path_infection_summary(finding);
+    }
+}
+
+/// Returns whether a subprocess limitation was recorded or a program limit
+/// displaced it for an `always_built` inspection test.
+fn record_subprocess_binary_limit_if_present(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    property_macro_mentions: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    let Some(limit) = find_subprocess_binary_test(
+        index,
+        &probe.location.file,
+        property_macro_mentions.subprocess_package_filter(&probe.location.file),
+        || property_macro_mentions.always_built(index),
+    ) else {
+        return false;
+    };
+    // A test that only another package or a `cfg` build has is no better
+    // than the place where this package's own tests name the program.
+    if !limit.always_built
+        && apply_rust_program_limit(finding, probe, index, property_macro_mentions)
+    {
+        return true;
+    }
+    limit.record(finding);
+    true
 }
 
 /// Names what a test does that ripr does not follow: it holds a value whose
@@ -3511,7 +3604,7 @@ fn find_subprocess_binary_test<'a>(
     eligible_package: impl Fn(&Path) -> bool,
     always_built: impl FnOnce() -> &'a program_tests::AlwaysBuilt,
 ) -> Option<SubprocessBinaryLimitation<'a>> {
-    if !is_binary_source_path(owner_file) {
+    if !subprocess_owner_file(index, owner_file) {
         return None;
     }
     let mut tests: Vec<_> = index
@@ -6173,3 +6266,5 @@ mod handwritten_files_tests;
 mod non_utf8_name_tests;
 #[cfg(test)]
 mod proximity_reach_tests;
+#[cfg(test)]
+mod subprocess_built_program_note_tests;
