@@ -495,20 +495,27 @@ fn a_check_of_a_changed_or_borrowed_record_earns_no_credit() -> Result<(), Strin
 /// A mock with a signature is found however the test binds it.
 #[test]
 fn a_mock_with_a_signature_bound_by_a_block_earns_no_credit() -> Result<(), String> {
-    for lines in [
-        vec![
-            "with mock.patch('pkg.lib.api', autospec=True) as k:\n        f(k, 1)",
-            "k.send.assert_called_with(n=5)",
-        ],
-        vec![
-            "k: Mock = mock.create_autospec(Client, instance=True)",
-            "f(k, 1)",
-            "k.send.assert_called_with(n=5)",
-        ],
+    // A patched name in the test is "cannot tell" before the call is read.
+    for (class, lines) in [
+        (
+            "static_unknown",
+            vec![
+                "with mock.patch('pkg.lib.api', autospec=True) as k:\n        f(k, 1)",
+                "k.send.assert_called_with(n=5)",
+            ],
+        ),
+        (
+            "weakly_exposed",
+            vec![
+                "k: Mock = mock.create_autospec(Client, instance=True)",
+                "f(k, 1)",
+                "k.send.assert_called_with(n=5)",
+            ],
+        ),
     ] {
         assert_eq!(
             class_of("client.send(5)", "client.send(n=5)", "", &lines)?,
-            "weakly_exposed",
+            class,
             "{lines:?}"
         );
     }
