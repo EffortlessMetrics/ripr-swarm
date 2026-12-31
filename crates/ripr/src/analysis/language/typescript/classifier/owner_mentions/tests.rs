@@ -274,7 +274,11 @@ fn a_loop_over_the_module_hides_no_use_of_the_name_beside_it() {
             ),
             (PathBuf::from("tests/o.test.ts"), text),
         ]);
-        let judged = [(judged.as_path(), Vec::new())];
+        let judged = [JudgedFile {
+            path: judged.as_path(),
+            source: None,
+            reads: Vec::new(),
+        }];
         assert_eq!(
             another_test_may_run_owner(&owner, &judged, &sources, None, &tells_apart),
             expected,
