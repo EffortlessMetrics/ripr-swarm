@@ -896,6 +896,19 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             &[("src/testing/mine.ts", "export const fake = {};\n")],
             false,
         ),
+        (
+            "export * from '@testing-library/react';\nimport { fake } from './mine';\nconst { mock } = jest;\nmock('@testing-library/react', fake);\n",
+            &[("src/testing/mine.ts", "export const fake = {};\n")],
+            false,
+        ),
+        (
+            star,
+            &[(
+                "test/setup.ts",
+                "import { mock } from 'bun:test';\nmock.module('@testing-library/react', () => ({}));\n",
+            )],
+            false,
+        ),
         // The package is mocked from a file the test does not name.
         (
             star,

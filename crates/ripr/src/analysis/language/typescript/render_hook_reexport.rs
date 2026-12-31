@@ -189,7 +189,7 @@ pub(super) fn passes_library_render_hook(
         return false;
     };
     // The helper itself replaces or rebuilds what it exports.
-    if ["spyOn(", "exports", "require("]
+    if ["spyOn(", "exports", "require(", "mock(", "mock.module"]
         .iter()
         .any(|marker| code.contains(marker))
         || mocked_modules(text).is_none_or(|modules| !modules.is_empty())
@@ -209,7 +209,9 @@ pub(super) fn passes_library_render_hook(
         if slashed(path) == helper {
             return false;
         }
-        if names_in_mock_or_mapping(source, &[&word, specifier]) {
+        // Bun's `mock.module(..)` is not read; any use keeps the test as
+        // written.
+        if source.contains("mock.module") || names_in_mock_or_mapping(source, &[&word, specifier]) {
             return true;
         }
         if !source.to_ascii_lowercase().contains("mock") {

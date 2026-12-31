@@ -3424,7 +3424,8 @@ read the call's arguments see them. The test must establish the reading:
   the package (`@testing-library/user-event` and `@testing-library/jest-dom`
   may be starred beside it), and spells `renderHook` nowhere, or spells it
   once, in an `export { .. } from` the package. The module must not call or pass on a mock member (below),
-  spy, `require` or write `exports`, no `__mocks__` file may carry its
+  call a bare `mock(`, spy, `require` or write `exports`, no analyzed
+  source may spell `mock.module`, no `__mocks__` file may carry its
   name, and no analyzed source may name it (by its file name or by the
   imported specifier) on a line that says `mock`, `actual` or `stub`, or on
   the line after one that leaves a call open, or in a file or config that
