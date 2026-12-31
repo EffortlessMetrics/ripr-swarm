@@ -376,6 +376,11 @@ impl<'a> ProbeContext<'a> {
     }
 
     pub(in crate::analysis) fn owner_may_be_reached_unseen(&self, owner: &FunctionSummary) -> bool {
+        // An omitted file can name the owner itself or enter any caller
+        // further up its chain. Only a complete index can rule both out.
+        if !self.workspace_complete {
+            return true;
+        }
         match self.unseen_reach_names {
             Some(names) => names.may_be_entered_unseen(owner, self.index),
             None => super::owner_may_be_reached_unseen(owner, self.index),
