@@ -1,0 +1,7 @@
+# Registers what counts as replacing a built-in (#23304).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/caller_credit_tests.rs::code_that_only_reads_a_builtin_keeps_the_credit",
+  "crates/ripr/src/analysis/language/typescript/replaced_builtins/tests.rs::only_the_package_managers_own_files_are_passed_over",
+]

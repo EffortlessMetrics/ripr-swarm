@@ -1730,9 +1730,11 @@ impl TypeScriptAdapter {
             let with_tests: std::collections::HashSet<&Path> =
                 all_tests.iter().map(|test| test.file.as_path()).collect();
             let in_a_file_without_tests = |replaces: fn(&str) -> bool| {
-                source_cache
-                    .iter()
-                    .any(|(file, source)| !with_tests.contains(file.as_path()) && replaces(source))
+                source_cache.iter().any(|(file, source)| {
+                    !with_tests.contains(file.as_path())
+                        && !replaced_builtins::is_package_manager_file(file)
+                        && replaces(source)
+                })
             };
             (
                 in_a_file_without_tests(literal_eval::may_replace_math),

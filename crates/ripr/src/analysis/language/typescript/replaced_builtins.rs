@@ -5,7 +5,11 @@
 //! owner loads replaces one of them, that reading is not what the test sees,
 //! so it may not earn credit (#22921).
 
-use super::{literal_eval, ts_mask_literals_and_comments};
+use super::{
+    classifier::ts_mask_keeping_byte_offsets, literal_eval, paths::normalized_path,
+    ts_mask_literals_and_comments,
+};
+use std::path::Path;
 
 /// Built-ins whose members or prototype a reading runs.
 const HOLDERS: [&str; 19] = [
@@ -35,6 +39,13 @@ const WRITERS: [&str; 5] = [
     "setPrototypeOf",
     "spyOn",
 ];
+
+/// Whether `file` is Yarn's own program or plugin, which no test loads.
+pub(super) fn is_package_manager_file(file: &Path) -> bool {
+    normalized_path(file)
+        .split('/')
+        .any(|directory| directory == ".yarn")
+}
 
 /// Whether `source` may replace a built-in for the code that runs beside it.
 /// Reading one, extending its class or naming its type replaces nothing.
@@ -77,11 +88,22 @@ fn writes_a_global(source: &str) -> bool {
         let builtin = HOLDERS.iter().chain(&FUNCTIONS).any(|known| *known == name);
         builtin && (word == "stubGlobal" || rest.starts_with(['"', '\'', '`']) || is_written(rest))
     };
-    ["stubGlobal"].iter().chain(&GLOBALS).any(|word| {
-        word_offsets(source, word)
+    let written: Vec<(usize, &str)> = ["stubGlobal"]
+        .iter()
+        .chain(&GLOBALS)
+        .flat_map(|word| {
+            let places = word_offsets(source, word).into_iter();
+            places.map(move |at| (at, *word))
+        })
+        .filter(|(at, word)| named(*at, word))
+        .collect();
+    // "the global `parseInt`" in a comment is no code.
+    !written.is_empty() && {
+        let code = ts_mask_keeping_byte_offsets(source);
+        written
             .into_iter()
-            .any(|at| named(at, word))
-    })
+            .any(|(at, word)| code.get(at..).is_none_or(|code| code.starts_with(word)))
+    }
 }
 
 /// `Object.keys = ..`, `Array.prototype.at = ..`, `delete Array.prototype.at`,
@@ -99,11 +121,32 @@ fn writes_a_member(code: &str, holder: &str) -> bool {
         let head = before.trim_end_matches(|c: char| c == '(' || c.is_whitespace());
         let handed_to_a_writer = head.len() < before.len()
             && WRITERS.iter().any(|writer| head.ends_with(writer))
-            && !after.trim_start().starts_with('(');
+            && !after.trim_start().starts_with('(')
+            // `Object.assign(Object.create(null), ..)` writes a new object.
+            && !(holder == "Object" && makes_an_object(after));
         let deleted = head.ends_with("delete");
         let path = after_the_path(after);
         handed_to_a_writer || path.is_some_and(|rest| deleted || is_written(rest))
     })
+}
+
+/// Whether `Object` is only asked for a new object: `Object.create(..)`, with
+/// no member of the result behind it.
+fn makes_an_object(after: &str) -> bool {
+    let Some(arguments) = after.strip_prefix(".create(") else {
+        return false;
+    };
+    let mut depth = 1_usize;
+    let end = arguments.find(|c: char| {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    });
+    end.and_then(|end| arguments.get(end + 1..))
+        .is_some_and(|rest| rest.trim_start().starts_with([',', ')']))
 }
 
 /// Where `name` stands as a whole word, also behind a dot.
