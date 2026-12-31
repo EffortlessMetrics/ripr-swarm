@@ -138,6 +138,11 @@ fn leaf(path: &str) -> &str {
     path.rsplit("::").next().unwrap_or(path)
 }
 
+/// Whether `call` is a fact this module added: `(_)` is no written argument.
+pub(crate) fn is_passed_by_name(call: &CallFact) -> bool {
+    call.text.ends_with("(_)")
+}
+
 /// Append one fact for each `(line, path)`, except where `body` binds a bare
 /// name itself: a parameter or a local of that name is another value.
 pub(super) fn add_passed_by_name_calls(

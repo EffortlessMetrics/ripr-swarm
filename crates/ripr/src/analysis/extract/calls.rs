@@ -4,8 +4,8 @@ pub(in crate::analysis) mod path_value_map;
 
 use function_alias::add_local_alias_calls;
 pub(crate) use function_alias::local_fn_pointer_call;
-pub(crate) use passed_by_name::method_runs_argument;
 use passed_by_name::{add_passed_by_name_calls, functions_run_by_method};
+pub(crate) use passed_by_name::{is_passed_by_name, method_runs_argument};
 use path_value_map::add_path_value_map_calls;
 
 use super::mask_comments_and_strings;

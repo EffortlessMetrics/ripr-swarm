@@ -15,8 +15,9 @@ pub(in crate::analysis) use calls::path_value_map::{
 pub(crate) use calls::stringify_ranges;
 pub(crate) use calls::{
     MAX_CALL_FACTS_PER_LINE, attribute_ranges, call_name_bounds_before_paren, extract_call_facts,
-    has_saturated_line, line_at_call_budget, local_fn_pointer_call, method_runs_argument,
-    offsets_inside_macro_invocation_delimiters, runs_its_arguments, turbofish_len,
+    has_saturated_line, is_passed_by_name, line_at_call_budget, local_fn_pointer_call,
+    method_runs_argument, offsets_inside_macro_invocation_delimiters, runs_its_arguments,
+    turbofish_len,
 };
 pub(crate) use groups::{delimiters_balance, group_end};
 pub(crate) use literals::{extract_literal_facts, extract_literals};

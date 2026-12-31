@@ -315,6 +315,6 @@ fn is_run_by_a_method(token: &SyntaxToken) -> bool {
         .args()
         .position(|other| other.syntax() == argument.syntax());
     at.zip(method.name_ref()).is_some_and(|(at, name)| {
-        crate::analysis::extract::method_runs_argument(&name.text(), at, count)
+        crate::analysis::extract::method_runs_argument(name.text(), at, count)
     })
 }
