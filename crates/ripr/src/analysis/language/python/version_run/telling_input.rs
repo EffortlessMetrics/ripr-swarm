@@ -8,12 +8,12 @@
 //! `b * a`) has no such input: there is nothing a test could notice, so the
 //! finding keeps its class.
 
+use super::super::module_constants::visit_exprs_in_statements;
 use super::methods::{Arguments, Given};
-use super::{Answer, Names, ast};
+use super::{Answer, Expr, Names, ast};
 
 use super::super::PythonOwner;
-use super::super::module_constants::visit_exprs_in_statements;
-use super::{Expr, Module, Run, Value};
+use super::{Module, Run, Value};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// Tested calls the search starts from, and calls it runs in all.

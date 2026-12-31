@@ -57,7 +57,7 @@ fn a_mark_the_function_itself_looks_for_is_tried() -> Result<(), String> {
     let source = "def f(host):\n    plain = host.EDIT\n    if plain.count(\":\") == 1:\n        return plain\n    return \"none\"\n";
     let class = class_of(source, "strip(\"[]x\")", "assert f(\"bar\") == \"none\"")?;
     assert_eq!(class, ExposureClass::WeaklyExposed);
-    let class = class_of(source, "strip(\"[]x\")", "assert f(\"a:x\") == \"a:\"")?;
+    let class = class_of(source, "strip(\"[]x\")", "assert f(\"ab:x\") == \"ab:\"")?;
     assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }
