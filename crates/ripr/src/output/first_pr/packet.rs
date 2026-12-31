@@ -297,7 +297,7 @@ pub(super) fn render_start_here_packet_with_selection(
         Some("gap_ledger") => &["review_comments"],
         _ => &[],
     };
-    if !chain.is_empty() && !uses_check_output_gap_ledger(root) {
+    if !chain.is_empty() && !uses_check_output_gap_ledger(root, options) {
         let also_missing = chain
             .iter()
             .filter_map(|id| {
