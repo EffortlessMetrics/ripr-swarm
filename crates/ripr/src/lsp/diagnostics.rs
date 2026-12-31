@@ -540,6 +540,10 @@ pub(super) struct FindingDiagnosticProjection<'a> {
     /// source instead of the domain's portable `--root .` (#3948): a client
     /// runs it from wherever the editor's terminal happens to be.
     pub navigation: Option<&'a crate::app::FindingNavigation>,
+    /// Findings whose Python repair record `ripr check` would start from
+    /// (#21064). Only these publish `python_repair_card`; without the set no
+    /// finding does.
+    pub startable_python_findings: Option<&'a std::collections::BTreeSet<String>>,
 }
 
 impl<'a> FindingDiagnosticProjection<'a> {
@@ -555,7 +559,16 @@ impl<'a> FindingDiagnosticProjection<'a> {
             origins,
             causal_projection: None,
             navigation: None,
+            startable_python_findings: None,
         }
+    }
+
+    pub(super) fn with_startable_python_findings(
+        mut self,
+        ids: &'a std::collections::BTreeSet<String>,
+    ) -> Self {
+        self.startable_python_findings = Some(ids);
+        self
     }
 
     pub(super) fn with_analysis_outcome(mut self, outcome: Option<&'a AnalysisOutcome>) -> Self {
@@ -633,6 +646,23 @@ pub(super) fn finding_diagnostics_by_uri_with_profile(
         );
         if let Some(navigation) = projection.navigation {
             bind_witness_explain_command(&mut diagnostic, navigation, &primary.id);
+        }
+        // #21064: the repair-instructions code action is built from this card.
+        // The shared validator decided readiness on the whole run, so a card
+        // on a finding it refuses stays out of the diagnostic.
+        if projection
+            .startable_python_findings
+            .is_some_and(|ids| ids.contains(&primary.id))
+            && let Some(card) = crate::output::python_repair_card::python_repair_card(&primary)
+            && let Some(data) = diagnostic
+                .data
+                .as_mut()
+                .and_then(serde_json::Value::as_object_mut)
+        {
+            data.insert(
+                "python_repair_card".to_string(),
+                crate::output::python_repair_card::python_repair_card_json_value(&card),
+            );
         }
         // Producer authority: reaching this point means the finding passed
         // `finding_is_visible_in_profile`. The delivery budget consumes this
@@ -2026,6 +2056,10 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     // (#14610). Withheld findings are removed before the out-of-scope
     // partition below, so the partition cannot reduce the count.
     let owner_opt_out_findings = output.owner_opt_outs.len();
+    // Read from the whole run, before the findings are split up, because a gap
+    // two findings share is no start (#21064).
+    let startable_python_findings =
+        crate::app::gap_bound_repair::startable_python_finding_ids(&output, config.repo_config());
     // A withheld finding that carries a static limit still limits the run: the
     // analysis was incomplete for that owner, so the status stays `limited`
     // rather than reading `full` just because the finding is not shown.
@@ -2260,7 +2294,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         )
         .with_causal(causal_projection.as_ref())
         .with_analysis_outcome(analysis_outcome.as_ref())
-        .with_navigation(Some(&navigation)),
+        .with_navigation(Some(&navigation))
+        .with_startable_python_findings(&startable_python_findings),
     )?;
 
     let classified_seams = raw_seams

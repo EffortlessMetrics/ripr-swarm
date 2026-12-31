@@ -932,6 +932,7 @@ from the command palette; see the note after the table):
 | `ripr.copyAgentRepairCommand` | ripr: Start Repair - Copy Repair Command |
 | `ripr.copyAgentPacketCommand` | ripr: Agent Handoff - Copy Packet Command |
 | `ripr.copyAgentBriefCommand` | ripr: Agent Handoff - Copy Brief Command |
+| `ripr.copyBeforeSnapshotCommand` | ripr: Verify After Test - Copy Before Snapshot Command |
 | `ripr.copyAfterSnapshotCommand` | ripr: Verify After Test - Copy After Snapshot Command |
 | `ripr.copyAgentVerifyCommand` | ripr: Verify After Test - Copy Verify Command |
 | `ripr.copyAgentReceiptCommand` | ripr: Review Result - Copy Result Record Command |
@@ -1179,7 +1180,8 @@ pass it the `ripr check --format json` output produced with the same policy as
 Finding ids hash the parsed expression, so editing a suppressed function
 changes its id and silently drops an id-keyed entry. To keep suppressing a
 function across edits, select it by owner with an exact `path` plus `function`
-(a Rust owner name such as `retry_allowed` or `impl Retry::allowed`):
+(the owner ripr prints: `retry_allowed` or `impl Retry::allowed` in Rust,
+`shipping` or `Cart.total` in Python and TypeScript):
 
 ```toml
 [[suppressions]]
@@ -1201,7 +1203,7 @@ When `ripr check --suppression-policy` finds an id-keyed entry that matches
 no current finding and is not a known ripr 0.10 id (those get the id that now
 selects the same finding instead), its warning names this `path` + `function`
 form as the selector that survives edits. Run `ripr check --format json` on
-the same diff. In `findings[]`, locate the current Rust finding for the
+the same diff. In `findings[]`, locate the current finding for the
 intended function. When it has a canonical gap and an unambiguous owner,
 copy `canonical_gap.file` into `path` and `canonical_gap.owner` into
 `function`. Use the literal repository-relative filename if the report

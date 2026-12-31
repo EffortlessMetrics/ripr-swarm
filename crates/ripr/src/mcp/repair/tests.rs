@@ -376,7 +376,7 @@ fn verify_after_editing_tests_retains_the_selected_base() -> Result<(), String> 
 #[test]
 fn refusal_next_maps_each_reason_to_one_route() -> Result<(), String> {
     let check_route = |reason: &str, class: &str, kind: &str, verify: bool| {
-        let next = refusal_next(reason, class, "gap:x", None, None, None);
+        let next = refusal_next(reason, class, "gap:x", None, None, None, None);
         if next["kind"] != kind
             || next["reason"] != reason
             || next["after_editing_tests"].is_null() == verify
@@ -429,6 +429,7 @@ fn refusal_next_maps_each_reason_to_one_route() -> Result<(), String> {
         None,
         None,
         None,
+        None,
     );
     if by_hand["mcp"]["arguments"]["canonical_id"] != "gap:x"
         || by_hand["after_editing_tests"]["mcp"]["arguments"]["source"] != "worktree"
@@ -447,7 +448,15 @@ fn refusal_next_maps_each_reason_to_one_route() -> Result<(), String> {
 fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), String> {
     let route = ("src/pricing.rs".to_string(), 88_usize, "predicate");
     for reason in ["seam_not_found", "seam_ambiguous"] {
-        let next = refusal_next(reason, "weakly_exposed", "gap:x", Some(&route), None, None);
+        let next = refusal_next(
+            reason,
+            "weakly_exposed",
+            "gap:x",
+            Some(&route),
+            None,
+            None,
+            None,
+        );
         if next["stub_route"]["command"]
             != "ripr agent stub --at src/pricing.rs:88 --kind predicate"
             || next["kind"] != "write_test_by_hand"
@@ -457,19 +466,62 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
     }
     for reason in [
         "seam_already_gripped",
-        "seam_gate_refused",
         "seam_inventory_truncated",
         "something_new",
     ] {
-        let next = refusal_next(reason, "weakly_exposed", "gap:x", Some(&route), None, None);
+        let next = refusal_next(
+            reason,
+            "weakly_exposed",
+            "gap:x",
+            Some(&route),
+            None,
+            None,
+            None,
+        );
         if next.get("stub_route").is_some() {
             return Err(format!("{reason} must not name a stub route: {next}"));
         }
     }
     if refusal_next(
+        "seam_gate_refused",
+        "weakly_exposed",
+        "gap:x",
+        Some(&route),
+        None,
+        None,
+        None,
+    )
+    .get("stub_route")
+    .is_some()
+    {
+        return Err("seam_gate_refused without --was must not carry stub_route".into());
+    }
+    let gated = refusal_next(
+        "seam_gate_refused",
+        "infection_unknown",
+        "gap:x",
+        Some(&route),
+        None,
+        Some("10 <= value"),
+        None,
+    );
+    let expected = crate::app::FindingNavigation::legacy().stub_command(
+        "src/pricing.rs",
+        88,
+        "predicate",
+        Some("10 <= value"),
+    );
+    if gated["stub_route"]["command"] != expected {
+        return Err(format!(
+            "seam_gate_refused must carry --was when the snapshot has it: wanted {expected:?}, got {:?}",
+            gated["stub_route"]["command"]
+        ));
+    }
+    if refusal_next(
         "seam_not_found",
         "weakly_exposed",
         "gap:x",
+        None,
         None,
         None,
         None,
@@ -487,11 +539,41 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
         Some(&spaced),
         None,
         None,
+        None,
     )
     .get("stub_route")
     .is_some()
     {
         return Err("a path needing quoting must not name a command".into());
+    }
+    Ok(())
+}
+
+/// #22115: a refusal stub route carries `--was` with the same quoting as check.
+#[test]
+fn refusal_next_appends_was_with_shell_quoting() -> Result<(), String> {
+    let route = ("src/lib.rs".to_string(), 2_usize, "predicate");
+    let was = "label == \"alpha\"";
+    let next = refusal_next(
+        "seam_not_found",
+        "weakly_exposed",
+        "gap:x",
+        Some(&route),
+        None,
+        Some(was),
+        None,
+    );
+    let command = next["stub_route"]["command"]
+        .as_str()
+        .ok_or_else(|| format!("missing command: {next}"))?;
+    let expected = crate::app::FindingNavigation::legacy().stub_command(
+        "src/lib.rs",
+        2,
+        "predicate",
+        Some(was),
+    );
+    if command != expected {
+        return Err(format!("wanted {expected:?}, got {command:?}"));
     }
     Ok(())
 }
@@ -508,6 +590,7 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
         Some(&route),
         Some("seam:src/pricing.rs:88:retries"),
         None,
+        None,
     );
     if named["stub_route"]["command"] != "ripr agent stub --seam-id seam:src/pricing.rs:88:retries"
     {
@@ -518,6 +601,7 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
         "weakly_exposed",
         "gap:x",
         Some(&route),
+        None,
         None,
         None,
     );
@@ -533,6 +617,7 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
         "gap:x",
         Some(&route),
         Some("seam id; rm"),
+        None,
         None,
     );
     if unsafe_id.get("stub_route").is_some() {
@@ -553,6 +638,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
         "infection_unknown",
         "gap:x",
         Some(&route),
+        None,
         None,
         Some(&limit),
     );
@@ -577,6 +663,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
             "gap:x",
             None,
             None,
+            None,
             Some(&limit),
         );
         if next["kind"] != kind || next.get("static_limit").is_some() {
@@ -590,6 +677,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
             "gap:x",
             None,
             None,
+            None,
             Some(&limit),
         );
         if next["kind"] != "terminal_static_limit" {
@@ -600,6 +688,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
         "seam_not_found",
         "infection_unknown",
         "gap:x",
+        None,
         None,
         None,
         None,

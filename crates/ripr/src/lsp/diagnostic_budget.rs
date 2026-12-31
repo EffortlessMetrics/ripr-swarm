@@ -21,6 +21,11 @@ pub const DIAGNOSTIC_BUDGET_SELECTION_VERSION: &str = "evidence-order-v1";
 pub const DEFAULT_MAX_ITEMS_PER_DOCUMENT: usize = 50;
 pub const DEFAULT_MAX_ITEMS_PER_WORKSPACE_RESPONSE: usize = 500;
 pub const DEFAULT_MAX_SERIALIZED_BYTES: usize = 64 * 1024;
+/// Bytes the findings of the analyzed change may take on top of
+/// [`DEFAULT_MAX_SERIALIZED_BYTES`]. One finding takes 2 to 3 KB, so 64 KiB
+/// held about 25 and a change across several packages showed one tenth of what
+/// `ripr check` lists. Repository inventory rows keep the 64 KiB.
+pub(crate) const MAX_CHANGE_CAUSED_EXTRA_BYTES: usize = 448 * 1024;
 pub const DEFAULT_MAX_INLINE_DETAIL_BYTES: usize = 4 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -106,8 +111,9 @@ pub struct DiagnosticSelectionKey {
     pub repair_route_rank: u8,
     /// Lower values mean a more directly change-caused producer-owned state.
     pub causal_rank: u8,
-    /// Lower values mean stronger supported producer-owned evidence.
-    pub evidence_rank: u8,
+    /// Lower values mean stronger supported producer-owned evidence. The LSP
+    /// bridge passes a finding's position in the `ripr check` order.
+    pub evidence_rank: u32,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -251,6 +257,13 @@ impl BudgetCursor {
     }
 }
 
+fn snapshot_budget_identity(snapshot_profile_identity: &str, budget: &DiagnosticBudget) -> String {
+    format!(
+        "{DIAGNOSTIC_BUDGET_SCHEMA_VERSION}:{snapshot_profile_identity}:{}",
+        budget.identity_fragment()
+    )
+}
+
 pub fn evaluate_diagnostic_budget(
     items: impl IntoIterator<Item = DiagnosticBudgetItem>,
     budget: &DiagnosticBudget,
@@ -331,10 +344,7 @@ pub fn evaluate_diagnostic_budget(
         }
     }
 
-    let budget_identity = format!(
-        "{DIAGNOSTIC_BUDGET_SCHEMA_VERSION}:{snapshot_profile_identity}:{}",
-        budget.identity_fragment()
-    );
+    let budget_identity = snapshot_budget_identity(snapshot_profile_identity, budget);
     let overflowed = !overflow_reasons.is_empty()
         || omitted
             .iter()
@@ -492,16 +502,8 @@ impl DiagnosticDeliverySelection {
         by_document
     }
 
-    /// Compute the delivery selection for one snapshot's complete diagnostics.
-    ///
-    /// `snapshot_profile_identity` binds the selection to the snapshot input
-    /// and diagnostic profile; `complete_evidence_identity` binds it to the
-    /// complete (unfiltered) evidence so a budget/profile/input change
-    /// produces a new selection identity without renumbering canonical
-    /// evidence. Computation failure is recorded as
-    /// [`DiagnosticDeliveryOutcome::Unavailable`] rather than propagated:
-    /// delivery then serves a bounded subset with an in-band disclosed
-    /// partial state (see `diagnostics_for_document`).
+    /// [`Self::evaluate_for_findings`] with a given budget and no order.
+    #[cfg(test)]
     pub(crate) fn evaluate(
         diagnostics_by_uri: &BTreeMap<
             tower_lsp_server::ls_types::Uri,
@@ -512,7 +514,7 @@ impl DiagnosticDeliverySelection {
         complete_evidence_identity: &str,
     ) -> Self {
         let outcome = Self::evaluate_outcome(
-            diagnostics_by_uri,
+            build_budget_items_from_diagnostics(diagnostics_by_uri),
             budget,
             snapshot_profile_identity,
             complete_evidence_identity,
@@ -523,16 +525,72 @@ impl DiagnosticDeliverySelection {
         }
     }
 
-    fn evaluate_outcome(
+    /// Compute the delivery selection for one snapshot's complete diagnostics.
+    ///
+    /// `snapshot_profile_identity` binds the selection to the snapshot input
+    /// and diagnostic profile; `complete_evidence_identity` binds it to the
+    /// complete (unfiltered) evidence so a budget/profile/input change
+    /// produces a new selection identity without renumbering canonical
+    /// evidence. Computation failure is recorded as
+    /// [`DiagnosticDeliveryOutcome::Unavailable`] rather than propagated:
+    /// delivery then falls back to unfiltered serving with a disclosed
+    /// partial state.
+    ///
+    /// `findings` gives the order in which the diagnostics are selected, the
+    /// one `ripr check` renders. The findings of the change enlarge the byte
+    /// limit by their own size, up to [`MAX_CHANGE_CAUSED_EXTRA_BYTES`].
+    pub(crate) fn evaluate_for_findings(
         diagnostics_by_uri: &BTreeMap<
             tower_lsp_server::ls_types::Uri,
             Vec<tower_lsp_server::ls_types::Diagnostic>,
         >,
+        findings: &[crate::domain::Finding],
+        snapshot_profile_identity: &str,
+        complete_evidence_identity: &str,
+    ) -> Self {
+        let items = build_ranked_budget_items(diagnostics_by_uri, &finding_ranks(findings));
+        let change_caused_bytes = items
+            .iter()
+            .flatten()
+            .filter(|item| {
+                item.eligibility == DiagnosticBudgetEligibility::Actionable
+                    && item.selection_key.causal_rank == CHANGE_CAUSED_CAUSAL_RANK
+            })
+            .map(|item| item.payload_bytes)
+            .fold(0usize, usize::saturating_add);
+        let budget = DiagnosticBudget {
+            max_serialized_bytes: DEFAULT_MAX_SERIALIZED_BYTES
+                + change_caused_bytes.min(MAX_CHANGE_CAUSED_EXTRA_BYTES),
+            ..DiagnosticBudget::default()
+        };
+        let mut outcome = Self::evaluate_outcome(
+            items,
+            &budget,
+            snapshot_profile_identity,
+            complete_evidence_identity,
+        );
+        // The result id of every document carries this identity. It names the
+        // rule, not the bytes of this snapshot: else one changed message would
+        // send every other document again. A document whose selection changes
+        // gets a new id from its own content.
+        if let DiagnosticDeliveryOutcome::Applied { result, .. } = &mut outcome {
+            let rule = DiagnosticBudget {
+                max_serialized_bytes: DEFAULT_MAX_SERIALIZED_BYTES + MAX_CHANGE_CAUSED_EXTRA_BYTES,
+                ..DiagnosticBudget::default()
+            };
+            result.snapshot_profile_budget_identity =
+                snapshot_budget_identity(snapshot_profile_identity, &rule);
+        }
+        Self { budget, outcome }
+    }
+
+    fn evaluate_outcome(
+        items: Result<Vec<DiagnosticBudgetItem>, serde_json::Error>,
         budget: &DiagnosticBudget,
         snapshot_profile_identity: &str,
         complete_evidence_identity: &str,
     ) -> DiagnosticDeliveryOutcome {
-        let items = match build_budget_items_from_diagnostics(diagnostics_by_uri) {
+        let items = match items {
             Ok(items) => items,
             Err(error) => {
                 return DiagnosticDeliveryOutcome::Unavailable {
@@ -897,25 +955,48 @@ pub(crate) fn bound_serialized_diagnostics(
     kept
 }
 
+/// Position of every finding in the order `ripr check` renders, by finding id,
+/// so a list cut by the budget keeps the findings `ripr check` puts first.
+fn finding_ranks(findings: &[crate::domain::Finding]) -> BTreeMap<&str, u32> {
+    crate::output::json::findings_priority::priority_order(findings)
+        .into_iter()
+        .zip(0u32..)
+        .filter_map(|(index, rank)| {
+            findings
+                .get(index)
+                .map(|finding| (finding.id.as_str(), rank))
+        })
+        .collect()
+}
+
+/// [`build_ranked_budget_items`] without a producer order.
+pub fn build_budget_items_from_diagnostics(
+    diagnostics_by_uri: &BTreeMap<
+        tower_lsp_server::ls_types::Uri,
+        Vec<tower_lsp_server::ls_types::Diagnostic>,
+    >,
+) -> Result<Vec<DiagnosticBudgetItem>, serde_json::Error> {
+    build_ranked_budget_items(diagnostics_by_uri, &BTreeMap::new())
+}
+
 /// Build [`DiagnosticBudgetItem`]s from a snapshot's diagnostics.
 ///
 /// This is the integration bridge between the LSP diagnostics (tower-lsp
 /// `Diagnostic` values keyed by URI) and the budget evaluator. Each
-/// diagnostic is measured for payload bytes (serialized JSON size) and
-/// assigned a default `DiagnosticSelectionKey` (all ranks equal — the
-/// producer-owned ranks from the finding/seam are not yet plumbed through
-/// to the diagnostic payload; a follow-up PR will enrich the selection
-/// key from the classified seam evidence).
+/// diagnostic is measured for payload bytes (serialized JSON size). Its
+/// selection key holds the causal rank and, for a finding, the position in
+/// `finding_ranks`; the repair-route rank is not produced yet.
 ///
 /// The `canonical_id` is extracted from the diagnostic's producer-owned
 /// `data` field. The location/hash fallback is retained for legacy diagnostics
 /// that predate the explicit identity fields, but it is deterministic and is
 /// never used as an actionability signal.
-pub fn build_budget_items_from_diagnostics(
-    diagnostics_by_uri: &std::collections::BTreeMap<
+fn build_ranked_budget_items(
+    diagnostics_by_uri: &BTreeMap<
         tower_lsp_server::ls_types::Uri,
         Vec<tower_lsp_server::ls_types::Diagnostic>,
     >,
+    finding_ranks: &BTreeMap<&str, u32>,
 ) -> Result<Vec<DiagnosticBudgetItem>, serde_json::Error> {
     let mut items = Vec::new();
     for (uri, diagnostics) in diagnostics_by_uri {
@@ -945,7 +1026,7 @@ pub fn build_budget_items_from_diagnostics(
                 selection_key: DiagnosticSelectionKey {
                     repair_route_rank: 128,
                     causal_rank: diagnostic_causal_rank(diagnostic),
-                    evidence_rank: 128,
+                    evidence_rank: diagnostic_evidence_rank(diagnostic, finding_ranks),
                 },
             });
         }
@@ -981,6 +1062,29 @@ fn diagnostic_causal_rank(diagnostic: &tower_lsp_server::ls_types::Diagnostic) -
     } else {
         INVENTORY_CAUSAL_RANK
     }
+}
+
+/// Evidence rank of a diagnostic: the best position in `finding_ranks` among
+/// the findings it stands for. A row that groups several findings names one in
+/// `finding_id` and all of them in `raw_findings`.
+fn diagnostic_evidence_rank(
+    diagnostic: &tower_lsp_server::ls_types::Diagnostic,
+    finding_ranks: &BTreeMap<&str, u32>,
+) -> u32 {
+    let Some(data) = diagnostic.data.as_ref() else {
+        return u32::MAX;
+    };
+    let grouped = data
+        .get("raw_findings")
+        .and_then(|value| value.as_array())
+        .into_iter()
+        .flatten();
+    std::iter::once(data)
+        .chain(grouped)
+        .filter_map(|row| row.get("finding_id")?.as_str())
+        .filter_map(|id| finding_ranks.get(id).copied())
+        .min()
+        .unwrap_or(u32::MAX)
 }
 
 /// Serialized bytes the session-scoped `data.evidence_identity` member adds

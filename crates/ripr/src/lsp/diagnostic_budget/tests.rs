@@ -21,7 +21,7 @@ fn key(route: u8, causal: u8, evidence: u8) -> DiagnosticSelectionKey {
     DiagnosticSelectionKey {
         repair_route_rank: route,
         causal_rank: causal,
-        evidence_rank: evidence,
+        evidence_rank: u32::from(evidence),
     }
 }
 
@@ -205,6 +205,102 @@ fn change_caused_finding_is_selected_before_seam_inventory_rows() -> Result<(), 
             "the limit must omit two seam rows and never the finding, omitted {omitted:?}"
         ));
     }
+    Ok(())
+}
+
+/// A list the byte limit cuts keeps the findings `ripr check` puts first. The
+/// canonical ids sort the other way round, and decided before.
+#[test]
+fn a_cut_list_keeps_the_findings_check_puts_first() -> Result<(), String> {
+    use crate::domain::{ExposureClass, SourceCurrentness};
+    let finding = |id: &str, class| -> Result<crate::domain::Finding, String> {
+        let mut finding = crate::mcp::gaps::test_finding()?;
+        finding.id = id.to_string();
+        finding.class = class;
+        Ok(finding)
+    };
+    let mut removed = finding("probe:a", ExposureClass::ReachableUnrevealed)?;
+    removed.source_currentness = SourceCurrentness::BaseDeleted;
+    let findings = [
+        removed,
+        finding("probe:b", ExposureClass::StaticUnknown)?,
+        finding("probe:c", ExposureClass::WeaklyExposed)?,
+        finding("probe:d", ExposureClass::ReachableUnrevealed)?,
+    ];
+    let uri = "file:///workspace/src/lib.rs"
+        .parse::<tower_lsp_server::ls_types::Uri>()
+        .map_err(|err| format!("parse test URI: {err}"))?;
+    // `probe:d` is only a member of the group that `probe:e` represents.
+    let mut group = diff_finding_diagnostic("probe:e");
+    if let Some(data) = group.data.as_mut() {
+        data["raw_findings"] = serde_json::json!([{ "finding_id": "probe:d" }]);
+    }
+    let diagnostics = std::collections::BTreeMap::from([(
+        uri,
+        vec![
+            diff_finding_diagnostic("probe:a"),
+            diff_finding_diagnostic("probe:b"),
+            diff_finding_diagnostic("probe:c"),
+            diff_finding_diagnostic("probe:unranked"),
+            group,
+        ],
+    )]);
+    let selection =
+        DiagnosticDeliverySelection::evaluate_for_findings(&diagnostics, &findings, "p", "e");
+    let DiagnosticDeliveryOutcome::Applied { result, .. } = &selection.outcome else {
+        return Err("expected an applied selection".to_string());
+    };
+    assert_eq!(
+        result.selected_ids().collect::<Vec<_>>(),
+        ["probe:e", "probe:c", "probe:b", "probe:a", "probe:unranked"]
+    );
+    Ok(())
+}
+
+/// The findings of the change get room of their own, up to a limit; the
+/// inventory rows of the repository keep the 64 KiB they had.
+#[test]
+fn findings_of_the_change_enlarge_the_byte_limit() -> Result<(), String> {
+    let uri = |index: usize| {
+        format!("file:///workspace/src/m{index}.rs")
+            .parse::<tower_lsp_server::ls_types::Uri>()
+            .map_err(|err| format!("parse test URI: {err}"))
+    };
+    let selected = |ids: &str, count: usize| -> Result<(usize, usize), String> {
+        let mut diagnostics = std::collections::BTreeMap::new();
+        for index in 0..count {
+            let mut row = diff_finding_diagnostic(&format!("probe:{index:04}"));
+            if ids == "seam"
+                && let Some(data) = row.data.as_mut()
+            {
+                data["seam_id"] = serde_json::json!(format!("{index:04}"));
+                data["grip_class"] = serde_json::json!("weakly_gripped");
+            }
+            row.message = "x".repeat(2_000);
+            diagnostics.insert(uri(index)?, vec![row]);
+        }
+        let selection =
+            DiagnosticDeliverySelection::evaluate_for_findings(&diagnostics, &[], "p", "e");
+        let DiagnosticDeliveryOutcome::Applied { result, .. } = &selection.outcome else {
+            return Err("expected an applied selection".to_string());
+        };
+        assert_eq!(
+            result.eligible_items, count,
+            "{ids}: fixture must be eligible"
+        );
+        assert!(result.selected_bytes <= selection.budget.max_serialized_bytes);
+        Ok((result.selected.len(), selection.budget.max_serialized_bytes))
+    };
+    assert_eq!(selected("finding", 200)?.0, 200);
+    let (many, limit) = selected("finding", 400)?;
+    assert!(many < 400, "{many}");
+    assert_eq!(
+        limit,
+        DEFAULT_MAX_SERIALIZED_BYTES + MAX_CHANGE_CAUSED_EXTRA_BYTES
+    );
+    let (rows, limit) = selected("seam", 200)?;
+    assert!(rows < 40, "{rows}");
+    assert_eq!(limit, DEFAULT_MAX_SERIALIZED_BYTES);
     Ok(())
 }
 
