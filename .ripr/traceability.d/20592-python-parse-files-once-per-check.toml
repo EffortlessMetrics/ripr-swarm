@@ -1,0 +1,10 @@
+# The steps of one check share one parse of each file (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/module_parse/run_trees/tests.rs::threads_of_one_run_share_one_tree",
+  "crates/ripr/src/analysis/language/python/module_parse/run_trees/tests.rs::a_run_does_not_see_the_trees_of_another",
+  "crates/ripr/src/analysis/language/python/module_parse/run_trees/tests.rs::a_syntax_error_and_a_short_text_answer_as_without_a_run",
+  "crates/ripr/src/analysis/language/python/module_parse/run_trees/tests.rs::a_full_store_keeps_what_it_has_and_takes_no_more",
+  "crates/ripr/src/analysis/language/python/module_parse/run_trees/tests.rs::the_steps_of_a_run_parse_each_file_once",
+]

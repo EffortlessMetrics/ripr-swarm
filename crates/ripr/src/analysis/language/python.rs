@@ -1987,6 +1987,7 @@ impl PythonAdapter {
         // A previous run's facts are freed before this run builds its own
         // (sequential callers; see `teardown` for concurrent ones).
         teardown::await_previous();
+        let trees = module_parse::run_trees::RunTrees::begin();
         // Changed files are the subject of the diff, so the cap only ever
         // refuses context around them (#10461). The walk streams into a
         // bounded selection so discovery memory stays at the cap rather
@@ -3728,6 +3729,7 @@ impl PythonAdapter {
             import_ranges_by_file,
             star_facts_by_file,
             derived_bindings_by_file,
+            trees.end(),
         );
         teardown::free_in_background(facts);
         if !any_non_evidence_file {

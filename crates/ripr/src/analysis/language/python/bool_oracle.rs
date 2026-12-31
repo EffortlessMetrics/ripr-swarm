@@ -64,6 +64,7 @@ pub(super) use method::{
 
 use super::import_source_module_matches_owner;
 use super::module_constants::walk_expr;
+use super::module_parse::{module_body, parse_module_shared};
 use super::module_value::assertion_expression;
 use super::parametrize::PythonParametrizeCases;
 use super::related_tests::related_test_relation;
@@ -81,7 +82,7 @@ pub(super) fn credit_bare_bool_asserts<'a, 'o>(
     read_source: impl Fn(&Path) -> Option<&'a str>,
 ) {
     let owners = owners.into_iter();
-    let mut parsed: BTreeMap<PathBuf, Option<(Mod, &'a str)>> = BTreeMap::new();
+    let mut parsed: method::ParsedModules<'a> = BTreeMap::new();
     let mut kept: BTreeMap<(PathBuf, String, String), bool> = BTreeMap::new();
     let mut checks = method::MethodChecks::default();
     let mut credits: Vec<(usize, usize, bool)> = Vec::new();
@@ -133,11 +134,12 @@ pub(super) fn credit_bare_bool_asserts<'a, 'o>(
             }
             let module = parsed.entry(owner.file.clone()).or_insert_with(|| {
                 let source = read_source(&owner.file)?;
-                let module = parse_module_result(&owner.file, source).ok()?;
+                let module = parse_module_shared(&owner.file, source).ok()?;
                 Some((module, source))
             });
-            if let Some((Mod::Module(module), source)) = module
-                && owner_returns_bool(&module.body, source, owner, &call.bool_arguments)
+            if let Some((module, source)) = module
+                && let Some(body) = module_body(module)
+                && owner_returns_bool(body, source, owner, &call.bool_arguments)
             {
                 credits.push((test_index, assertion_index, call.negated));
             }
