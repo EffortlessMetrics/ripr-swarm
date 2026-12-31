@@ -146,10 +146,12 @@ fn unit_variant_verdict(
     let [actual, expected, ..] = arguments.as_slice() else {
         return None;
     };
+    // The expected text is a cheap no for most assertions; the owner's tail
+    // needs its body parsed.
+    let (expected_enum, expected_variant) = expected.trim().split_once("::")?;
     owner_call_arguments(actual, &owner.name)?;
     let (tail_enum, tail_variant) =
         crate::analysis::classify::whole_body_unit_variant_tail(&owner.body)?;
-    let (expected_enum, expected_variant) = expected.trim().split_once("::")?;
     if expected_enum != tail_enum {
         return None;
     }
@@ -6388,6 +6390,23 @@ pub(in crate::analysis) fn returned_tuple_tail_reached_by_call(
         constant,
     )
     .unwrap_or(false)
+}
+
+/// #20277: the argument texts of the one owner call the assertion compares,
+/// read through a `let` the assertion pins, with the owner's own-crate
+/// `qualified_owner_path` spelled bare. `None` when no compared operand or
+/// more than one calls the owner. It reads only the call's spelling and
+/// decides nothing about which function the call reaches.
+pub(in crate::analysis) fn compared_owner_call_arguments(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<Vec<String>> {
+    match spell_owner_bare(owner, oracle_text, qualified_owner_path, test) {
+        Some((oracle, body)) => single_compared_owner_call_in(owner, &oracle, &body, false),
+        None => single_compared_owner_call_in(owner, oracle_text, test.body.as_str(), false),
+    }
 }
 
 /// `qualified_owner_path` is the one path the caller established as the

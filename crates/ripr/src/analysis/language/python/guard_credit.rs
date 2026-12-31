@@ -145,7 +145,10 @@ pub(super) fn prefix_line_ends(
             // Python normalizes identifiers with NFKC. Refuse unreadable
             // spellings instead of confusing a distinct spelling with a name.
             Tok::Name { name }
-                if !source.get(start..usize::from(range.end()))?.is_ascii()
+                if !source
+                    .get(start..usize::from(range.end()))?
+                    .chars()
+                    .all(crate::analysis::folds_to_itself)
                     || matches!(name.as_str(), "exit" | "quit" | "_exit") =>
             {
                 return None;

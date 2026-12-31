@@ -276,7 +276,7 @@ fn declaration_offsets<'a>(
     masked: &'a str,
     name: &'a str,
 ) -> impl Iterator<Item = (usize, &'a str)> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked.match_indices(name).filter_map(move |(at, _)| {
         if masked[..at].chars().next_back().is_some_and(is_word)
             || masked[at + name.len()..]
