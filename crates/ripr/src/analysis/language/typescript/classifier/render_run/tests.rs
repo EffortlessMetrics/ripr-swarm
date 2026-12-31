@@ -795,3 +795,37 @@ fn a_label_leads_to_the_control_the_page_gives_it() {
         assert_eq!(run(&source, &check), answer, "{part}");
     }
 }
+
+#[test]
+fn a_label_or_a_role_may_name_a_button_or_heading_another_way() {
+    let labelled = Err("name of a button with a label");
+    for (part, role, answer) in [
+        (
+            "<label>Help <button>B</button></label>",
+            "button",
+            Err("control inside a label"),
+        ),
+        (
+            "<label htmlFor=\"b\">Help</label><button id=\"b\">B</button>",
+            "button",
+            labelled,
+        ),
+        (
+            "<label htmlFor=\"c\">Help</label><button id=\"b\">B</button>",
+            "button",
+            Ok(false),
+        ),
+        (
+            "<h2 role=\"alert\">B</h2>",
+            "alert",
+            Err("name of an element with this role"),
+        ),
+        ("<button role=\"tab\">B</button>", "tab", Ok(false)),
+    ] {
+        let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+        let check = format!(
+            "render(<C />);\nexpect(screen.queryAllByRole('{role}', {{ name: 'B' }})).toHaveLength(0);"
+        );
+        assert_eq!(run(&source, &check), answer, "{part}");
+    }
+}
