@@ -1868,16 +1868,6 @@ fn collect_related_tests<'a>(
                 test.calls.iter().any(|call| call.name == owner_name)
                     || body_contains_owner_call(&test.body, owner_name)
             };
-        // A doc example that only hands the function over by its name
-        // (`.map(halver::half)`, #22144) spells no call whose path the doctest
-        // reading below can settle, so it is related by that name alone.
-        let calls_owner_by_name = calls_owner_by_name
-            && (index.doctest_source(test).is_none()
-                || body_contains_owner_call(&test.body, owner_name)
-                || test
-                    .calls
-                    .iter()
-                    .any(|call| call.name == owner_name && !is_passed_by_name(call)));
         // A formatting macro or `to_string()` on a value typed as the owner's
         // self type runs a changed `Display`/`Debug` `fmt` without naming it.
         let dispatches_to_fmt = !owner_line_is_dead_fmt_code
@@ -1893,6 +1883,16 @@ fn collect_related_tests<'a>(
                     )
                 })
             });
+        // A doc example that only hands the function over by its name
+        // (`.map(halver::half)`, #22144) spells no call whose path the doctest
+        // reading below can settle, so it is related by that name alone.
+        let calls_owner_by_name = calls_owner_by_name
+            && (index.doctest_source(test).is_none()
+                || body_contains_owner_call(&test.body, owner_name)
+                || test
+                    .calls
+                    .iter()
+                    .any(|call| call.name == owner_name && !is_passed_by_name(call)));
         // A doctest compiles as a separate crate. Its file and the spelling
         // of a free call cannot establish that it calls the library owner.
         // An inherent method needs a receiver of its own type, imported from

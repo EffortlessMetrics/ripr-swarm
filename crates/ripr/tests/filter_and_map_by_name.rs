@@ -88,21 +88,31 @@ fn a_test_that_runs_a_function_through_an_adapter_is_related() -> Result<(), Str
         "pub struct Cart;\nimpl Cart {{\n    pub fn total(v: &[u32]) -> u32 {{\n        v.iter().map(Self::price).sum()\n    }}\n    {PRICE}}}\n"
     );
     let public = format!("pub {PRICE}");
-    for (name, source, body) in [
-        ("free", &free, "assert_eq!(total(&[1, 2]), 6);"),
-        ("typed", &typed, "assert_eq!(Cart::total(&[1, 2]), 6);"),
+    for (name, source, body, expected) in [
+        (
+            "free",
+            &free,
+            "assert_eq!(total(&[1, 2]), 6);",
+            "infection_unknown",
+        ),
+        (
+            "typed",
+            &typed,
+            "assert_eq!(Cart::total(&[1, 2]), 6);",
+            "propagation_unknown",
+        ),
         (
             "direct",
             &public,
             "assert_eq!([1, 2].iter().map(price).sum::<u32>(), 6);",
+            "static_unknown",
         ),
     ] {
         let (class, tests) = reading(name, source, body)?;
         assert_eq!(tests, ["t"], "{name}: {class}");
-        assert_ne!(class, "no_static_path", "{name}");
         // The adapter supplies the argument, so the relation alone is no
         // credit: the test could run `price` where both versions agree.
-        assert_ne!(class, "exposed", "{name}");
+        assert_eq!(class, expected, "{name}");
     }
     Ok(())
 }
