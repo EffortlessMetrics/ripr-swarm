@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if (status >= 500","line":4}
       ],
       "evidence": ["owner: View.build", "owner_kind: method", "missing_discriminator: status == 500", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_view.py", "suggested_test_name: test_build", "suggested_test_node_id: tests/test_view.py::test_build", "suggested_verify_command: python -m pytest tests/test_view.py::test_build", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_build)", "test_verify_command: python -m pytest tests/test_view.py::test_build (test_build)", "related_test_relation: syntactic_call (test_build)", "test_oracle: exact_value strong (test_build)", "test_oracle_shape: field_assertion (test_build)"],
-      "missing": ["A strong Python oracle reaches `build`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `build`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_build` (tests/test_view.py:4); if it still passes, check that a test runs `build`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
         "5": "response = View().build(500)"
       },
