@@ -42,16 +42,24 @@ impl Sides<'_> {
         let Some([left, right]) = equality_operands(text) else {
             return false;
         };
+        let stated = [left.trim(), right.trim()];
         let [left, right] = [self.written_out(&left), self.written_out(&right)];
+        // The caller has judged the assertion as stated.
+        let changed = stated != [left.as_str(), right.as_str()];
         let in_place = format!("assert_eq!({left}, {right})");
-        expected_computed_through_owner(&in_place, self.owner, self.free_owner, self.reaches_owner)
-            || expected_operand_rebound_from_owner(
+        changed
+            && (expected_computed_through_owner(
+                &in_place,
+                self.owner,
+                self.free_owner,
+                self.reaches_owner,
+            ) || expected_operand_rebound_from_owner(
                 &in_place,
                 self.test_body,
                 self.owner,
                 self.free_owner,
                 self.operand_value,
-            )
+            ))
             || [(&left, &right), (&right, &left)]
                 .into_iter()
                 .any(|(actual, expected)| {
@@ -86,6 +94,10 @@ impl Sides<'_> {
     /// `want.n` with `want` replaced by its binding. The reads after the name
     /// stay, so two different reads of one value are still told apart.
     fn read_from_binding(&self, operand: &str) -> Option<String> {
+        // Without a read there is no base to look up.
+        if !operand.contains('.') {
+            return None;
+        }
         let mut base = parse_expression(operand)?;
         loop {
             base = match &base {
@@ -150,6 +162,10 @@ impl Sides<'_> {
 /// `None` for any other expression, and for a template with text of its own
 /// (`format!("item-{n}")`), which can tell a wrong value apart.
 fn template_pieces(expression: &str) -> Option<Vec<String>> {
+    // Most operands are no template; do not parse them to find out.
+    if !expression.contains("format") {
+        return None;
+    }
     let ast::Expr::MacroExpr(call) = parse_expression(expression)? else {
         return None;
     };

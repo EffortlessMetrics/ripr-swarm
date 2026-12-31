@@ -21,6 +21,10 @@ pub(in crate::analysis) fn compares_an_unmoved_length(
     value: &dyn Fn(&str) -> Option<String>,
 ) -> bool {
     probe.family == ProbeFamily::ReturnValue
+        // Most assertions read no length; do not parse the change for them.
+        && ["len", "is_empty", "count"]
+            .iter()
+            .any(|read| super::reveal::contains_as_whole_word(text, read))
         && probe
             .before
             .as_deref()
