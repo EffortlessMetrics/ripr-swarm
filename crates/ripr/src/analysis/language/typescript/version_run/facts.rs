@@ -132,6 +132,13 @@ impl FileFacts {
         self.declared.get(name) == Some(&1)
     }
 
+    /// Whether the file gives the global `name` no other meaning.
+    pub(super) fn leaves(&self, name: &str) -> bool {
+        !self.declared.contains_key(name)
+            && !self.written.contains(name)
+            && !self.mutated.contains(name)
+    }
+
     /// Whether `Boolean` can be anything but the built-in function here.
     pub(super) fn replaces_boolean(&self) -> bool {
         self.declared.contains_key("Boolean") || self.written.contains("Boolean")

@@ -120,6 +120,10 @@ impl<'a> TestFile<'a> {
         })
     }
 
+    pub(super) fn facts(&self) -> &facts::FileFacts {
+        &self.facts
+    }
+
     /// Whether a check outside `ran` may see what `member` did.
     pub(super) fn may_miss_a_check(&self, ran: &[Range<u32>], member: &str) -> bool {
         unread_checks::may_miss_a_check(self.program, ran, member)

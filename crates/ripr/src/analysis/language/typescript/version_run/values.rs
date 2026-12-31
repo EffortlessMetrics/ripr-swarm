@@ -383,6 +383,11 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// Whether a built-in takes the value for a callback.
+    pub(super) fn can_be_called(&self) -> bool {
+        matches!(self, Value::Func(_) | Value::Builtin(_) | Value::Class(..))
+    }
+
     pub(super) fn truthy(&self) -> bool {
         match self {
             Value::Undefined | Value::Null => false,

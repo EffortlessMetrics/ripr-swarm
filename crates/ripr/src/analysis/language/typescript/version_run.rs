@@ -30,6 +30,7 @@ use std::ops::Range;
 use values::{Value, text, whole};
 
 pub(super) use test_command::runs_as_read;
+pub(super) use thrown::NO_THROW;
 
 mod budget;
 mod builtins;
@@ -48,6 +49,7 @@ mod test_command;
 mod test_scope;
 #[cfg(test)]
 mod tests;
+mod thrown;
 mod unread_checks;
 mod values;
 
@@ -400,7 +402,8 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
 
 /// The first assertion, by its file and its place there, that passes on the new
 /// version and fails on the old one, with the built-in globals its reading
-/// used. Each `Observed` holds an equality and its expected side in `computed`.
+/// used. Each `Observed` holds an equality, or a throw check, and its expected
+/// side in `computed`.
 ///
 /// This answer grants credit, so every doubt ends the reading of one
 /// assertion: a test that may not run it, a file that replaces a module, a
@@ -470,9 +473,8 @@ fn notices(
         allocator,
     )?;
     old.runs_like(&mut new);
-    let both = observed.with_expected()?;
-    let before = outcomes(&test, &both, observed.by_content, &mut old, load, allocator)?;
-    let after = outcomes(&test, &both, observed.by_content, &mut new, load, allocator)?;
+    let before = outcomes(&test, observed, &mut old, load, allocator)?;
+    let after = outcomes(&test, observed, &mut new, load, allocator)?;
     let passes_now = !after.is_empty() && after.iter().all(|row| row.passes);
     let failed_before = before.iter().any(|row| row.fails);
     (passes_now && failed_before)
@@ -486,20 +488,46 @@ struct Outcome {
     fails: bool,
 }
 
-/// The outcome of the equality in `both` on one version, once for each row it
-/// runs under. `None` unless the test is sure to run it.
+/// The outcome of the assertion on one version, once for each row it runs
+/// under. `None` unless the test is sure to run it.
 fn outcomes<'a>(
     test: &test_scope::TestFile<'a>,
-    both: &Observed,
-    by_content: bool,
+    observed: &Observed,
     version: &mut Version<'a>,
     load: &Load,
     allocator: &'a Allocator,
 ) -> Option<Vec<Outcome>> {
     test.link(version, load, allocator)?;
     let from = version.run.next_frame();
+    let rows = if observed.throws {
+        thrown::meets(test, observed, version, allocator)?
+            .into_iter()
+            .map(|met| Outcome {
+                passes: met,
+                fails: !met,
+            })
+            .collect()
+    } else {
+        equalities(test, observed, version, allocator)?
+    };
+    test.leaves_alone(&version.run, from)?;
+    let is_sure = !version.run.unsure
+        && !version.run.owner_calls.is_empty()
+        && !version.run.shared_holds_more
+        && test.reaches_nothing_inside(&version.run, from)
+        && version.keeps_shared();
+    is_sure.then_some(rows)
+}
+
+fn equalities<'a>(
+    test: &test_scope::TestFile<'a>,
+    observed: &Observed,
+    version: &mut Version<'a>,
+    allocator: &'a Allocator,
+) -> Option<Vec<Outcome>> {
+    let both = observed.with_expected()?;
     let mut rows = Vec::new();
-    for pair in test.values(both, version, allocator)? {
+    for pair in test.values(&both, version, allocator)? {
         let Value::Arr(pair) = pair else {
             return None;
         };
@@ -510,7 +538,7 @@ fn outcomes<'a>(
             return None;
         }
         rows.push(Outcome {
-            passes: if by_content {
+            passes: if observed.by_content {
                 seen.same_content(expected)
             } else {
                 seen.same(expected) && !expected.has_identity()
@@ -518,13 +546,7 @@ fn outcomes<'a>(
             fails: seen.always_differs(expected),
         });
     }
-    test.leaves_alone(&version.run, from)?;
-    let is_sure = !version.run.unsure
-        && !version.run.owner_calls.is_empty()
-        && !version.run.shared_holds_more
-        && test.reaches_nothing_inside(&version.run, from)
-        && version.keeps_shared();
-    is_sure.then_some(rows)
+    Some(rows)
 }
 
 /// Whether the test passes on both versions as far as `observed` goes.

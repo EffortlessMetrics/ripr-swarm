@@ -24,7 +24,7 @@ use super::{
 use crate::analysis::language::typescript::replaced_builtins::may_replace_a_builtin;
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    BeforeEdit, Equality, Load, MAX_ASSERTIONS, Observed, ObservingFile, OwnerVersions,
+    BeforeEdit, Equality, Load, MAX_ASSERTIONS, NO_THROW, Observed, ObservingFile, OwnerVersions,
     ReturnsExpected, assertion_that_notices, change_is_unseen, names_from_around, results_differ,
     runs_as_read, versions_that_return,
 };
@@ -506,7 +506,12 @@ pub(super) fn ts_test_that_notices(
     let mut skipped: Vec<&Path> = Vec::new();
     for (index, candidate) in candidates.iter().enumerate() {
         let test = candidate.test;
-        let equalities: Vec<Observed> = test.assertions.iter().filter_map(equality).collect();
+        let mut equalities: Vec<Observed> = test.assertions.iter().filter_map(equality).collect();
+        let throw_checks = test.assertions.iter().filter(|it| checks_a_throw(it));
+        if throw_checks.clone().next().is_some() {
+            let source = analyzed_test_source(root, &test.file)?;
+            equalities.extend(throw_checks.filter_map(|check| throw_check(check, &source)));
+        }
         if !candidate.relation.uses_oracle()
             || equalities.is_empty()
             || skipped.contains(&test.file.as_path())
@@ -548,7 +553,7 @@ pub(super) fn ts_test_that_notices(
         };
         let file = files.get_mut(at)?;
         for observed in equalities {
-            if !is_negated(&file.source, &observed) {
+            if observed.throws || !is_negated(&file.source, &observed) {
                 file.observed.push(observed);
                 origin.get_mut(at)?.push(index);
             }
@@ -587,6 +592,46 @@ fn equality(assertion: &TypeScriptAssertion) -> Option<Observed> {
         computed: Some(expected.clone()),
         throws: false,
         equality: Some((equality, expected)),
+    })
+}
+
+/// `expect(callback).toThrow(..)`. The reader looks at the written call again,
+/// so this only finds the candidates.
+pub(super) fn checks_a_throw(assertion: &TypeScriptAssertion) -> bool {
+    matches!(assertion.matcher.as_str(), "toThrow" | "toThrowError")
+        && !assertion.settles_subject
+        && assertion.observed_start.is_some()
+}
+
+/// The throw check with its argument as the test writes it, or nothing in it.
+fn throw_check(assertion: &TypeScriptAssertion, source: &str) -> Option<Observed> {
+    let text = assertion.observed_expression.clone()?;
+    let start = assertion.observed_start?;
+    let after = source.get(start as usize..)?.strip_prefix(&text)?;
+    let after = after.trim_start().trim_start_matches(',').trim_start();
+    let matcher = after.strip_prefix(')')?.trim_start().strip_prefix('.')?;
+    let (negated, matcher) = match matcher.strip_prefix("not.") {
+        Some(matcher) => (true, matcher),
+        None => (false, matcher),
+    };
+    let argument = matcher
+        .strip_prefix(&assertion.matcher)?
+        .strip_prefix('(')?;
+    let argument = argument.lines().next()?.trim_end();
+    let argument = argument.trim_end_matches(';').strip_suffix(')')?;
+    let argument = match (negated, argument.trim()) {
+        (false, _) => argument,
+        (true, "") => NO_THROW,
+        (true, _) => return None,
+    };
+    Some(Observed {
+        text,
+        start: Some(start),
+        by_content: false,
+        expected: None,
+        computed: Some(argument.to_string()),
+        throws: true,
+        equality: None,
     })
 }
 
@@ -925,11 +970,18 @@ fn owner_versions(
         start += text.len();
     }
     let current = current?;
-    if current.trim() != line_text.trim() {
-        return None;
-    }
+    let old = if current.trim() == line_text.trim() {
+        old_line_text.trim_end_matches(['\r', '\n']).to_string()
+    } else {
+        // `if (n < 0) throw ..` is read as its `throw` alone when the edit
+        // left the guard as it was (#20478).
+        let (guard, after) = current.split_once(line_text.trim())?;
+        if !guard.trim_start().starts_with("if") || !guard.trim_end().ends_with(')') {
+            return None;
+        }
+        format!("{guard}{}{after}", old_line_text.trim())
+    };
     let end = start + current.len();
-    let old = old_line_text.trim_end_matches(['\r', '\n']);
     let old_source = format!(
         "{}{old}{}",
         new_source.get(..start)?,

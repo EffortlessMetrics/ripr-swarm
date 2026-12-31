@@ -169,9 +169,18 @@ impl<'a> Run<'a> {
     pub(super) fn changing(&self, name: &str, frame: usize) -> Option<Rc<Instance<'a>>> {
         let (at, slot) = self.find(name, frame)?;
         match &self.frames.get(at)?.names.get(slot)?.1 {
-            Binding::Value(Value::Instance(holder)) if holder.changes => Some(holder.clone()),
+            Binding::Value(held @ Value::Instance(holder))
+                if holder.changes && !self.is_frozen(held) =>
+            {
+                Some(holder.clone())
+            }
             _ => None,
         }
+    }
+
+    fn is_frozen(&self, value: &Value<'a>) -> bool {
+        let mut frozen = self.frozen.iter();
+        frozen.any(|known| known.strictly_equals(value) == Some(true))
     }
 
     /// Whether `name` holds an object of a class: its `push` is the class's.

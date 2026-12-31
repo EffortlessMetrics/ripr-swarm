@@ -23063,6 +23063,7 @@ mod suite_factory_tests;
 mod table_case_tests;
 mod table_loop_tests;
 mod tape_assertion_options_tests;
+mod throw_credit_tests;
 mod throws_payload_form_tests;
 mod tool_config_tests;
 mod type_check_files_tests;
