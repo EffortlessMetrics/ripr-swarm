@@ -305,6 +305,11 @@ pub(super) fn source_only_reads_global(text: &str, name: &str) -> bool {
         let Some(member) = rest.strip_prefix('.') else {
             return false;
         };
+        // `Set.prototype.add = ..` is a write; `Array.prototype.slice.call(..)`
+        // is none, but nothing tells it from the call of a patched method.
+        if member.trim_start().starts_with("prototype") {
+            return false;
+        }
         let after = member
             .trim_start()
             .trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
