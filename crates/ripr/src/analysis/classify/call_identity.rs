@@ -8566,7 +8566,10 @@ impl LocalModules {
                 }
                 (None, true) => match text {
                     Some(text) => {
-                        found.unreadable_owner_use |= mentions_word(text, owner);
+                        // `use dep::{self, *};` may bring in the owner as
+                        // `use dep::*;` does (#22064).
+                        found.unreadable_owner_use |=
+                            mentions_word(text, owner) || text.contains('*');
                         found.unreadable_uses.push(text.to_string());
                     }
                     None => {

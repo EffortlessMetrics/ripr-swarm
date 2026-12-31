@@ -122,6 +122,22 @@ fn two_body_globs_do_not_credit_the_owner() -> Result<(), String> {
     Ok(())
 }
 
+/// A glob written in braces brings in the same names.
+#[test]
+fn a_braced_body_glob_credits_the_owner_like_a_plain_one() -> Result<(), String> {
+    for import in ["use lib_proptest::{*};", "use lib_proptest::{self, *};"] {
+        let tests = format!(
+            "fn discounted_total(_amount: i32, _threshold: i32) -> i32 {{ 777 }}\n\n#[test]\nfn boundary() {{\n    {import}\n    assert_eq!(discounted_total(100, 100), 90);\n}}\n"
+        );
+        let finding = predicate_finding(&tests)?;
+        assert_eq!(finding.class.as_str(), "exposed", "{import}");
+    }
+    // Control: braces around a module that does not export the owner.
+    let other = "fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 777 }\n\n#[test]\nfn boundary() {\n    use lib_proptest::unrelated::{*};\n    assert_eq!(discounted_total(100, 100), 777);\n}\n";
+    assert_ne!(predicate_finding(other)?.class.as_str(), "exposed");
+    Ok(())
+}
+
 /// An explicit import binds the name whatever a glob beside it brings in, so
 /// the glob must not set the test aside.
 #[test]
