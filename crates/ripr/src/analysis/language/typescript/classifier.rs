@@ -6337,6 +6337,13 @@ pub(crate) fn ts_predicate_boundary_row_activation(
     // enclosing-scope shadow of the alias never witnesses (#16452).
     let mut alias_locals =
         import_alias_owner_locals(candidate.test, owner, alias_map, workspace_root);
+    // The default export under another name (#23640), with the same guards.
+    alias_locals.extend(default_import_owner_locals(
+        candidate.test,
+        owner,
+        alias_map,
+        workspace_root,
+    ));
     // #16470: a local that reaches the owner through a barrel or a renamed
     // re-export is the same binding the `ReExportChainFollowed` relation
     // credits, with the same shadow guards.
@@ -23823,7 +23830,12 @@ fn related_candidates_error_payload_callback_mismatch(
             if matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod) {
                 Vec::new()
             } else {
-                import_alias_owner_locals(candidate.test, owner, alias_map, workspace_root)
+                super::related_tests::imported_owner_locals(
+                    candidate.test,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
             };
         super::error_payload_guard::test_error_payload_callback_mismatch_owner(
             candidate.test,
