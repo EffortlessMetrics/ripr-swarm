@@ -159,6 +159,21 @@ fn dotted(expression: &Expression<'_>) -> Option<String> {
     }
 }
 
+/// Whether `expression` ends a chain that starts with `expect(..)`.
+pub(super) fn is_matcher(mut expression: &Expression<'_>) -> bool {
+    loop {
+        match expression {
+            Expression::CallExpression(call) => {
+                return matches!(&call.callee, Expression::Identifier(name) if name.name == "expect");
+            }
+            other => match other.as_member_expression() {
+                Some(member) => expression = member.object(),
+                None => return false,
+            },
+        }
+    }
+}
+
 impl<'a> Visit<'a> for FileFacts {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         *self.references.entry(name.name.to_string()).or_default() += 1;
@@ -215,6 +230,11 @@ impl<'a> Visit<'a> for FileFacts {
         walk::walk_spread_element(self, spread);
     }
 
+    fn visit_for_in_statement(&mut self, each: &ForInStatement<'a>) {
+        self.reads(&each.right);
+        walk::walk_for_in_statement(self, each);
+    }
+
     fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
         self.reads(&each.right);
         walk::walk_for_of_statement(self, each);
@@ -225,6 +245,17 @@ impl<'a> Visit<'a> for FileFacts {
             self.reads(&binary.right);
         }
         walk::walk_binary_expression(self, binary);
+    }
+
+    fn visit_new_expression(&mut self, new: &NewExpression<'a>) {
+        if dotted(&new.callee).is_some_and(|class| self.readers.contains(&class)) {
+            for argument in &new.arguments {
+                if let Some(argument) = argument.as_expression() {
+                    self.reads(argument);
+                }
+            }
+        }
+        walk::walk_new_expression(self, new);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
@@ -250,7 +281,11 @@ impl<'a> Visit<'a> for FileFacts {
                     | "Object.freeze"
                     | "Array.isArray"
             ) || self.readers.contains(&callee)
-        });
+                // A test runner reads its table.
+                || ["it", "test", "describe"]
+                    .iter()
+                    .any(|runner| callee.strip_prefix(runner) == Some(".each"))
+        }) || call.callee.is_member_expression() && is_matcher(&call.callee);
         if reader {
             for argument in &call.arguments {
                 if let Some(argument) = argument.as_expression() {
@@ -304,26 +339,54 @@ impl<'a> Visit<'a> for FileFacts {
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
     pub(super) numbers: Vec<f64>,
-    /// The line reads a missing value: `??`, `undefined` or `null`.
+    /// Member names of the object literals the code writes.
+    pub(super) names: Vec<String>,
+    /// The line or the owner reads a missing value: `??`, `undefined` or `null`.
     pub(super) fallback: bool,
     line: Range<u32>,
+    /// How many words and numbers may be held so far.
+    limits: (usize, usize),
 }
 
 impl LineLiterals {
-    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: Range<u32>) -> Self {
-        let on = |line: Range<u32>| {
-            let mut literals = Self {
-                line,
-                ..Self::default()
-            };
+    /// The literals of the changed line, then of the owner, then of the
+    /// file: a loop bound or a named limit often stands on another line.
+    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: oxc_span::Span) -> Self {
+        let mut literals = Self::default();
+        for (range, words, numbers) in [
+            (line.clone(), 6, 4),
+            (owner.start..owner.end, 8, 7),
+            (0..u32::MAX, 8, 10),
+        ] {
+            literals.line = range;
+            literals.limits = (words, numbers);
+            let fallback = literals.fallback;
             literals.visit_program(program);
-            literals
-        };
-        let mut literals = on(line.clone());
-        let others = on(owner);
-        literals.words.extend(others.words);
-        literals.numbers.extend(others.numbers);
+            if literals.line.end == u32::MAX {
+                // A missing value read elsewhere in the file says nothing here.
+                literals.fallback = fallback;
+            }
+        }
         literals
+    }
+
+    /// The literals of both versions.
+    pub(super) fn joined(&self, other: &Self) -> Self {
+        fn merged<T: Clone + PartialEq>(first: &[T], second: &[T]) -> Vec<T> {
+            let mut all = first.to_vec();
+            for item in second {
+                if !all.contains(item) {
+                    all.push(item.clone());
+                }
+            }
+            all
+        }
+        Self {
+            words: merged(&self.words, &other.words),
+            numbers: merged(&self.numbers, &other.numbers),
+            names: merged(&self.names, &other.names),
+            ..Self::default()
+        }
     }
 
     fn holds(&self, span: oxc_span::Span) -> bool {
@@ -331,7 +394,9 @@ impl LineLiterals {
     }
 
     fn word(&mut self, word: &str) {
-        if !word.is_empty() && self.words.len() < 6 && !self.words.iter().any(|known| known == word)
+        if !word.is_empty()
+            && self.words.len() < self.limits.0
+            && !self.words.iter().any(|known| known == word)
         {
             self.words.push(word.to_string());
         }
@@ -339,6 +404,17 @@ impl LineLiterals {
 }
 
 impl<'a> Visit<'a> for LineLiterals {
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        if let PropertyKey::StaticIdentifier(name) = &property.key
+            && self.holds(name.span)
+            && self.names.len() < self.limits.0
+            && !self.names.iter().any(|known| known == name.name.as_str())
+        {
+            self.names.push(name.name.to_string());
+        }
+        walk::walk_object_property(self, property);
+    }
+
     fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
         self.fallback |= logical.operator == LogicalOperator::Coalesce && self.holds(logical.span);
         walk::walk_logical_expression(self, logical);
@@ -359,11 +435,13 @@ impl<'a> Visit<'a> for LineLiterals {
     }
 
     fn visit_numeric_literal(&mut self, literal: &NumericLiteral<'a>) {
-        let known = self
-            .numbers
-            .iter()
-            .any(|known| known.total_cmp(&literal.value).is_eq());
-        if self.holds(literal.span) && !known && self.numbers.len() < 6 {
+        if self.holds(literal.span)
+            && self.numbers.len() < self.limits.1
+            && !self
+                .numbers
+                .iter()
+                .any(|known| known.total_cmp(&literal.value).is_eq())
+        {
             self.numbers.push(literal.value);
         }
     }
