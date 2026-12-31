@@ -1786,8 +1786,9 @@ jobs:
               require(alias.is_junction() and alias.resolve() == target, "cache target mapping drift")
               ownership["target"] = True
               receipt["owned_producer_target"] = {"path": str(target), "state": "RETAINED_FOR_CACHE", "owner_sha256": digest(owner_path)}
+              # The compiler hit an 8 GiB limit on 2026-12-31 (run 52973538390); the runner has 16.
               status, stdout, _ = run("build", [cargo, "build", "-p", "ripr", "--bin", "ripr", "--locked", "-j", "2", "--config", "profile.dev.package.ripr.debug=0", "--config", "profile.dev.package.ripr.codegen-units=1024", "--target-dir", str(target), "--message-format=json"],
-                                      root, seconds=600, memory=8 * 1024**3, output_cap=16 * 1024**2, active=0)
+                                      root, seconds=600, memory=12 * 1024**3, output_cap=16 * 1024**2, active=0)
               require(status == 0, "exact-head CLI build failed")
               require(git_value("rev-parse", "HEAD") == actual_head and git_value("rev-parse", "HEAD^{tree}") == source_tree, "producer source moved")
               require(not git_value("status", "--porcelain", "--untracked-files=no"), "producer changed tracked source")
