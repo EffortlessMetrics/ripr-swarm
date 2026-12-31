@@ -17,6 +17,8 @@ pub(super) fn review_what_changed(report: &TargetedTestOutcomeReport) -> Vec<Str
     ];
     // #14139: named only when a snapshot withheld seams.
     items.extend(super::outcome_owner_opt_outs_line(report));
+    // #22429: named only when a bound comparison withheld duplicated ids.
+    items.extend(super::outcome_duplicate_seams_excluded_line(report));
     items
 }
 

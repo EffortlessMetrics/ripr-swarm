@@ -97,12 +97,24 @@ pub(crate) fn canonical_agent_receipt_verify_render(
         .map_err(|err| receipt_verify_input_error("artifact_read", err))?;
     let after_json = read_snapshot(&after_path, "receipt after")
         .map_err(|err| receipt_verify_input_error("artifact_read", err))?;
-    let before_identity =
-        crate::agent::artifact::validate_verify_snapshot(root, &before_json, "receipt before")
-            .map_err(|err| receipt_verify_input_error("artifact", err))?;
-    let after_identity =
-        crate::agent::artifact::validate_verify_snapshot(root, &after_json, "receipt after")
-            .map_err(|err| receipt_verify_input_error("artifact", err))?;
+    let focus_gap_id = verify
+        .get("bound_gap")
+        .and_then(|claimed| claimed.get("gap_id"))
+        .and_then(serde_json::Value::as_str);
+    let before_identity = crate::agent::artifact::validate_verify_snapshot(
+        root,
+        &before_json,
+        "receipt before",
+        focus_gap_id,
+    )
+    .map_err(|err| receipt_verify_input_error("artifact", err))?;
+    let after_identity = crate::agent::artifact::validate_verify_snapshot(
+        root,
+        &after_json,
+        "receipt after",
+        focus_gap_id,
+    )
+    .map_err(|err| receipt_verify_input_error("artifact", err))?;
     if let Err(reason) =
         crate::agent::artifact::validate_comparable_pair(&before_identity, &after_identity)
     {
@@ -147,6 +159,7 @@ pub(crate) fn canonical_agent_receipt_verify_render(
         &after_json,
         input_paths.before.clone(),
         input_paths.after.clone(),
+        focus_gap_id,
     )
     .map_err(|err| receipt_verify_input_error("movement_recompute", err))?;
     // Recompute the same artifact binding the producer emits (#2922 PR B);

@@ -126,6 +126,28 @@
         "excluded_from": {"const": "both_snapshots"}
       }
     },
+    "duplicate_seams_excluded_from_movement": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Present only when a bound comparison withheld non-focus seam ids whose id repeated on either snapshot; they are excluded from every movement bucket and not compared, so the movement buckets sum to less than the snapshot seam counts.",
+      "required": ["excluded", "seam_ids", "repeated_on", "excluded_from"],
+      "properties": {
+        "excluded": {"type": "integer", "minimum": 1},
+        "seam_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "repeated_on": {
+          "type": "object",
+          "description": "Each excluded id with the snapshot side(s) that repeated it.",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 2,
+            "items": {"enum": ["before", "after"]}
+          }
+        },
+        "excluded_from": {"const": "movement_comparison"}
+      }
+    },
     "bound_gap": {
       "type": "object",
       "additionalProperties": false,
