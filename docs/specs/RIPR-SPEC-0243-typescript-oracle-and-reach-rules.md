@@ -3446,7 +3446,7 @@ read the call's arguments see them. The test must establish the reading:
   that is read as a file of its own (the file must bind the function from the
   `ts-jest` package and declare none of that name, and bind
   `compilerOptions` once, from `./tsconfig`, `./tsconfig.json` or
-  `./tsconfig.base.json`); and a name (a shorthand property included) that the
+  `./tsconfig.base.json`, and use it in that call alone); and a name (a shorthand property included) that the
   same file declares once as an untyped `const` with such a literal and
   uses nowhere else. Any other value (another call, a value another file
   exports, a name the file touches again), a literal with any other spread

@@ -821,9 +821,10 @@ fn ts_jest_paths_mapper(text: &str, code: &str, after_name: &str) -> bool {
         .and_then(|rest| rest.trim_start().strip_prefix('.'))
         .and_then(|rest| rest.trim_start().strip_prefix("paths"))
         .is_some_and(|rest| rest.trim_start().starts_with([',', ')']));
-    let from_ts_jest = bound_from(text, NAME, &["ts-jest"]);
+    let from_ts_jest = bound_from(text, code, NAME, &["ts-jest"]);
     let options_from_tsconfig = bound_from(
         text,
+        code,
         "compilerOptions",
         &["./tsconfig", "./tsconfig.json", "./tsconfig.base.json"],
     );
@@ -834,14 +835,9 @@ fn ts_jest_paths_mapper(text: &str, code: &str, after_name: &str) -> bool {
             && !code[..at].trim_end().ends_with("function")
             && (!code[..at].ends_with('.') || code[..at].ends_with("..."))
     });
-    let options_declared_once = bare_occurrences(code, "compilerOptions")
-        .iter()
-        .filter(|&&at| {
-            let after = code[at + "compilerOptions".len()..].trim_start();
-            !after.starts_with('.')
-        })
-        .count()
-        == 1;
+    // Bound once and read once, by this call: nothing else can write its
+    // `paths`.
+    let options_declared_once = bare_occurrences(code, "compilerOptions").len() == 2;
     first_argument
         && from_ts_jest
         && only_imported
@@ -849,28 +845,46 @@ fn ts_jest_paths_mapper(text: &str, code: &str, after_name: &str) -> bool {
         && options_from_tsconfig
 }
 
-/// `true` when `text` binds `name` in a destructuring or named import
+/// `true` when the file binds `name` in a destructuring or named import
 /// directly from one of `sources`: `const { name } = require('source')` or
-/// `import { name } from 'source'`, other names in the braces allowed.
-fn bound_from(text: &str, name: &str, sources: &[&str]) -> bool {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    compact.match_indices(name).any(|(at, _)| {
-        if !compact[..at].ends_with(['{', ',']) {
+/// `import { name } from 'source'`, other names in the braces allowed. The
+/// statement is found in `code` (comments and strings blanked in place) and
+/// only the source string is read from `text`.
+fn bound_from(text: &str, code: &str, name: &str, sources: &[&str]) -> bool {
+    bare_occurrences(code, name).into_iter().any(|at| {
+        if !code[..at].trim_end().ends_with(['{', ',']) {
             return false;
         }
-        let rest = &compact[at + name.len()..];
+        let rest = &code[at + name.len()..];
         let Some(close) = rest.find('}') else {
             return false;
         };
-        if !rest[..close].chars().all(|c| is_ident_char(c) || c == ',') {
+        if !rest[..close]
+            .chars()
+            .all(|c| is_ident_char(c) || c == ',' || c.is_whitespace())
+        {
             return false;
         }
-        let after = &rest[close + 1..];
+        let after = rest[close + 1..].trim_start();
+        let source_code = after
+            .strip_prefix('=')
+            .map(str::trim_start)
+            .and_then(|call| call.strip_prefix("require"))
+            .map(str::trim_start)
+            .and_then(|call| call.strip_prefix('('))
+            .or_else(|| after.strip_prefix("from"))
+            .map(str::trim_start);
+        let Some(source_code) = source_code else {
+            return false;
+        };
+        // The same offset in the raw text holds the quoted source.
+        let Some(quoted) = text.get(text.len() - source_code.len()..) else {
+            return false;
+        };
         sources.iter().any(|source| {
-            ['\'', '"'].iter().any(|quote| {
-                after.starts_with(&format!("=require({quote}{source}{quote})"))
-                    || after.starts_with(&format!("from{quote}{source}{quote}"))
-            })
+            ['\'', '"']
+                .iter()
+                .any(|quote| quoted.starts_with(&format!("{quote}{source}{quote}")))
         })
     })
 }

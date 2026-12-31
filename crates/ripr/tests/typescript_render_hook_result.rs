@@ -631,6 +631,18 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "const { pathsToModuleNameMapper } = require('./jest.helpers');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { preset: 'ts-jest', moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
         ),
         (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\n// const { compilerOptions } = require('./tsconfig');\nconst { compilerOptions } = require('./tsconfig.jest.json');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptionsBase } = require('./tsconfig');\nconst compilerOptions = require('./aliases');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./tsconfig');\nObject.assign(compilerOptions.paths, require('./mocks'));\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
             "vitest.config.ts",
             "import { lib } from './aliases';\nconst aliases = {} && lib;\nexport default { resolve: { alias: aliases } };\n",
         ),
