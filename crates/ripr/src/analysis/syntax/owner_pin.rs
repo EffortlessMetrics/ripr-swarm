@@ -21,12 +21,9 @@ use literal_json::{
 };
 mod macro_exit;
 mod ready_task;
-mod row_path;
 mod slice_table;
 mod table_rows;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
-pub(crate) use row_path::is_row_access;
-use row_path::{early_stop, field_text, row_part, split_access};
 pub(crate) use slice_table::{
     EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
     may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
@@ -34,6 +31,9 @@ pub(crate) use slice_table::{
 use table_rows::row_array;
 mod process_readings;
 pub(crate) use process_readings::enable_process_assertion_readings;
+mod row_path;
+pub(crate) use row_path::is_row_access;
+use row_path::{early_stop, field_text, row_part, split_access};
 
 use super::parse_clean_source_file;
 use super::ra::{
