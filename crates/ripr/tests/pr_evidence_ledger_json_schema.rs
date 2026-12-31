@@ -131,7 +131,7 @@ fn recorded_ledgers() -> Result<Vec<(String, Value)>, String> {
     let root = workspace("forms")?;
     let collected = (|| {
         let mut documents = Vec::new();
-        let runs: [(&str, &[&str]); 7] = [
+        let runs: [(&str, &[&str]); 8] = [
             (
                 "mixed",
                 &[
@@ -241,6 +241,25 @@ fn recorded_ledgers() -> Result<Vec<(String, Value)>, String> {
                     "in/broken.json",
                     "--coverage",
                     "in/coverage-empty.json",
+                ],
+            ),
+            (
+                "unreadable inputs",
+                &[
+                    "--pr-number",
+                    "12",
+                    "--base",
+                    "main",
+                    "--head",
+                    "HEAD",
+                    "--gate",
+                    "in/nope.json",
+                    "--agent-receipt",
+                    "in/nope.json",
+                    "--coverage",
+                    "in/nope.json",
+                    "--history",
+                    "in/nope.jsonl",
                 ],
             ),
         ];

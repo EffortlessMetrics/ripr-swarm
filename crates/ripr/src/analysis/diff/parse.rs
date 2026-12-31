@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::analysis_outcome::{
@@ -348,6 +349,26 @@ fn hunk_account(remaining: (usize, usize), kind: BodyKind) -> Option<(usize, usi
         BodyKind::Context => (1, 1),
     };
     Some((remaining.0.checked_sub(old)?, remaining.1.checked_sub(new)?))
+}
+
+/// #18014: new path to old path for each stated rename. A new path that two
+/// sections claim from different old paths names neither.
+pub(crate) fn stated_old_paths(renames: &[(PathBuf, PathBuf)]) -> BTreeMap<PathBuf, PathBuf> {
+    let mut stated: BTreeMap<&PathBuf, Option<&PathBuf>> = BTreeMap::new();
+    for (old, new) in renames {
+        stated
+            .entry(new)
+            .and_modify(|seen| {
+                if *seen != Some(old) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some(old));
+    }
+    stated
+        .into_iter()
+        .filter_map(|(new, old)| Some((new.clone(), old?.clone())))
+        .collect()
 }
 
 mod parser_state {

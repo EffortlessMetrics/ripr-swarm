@@ -428,16 +428,25 @@ pub(super) fn only_body_free_members_read(
         // Inside `.then((r) => { .. })` the reader writes the owner call for
         // `r`, and other uses of `r` in the callback stay unseen.
         let source = text_of(&candidate.test.file)?;
-        let written = match assertion.observed_start {
-            Some(start) => source.get(start as usize..)?.starts_with(observed),
-            // A table row is read from a copy with its values filled in, so
-            // only the line it stands on is known in the file.
-            None => row_writes_the_call(source, assertion.line, observed, &callees),
+        let member_of = match assertion.observed_start {
+            Some(start) => {
+                let start = start as usize;
+                let tail = source.get(start..)?;
+                if tail.starts_with(observed) {
+                    observed
+                } else {
+                    let len = assertion.observed_file_len? as usize;
+                    source.get(start..start.checked_add(len)?)?
+                }
+            }
+            None => {
+                if !row_writes_the_call(source, assertion.line, observed, &callees) {
+                    return None;
+                }
+                observed
+            }
         };
-        if !written {
-            return None;
-        }
-        body_free_member(&candidate.test.file, observed, &callees)
+        body_free_member(&candidate.test.file, member_of, &callees)
     };
     let confined = super::returned_literal_pin_guard::owner_result_reaches_only(
         owner,
@@ -481,9 +490,17 @@ pub(super) fn only_body_free_members_read(
 /// use the result unseen.
 fn row_writes_the_call(source: &str, line: usize, observed: &str, callees: &[String]) -> bool {
     let masked = ts_mask_literals_and_comments(source);
-    let Some(text) = line.checked_sub(1).and_then(|at| masked.lines().nth(at)) else {
+    let lines: Vec<&str> = masked.lines().collect();
+    let Some(first) = line.checked_sub(1) else {
         return false;
     };
+    let last = first
+        .saturating_add(observed.lines().count().saturating_sub(1))
+        .min(lines.len().saturating_sub(1));
+    let Some(slice) = lines.get(first..=last) else {
+        return false;
+    };
+    let text = slice.join("\n");
     callees.iter().any(|callee| {
         let call = format!("{callee}(");
         observed.find(&call).is_some_and(|at| {
@@ -593,7 +610,8 @@ fn modules_that_export(
 fn package_name(root: &Path, file: &Path) -> Option<String> {
     let relative = file.strip_prefix(root).unwrap_or(file);
     let manifest = relative.ancestors().skip(1).find_map(|directory| {
-        std::fs::read_to_string(root.join(directory).join("package.json")).ok()
+        crate::bounded_input::read_repository_artifact(root.join(directory).join("package.json"))
+            .ok()
     })?;
     let manifest: serde_json::Value = serde_json::from_str(&manifest).ok()?;
     manifest["name"].as_str().map(str::to_string)

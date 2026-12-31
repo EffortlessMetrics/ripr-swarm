@@ -2895,6 +2895,30 @@ entries below are the complete record.
   `fetch-base` input fetches only the base branch, deepening until the two
   sides meet, which on a large repository removes most of the job's time
   (#17925).
+- TypeScript and JavaScript: in a workspace with more files than ripr reads,
+  `ripr check` reads the directories of the changed files and their neighbors
+  first. A test close to the change is now usually found before the
+  `RIPR_TS_MAX_WORKSPACE_FILES` limit stops the walk (#18566).
+- Python method-result locals now emit `#<index>` selectors for the changed elements of a list literal that the method returns as written, scan selector writes once per owner line in large assignment chains, parse `setattr` argument boundaries with a depth-0 comma scan, and pass the same result selectors into repo-mode behavior alignment as check mode (#18735).
+- Populate `TestEvidenceSummary` from producer-owned repo test-grip facts (relation confidence, assertion shape, seam anchor fields, shared adapter) ([#1893](https://github.com/EffortlessMetrics/ripr-swarm/issues/1893)).
+- TypeScript and JavaScript: when a change edits one string member of a module-level lookup `Set` or array whose file checks it with `.has(` or `.includes(`, and no indexed source spells that member outside the collection, the finding now names it as the input to add ("No indexed source spells the changed member `throw` as a string literal outside this collection, so no test appears to pass it; unless one builds it another way, add a case that passes it to a caller of `reservedNames` (`genSafeVariableName`)"). The class does not change (#18940).
+- An `infection_unknown` finding whose reach is not established (no test is
+  seen calling the changed code) now shows at `note` instead of its configured
+  `warning` in human output, GitHub annotations and SARIF, like the unconfirmed
+  `weakly_exposed` and `reachable_unrevealed` findings. Its own next step
+  already says tests cannot close it. JSON `severity` keeps the configured
+  value (#18971).
+- The ending of a generated test name now comes from one table shared by `ripr agent stub` and the repair packet, so the two cannot name the same gap differently. No output changes (#19136).
+- Removed the retired compact classified seam cache family from code, generation
+  pins, cache export/status selection, tamper-recovery corpus, and docs. Stale
+  on-disk `repo-compact-classified-seams*` layers remain removable via
+  `ripr cache clear` (#19764).
+- TypeScript: when a default parameter value changes, a finding that read
+  `weakly_exposed` now reads `exposed` if every related call ripr reads
+  omits the argument, an exact assertion compares the result with a literal,
+  and the function body is a single `return` that ripr can evaluate under
+  both defaults, giving different results of which the literal matches one.
+  Anything it cannot evaluate keeps the earlier reading (#17065, #19951).
 
 ### Added
 
@@ -4351,6 +4375,18 @@ entries below are the complete record.
   the `--gap-id` binding to a gap that reads `exposed` after. A test validates
   real command output against the schema (#17458).
 - Added paired Python regression fixtures for inherited and imported marks, parameter rows, missing optional dependencies and replacement decorators (#17963).
+- Honesty corpus and fixtures for `.js` sibling shadowing of a `.ts` owner and for the dual-alias ESM rebound case (#19408, #17992).
+- Library: `project_production_ripr_analysis_receipt` and
+  `ProductionRiprAnalysisResult` map production analysis facts into
+  `RiprAnalysisReceiptV1`, refusing stale or unsupported input and never
+  reading a weak or unknown class as completed. The exports are listed as
+  unstable and no CLI command uses them yet (#11532, #19854).
+- MCP `ripr_prepare_repair`: an eligible committed Python gap with no MCP
+  seam is still refused, but `next` is now `run_cli_repair` and carries
+  `next.cli_repair_route` (`command`, `run_from`, `gap_id`, `base`, `phase`)
+  for the gap-bound CLI repair. The route is withheld when saved tracked
+  edits would make the CLI read the worktree. MCP does not run the command
+  (#19904).
 
 ### Fixed
 
@@ -16885,6 +16921,421 @@ entries below are the complete record.
 - CommonJS tests that load the changed code with a `let` or `var` require binding, or with one member read off the require call, no longer hide inputs that skip an edited JSON.parse catch arm or produce identical rounded values (#17972).
 - Python: a `match=` or `assertRaisesRegex` pattern that fits a sibling raise no longer credits an edited raise message as `exposed` when the exception is a plain class defined in the same file (`class ParseError(ValueError): pass`). The check already applied to builtin exception classes (#17973).
 - `ripr check` no longer reads `exposed` for a TypeScript or JavaScript change inside a guard that no row of an inline `it.each` table enters, or that no literal call of a same-file assertion helper enters (#17978).
+- TypeScript: a test file that imports `vitest` and that the project's Vitest config leaves out, by a literal `test.exclude` that matches it or a `test.include` (or Vitest's default include) that does not, no longer earns `exposed` for the code it pins; the finding names the file as outside what the config runs. A composed or computed config, projects, a moved root, or a script that passes file filters or another config keeps the earlier reading (#17986).
+- TypeScript: a test file that uses Vitest's globals (it imports no runner module, and the config sets `test.globals: true`) and that the project's Vitest config leaves out no longer earns `exposed` for the code it pins. The reading is kept when a `package.json` between the file and the root names another test runner in its scripts, dependencies or config keys, when a script runs a test path itself, or when a runner's own config file such as `jest.config.js` sits there, since that runner may run the file (#17986).
+- A helper chain now climbs through inherent methods whose names other types' methods share (`self.unit()` inside `impl A`, `A { .. }.go()`), so a depth-2 chain behind same-named methods reads reach `yes` instead of `no_static_path`; calls bound to another type's method stay unlinked, and an untypable production caller keeps the uniqueness stop; a receiver is typed only when it is literally a value of the type (`P { .. }`, `P(..)`, `Self`, or `P::f(..)` with `f` declared to return `Self`), so `P::into_q(P { .. }).unit()` no longer binds to `P::unit`, nor does `P::make(n).unit()` inside `fn top<P: Maker>`, nor `P { .. }.go()` to `P::go` when a trait declares a `go` that may take the call (#18010).
+- The transitive-reach limitation text names where the owner's helper chain stops, not only `entry -> owner` (#18010).
+- TypeScript: outside Windows, a nested package's verify command now names the
+  directory it runs from. The human `verify:` lines, the Safe next action and
+  the editor hover print `(cd -- <package dir> && <command>)`, and the preview
+  card, repair packet and gap ledger carry `cwd` / `verify_cwd`, as nested
+  Python projects do. Root-level packages are unchanged, and on Windows the
+  route stays root-relative
+  ([#18019](https://github.com/EffortlessMetrics/ripr-swarm/issues/18019)).
+- Rust compound predicate guards now read `weakly_exposed` with a missing boundary discriminator when every guard-holding related-test row passes a resolved boundary operand away from the boundary, matching the single-operand case (#18044).
+- A Vitest or Jest setup mock now leaves unrelated TypeScript and JavaScript
+  findings and their repair guidance alone (#18083).
+- Python recognizes `assert validate(code) is None` as an exact check of the
+  call result and credits it when the checked literal input returns None on one
+  version and raises an ordinary builtin exception or returns a different literal
+  on the other; a raise that would skip the test is not counted (#18100 J2).
+- Python: a module-bound `patch` (a parameter, property, attribute or dict key
+  such as `version.patch`) is no longer treated as a `unittest.mock.patch`
+  namespace writer, so such a library module is no longer opaque and a
+  raise-message edit pinned by a different raise stays `weakly_exposed`.
+  `patch` still counts when imported, star-imported, or when the module names
+  `mock`, `mocker` or a dynamic importer (#18112), including an import after
+  a suite colon such as `if True: from helpers import patch`, and when it is
+  read off an imported name, such as `helpers.patch(...)` or
+  `getattr(helpers, "patch")(...)` after `import helpers`, or called on a
+  dotted target such as `m.patch("demo.LIMIT", 5)` (#18337).
+- Python: two comparison edits now read `weakly_exposed` when every known
+  strong call takes the same branch before and after: an `==` or `!=`
+  condition added after `and` to an existing `==`, and `==` changed to `<=` or
+  `>=` on a parameter assigned in an earlier `if` that every such call skips.
+  This applies to undecorated module-level functions that do not call
+  themselves; other comparison edits keep their own rules (#18203).
+- Python: an exact equality on a method's result now also reads `exposed` when the test builds the receiver with a module-level factory function of the class's own file (`v = parse(5)` where `def parse(...): return Version(...)`). The factory must be undecorated, the file's only binding of its name, and every `return` must be a direct construction of exactly that class; a factory that returns another class or a subclass, may return nothing, returns a cached or mutated instance, or lives in another file leaves the receiver unbound, and so does a class with a base, its own `__new__` or a method the file replaces (#18216).
+- Python compound `if`/`or` conditions no longer read `exposed` through
+  owner-result credit when the changed comparison atom reads receiver or
+  derived state (`self.minor`, `version.patch`, …) and no related test input
+  sits on that atom's boundary. Equivalent receiver edits and
+  parameter-only sibling edits keep their prior exposure verdicts (#18217).
+- TypeScript predicate findings withhold missing boundary inputs when the owner
+  can call itself or the comparison reads a sum continued from another line (#18223).
+- Python preview: when a comparison's constant moves (`score >= 70` to `score >= 71`), a test is credited only if its input falls where the old and the new comparison disagree (`score == 70`). A test at the new constant, which passes on both versions, no longer reads `exposed`, and the missing input named is the one that separates them (#18250).
+- A test of a digit-only string now reports `weakly_exposed` when switching between lower- and uppercase conversion leaves its expected result unchanged (#18256).
+- Python: `pytest.xfail(...)` in a requested fixture or setup hook is read as the same activation control as a skip instead of crediting the change as `exposed`, and a bare annotation (`db: int`) no longer stops a nearer fixture from replacing a skipping one (#18278).
+- A stray or empty `.rs` file under a crate's `src/` that no `mod` or `#[path]` mounts no longer turns a cross-crate `exposed` owner pin into `weakly_exposed`. A file any readable or unreadable mount (`cfg_attr` path, `mod name;` inside any macro body such as `cfg_if!`, `include!`, a module file ripr does not index) could reach stays a possible owner (#18314).
+- Python: a test no longer relates to a private method through another method of its class (`parser.parse(...)`, where `parse` calls `self._split`) when the test also binds `parser` to something else, for example as a parameter, a walrus, loop, comprehension or `except` target, an import, or a nested class. A call split across lines (`Parser("a")` then `.parse(...)`) now relates (#18332).
+- TypeScript and JavaScript: a module-private helper called only from a function stored as a property of an exported `const` object literal (`export const util = { dbl: (n) => twice(n) }`) no longer reads `no_static_path` when a test calls that property (`util.dbl(2)`) on a named import of the object. The helper is now related through the same bounded same-module entry reach as other exported callers, so it reads `weakly_exposed` or `static_unknown` and never `exposed`. The relation is withheld when the object is `let`/`var`, has a spread, computed key, getter, setter or repeated key, is written or passed along in its module, or when the test file assigns, `Object.assign`s, spies on or aliases the object, mocks its module, binds the module a second time, or calls only another property (#18333).
+- TypeScript preview links a private callback to tests that pass its exported
+  predicate to a synchronous array method or a `match(...).with(...)` pattern.
+  The effect on the assertion remains unknown (#18334).
+- TypeScript preview links tests of an exported predicate to its private
+  callback when a local wrapper returns the pattern with added methods,
+  as in ts-pattern’s `chainable(when(isNullish))` (#18334).
+- When the Next step of a TypeScript or JavaScript `no_static_path` finding
+  asks for inspection of existing test calls first, and a new test only when
+  none observes the change, the `no repair start offered` line below it now
+  says the same instead of "add or strengthen the test by hand". Findings
+  with another Next step, such as methods and module initializers, keep the
+  old line (#18347).
+- Rust: a changed return value that a test cannot see only because of a local helper call (for example `if inv(x) > 50 { x * 11 }` tested where `inv(x)` leaves the guard false, or `id(w) * 11` tested at `w = 0`) now reads `weakly_exposed` instead of `exposed`. ripr evaluates the call only when it can prove the call runs the one same-module helper it read, which excludes a cfg-gated helper; any other helper keeps the previous reading (#18353).
+- Python: a method its class reaches only through a name dispatch such as `getattr(self, '_token_led_%s' % kind)`, whose result is then called, now relates the tests that call the dispatching method as weak `helper_owner_call` reach instead of `no_static_path`. A dispatch with no literal name part relates nothing, and the reading never becomes `exposed` (#18358).
+- TypeScript: a method called directly on a call of an exported factory of its
+  class (`match(1).with(...)`, `match<number>(1)` with `.with(` on the next
+  line) now relates exactly as `const m = match(1); m.with(...)` does, through
+  the same import, barrel, spy, mock and rebinding gates. A callee that is part
+  of a longer name or a member, a call inside a string or comment, and a
+  different method called on the factory call stay unrelated (#18389).
+- TypeScript: a test that binds a changed method's result to a local
+  (`const r = c.apply(..)`, `new Cart().apply(..)`, `makeCart().apply(..)`, or a
+  chain such as `match(x).with(..).exhaustive()`), or returns it from a
+  test-local wrapper (`const f = (x) => match(x).with(..).run(); expect(f(1))`),
+  no longer reads as observing a changed side effect inside the method. It now
+  reads `weakly_exposed`, the same as `expect(c.apply(..))`, instead of
+  `exposed`. Asserting the side-channel object itself (`expect(c.items)`) keeps
+  its credit (#18404).
+- Python analysis checks which side of a widened equality changes a two-return function and whether the test observes that change (#18448).
+- A changed Rust match arm no longer reads as exposed when its only equality check invokes a replacement assertion macro (#18471).
+- TypeScript and JavaScript checks now recognize when a string argument such
+  as `'NO'` skips a change guarded by `coupon[0] === 'H'`. An unknown index
+  or argument keeps its existing verdict (#18593).
+- `ripr check` now counts the elements of a TypeScript or JavaScript array literal argument correctly at a `param.length` guard when an element holds a generic call such as `new Map<string, number>()`, a regex literal such as `/,/`, a comment, a nested template or an escaped quote. The old comma count could withdraw credit from a test that runs the changed code. A template literal holding a raw carriage return is no longer read as text (#18637).
+- `ripr review-comments` reads `--base` and `--head` once, when the run
+  starts, and uses those commits for the diff, the changed-test reading, the
+  run receipt and the canonical-delta check. A branch that moves during the
+  run no longer gives guidance for one commit the causal fields of a delta
+  recorded for another (#18667).
+- TypeScript preview keeps credit when a condition replaced by a boolean
+  performed an assignment or optional call. A discarded method call such
+  as `logger.require(message);` no longer counts as a module load on its
+  own (#18679).
+- A Rust test that pins a sibling error variant (`Err(PayError::Other)`) no longer counts the enum name it shares with a changed `Err(PayError::Code(..))` return as observing the `return_value` row. The row read `weakly_exposed` for enum names longer than two characters and `reachable_unrevealed` for short ones like `E`; it now reads `reachable_unrevealed` whatever the enum is named (#18691).
+- The both-versions value fold no longer reads literal-only arithmetic inside a comparison (`if 300 + 1 > 5` beside `a: u8`) as the parameter overflowing. That arithmetic computes in `i32`, so it no longer makes two equivalent versions look different (#18728).
+- VS Code: when `ripr: Start Current Repair` finds no repair to start and its
+  only option is the spot's closest related test, it now says so and names the
+  test it opened, instead of jumping to a test file without a word (#18817).
+- A relative Jest `testMatch` such as `src/**/tests.ts` no longer gives
+  coverage credit to files Jest skips. Use `<rootDir>/src/**/tests.ts`
+  or `**/src/**/tests.ts` to select those files (#18845).
+- Python preview: an edit to one operand of an `and`/`or` condition no longer reads `exposed` when every strong related call skips that operand (an earlier operand already decides the result) or gives the condition the same result before and after, as with an added `and not gnu` under `gnu=False`. The finding reads `weakly_exposed` and names the input that would tell the two versions apart (#18855, #18856).
+- A Rust function that returns a bare comparison (`qty >= 10`) no longer
+  reads `exposed` for a boundary-only edit (`>=` to `>`) when the only owner
+  call passes the compared parameter a value ripr does not read: `over(*q)`
+  after `let q = &11;`, a field, index or cast of a local, or a table row
+  name the loop body rebinds. Such a test passes on both versions unless the
+  value happens to sit on the boundary, so the return-value finding now says
+  the boundary input is unresolved and names the argument. A literal, a
+  `let`-bound literal or a table row at the boundary keeps its credit
+  (#18858).
+- TypeScript/JavaScript: the reading for a `return <expression>` replaced by a
+  literal every related test already expects now also applies when the replaced
+  expression calls another function of the package that only computes a value,
+  and when the same test checks other functions too. A changed clause of a
+  returned condition (`a && b` to `a || b`, `n > 0` to `n >= 0`) is read the
+  same way when every related check expects the result the edit cannot change.
+  Both read `weakly_exposed` instead of `exposed` (#18936).
+- TypeScript/JavaScript: a `return <expression>` replaced by a literal
+  (`return true;`) is no longer read as `exposed` when every test ripr
+  relates to the function already expects that same literal. The finding reads
+  `weakly_exposed` and asks for a case where the replaced expression gives
+  another result. A test that expects another value, a test file the same diff
+  changes, or another source file that uses the function keeps `exposed`
+  (#18936).
+- The TypeScript preview can now recognize an existing test at a changed boundary when the test checks the bytes written to a fresh buffer or compares the returned state object against a literal result (#18988).
+- TypeScript now recognizes a Vitest spy count after two calls to the same
+  memoizing wrapper. When that check is missing, guidance asks about the
+  callback count and leaves the wrapper’s private flag alone (#18990).
+- TypeScript now relates a static method to calls made through its class’s
+  default import, including under a different local name. A separate named
+  export with the same spelling no longer gets credit for that method. A call
+  spread into an array or argument list no longer reaches the import when the
+  test body declares its own binding of that name, and neither does a static
+  method call when the test body destructures one (#18991).
+- TypeScript and JavaScript preview: when the related tests reach a changed function only through default-exported callers in other modules, the limit sentence now names each caller by its file ("the default export of `src/v3.ts`") instead of printing `default` for every one; a default-exported caller in the changed function's own module reads "the module's default export" (#18993).
+- TypeScript preview now recognizes boolean checks saved in test-local constants, such as `const ok = get(x) > 0` followed by `expect(ok).toBe(true)`. A test that only checks presence, a threshold or a predicate can now read `weakly_exposed` through common wrappers, singleton containers and `Promise.resolve`. A separate exact assertion still counts. An equality such as `f() === 5` that answers alike for the old and the new returned literal no longer confirms the change (#19028).
+- Python keeps reading the rows of a parameter table that run when `--runxfail` may also run its expected failures. A boundary finding then says that the table may have more rows and names no missing input. A comment that mentions the option changes nothing (#19032, #21977).
+- The gate decision, `ripr pr-ledger record` and the PR summary comment no
+  longer present guidance as describing the head commit when the
+  `review-comments` run receipt says the files it read were not that commit.
+  The gate's `producer_subject` gains `worktree_limitation` and the decision
+  carries a warning, so its status is not `pass`; the ledger record carries the
+  same warning; the summary comment's last line says the evidence was read
+  from a working tree that differs from the commit (#19107).
+- Python findings now explain when a test may reach a changed function through an iterated dispatch table, a stored callback, a parameter default, an alias chain or a conditional call. These paths keep `no_static_path` and receive no test credit (#19110).
+- Rust: for a moved comparison number, an exact assertion now counts only when it is on the call whose input the old and the new line treat differently. A test that checks that call loosely and pins another call exactly no longer reads `exposed` (#19139).
+- The canonical PR comparison no longer reads `weakened_by_change` (or any
+  other oracle-strength relation) from a seam whose `related_tests` list was
+  capped with no strong row visible. A strong test past the cap is not in the
+  snapshot, so the row is `comparison_unknown` (#19196).
+- `ripr pr-evidence --canonical-delta` no longer reads a `ripr.toml`, or the
+  state of a Git repository, found above the temporary directory it copies the
+  two revisions into. Both snapshots are bounded by the copied revision
+  (#19196).
+- In `canonical-delta.json`, a moved or renamed item is now keyed by its head
+  `canonical_gap_id`, with the base id in `base_canonical_gap_id`. It was keyed
+  by the base id, so output that looks a delta up by the head gap never found
+  it (#19196).
+- `ripr pr-evidence --canonical-delta --root <member>` now analyzes the member
+  inside a copy of the whole revision, so a committed `ripr.toml` or workspace
+  manifest above the member applies to both snapshots as it does in the
+  checkout. Before, only the member's subtree was copied and default policy
+  applied (#19196).
+- Python: a byte-order mark now counts against the workspace read budget, so
+  BOM-prefixed files can no longer push the total read past it (#19201).
+- Python keeps tests related to a changed method when a test double can call it through an injected or decorated method, a replacement binding, or a match guard. A method the test module writes elsewhere (`client.get = ...`, `monkeypatch.setattr`, `patch.object`), an assigned `__new__`, or a double that replaces its own `__class__` or writes its `__dict__` keeps them too. Conditional receivers, shadowing parameters, and fixtures defined in another module also keep their possible calls (#18755, #19233).
+- TypeScript preview recognizes an assertion on a local variable initialized by a generic call such as `pick<number>(2)` when the integer argument moves to the next line (#19354).
+- TypeScript analysis now recognizes a boundary check on a local such as
+  `const r = pick<number>(2 as number)` when the generic call has one
+  argument and the test checks the unchanged result (#19354).
+- TypeScript analysis recognizes a checked boundary when parentheses
+  surround a generic call such as `const r = (pick<number>(2))` and
+  its value arguments wrap across lines (#19354).
+- TypeScript preview now recognizes the asserted local result when its name is on the next line inside a single `expect` call (#19354).
+- TypeScript analysis now recognizes a test that saves the result of
+  `pick(2 as number)` and checks it at the changed boundary (#19354).
+- TypeScript analysis now recognizes a test that checks a local value
+  from `pick<number>(2)` when a line break separates the call name,
+  the type argument or the opening parenthesis (#19354).
+- TypeScript and JavaScript analysis recognizes a boundary test that stores
+  `(pick(2))` or `(pick)(2)` in a local and checks its value. The test
+  could previously be asked to add the check it already made (#19354).
+- TypeScript/JavaScript: rebound export slot names are tracked separately from `commonjs_whole_function`, so `export { price as raw, flat as price }` withholds credit for a test that imports `price` while leaving `raw` paths intact (#19408).
+- TypeScript preview no longer counts the `reject` parameter of a `Promise`
+  executor as another place that can throw, so an exact error-message
+  assertion on such an owner keeps its credit (#19416).
+- TypeScript preview keeps a `reject` passed to a call as a place that can
+  throw when a block statement starts on the next line; it no longer reads
+  that call as a parameter list (#19416).
+- For a TypeScript or JavaScript finding that reads unclear, the `no repair start offered` line now asks for the hand check its Next step names instead of a new or stronger assertion (#19440).
+- An aliased owner import (`use crate::owner as dt;`) no longer credits the
+  owner when a `macro_rules!` defined in the test body emits a `use`, glob or
+  `fn` that rebinds `dt` at its invocation (#19458).
+- Python: the body-guard reading no longer lets a guard through because the
+  test sets its environment variable only after the guard, sets a different
+  variable, asserts under `contextlib.suppress` before leaving, or asserts in
+  only one path of a nested platform branch. Such a test no longer credits an
+  edit as `exposed` on its own (#19466).
+- Rust: a recursive owner no longer keeps an `exposed` reading for a test call that its own literal arguments take through an earlier `return` that never names the owner (`fee(18, 0)` under `if depth == 0 { return 0; }`, with the recursion only in the comparison's `else`). The finding reads `infection_unknown`. For an owner that names itself, the row is still kept when the call could reach, in the guard, the exit, a statement before it or code after a branch that falls through, anything outside a closed subset that runs no user code (literals, locals, integer and bool arithmetic, control flow and calls to same-file helpers that stay in that subset and never reach the owner), such as a method call, a macro, a field access, an operator on other types or a call back into the owner. A method, or an owner with a parameter other than an integer, a `bool` or a reference to plain data, keeps every row (#19487).
+- `ripr check` now credits an exact or tolerance-macro pin of a changed early
+  return behind a rebuilt-parameter length guard (`if a.len() < 2 || b.len() < 2`
+  after the whitespace-strip rebuild `let`s of strsim's `sorensen_dice`), when
+  the pinned literals' rebuilt byte-lengths provably take the guard in both
+  versions and the pin tells the two returned literals apart (#19534).
+- A JavaScript or TypeScript error check whose callback is bound on the test's
+  opening line (`it('...', () => { const bad = () => parse(''); ...`) again
+  reaches the edited function when the binding is read (#19535).
+- When the payload pins the change but its callback runs only other imported
+  functions, the preview names that mismatch and asks to assert the thrown
+  error of a call of the edited function instead of reusing broad-error
+  second-argument advice (#19535).
+- A callback local that the test assigns again no longer credits the edited
+  function through its first value (#19535).
+- A bare-call owner pin no longer reads the changed line's old text through the new owner's other changed lines. With `if a > 5 { return Err(1); } Ok(a + 1)` changed to `if a > 20 { return Err(1); } Ok(a - 1)`, `assert_eq!(owner(9), Ok(10))`, a value neither version returns (`Err(1)` before, `Ok(8)` after), read `exposed` because the old tail ran through the new guard; it now stays `weakly_exposed`, and the mirror edit's pin of the old value now reads `exposed` instead of being refused. When the diff does not show the whole old owner (an added guard beside the change), only a pin of the value the function returns now keeps its credit (#19562, the bare-call sibling of #19190; RIPR-SPEC-0197).
+- Rust: when every bare mention of the changed function's name in a test
+  sits in a nested block that declares a `const`, `static` or tuple struct
+  of that name, those calls no longer count as calls of the function. A call
+  spelled `r#render(..)` or through a raw path segment reads as the plain
+  spelling (#14087, #19589).
+- Rust: a slice-counter boundary now reads a call row only from a one-line
+  `assert_eq!` that compares the call itself with an expected value made of
+  constants that agrees with the counter. A row that binds the result to a
+  local first, expects the same error on both versions or uses a redefined
+  `Ok` or `Err` no longer counts toward `exposed` (#14372, #19593).
+- `ripr gate evaluate --gap-ledger` now refuses a ledger whose `status` is
+  `blocked` with a `config_error` (exit 2). It used to read it as zero gaps,
+  so an enforcing gate passed without evaluating any. A `no_records` ledger is
+  still admitted (#19575, #19600).
+- Tuple one-field struct owners no longer read `exposed` when a test shares the
+  constructor name on agreeing literal operands (operator syntax, `matches!`,
+  bound results, and one-step literal bindings) while separating inputs still
+  credit the changed tail. A function written on one line reads the same way
+  (#19602, #19599).
+- The remaining rival-count follow-up treats a raw-declared owner like its plain name for reach and counting: `OwnerCallIdentity` bare scope reads, helper-chain direct callers (by definition id, not name), `macro_rules!` body rivals at returned bindings, test-file rival detection, `LocalModules` scanning, and classifier same-file name counts (#19605).
+- Windows: ripr now reads an unquoted backslash in a repair command literally,
+  as `cmd.exe` and PowerShell do, so a pasted `--root` with a drive letter and
+  backslashes is no longer read as a relative path with the backslashes
+  dropped when the command is checked (#19622).
+- Windows: the TypeScript mock-scope, loop-count and named-object evidence
+  text now prints file paths with `/` (#19623).
+- A changed Rust comparison keeps its boundary credit when the call takes an earlier return and a value it creates re-enters the function through a generic parameter named like a primitive (`fn fee<bool>(..)`) (#19630).
+- Rust field-collection comparisons again read `exposed` when the expected side is built through an imported, shadowed, branch-only, or literally rewritten twin that does not run the changed owner on the taken path (#19657).
+- `ripr check` run inside a Python or JavaScript/TypeScript project now says so
+  when the binary was built without that language's Cargo feature. The note used
+  to blame a `ripr.toml` language list, which could not help (#19665).
+- Windows: `ripr` now runs commands on a 16 MiB thread, so parsing source
+  can no longer abort with a stack overflow on the 1 MiB main thread, as
+  `ripr agent repair` did on a small Python file (#19665, #19667).
+- Windows: a workspace root in the `\\?\` form no longer makes ripr lose its
+  Cargo manifest inventory, which could read a change beside a
+  `#[cfg(not(feature = ..))]` twin as `propagation_unknown` instead of
+  `exposed` (#19665, #19668).
+- Windows: `ripr reports gap-ledger` and `first-pr` record roots and selected
+  ledger paths with `/`, so a current Python gap is no longer hidden behind a
+  stale TypeScript suppression (#19665, #19669).
+- Rust: a test that calls `pretty_assertions::assert_eq!(..)` by path now counts as the standard assertion when the crate resolves to the registry package in `Cargo.toml` (the check `use pretty_assertions::assert_eq;` passes), nothing in the file can rebind the root, and the file has no glob import such as `use super::*;`. Before, the path-qualified call was refused as an opaque macro, so a test that does check the changed value could read `reachable_unrevealed` and suggest switching macros. A renamed or path dependency under that name stays refused, and so do a path-qualified call written by a macro, one in a file whose macro definitions name the crate, and one in a check helper (#19683).
+- A Rust test that calls the changed function with a byte literal, such as `digit(b'3')`, no longer reads `exposed` when old and new return the same value at every asserted input; it stays `weakly_exposed` like the same test written with `digit(51)`. A function that uses a byte literal itself, such as `b - b'0'`, now reads `exposed` when a test asserts an input that separates the versions (#19705).
+- A literal-spelling Rust owner fold no longer credits an exact pin whose
+  expected integer neither version returns at the call (#19785).
+- Rust: when a function returns a comparison whose number moved (`score >= 70` to `score >= 71`), the return-value finding now needs an assertion on the input the two lines treat differently, as the condition finding already did. Asserting only calls on either side of the new number no longer reads `exposed` (#19799).
+- TypeScript: reach through an exported class is no longer lost in two
+  cases. A method that calls a module helper of the same name now reaches
+  it, and a fabricated spy on the class name or `default` of another file
+  the test statically imports no longer withholds reach; a spy that may
+  target the class's own module still does (#19507, #19818).
+- Review cards, editor evidence packets, repair-start refusals and repair
+  routes no longer offer a test as the one to follow when its only
+  error-variant pin is on a different arm (#12825, #19859).
+- Rust: for a function whose whole body is `out.push(x / x)` on a `&mut
+  Vec<f64>` parameter, a test that compares that vector with a copy of
+  itself counts again when the call before it passes a divisor for which `x
+  / x` is not equal to itself (zero, NaN or infinite). Other self-copy
+  comparisons stay weak (#16227, #19877).
+- Rust: a test file that binds the changed function's name at module level to
+  something else (another import, an alias or a local item) no longer earns
+  range-bound or exact-value credit for it (#14466, #19878).
+- Rust: a changed comparison inside a returned tuple written on one line, in
+  a function declared to return a tuple, is now followed to the return
+  value, so it no longer stops at `propagation_unknown`. A test that asserts
+  only an unchanged element of the tuple earns no credit for it (#16006,
+  #19879).
+- Rust: for a changed comparison, in a test file loaded through a
+  `#[cfg(feature = ..)] mod` that ripr cannot evaluate, `std::assert_eq!`
+  and `core::assert_eq!` are now admitted on the same terms as the bare
+  `assert_eq!` (#14613, #19886).
+- Rust helper-chain reach no longer treats a bare call as reaching a
+  workspace callee when a local closure or binding shadows that name at the
+  call site (#19913).
+- Windows: `ripr policy` reports record a walked-up workspace root in the
+  usual drive-letter spelling with `/` instead of the `\\?\` form (#19665, #19915).
+- `ripr doctor` no longer blocks on a FIFO named like a Perl test (`t/*.t`)
+  while detecting the test framework (#18897, #19918).
+- TypeScript: a `===` or `!==` boundary is now met only by a test argument of
+  the same numeric kind as the literal, so a `number` input no longer counts
+  for a `bigint` boundary or the reverse (#19508, #19919).
+- Python: the limit text for an unread `pytest.approx` band now names pytest's
+  default tolerances, `rel=1e-6` and `abs=1e-12` (#19328, #19928).
+- Rust: in an integration test, `use self::..` or `use crate::..` that
+  imports the changed function's name from an inline module of that test
+  file is no longer read as importing the library function, so its
+  assertions no longer count as separating inputs for it. A module that only
+  `pub use`s the library function keeps the credit (#19892, #19932).
+- Rust: `#[test]` functions in a test file that only a block-level `#[path]
+  mod` loads (inside a function body or `const` block) no longer earn test
+  credit, because libtest never runs them. A file that libtest also runs
+  through a module-level loader keeps its credit (#19920, #19933).
+- Python: a module function with no related test, reached only through a
+  dunder method such as `__add__` or `__eq__`, now reads `static_unknown`
+  with the `dynamic_dispatch` limit instead of `no_static_path` when a test
+  asserts through syntax that runs that dunder, such as an operator on a
+  factory function's result (#19921, #19935).
+- Python: MCP `ripr_get_top_limitation` now gives the same route-specific
+  cause and next step for a static limit as the human `Static limitation`
+  block, falling back to the kind-level wording (#19934, #19939).
+- Rust: a `match` arm, `for`, `if let`, `while let`, closure parameter or
+  nested `fn` parameter in a test that binds the changed function's name now
+  counts as a local binding, as `let` already did, so it can withhold credit
+  from that test (#19494, #19940).
+- TypeScript: changing only the index in `.at(n)` or `?.at(n)` now reads
+  `weakly_exposed` instead of `exposed` when the tests compare with loose
+  literal matchers, as a bracket index edit already did (#19087, #19945).
+- TypeScript: a JavaScript `node:test` suite whose import clause spans several lines now receives its `node --test <file>` verify command under a dispatching `scripts.test`, and a file that also calls an unbound harness-global registration such as `describe.skip` no longer receives that direct command (#19946).
+- Rust: a test that calls `path::Type::name(..)` no longer reads a changed inherent method as `exposed` when another function answers the call: a second type re-exported, renamed or aliased to the name, a trait method in place of an owner that is private or compiled out, or a module or crate bound to the package's own name in the test file. A call nothing else could answer keeps its credit however the path is spelled (`super::`, an imported module, a renamed crate) (#19954).
+- `ripr check` on a diff that changes many lines of functions with many related
+  tests no longer repeats the same per-test work for every changed line. A
+  2,400-line code move in ripr itself takes about 6 minutes instead of 30, with
+  the same findings (#19968).
+- A `ripr check` over a very large Rust diff needs far less memory, and spends
+  less time around classification. Each finding kept a file path for every
+  value its related tests supply, plus unused list capacity, and the run copied
+  every finding once only to count them. Same-file helper credit also parsed a
+  test file again for each test that asked about a helper. No verdict changes
+  (#19968).
+- `ripr` no longer keeps a test file from the unreached-file walk merely
+  because some file declares a module of the same name or spells the same
+  `.rs` stem: the spare compares the exact file each loaded file's module
+  edges resolve to, an item-level `#[path]` inside an inline module now
+  resolves below the directory those modules own, and block-level
+  `#[path]` spellings are compared after lexical normalization, so tests
+  in a file nothing loads no longer read `exposed` (#19984).
+- Rust: an assertion that folds the owner's value through a closed literal
+  fold (`over(q) as u32 * (1 - 1)`, a `let` or `const` bound to `1 - 1`,
+  `.pow(1 - 1)`) no longer reads `exposed`, since the asserted value is the
+  same on both versions and observes no boundary (#19988).
+- Rust: an exiting helper held by a lazy iterator adaptor is now read by whether the iterator is driven: `let _ = [1].iter().map(|x| finish(*x));` and the fn-item spelling `map(finish)` keep the following pins' credit when the iterator is never consumed, while a consumed adaptor (`.collect()`, `.count()`, a `for` loop, or a binding driven later) ends the test run for them. The receiver must visibly be an iterator (a range, `.iter()` on an array or `vec![..]`, `.chars()` on a string literal, ..), so `opt().map(..)` or `v.first().map(..)`, which run the closure at once, still end it (#19988).
+- Rust: a bare `assert!` on a changed condition that an earlier `if .. { return; }` (or another shape that can skip it) may not run is no longer credited as a weak check. The finding now names the guard instead of asking for an `assert_eq!` that the same guard would also skip (#19988).
+- Rust row pins bound through a `let` or held in a tuple (`let a = over(q); assert_eq!(a, e)`, `assert_eq!((0u32, over(q)), e)`) now read `exposed` for the return value when they tell the changed owner from the original, instead of staying `weakly_exposed`; a tuple earns no more than the bare call it holds, so an input both versions answer alike stays `weakly_exposed` (#19988).
+- Rust boundary-literal credit: a test that calls an exiting method on a value bound to its type (`let s = S; s.finish();`) no longer credits the assertions after that call, as `S.finish()` already did (#19988).
+- Rust: a workspace member's test that reaches a private helper through a public method (`Type::method` -> `module::helper(..)`) now relates as `helper_owner_call` when analysed from the workspace root, instead of stopping at the method with only a name-token relation. The module-qualified hop, its module-path readers and the entry-type binding read the caller's own package, library root and `[lib]` name; a same-named module in a different member stays unrelated. A member now reads as the same crate would as a root package, so a wrapper that forwards the result to an exact assertion can read `exposed` in ready mode. An entry that crosses into another member keeps its named reach limit (#20001).
+- Rust match-arm selection no longer reads a bare test input as an enum
+  variant when the module that the test's `use super::*` names defines
+  a `macro_rules!` item and invokes that same macro at module level, since
+  the invocation may generate a constant of that name or the import of one
+  (`macro_rules! d { () => { const Beta: Kind = Kind::Alpha; } } d!();` in
+  `src/a.rs`, tests in `src/a/tests.rs`). A macro that is only defined, or
+  a different macro invoked instead, keeps the earlier reading. The changed
+  arm then reads below `exposed` (#20056).
+- Rust match-arm selection no longer reads a CamelCase path segment as a type
+  when the workspace declares a module of that name. With
+  `pub mod Kind { pub const Beta: crate::Kind = crate::Kind::Alpha; }` in
+  `src/ns.rs` and `use crate::ns::Kind::*;` above the tests, `pick(Beta)`
+  passes the constant, takes the `Alpha` arm and never runs a changed
+  `Kind::Beta` arm, which now reads below `exposed`. The same holds for
+  `mod Consts`, for `use crate::other as Stuff; use Stuff::*;`, for an input
+  written `ns::Kind::Beta`, and for an arm of the owner that such a module's
+  constant names. A parent module that invokes a macro another workspace file
+  defines is also not read as binding the variant when that macro may expand to
+  a `const`, a `static` or a `use`, under its own name or a new one
+  (`use crate::d as define;`). An arm written as a path to a constant
+  (`ns::Zed =>`, or an associated `Kind::Zed =>`) is no longer ruled out as
+  another variant (#20056).
+- Rust match-arm selection: when a test file is declared under two inline parents and one declaration can never be in a test build, such as one behind `#[cfg(any())]`, RIPR now reads the test's names from the other parent instead of treating the pair as ambiguous (#20074).
+- Rust: the parent-module read for a bare match-arm input under `use super::*` now tries `src/bin/<name>.rs` binary crate roots as declaring files for a mounted test file. An inline module in a binary root resolves its mounted test file from `src/bin/` (for example `src/bin/outer/tests.rs`), so a constant the inline parent imports is no longer read as the scrutinee's variant and the changed arm no longer reads `exposed`; a variant the parent imports keeps `exposed`, and two binary roots declaring the same inline layout establish no parent (#20074).
+- Rust: a boundary check no longer reads `exposed` when the test overwrites
+  the local holding the owner's result before asserting on it through a tuple
+  or slice assignment (`(got, _) = (true, 0)`) or through `clone_from` on a
+  `let mut` local (#20121).
+- Python: a change no longer reads `exposed` because of a test that never runs or whose class discards the check. A test in a module neither pytest nor unittest selects by name (`tests/size_cases.py`) earns no credit unless the project's configuration or another file loads it, and neither does a test whose class, or a base before `TestCase`, replaces `assertEqual`, `fail` or `run` without handing the values on (#20122).
+- Rust: a changed float literal that a function returns as its whole tail,
+  or from an arm of the match that is its whole body, no longer reads
+  `exposed` because a test pins the function's result to a float equal to
+  neither the old nor the new literal (`100.0` changed to `100.5`, pinned
+  `7.25`). Such a test cannot tell the two versions apart. A pin of the new
+  value, in any spelling, keeps its credit (#20124).
+- TypeScript: a test that destructures its own class or factory over the
+  imported one (`const { Cart } = { Cart: FakeCart }`) no longer counts as a
+  test of the imported class's instance methods, getters or constructor.
+  Loading the class again in the test body, with
+  `const { Cart } = await import("../src/cart")`, `vi.importActual` or
+  `jest.requireActual`, keeps its credit (#20127).
+- Rust: a changed function is no longer read as `exposed` when the tests reach
+  it only through a wrapper that always hands it an input at which the old and
+  new code agree, such as `fn heavy(count: u32) -> u32 { weight(0) }` under
+  `assert_eq!(heavy(5), 0)`. The same holds for `weight(count - count)`, for a
+  wrapper that ignores one of its parameters, and through more than one
+  forwarding wrapper. A wrapper that passes an input where the versions differ
+  keeps `exposed` (#20135).
+- Rust: a test that reaches a changed function through a wrapper in another package now shows the `rust_integration_public_api_path_unresolved` limit instead of a missing assertion it may already have, also when the wrapper is in the root package or the test imports it by name. A changed comparison is still read across the packages, and a workspace member's `crate_name::wrapper(..)` call at the boundary input now earns the credit an imported call has (#20139).
+- Python preview also reports unknown infection, instead of `exposed`, for
+  the loop selector seeded with `best = -inf` (or `inf` with `<`) from one
+  plain `from math import inf` that nothing rebinds, and for a recognised
+  seed line with a trailing `#` comment, when the related tests pin literal
+  results only (#12954, #20140).
+- Python: a changed line below an earlier `return` no longer reads `exposed`
+  when the test input does not get past it. This covers a one-line
+  `if xs: return ...`, a `for` or `match` arm that returns, an `except` that
+  catches an unconditional `raise`, and a plain `return` above the line
+  (#20142).
+- Rust: a boundary check no longer reads `exposed` through an assertion on an
+  inner same-named local that the test wrote to, or whose block closes on a
+  line shared with other code (`} else {`), and a discriminating assertion in
+  a sibling block opened on the closing line keeps its credit (#20144).
+- Python: an equality against a module-level alias of `unittest.mock.ANY`
+  (`anything = mock.ANY`), or a list or dict of only that wildcard that the
+  file does nothing with but compare, is now a weak check and no longer reads
+  `exposed` (#17967, #20147).
 
 ### Docs
 
@@ -17596,6 +18047,13 @@ entries below are the complete record.
   CONFIGURATION lists the missing `check` formats, `pilot --base`, the
   `explain`/`context` flags and four undocumented environment variables
   (#17363).
+- The gate docs say plainly that an `--exception-policy` entry suppresses no
+  finding and that its `scope` is descriptive metadata only (#1954), and
+  describe the per-finding `--acknowledgements` ledger next to the `ripr-waive`
+  label, which still waives every unmatched blocking finding (#1935).
+- CONFIGURATION warns that a path-glob suppression without `static_class`
+  covers every exposure class under the glob, and says how to carry a narrowed
+  suppression into `ripr review-comments` (#1956).
 
 ### Internal / CI
 
@@ -20064,6 +20522,12 @@ entries below are the complete record.
   combined candidate. A staged reader checks the planned steps against the
   native job listing for the same attempt. Hosted execution still uses the
   existing gates (#8197, #8195).
+- `schema-producer-sweep --live-replay` now runs producers for the badge, repo-exposure-summary, cache-export and cache-status authority rows, and a sweep test pins every other `Corpus::Authority` row to its named integration test in the audit doc (#18293).
+- A clean dev or test build of `ripr` is no longer recompiled when `HEAD` moves without changing a build input (crate sources, manifests, lockfile, `.cargo`, `ripr-contract`). It keeps the commit it was built at; release builds and builds with uncommitted input edits still follow `HEAD`. A commit that touches no `ripr` input used to cost a full rebuild of the `ripr` unit (about 200 s on 4 CPUs) (#19433).
+- `routed-rust.yml` docs gate adds the test shards' 8 GB swap before its test builds: five docs-only queue runs on 2026-12-25 lost their runner in the step that compiles the `ripr` library unit tests for the CI-settings contract (four with exit 143 during that compile, one with lost communication and no log). The logs show no memory reading, so running out of memory is the likely cause, not a confirmed one (#19956).
+- `cargo xtask precommit` and `ci-policy` now check that `policy/relocation-indirect-owners.txt` lists every published source file loaded through `#[path]` or `include!`, before their slow steps. Until now only a merge-queue test did. The scan lexes files in parallel, and a local run without `python3` says the check was not run (#19956).
+- `cargo xtask precommit` now runs the `refusal_next_step` and `cli_reference_doc` tests of `ripr` in one Cargo invocation when the change set touches `ripr` or `ripr-contract` production source, `policy/refusal-next-step.d/`, `crates/ripr/Cargo.toml`, `docs/CLI_REFERENCE.md` or either test file. Other change sets record a skipped row, a failure names the rerun and regeneration commands, and hosted `ci-policy` is unchanged (#19956).
+- Speed up the relocation owner scan in precommit and CI while checking every tracked Rust file (#19956).
 
 ### Removed
 

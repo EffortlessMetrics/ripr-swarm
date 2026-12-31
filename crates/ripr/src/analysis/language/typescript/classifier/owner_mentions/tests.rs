@@ -13,7 +13,7 @@ fn unread_beside(code: &str, reads: &[&str]) -> bool {
             line: 1,
         })
         .collect();
-    owner_call_left_unread(&source, &["f"], &reads)
+    owner_call_left_unread(&source, "f", &["f"], &reads)
 }
 
 fn unread(code: &str) -> bool {
@@ -38,6 +38,19 @@ fn an_owner_call_that_no_read_assertion_holds_is_left_unread() {
     }
 }
 
+/// #21353: a bare module-entry call beside an owner assertion is not unread.
+#[test]
+fn bare_sibling_entry_call_beside_owner_assertion_is_not_unread() {
+    let source =
+        "import { f, g } from './m';\nit('t', () => {\n  expect(f(0)).toBe(0);\n  g(5);\n});\n";
+    let read = Read {
+        text: "f(0)",
+        start: source.find("f(0)"),
+        line: 1,
+    };
+    assert!(!owner_call_left_unread(source, "f", &["f", "g"], &[read]));
+}
+
 #[test]
 fn held_values_imports_and_titles_are_not_checks() {
     for code in [
@@ -60,7 +73,7 @@ fn held_values_imports_and_titles_are_not_checks() {
             line,
         };
         assert_eq!(
-            owner_call_left_unread(row, &["f"], &[read]),
+            owner_call_left_unread(row, "f", &["f"], &[read]),
             unread,
             "{line}"
         );
@@ -116,14 +129,15 @@ fn the_text_of_a_judged_expression_is_judged_only_where_it_stands() {
         line: 3,
     };
     let (first, last) = (source.find("f(x)"), source.rfind("f(x)"));
-    assert!(owner_call_left_unread(source, &["f"], &[at(first)]));
+    assert!(owner_call_left_unread(source, "f", &["f"], &[at(first)]));
     assert!(!owner_call_left_unread(
         source,
+        "f",
         &["f"],
         &[at(first), at(last)]
     ));
     // A place that no longer holds the text covers its own line alone.
-    assert!(owner_call_left_unread(source, &["f"], &[at(Some(0))]));
+    assert!(owner_call_left_unread(source, "f", &["f"], &[at(Some(0))]));
 }
 
 #[test]
@@ -166,10 +180,10 @@ fn a_file_with_hundreds_of_owner_assertions_is_read_once_per_text() {
         })
         .collect();
     let expected = vec!["'big'"; TESTS];
-    assert!(!owner_call_left_unread(&source, &names, &reads));
+    assert!(!owner_call_left_unread(&source, "f", &names, &reads));
     assert!(!expected_moves_with_owner(&source, &names, &expected));
     let with_unread = format!("{source}check(f(-1));\n");
-    assert!(owner_call_left_unread(&with_unread, &names, &reads));
+    assert!(owner_call_left_unread(&with_unread, "f", &names, &reads));
 }
 
 #[test]
@@ -215,6 +229,26 @@ fn a_test_file_that_loads_the_module_its_own_way_may_run_the_owner() {
         );
     }
 }
+
+/// A barrel whose default export holds a copy of the whole module.
+const TOOLKIT: &[(&str, &str)] = &[
+    (
+        "src/tail.ts",
+        "export const tail = (v: number[]) => v.slice(1);",
+    ),
+    (
+        "src/compat.ts",
+        "export { f } from './m';\nexport { tail } from './tail';",
+    ),
+    (
+        "src/toolkit.ts",
+        "import * as compat from './compat';\nexport const toolkit = ((v: any) => v) as any;\nObject.assign(toolkit, compat);\ntoolkit.tail.placeholder = toolkit;\n",
+    ),
+    (
+        "src/index.ts",
+        "export * from './compat';\nexport { toolkit as default } from './toolkit';",
+    ),
+];
 
 #[test]
 fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
@@ -343,6 +377,103 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
                 ("src/m.ts", "export const h = other;"),
                 ("tests/g.test.ts", "import { h } from '../src/m';"),
             ],
+            false,
+        ),
+        (
+            "another name of a barrel that copies the module",
+            [
+                TOOLKIT,
+                &[(
+                    "tests/g.test.ts",
+                    "import { tail } from '../src';\ntail([1]);",
+                )],
+            ]
+            .concat(),
+            false,
+        ),
+        (
+            "the owner as a member of that copy",
+            [
+                TOOLKIT,
+                &[("tests/g.test.ts", "import _ from '../src';\n_.f(5);")],
+            ]
+            .concat(),
+            true,
+        ),
+        (
+            "every member of that copy",
+            [
+                TOOLKIT,
+                &[(
+                    "tests/g.test.ts",
+                    "import _ from '../src';\nfor (const g of Object.values(_)) g(5);",
+                )],
+            ]
+            .concat(),
+            true,
+        ),
+        (
+            "a copy that a function gets",
+            [
+                TOOLKIT,
+                &[
+                    ("src/toolkit.ts", "export const run = wrap(toolkit);"),
+                    ("tests/g.test.ts", "import { run } from '../src/toolkit';"),
+                ],
+            ]
+            .concat(),
+            true,
+        ),
+        (
+            "a quoted dot and three dots",
+            vec![
+                (
+                    "docs/index.js",
+                    "import G from './G.vue';\nexport const other = 1;",
+                ),
+                (
+                    "src/n.ts",
+                    "export const cut = (s: string) => s.split('.').join('...') === '../index.js';",
+                ),
+                ("tests/g.test.ts", "import { cut } from '../src/n';"),
+            ],
+            false,
+        ),
+        (
+            "a component that an index file loads",
+            vec![
+                (
+                    "docs/index.js",
+                    "import G from './G.vue';\nexport const other = 1;",
+                ),
+                ("tests/g.test.ts", "import { other } from '../docs';"),
+            ],
+            true,
+        ),
+        (
+            "a build, for another function",
+            vec![
+                ("src/n.ts", "export const other = 1;"),
+                ("tests/g.test.ts", "import { other } from '../dist/m';"),
+            ],
+            false,
+        ),
+        (
+            "a build, for the owner",
+            vec![("tests/g.test.ts", "import { f } from '../dist/m';")],
+            true,
+        ),
+        (
+            "a build, member by member",
+            vec![(
+                "tests/g.test.ts",
+                "import * as m from '../dist/m';\nfor (const k of Object.keys(m)) m[k](5);",
+            )],
+            true,
+        ),
+        (
+            "a test of types alone",
+            vec![("tests/g.test-d.ts", "import { f } from '../src/m';")],
             false,
         ),
         (

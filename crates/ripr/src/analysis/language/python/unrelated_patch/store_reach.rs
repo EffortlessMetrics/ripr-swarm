@@ -211,6 +211,7 @@ fn import_meets(
 /// there, `None` when it looks names up at run time or the file may bind it
 /// in a way this does not read.
 fn reached_names(owner: &PythonOwner, source: &str, body: &[Stmt]) -> Option<BTreeSet<String>> {
+    crate::analysis::work_counts::record_python_text_read(source.len());
     let mut bound: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for stmt in body {
         let (names, start) = match stmt {

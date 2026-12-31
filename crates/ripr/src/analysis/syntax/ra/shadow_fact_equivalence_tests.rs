@@ -512,6 +512,7 @@ fn field_assignment_path_reads_single_line_plain_self_field_writes() {
         ("self.child.count = 0;", "child.count"),
         ("self.state = State::Done;", "state"),
         ("self.total <<= 1;", "total"),
+        ("self.z\u{e4}hler = 1;", "z\u{e4}hler"),
         // A trailing comment is trivia outside the assignment node.
         ("self.total += 1 /* c */;", "total"),
     ] {
@@ -520,7 +521,6 @@ fn field_assignment_path_reads_single_line_plain_self_field_writes() {
     for statement in [
         "self.0 = 1;",
         "self.r#type = 1;",
-        "self.z\u{e4}hler = 1;",
         "self.count =\n    self.count + 1;",
         "self.label = compute(2);",
         "self.count = self.count + compute(2);",

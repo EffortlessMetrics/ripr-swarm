@@ -191,7 +191,7 @@ fn replacement(
     for (param, argument) in helper.params.iter().zip(&arguments) {
         let identifier = argument
             .chars()
-            .all(|c| c == '_' || c == '$' || c.is_ascii_alphanumeric())
+            .all(|c| c == '_' || c == '$' || crate::analysis::is_name_letter(c))
             && !argument.starts_with(|c: char| c.is_ascii_digit());
         let number = !argument.is_empty()
             && argument.chars().all(|c| c.is_ascii_digit())
@@ -250,7 +250,7 @@ fn free_identifiers(body: &str, code: &[bool], params: &[String]) -> Vec<String>
         word.clear();
     };
     for (at, c) in body.char_indices() {
-        if c == '_' || c == '$' || c.is_ascii_alphanumeric() {
+        if c == '_' || c == '$' || crate::analysis::is_name_letter(c) {
             word.push(c);
         } else {
             flush(&mut word, at, &mut names);

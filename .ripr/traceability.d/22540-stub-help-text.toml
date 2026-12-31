@@ -1,0 +1,8 @@
+# Registers the refusal of a stub for help text (#22540) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/agent_stub_at_disclosure.rs::a_line_of_help_text_gets_a_reason_and_no_stub",
+  "crates/ripr/src/analysis/syntax/help_text/tests.rs::only_a_line_of_nothing_but_help_text_is_help_text",
+]
+code = ["crates/ripr/src/analysis/syntax/help_text.rs::line_is_help_text"]

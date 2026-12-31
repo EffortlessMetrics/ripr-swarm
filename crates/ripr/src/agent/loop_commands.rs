@@ -382,6 +382,7 @@ pub(crate) fn portable_agent_verify_command(
 pub(crate) struct EditorAgentCommands {
     pub(crate) packet: String,
     pub(crate) brief: String,
+    pub(crate) before_snapshot: String,
     pub(crate) after_snapshot: String,
     pub(crate) verify: String,
     pub(crate) receipt: String,
@@ -393,6 +394,10 @@ pub(crate) struct EditorAgentCommands {
 /// - The packet, brief and verify documents go through `--out`, which creates
 ///   `target/ripr/agent/`. A shell redirect fails before ripr starts when that
 ///   directory is missing (#20525).
+/// - The before snapshot is `ripr pilot`, which writes
+///   [`PILOT_BEFORE_SNAPSHOT_ARTIFACT`] under the root and creates
+///   `target/ripr/pilot/` for the after snapshot's redirect. Without it the
+///   verify step reads a file no offered command writes.
 /// - The after snapshot names no `--base`. `ripr pilot` writes the before
 ///   snapshot without one, the format is repo-scoped, and `agent verify`
 ///   refuses a pair whose recorded bases differ (#20524).
@@ -408,6 +413,11 @@ pub(crate) fn editor_agent_commands(root: &str, seam_id: &str, mode: &str) -> Ed
     EditorAgentCommands {
         packet: with_out(seam_document("packet"), EDITOR_AGENT_PACKET_ARTIFACT),
         brief: with_out(seam_document("brief"), EDITOR_AGENT_BRIEF_ARTIFACT),
+        before_snapshot: format!(
+            "ripr pilot --root {} --mode {}",
+            shell_arg(&root_display(root)),
+            shell_arg(mode)
+        ),
         after_snapshot: check_repo_exposure_command(root, mode, PILOT_AFTER_SNAPSHOT_ARTIFACT),
         verify: with_out(
             verify_command_head(
@@ -622,7 +632,7 @@ pub(crate) fn shell_path(path: &Path) -> String {
 /// The empty string must be quoted (`''` or `""`), or the argument disappears
 /// from the command line entirely.
 ///
-/// Values carrying control or bidi characters keep the explicit
+/// Values carrying control (line feed and tab included) or bidi characters keep the explicit
 /// `"$(printf '\ooo')"` escape form on both hosts: terminal safety owns that
 /// policy, and the escape is bash source even when emitted on Windows (no
 /// Windows console shell can rebuild those bytes), which
@@ -641,7 +651,7 @@ pub(crate) fn shell_arg_for(value: &str, windows: bool) -> String {
     {
         return value.to_string();
     }
-    if value.chars().any(needs_terminal_escape) {
+    if value.chars().any(needs_argument_escape) {
         return ansi_c_quote(value);
     }
     if windows && !value.chars().any(|ch| matches!(ch, '$' | '`')) {
@@ -711,25 +721,48 @@ pub(crate) fn needs_terminal_escape(ch: char) -> bool {
     }
 }
 
+/// A printed command is one line, so line feed and tab, which a report keeps,
+/// take the escaped argument form too.
+fn needs_argument_escape(ch: char) -> bool {
+    matches!(ch, '\n' | '\t') || needs_terminal_escape(ch)
+}
+
 /// Control and bidi characters cannot be printed raw in a report, and the
 /// report escape would change them inside `'...'` so the pasted command named a
 /// different argument. Each such character becomes an adjacent
 /// `"$(printf '\ooo')"` segment, one octal escape per UTF-8 byte; everything
 /// else stays in `'...'` runs. Unlike `$'...'` this is POSIX, so `sh`, dash, bash
-/// and zsh all rebuild the exact bytes. `output::markdown::powershell_command`
+/// and zsh all rebuild the exact bytes; the one exception is a value that ends
+/// in a line feed. `output::markdown::powershell_command`
 /// lifts each such argument and rebuilds it as a `[char]` expression.
 fn ansi_c_quote(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 8);
     let mut in_run = false;
-    for ch in value.chars() {
-        if needs_terminal_escape(ch) {
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if needs_argument_escape(ch) {
             if in_run {
                 out.push('\'');
                 in_run = false;
             }
+            // `$(...)` drops trailing line feeds, so a line feed shares its
+            // substitution with the character after it.
+            let mut segment = String::from(ch);
+            let mut last = ch;
+            while last == '\n' {
+                let Some(next) = chars.next() else { break };
+                segment.push(next);
+                last = next;
+            }
+            if last == '\n' {
+                // Nothing follows: only `$'...'` can spell a final line feed.
+                out.push_str("$'");
+                out.push_str(&"\\n".repeat(segment.len()));
+                out.push('\'');
+                continue;
+            }
             out.push_str("\"$(printf '");
-            let mut buf = [0u8; 4];
-            for byte in ch.encode_utf8(&mut buf).bytes() {
+            for byte in segment.bytes() {
                 out.push_str(&format!("\\{byte:03o}"));
             }
             out.push_str("')\"");

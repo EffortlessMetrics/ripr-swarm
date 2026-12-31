@@ -74,13 +74,28 @@ fn an_absolute_project_import_in_a_package_init_reexports_in_both_modes() -> Res
         &absolute_reexport_files("svc/a/tests/test_core.py", &[]),
         OWNER,
     )?;
-    // The package's project-relative name still only identifies it inside its
-    // own project.
+    // A sibling project imports the package by the name it is installed under
+    // (#22751).
+    let sibling = absolute_reexport_files("svc/b/tests/test_core.py", &[]);
+    expect_exposed("absolute-init-sibling", &sibling, OWNER)?;
+    // Nothing installs a project that has only a pytest configuration, so
+    // there the name identifies the package inside its own project only.
     expect_not_exposed(
-        "absolute-init-sibling",
-        &absolute_reexport_files("svc/b/tests/test_core.py", &[]),
+        "absolute-init-sibling-not-installable",
+        &not_installable(sibling),
         OWNER,
     )
+}
+
+/// The same files with a `pytest.ini` as the only marker of `svc/a`.
+fn not_installable<'a>(files: Vec<(&'a str, &'a str)>) -> Vec<(&'a str, &'a str)> {
+    files
+        .into_iter()
+        .map(|(path, text)| match path {
+            "svc/a/pyproject.toml" => ("svc/a/pytest.ini", "[pytest]\n"),
+            _ => (path, text),
+        })
+        .collect()
 }
 
 #[test]
@@ -104,10 +119,11 @@ fn an_absolute_project_import_that_another_file_also_yields_reexports_nothing() 
 }
 
 #[test]
-fn an_absolute_project_import_from_another_project_reexports_nothing() -> Result<(), String> {
-    // `svc/b/pkg2/__init__.py` names `pkg.core`, a module of project a: that
-    // only resolves when project a is on `sys.path` too, which is not modeled.
-    let files = [
+fn an_absolute_import_from_another_project_reexports_an_installable_package() -> Result<(), String>
+{
+    // `svc/b/pkg2/__init__.py` names `pkg.core`, the name project a's module
+    // is installed under (#22752).
+    let files = vec![
         ("svc/a/pyproject.toml", PROJECT),
         ("svc/b/pyproject.toml", PROJECT),
         (OWNER, CORE_PY),
@@ -117,7 +133,12 @@ fn an_absolute_project_import_from_another_project_reexports_nothing() -> Result
             "from pkg2 import limit\n\n\ndef test_limit():\n    assert limit(10) == False\n    assert limit(11) == True\n",
         ),
     ];
-    expect_not_exposed("absolute-init-cross-project", &files, OWNER)
+    expect_exposed("absolute-init-cross-project", &files, OWNER)?;
+    expect_not_exposed(
+        "absolute-init-cross-project-not-installable",
+        &not_installable(files),
+        OWNER,
+    )
 }
 
 #[test]

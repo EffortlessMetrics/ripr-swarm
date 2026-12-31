@@ -11,18 +11,6 @@
   "findings": [
     {
       "id": "probe:src_lib.rs:return_value:b6bd8eab",
-      "canonical_gap_id": "gap:rust:src/lib.rs:impl Render for Sample::render:return_value:return_value:string_from_lit",
-      "canonical_gap_group_size": 1,
-      "canonical_gap": {
-        "id": "gap:rust:src/lib.rs:impl Render for Sample::render:return_value:return_value:string_from_lit",
-        "language": "rust",
-        "file": "src/lib.rs",
-        "owner": "impl Render for Sample::render",
-        "behavior_kind": "return_value",
-        "probe_kind": "return_value",
-        "normalized_discriminator": "string_from_lit"
-
-      },
       "classification": "reachable_unrevealed",
       "severity": "warning",
       "confidence": 0.66,
@@ -52,8 +40,8 @@
       "flow_sinks": [
         {"kind":"return_value","text":"String::from(\"\")","line":7}
       ],
-      "evidence": ["Complete propagation witness reaches returned value: String::from(\"\")", "No test is seen calling render; tests share only a name token", "Reachable tests can plausibly activate this changed behavior", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
-      "missing": ["No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
+      "evidence": ["Complete propagation witness reaches returned value: String::from(\"\")", "No test is seen calling render; tests share only a name token", "Reachable tests can plausibly activate this changed behavior", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "`render_is_empty` (src/lib.rs:28) calls a `render` on a value whose type ripr does not read, and `Sample` has that method through `Render`. ripr does not read which value that call runs on."],
+      "missing": ["A trait implementation method may run through formatting, comparison, or other generic call syntax without naming the method. ripr does not trace trait dispatch; this is a named reach limitation, not a coverage claim."],
       "assertion_texts": {
         "29": "assert_eq!(Sample.render(), String::from(\"\"));"
       },
@@ -95,9 +83,10 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
-      "suggested_next_action": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
+      "recommended_next_step": "`render_is_empty` (src/lib.rs:28) calls a `render` on a value whose type ripr does not read, and `Sample` has that method through `Render`. ripr cannot tell whether that test would notice this change. Read it. If it would not fail when this line is wrong, add a test that would.",
+      "suggested_next_action": "`render_is_empty` (src/lib.rs:28) calls a `render` on a value whose type ripr does not read, and `Sample` has that method through `Render`. ripr cannot tell whether that test would notice this change. Read it. If it would not fail when this line is wrong, add a test that would.",
       "language": "rust",
+      "static_limit_kind": "rust_trait_dispatch_unresolved",
       "source_currentness": "candidate_current"
     }
   ]
