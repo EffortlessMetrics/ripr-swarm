@@ -1284,6 +1284,48 @@ enum DeclarationTargets {
     Unresolvable,
 }
 
+/// Leaves out each owner that no crate compiles from a file that has another
+/// one (#23307): a compile-fail case such as PyO3's `tests/ui/forbid_unsafe.rs`,
+/// with a `#[path]` to a file of the library, gives that file no second crate.
+/// Such an owner is no Cargo target, nothing loads it, and no source may load
+/// it in a way this pass does not see.
+fn drop_uncompiled_owners(
+    index: &RustIndex,
+    workspace_root: &Path,
+    candidates: &mut ModuleDeclarationOwnerCandidates,
+    ambiguous: &BTreeSet<PathBuf>,
+    crate_roots: &mut CrateRoots,
+) {
+    let owners: BTreeSet<PathBuf> = candidates
+        .values()
+        .filter(|owners| owners.len() > 1)
+        .flatten()
+        .map(|owner| owner.0.clone())
+        .collect();
+    let uncompiled: BTreeSet<PathBuf> = owners
+        .into_iter()
+        .filter(|owner| {
+            !candidates.contains_key(owner)
+                && !ambiguous.contains(owner)
+                && !index.include_targets.contains(owner)
+                && !index.include_parents.contains_key(owner)
+                && crate_roots
+                    .package_manifest_dir(workspace_root, owner)
+                    .is_some()
+                && !crate_roots.is_crate_root(workspace_root, owner)
+                && !super::may_be_compiled_unseen(index, owner)
+        })
+        .collect();
+    if uncompiled.is_empty() {
+        return;
+    }
+    for owners in candidates.values_mut() {
+        if owners.iter().any(|owner| !uncompiled.contains(&owner.0)) {
+            owners.retain(|owner| !uncompiled.contains(&owner.0));
+        }
+    }
+}
+
 /// Resolves every indexed out-of-line module declaration to its child file,
 /// keeping exactly one edge per child. Ambiguous resolution yields no edge:
 /// the child keeps its standalone roles and records the ambiguity on its
@@ -1582,6 +1624,14 @@ fn resolved_module_edges(
         }
     }
     candidates.retain(|_, owners| !owners.is_empty());
+    let mut crate_roots = CrateRoots::default();
+    drop_uncompiled_owners(
+        index,
+        workspace_root,
+        &mut candidates,
+        &ambiguous,
+        &mut crate_roots,
+    );
 
     let mut edges = BTreeMap::new();
     // Ambiguity is fail-closed per child: another declaration's multiple
@@ -1589,7 +1639,6 @@ fn resolved_module_edges(
     // has a single exact owner (two declarations can both reach the same
     // child file). The candidates loop runs first and skips ambiguous
     // children; the moved set then seeds their errors.
-    let mut crate_roots = CrateRoots::default();
     for (child, owners) in &candidates {
         if ambiguous.contains(child)
             || (owners.len() > 1

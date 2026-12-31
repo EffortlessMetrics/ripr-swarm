@@ -238,6 +238,110 @@ fn local_member_patterns(members: &toml::Value) -> bool {
     })
 }
 
+/// Whether some indexed source may compile `file`, which no module edge
+/// reaches and which holds no `#[test]` ripr credits (#23286). It does when `file`
+/// has the name or place of a Cargo target, when a source declares a module of
+/// its name anywhere, a macro body included, or when one spells that name while
+/// a macro of the workspace builds declarations from its arguments.
+pub(in crate::analysis) fn may_be_compiled_unseen(index: &RustIndex, file: &Path) -> bool {
+    let Some((name, stem)) = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .zip(file.file_stem().and_then(|stem| stem.to_str()))
+    else {
+        return true;
+    };
+    let beside_targets = file
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|directory| directory.to_str())
+        .is_some_and(|directory| ["tests", "benches", "examples", "bin"].contains(&directory));
+    if beside_targets || ["mod.rs", "main.rs", "lib.rs", "build.rs"].contains(&name) {
+        return true;
+    }
+    let stem = stem.to_ascii_lowercase();
+    // A macro that names the directory may be called from anywhere (#23307).
+    let joined = index.files().iter().any(|(path, facts)| {
+        path != file
+            && may_build_mount_operands(&facts.source)
+            && names_directory(&facts.source.to_ascii_lowercase(), file.parent())
+    });
+    let mut spelled = false;
+    for (path, facts) in index.files().iter() {
+        let source: &str = &facts.source;
+        if path == file {
+            continue;
+        }
+        let source_text = source.to_ascii_lowercase();
+        let beside = joined || may_declare_modules_in(path, &source_text, file.parent());
+        if !spells_a_module_file(&source_text, &stem, beside) {
+            continue;
+        }
+        spelled = true;
+        let mut declared = BTreeSet::new();
+        collect_declared_modules(source, &mut declared);
+        if declared.contains(&stem) {
+            return true;
+        }
+    }
+    spelled
+        && index
+            .files()
+            .iter()
+            .any(|(_, facts)| may_build_mount_operands(&facts.source))
+}
+
+/// Whether a `mod name;` that a macro builds in `path` may load a file of
+/// `directory`: `path` lies there, is `directory.rs`, or spells the last name
+/// of `directory` in its lower-case `source`, for a module inside another.
+fn may_declare_modules_in(path: &Path, source: &str, directory: Option<&Path>) -> bool {
+    let Some(directory) = directory else {
+        return true;
+    };
+    path.parent() == Some(directory)
+        || path.with_extension("") == directory
+        || names_directory(source, Some(directory))
+}
+
+/// Whether the lower-case `source` holds the last name of `directory` as a
+/// word. `true` when there is no such name to look for.
+fn names_directory(source: &str, directory: Option<&Path>) -> bool {
+    directory
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .is_none_or(|name| whole_words(source, &name.to_ascii_lowercase()).count() > 0)
+}
+
+/// Each place in `source` where `word` stands, with no letter, digit or
+/// underscore on either side.
+fn whole_words<'a>(source: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let part_of_a_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    source
+        .match_indices(word)
+        .map(|(at, _)| at)
+        .filter(move |&at| {
+            !source[..at].ends_with(part_of_a_word)
+                && !source[at + word.len()..].starts_with(part_of_a_word)
+        })
+}
+
+/// Whether `source` holds `stem`, both in lower case, in a way that may name
+/// the module file `stem.rs`: before `.rs`, at the end of a string that names a
+/// path, or, when `beside` says that what is declared there may lie in the
+/// file's directory, as a word of its own. A `crate::` spells no
+/// `ui-tests/crate.rs`, and an `#[ignore]` or `"ignore"` elsewhere no
+/// `ui-tests/ignore.rs` (#23307).
+fn spells_a_module_file(source: &str, stem: &str, beside: bool) -> bool {
+    let keyword = ["crate", "self", "super"].contains(&stem);
+    whole_words(source, stem).any(|at| {
+        let after = &source[at + stem.len()..];
+        let ends_a_path = after.starts_with('"') && source[..at].ends_with(['/', '\\']);
+        // `no-case.rs` and `no.case.rs` are other files.
+        let whole_name = !source[..at].ends_with(['-', '.']);
+        after.starts_with(".rs") && whole_name || !keyword && (beside || ends_a_path)
+    })
+}
+
 /// `source` with every block and line comment replaced by one space; block
 /// comments nest as in Rust. Strings are not tracked, so callers also scan the
 /// raw text and a stripped scan only ever adds names.

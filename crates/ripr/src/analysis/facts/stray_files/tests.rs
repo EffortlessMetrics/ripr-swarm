@@ -102,3 +102,38 @@ fn metavariable_module_operands_survive_trivia() {
     assert!(!may_build_mount_operands("mod plain;\n// mod\nfn f() {}"));
     assert!(!may_build_mount_operands("include!(\"gen.rs\");"));
 }
+
+#[test]
+fn a_module_file_is_spelled_beside_it_or_by_its_file_name() {
+    for (source, stem, beside) in [
+        ("load!(case);", "case", true),
+        ("load!(r#case);", "case", true),
+        ("t.compile_fail(\"ui/crate.rs\")", "crate", false),
+        ("load!(\"ui/my-case\")", "my-case", false),
+        ("load!(\"case.rs\")", "case", false),
+    ] {
+        assert!(spells_a_module_file(source, stem, beside), "{source}");
+    }
+    for (source, stem, beside) in [
+        ("use crate::showcase;", "crate", true),
+        ("path.is_ident(\"crate\")", "crate", true),
+        ("let cases = lower_case();", "case", true),
+        ("#[ignore]\nfn slow() {}", "ignore", false),
+        ("token == \"ignore\"", "ignore", false),
+        ("// like `no-case.rs`", "case", false),
+    ] {
+        assert!(!spells_a_module_file(source, stem, beside), "{source}");
+    }
+    let directory = Some(Path::new("a/tests/ui"));
+    for (path, source) in [
+        ("a/tests/ui/mod.rs", ""),
+        ("a/tests/ui.rs", ""),
+        ("a/tests/all.rs", "mod ui { load!(case); }"),
+    ] {
+        assert!(may_declare_modules_in(Path::new(path), source, directory));
+    }
+    let elsewhere = Path::new("a/src/lib.rs");
+    for source in ["load!(case);", "fn build() { require(guide); }"] {
+        assert!(!may_declare_modules_in(elsewhere, source, directory));
+    }
+}

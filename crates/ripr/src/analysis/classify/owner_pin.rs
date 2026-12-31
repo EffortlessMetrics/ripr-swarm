@@ -1039,8 +1039,8 @@ impl WithheldMacroBindings {
         self.by_root.keys()
     }
 
-    /// A withheld unparsable file disables crate-root routing the way
-    /// `used_lexical_fallback` does in the full index (#6919).
+    /// A withheld unparsable file that may mount another one disables
+    /// crate-root routing the way it does in the full index (#6919).
     pub(in crate::analysis) fn disable_crate_root_routing(&mut self) {
         if self.any_name {
             self.by_root.clear();
@@ -4292,6 +4292,8 @@ struct TargetRoots {
     /// #10191: all contexts must be non-importable binary crates before
     /// opaque expansions or exported bindings can be confined to them.
     binary_macro_roots: SyncMemo<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
+    /// Whether no crate compiles a file (#23307), for each file asked about.
+    uncompiled: SyncMemo<BTreeMap<PathBuf, bool>>,
 }
 
 const UNINDEXED_MEMBER_SOURCE_BYTES: usize = 256 * 1024;
@@ -4563,7 +4565,8 @@ fn lexical_file_module_count(source: &str) -> usize {
 impl TargetRoots {
     fn new(index: &RustIndex) -> Self {
         // A lexical-fallback file records no module declarations, so its
-        // children get no edge either.
+        // children get no edge either. One that can have none leaves placement
+        // on (#23182).
         let src_dirs = package_src_dirs(index);
         let mut tainted = BTreeSet::new();
         let mut include_reaches_workspace = false;
@@ -4582,7 +4585,8 @@ impl TargetRoots {
         let mounted = unseen_member::unseen_member_mounts(index);
         let non_include_disabled = mounted.is_none()
             || index.files().iter().any(|(_, facts)| {
-                facts.used_lexical_fallback
+                (facts.used_lexical_fallback
+                    && crate::analysis::workspace::unparsed_file_may_mount(&facts.source))
                     || facts
                         .module_declarations
                         .iter()
@@ -4615,6 +4619,7 @@ impl TargetRoots {
             src_dirs,
             memo: SyncMemo::default(),
             binary_macro_roots: SyncMemo::default(),
+            uncompiled: SyncMemo::default(),
         }
     }
 
@@ -4647,6 +4652,24 @@ impl TargetRoots {
         roots
     }
 
+    /// Whether `root`, which no module edge reaches, is no Cargo target either
+    /// and no source may load it in a way ripr does not see.
+    fn is_uncompiled(&self, root: &Path, index: &RustIndex) -> bool {
+        if let Some(answer) = self.uncompiled.borrow().get(root) {
+            return *answer;
+        }
+        let answer = !recognized_target_root(root, &self.src_dirs)
+            && !self.is_mounted(root)
+            && index.member_crates.has_readable_package_manifest(root)
+            && !index.member_crates.is_custom_lib_path_root(root)
+            && !index.member_crates.is_declared_target_entry(root)
+            && !crate::analysis::facts::may_be_compiled_unseen(index, root);
+        self.uncompiled
+            .borrow_mut()
+            .insert(root.to_path_buf(), answer);
+        answer
+    }
+
     fn root(&self, file: &Path, index: &RustIndex) -> Option<PathBuf> {
         let roots = self.roots(file, index)?;
         (roots.len() == 1)
@@ -4676,6 +4699,32 @@ impl TargetRoots {
                 && !roots.is_disjoint(&self.tainted)
             {
                 return Some(roots);
+            }
+            // #23182: a file that does not parse is compiled where the files
+            // that mount it are.
+            if matches!(site.kind, MacroBindingKind::Unparsed)
+                && let Some(roots) = index.unparsed_file_roots(file)
+            {
+                // #23286: test data that no crate compiles binds nothing.
+                let alone = roots.len() == 1 && roots.contains(file);
+                let recognized = recognized_target_roots(file, roots, index, &self.src_dirs);
+                if recognized.is_some() {
+                    return recognized;
+                }
+                if alone && self.is_uncompiled(file, index) {
+                    return Some(BTreeSet::new());
+                }
+            }
+            // #23307: what a case that only a compile-fail test names binds
+            // stays in that case.
+            if let Some(context) = index.execution_context(file)
+                && !context.roots.is_empty()
+                && context
+                    .roots
+                    .iter()
+                    .all(|root| self.is_uncompiled(root, index))
+            {
+                return Some(context.roots);
             }
         }
         self.binary_roots(file, index)
@@ -4794,9 +4843,19 @@ fn target_context_roots(
     index: &RustIndex,
     src_dirs: &BTreeSet<PathBuf>,
 ) -> Option<BTreeSet<PathBuf>> {
-    let context = index.execution_context(file)?;
-    if context.roots.is_empty()
-        || context.roots.iter().any(|root| {
+    recognized_target_roots(file, index.execution_context(file)?.roots, index, src_dirs)
+}
+
+/// `roots`, the crate roots that compile `file`, when each is one ripr
+/// recognizes.
+fn recognized_target_roots(
+    file: &Path,
+    roots: BTreeSet<PathBuf>,
+    index: &RustIndex,
+    src_dirs: &BTreeSet<PathBuf>,
+) -> Option<BTreeSet<PathBuf>> {
+    if roots.is_empty()
+        || roots.iter().any(|root| {
             // Preserve the existing conservative integration-helper boundary.
             (root != file
                 && root
@@ -4810,7 +4869,7 @@ fn target_context_roots(
     {
         return None;
     }
-    Some(context.roots)
+    Some(roots)
 }
 
 fn recognized_target_root(root: &Path, src_dirs: &BTreeSet<PathBuf>) -> bool {
