@@ -8,7 +8,9 @@
 
 #![cfg(feature = "lang-python")]
 
-use ripr::{CheckInput, OutputFormat, check_workspace, render_check};
+use ripr::app::{CheckInput, OutputFormat, check_workspace_with_config, render_check};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -64,12 +66,17 @@ fn class_of(old: &str, new: &str, rest: &str, lines: &[&str]) -> Result<String, 
         ("tests/test_lib.py", &test),
         ("change.diff", &diff),
     ])?;
-    let report = check_workspace(CheckInput {
-        root: scratch.0.clone(),
-        diff_file: Some(scratch.0.join("change.diff")),
-        format: OutputFormat::Json,
-        ..CheckInput::default()
-    })?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(scratch.0.join("change.diff")),
+            format: OutputFormat::Json,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
     let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
         .map_err(|error| error.to_string())?;
     match json["findings"].as_array().map(Vec::as_slice) {
