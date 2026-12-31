@@ -648,7 +648,9 @@ conditions decide which name is a known non-empty literal under Rule 21.
 The literal says what runs only while the file leaves it as written. One pass
 over the file records how each name is used, and every use is unsafe unless
 listed (an allowlist). For the first-level reading of Rule 13 (the table is not
-empty) the container must be untouched: no member write, `delete`, mutating or
+empty) the container must be untouched: no member write at any depth
+(`rows[0][0] = 3` and `rows[0][1]++` change the table as written as much as
+`rows[0] = [3]` does, #22733), `delete`, mutating or
 unrecognized method call, rebinding, alias, or use as an argument; reads of
 `.length`, index reads, `includes`/`indexOf`/`join`, `slice`/`concat`/`flat`/
 `at`, `push`/`unshift` (which only add), a spread (`[...rows]`), and
