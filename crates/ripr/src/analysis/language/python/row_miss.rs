@@ -186,26 +186,30 @@ pub(super) fn annotate_row_misses(
 }
 
 /// The first row whose own strong assertion ripr could not confirm or rule out.
-/// When the changed line is a branch condition, that includes a strong row
-/// without a reason: the branch may change anything the test reads later, and
-/// ripr has not shown that this assertion misses it. An assertion recovered from a helper the test calls is left out: its row
+/// When the changed line is a branch condition and no row says so itself, the
+/// first strong row without a reason counts too: the branch may change anything
+/// the test reads later, and ripr has not shown that this assertion misses it.
+/// An assertion recovered from a helper the test calls is left out: its row
 /// shows the helper call, and the finding keeps its plain request (#22151).
 pub(super) fn unconfirmed_strong_row<'a>(
     rows: &'a [RelatedTest],
     candidates: &[PythonRelatedCandidate<'_>],
     line_text: &str,
 ) -> Option<&'a RelatedTest> {
-    let changes_a_branch = is_condition_line(line_text);
-    rows.iter().zip(candidates).find_map(|(row, candidate)| {
-        (row.oracle_strength == OracleStrength::Strong
-            && match row.miss {
-                Some(RelatedTestMiss::ObservationUnconfirmed) => true,
-                None => changes_a_branch && candidate.relation.uses_oracle(),
-                Some(_) => false,
-            }
-            && selected_assertion(row, candidate)
-                .is_some_and(|assertion| !assertion.helper_origin.is_helper()))
-        .then_some(row)
+    let strong_row = |miss: Option<RelatedTestMiss>| {
+        rows.iter().zip(candidates).find_map(|(row, candidate)| {
+            (row.oracle_strength == OracleStrength::Strong
+                && row.miss == miss
+                && candidate.relation.uses_oracle()
+                && selected_assertion(row, candidate)
+                    .is_some_and(|assertion| !assertion.helper_origin.is_helper()))
+            .then_some(row)
+        })
+    };
+    strong_row(Some(RelatedTestMiss::ObservationUnconfirmed)).or_else(|| {
+        is_condition_line(line_text)
+            .then(|| strong_row(None))
+            .flatten()
     })
 }
 

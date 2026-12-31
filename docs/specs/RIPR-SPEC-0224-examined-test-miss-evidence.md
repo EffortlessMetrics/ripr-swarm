@@ -191,9 +191,10 @@ a repair card would ask to add or strengthen a test by hand, it asks to check th
 existing tests first, as for TypeScript (#20570), and the gap ledger uses the
 same words; a more specific step stays. `Next step` does not change: it is what
 to add when the test still passes. The same wording is used when the changed line
-is an `if`, `elif` or `while` header and the strong row carries no reason: a
-branch can change anything the test reads later, so ripr has not shown that the
-assertion misses it. A changed store or return keeps the plain request. The agent format still counts the finding
+is an `if`, `elif` or `while` header and a strong row carries no reason, after any
+row marked `observation_unconfirmed`: a branch can change anything the test reads
+later, so ripr has not shown that the assertion misses it. A changed store or
+return keeps the plain request. The agent format still counts the finding
 under `unconfirmed_gaps=`, because some of these lines are real gaps.
 
 TypeScript (#5495) maps only row-local merged evidence: the owner-path
