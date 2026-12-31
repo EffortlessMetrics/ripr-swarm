@@ -781,23 +781,9 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
     );
     let bridged = format!("{declared}[workspace]\nmembers = ['bridge']\n");
     let own_file = format!("{unit}{FEATURE}");
-    for (label, manifest, bridge, lib, class, site) in [
-        (
-            "declared [[test]] path",
-            &declared,
-            false,
-            &unit,
-            "exposed",
-            None,
-        ),
-        (
-            "autodiscovered test",
-            &package,
-            false,
-            &unit,
-            "exposed",
-            None,
-        ),
+    for (label, manifest, bridge, lib, class) in [
+        ("declared [[test]] path", &declared, false, &unit, "exposed"),
+        ("autodiscovered test", &package, false, &unit, "exposed"),
         // #16197: a sibling package mounts the test crate as its library,
         // which can export what the wrapper expands to. The unit test is
         // compiled outside that expansion, where rustc refuses a rebound
@@ -809,7 +795,6 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
             true,
             &unit,
             "weakly_exposed",
-            None,
         ),
         // #23459: the same holds in the wrapper's own file.
         (
@@ -818,7 +803,6 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
             false,
             &own_file,
             "exposed",
-            None,
         ),
     ] {
         let mut files = vec![
@@ -841,10 +825,7 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
         let finding = Subject::new(&files)?.finding()?;
         let text = finding.to_string();
         assert_eq!(finding["classification"], class, "{label}: {finding}");
-        match site {
-            Some(site) => assert!(text.contains(site), "{label}: {finding}"),
-            None => assert!(!text.contains("`rgtest!` at"), "{label}: {finding}"),
-        }
+        assert!(!text.contains("`rgtest!` at"), "{label}: {finding}");
     }
     Ok(())
 }
