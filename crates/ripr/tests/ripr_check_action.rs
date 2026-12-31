@@ -1918,6 +1918,71 @@ fn a_shallow_checkout_that_already_has_the_base_is_still_deepened() -> TestResul
     Ok(())
 }
 
+/// #20408: a branch that shares no history with the base. Deepening soon
+/// makes the checkout complete; the loop must stop there instead of asking
+/// git to unshallow a complete repository and warning about the failure.
+#[test]
+fn a_branch_with_unrelated_history_does_not_warn_about_the_full_history() -> TestResult {
+    let root = scratch("unrelated-history")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let origin = root.join("origin");
+    fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "-b", "main"])?;
+    fs::write(origin.join("a.txt"), "main")?;
+    git(&origin, &["add", "."])?;
+    git(&origin, &["commit", "-qm", "main"])?;
+    git(&origin, &["checkout", "-q", "--orphan", "feature"])?;
+    for n in 0..2 {
+        fs::write(origin.join("a.txt"), format!("feature {n}"))?;
+        git(&origin, &["add", "."])?;
+        git(&origin, &["commit", "-qm", "feature"])?;
+    }
+    let work = root.join("work");
+    let url = format!("file://{}", origin.display());
+    git(
+        &root,
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--single-branch",
+            "--branch",
+            "feature",
+            &url,
+            work.to_str().ok_or("path")?,
+        ],
+    )?;
+    assert!(
+        !git_succeeds(&work, &["rev-parse", "--verify", "--quiet", "HEAD~1"])?,
+        "fixture must start at depth 1"
+    );
+    let run = check(&work, &bin, "", Some("main"))?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        !git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+        "fixture must keep the histories unrelated"
+    );
+    assert!(
+        git_succeeds(&work, &["rev-parse", "--verify", "--quiet", "HEAD~1"])?,
+        "the checkout was not deepened: {}",
+        run.text()
+    );
+    for unwanted in [
+        "could not fetch the full history",
+        "--unshallow",
+        "::warning::",
+    ] {
+        assert!(!run.text().contains(unwanted), "{}", run.text());
+    }
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/main"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_failed_deepen_warns_once_and_leaves_the_message_to_ripr() -> TestResult {
     let root = scratch("deepen-fails")?;

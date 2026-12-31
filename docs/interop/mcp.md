@@ -481,7 +481,11 @@ and refuse the same way (#17439), so evidence for a test the agent already
 edited is never served as current; `ripr_list_gaps` and status do not re-read
 files. The check is point-in-time: the server does not lock workspace
 files, so an edit that lands after the check is caught by a later call. The checked files are those with a captured digest among the bound
-seam's evidence files plus, for every item, its own file and fix-site file.
+seam's evidence files plus, for every item, its own file, its fix-site file
+and its related test files (#21582). A Rust item keeps at most 8 related
+tests, so a file that only a dropped one lives in is compared for a Rust item
+bound to a seam and not for one bound to none; Python, TypeScript and
+JavaScript items compare every related test file.
 Seam evidence paths are compared in their native spelling; rendered item and
 fix-site paths drop a leading `./` and decode stable path text, so on Unix a
 literal backslash stays a file-name byte (`src/a\b.rs` is not `src/a/b.rs`)
@@ -499,8 +503,9 @@ checked file: run `ripr_refresh` after such a change.
 An item with a file that no read compares is served, and its gap document says
 `source_currentness: "not_checked"`, never `candidate_current`.
 The files looked at are the item's own file, the existing file its fix site
-names and its related test files, except that the Rust related tests of an item
-in a Rust file are not looked at here. A file has nothing to
+names and its related test files (for a Rust item, those of the at most 8
+related tests it keeps). A Rust item compares them whether or not it is bound
+to a seam (#21582). A file has nothing to
 compare with when a committed refresh found it different on disk from the
 `HEAD` content it analyzed (or it changed during that refresh), and for a Rust
 item when the snapshot bound no Rust custody (for example a committed refresh
@@ -1043,9 +1048,13 @@ an optional `after_editing_tests` refresh; a
 names, guidance that does not make the item repair-ready, omitted when the
 resolver names no route or the path would need shell quoting) — no attempt
 is created and no field is guessed, and `next` adds no verdict the shared gate
-did not produce. For an eligible committed Python gap, `run_cli_repair`
-advises the separate gap-bound CLI before phase in `next.cli_repair_route`
-(`command`, `run_from`, `gap_id`, `base`, and `phase`). Prepare only
+did not produce. For an eligible committed TypeScript-family preview finding
+or Python gap, `run_cli_repair` advises the separate gap-bound CLI before
+phase in `next.cli_repair_route` (`command`, `run_from`, `gap_id`, `base`,
+and `phase`). The `gap_id` is the id the CLI accepts; for a TypeScript-family
+item that is the projected `gap:typescript:...` id rather than the item's
+probe-shaped MCP canonical id. The nested `mcp` follow-up keeps the item id
+MCP can resolve; it does not substitute the CLI-only projected id. Prepare only
 offers this hint when the CLI would still select committed history, not
 when saved tracked edits make it select the worktree. MCP does not run the
 command: `seam_not_found`, `repair_packet_ready: false` and `attempt: null`
@@ -1316,7 +1325,8 @@ tests already check, it says the gap is closed and nothing remains to do (#18039
 states that re-listing or calling the card again changes nothing
 (`remedy.retry_stated: false`).
 `ripr_prepare_repair` gives this manual route as `write_test_by_hand` unless
-it can advise the separate Python CLI start with `run_cli_repair`.
+it can advise the separate TypeScript-family or Python CLI start with
+`run_cli_repair`.
 The MCP policy gate uses the configuration captured at `ripr_refresh`, while
 the CLI reads configuration at call time. `witness_unavailable` stays named for
 wire stability even though this adapter cannot reach it; the rest stay reserved for the slices that own those

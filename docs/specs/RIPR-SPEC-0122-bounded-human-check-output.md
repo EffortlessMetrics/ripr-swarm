@@ -1404,6 +1404,13 @@ completeness, with the shared repair-packet validator as the only authority:
   `ripr agent repair` and `ripr first-pr` will not route it, and names the
   manual step before rerunning `ripr check`. It never asks the operator to
   complete fields they cannot supply.
+- Every preview action line that says no repair starts gives its instruction
+  first (#20589): what to do, `then rerun ripr check`, then `No repair is
+  started for this finding`, the reason, and the commands that will not route
+  it. When a Python `no_static_path` finding's `Next step` is the producer's
+  "no statically linked test calls" instruction, the action line carries its
+  owner and assertion kind and the digest does not print that `Next step`
+  again. JSON, SARIF, `human-full` and the gap ledger keep their text.
 - When the action line already says that `ripr first-pr` will not route the
   finding and gives the reason, the `Next:` block prints `no repair start
   offered: see the Safe next action above for why and what to do` instead of
@@ -2033,6 +2040,29 @@ for the changed line's kind, on the same conditions. A TypeScript/JavaScript
 record prints its `Missing check` text as `advice=`, unless ripr could not
 follow the related tests: that text says what they miss. Neither line changes
 the class or the terminal.
+
+When every remaining finding of a `check --format agent` run is limited, the
+selected finding is a static limit, and
+some but not all of them carry one unresolved-edge guidance, the terminal
+`stop=` states the guidance the largest group shares, prefixed with how many
+carry it (`stop=<n> of <m> remaining findings share one analyzer limit: ...`), then counts
+the findings that name another untraced helper path and the others, which it
+says only do not share the cause, and points at `--format json` for the list
+(#20723). Only findings that carry unresolved-edge guidance are grouped; a
+finding limited another way is counted among the others. A small group still
+prints with its count, because the generic co-located-test line would
+contradict a finding whose own step says tests through the public API cannot
+close the limit. Under that counted line the members of that group print
+ahead of the other limit rows, after any preview gap record (those that carry
+a missing discriminator first), so the rows and the `next=` drill-in show the
+cause the line states unless such a record leads. When all
+carry the same guidance the line states it without a count. A computed-arm
+limit joins no group and a selected one keeps its own line. The generic
+"ripr cannot tell from reading the code" line prints when no limited finding
+names an edge. The line never says a test reaches the change; it says which
+path ripr could not trace and that the limit does not establish a missing
+test. A selected finding ripr did not report as a gap, because it could not
+follow an existing check, keeps its own step instead of the counted line.
 
 A `check --format agent` explain drill-in retains `--format agent` for a
 selected gap, a reach-limited open finding, or a stopped limited finding. It
