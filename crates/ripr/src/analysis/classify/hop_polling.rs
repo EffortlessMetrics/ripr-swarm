@@ -141,9 +141,12 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
             saw_helper_value,
         };
     };
+    let syntax = candidate_index
+        .owner_pin_syntax()
+        .for_owner(Some(owner), index);
     let oracle = PollOracle {
         index,
-        syntax: candidate_index.owner_pin_syntax(),
+        syntax: &syntax,
     };
     let mut top: Option<usize> = None;
     let mut changed = false;

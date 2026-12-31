@@ -115,6 +115,7 @@ pub(crate) struct LibraryExportSummary {
 }
 
 mod test_profile;
+mod tested_builds;
 pub(crate) use test_profile::TestProfileOption;
 
 /// Per-analysis cache of member-crate import names, keyed by the test file's
@@ -165,6 +166,9 @@ pub(crate) struct MemberCrates {
     possible_features: Arc<Mutex<BTreeMap<PathBuf, Option<BTreeSet<String>>>>>,
     /// Per source directory: [`Self::test_profile_keeps`] (#21481).
     test_profiles: Arc<Mutex<BTreeMap<PathBuf, test_profile::TestProfile>>>,
+    /// The test commands the project's own files hold, read once per
+    /// analysis (#22553).
+    project_builds: Arc<OnceLock<tested_builds::ProjectBuilds>>,
     /// Every package or workspace manifest in the analyzed tree, by
     /// root-relative directory, read once per analysis (#17464).
     tree_manifests: Arc<OnceLock<Option<Arc<TreeManifests>>>>,
@@ -195,6 +199,7 @@ impl MemberCrates {
             native_host_test_build: Arc::default(),
             possible_features: Arc::default(),
             test_profiles: Arc::default(),
+            project_builds: Arc::default(),
             tree_manifests: Arc::default(),
             package_directories: Arc::default(),
         }
@@ -1682,18 +1687,42 @@ impl MemberCrates {
         &self,
         file: &Path,
     ) -> Option<std::collections::BTreeSet<String>> {
+        self.test_features_with(file, Vec::new())
+    }
+
+    /// [`Self::default_test_features`] of a build that also switches on
+    /// `features` of the package that owns `file` (#22553).
+    pub(crate) fn test_features_with(
+        &self,
+        file: &Path,
+        mut features: Vec<String>,
+    ) -> Option<BTreeSet<String>> {
         let root = lexical(self.root.as_ref()?);
         let file = lexical(&root.join(file));
         // A member naming `package.workspace = ".."` (regex-syntax) still
         // owns its file and its own default feature closure (#17399).
         let (package, _) = nearest_owning_package_snapshot(&root, file.parent()?, true)?;
-        let mut features = self.package_default_features(&package)?;
+        features.push("default".to_string());
+        let mut features = self.package_features_from_seeds(&package, features)?;
         if *self.native_host_test_build.get_or_init(|| {
             !crate::analysis::workspace::cargo_configuration_may_select_a_target(&root)
         }) {
             features.insert(crate::analysis::facts::NATIVE_HOST_TEST_BUILD.to_string());
         }
         Some(features)
+    }
+
+    /// Whether one readable package owns both files (root-relative).
+    pub(crate) fn share_a_package(&self, left: &Path, right: &Path) -> bool {
+        let Some(root) = self.root.as_ref().map(|root| lexical(root)) else {
+            return false;
+        };
+        let package = |file: &Path| {
+            let file = lexical(&root.join(file));
+            nearest_owning_package_snapshot(&root, file.parent()?, true)
+                .map(|(package, _)| package.directory)
+        };
+        package(left).is_some_and(|directory| package(right) == Some(directory))
     }
 
     /// Cargo features enabled on the library that owns `provider` when a plain

@@ -94,31 +94,37 @@ outcome-settling attribute as the refusal wherever it sits among the test's
 attributes, ahead of `async` and other attributes, so a feature gate listed
 first cannot hide an `#[ignore]`. A gated module stays a gap because
 `cfg(any())` is indistinguishable from a feature gate at that refusal, with
-one exception (#9643): when every unevaluated `cfg` gate on the test and its
-enclosing modules is also carried, spelled identically (whitespace aside), by
-the changed owner or its enclosing items in the same file, the test is
-compiled whenever the changed code is, and which feature set a run enables is
-not known statically. That refusal is an analyzer limit
-(`unestablished_cfg_gates_of_fn`): `#[cfg(feature = "v4")] pub mod v4 { fn
-stamp .. #[cfg(test)] mod tests { .. } }` reads `static_unknown`, neither a
-gap nor credit. A gate only the test carries (the default run never compiles
-the test), a different gate, a provably disabled gate (`cfg(any())`), a
-`cfg_attr` or unreadable gate, an owner in another file and an `#[ignore]`
-test keep the gap. The out-of-line form follows the same rule (#14463): when
-the test's file is refused because a `mod name;` declaration on its module
-chain carries only `cfg` gates ripr cannot evaluate, and the changed owner's
-file is reached through that same declaration on a single module chain, the
-refusal is an analyzer limit, provided every other declaration on the test's
-chain is either shared with the owner or available in every test build (no
-attribute, or `cfg(test)`), the test's in-file `cfg` gates are a subset of
-the owner's, and the test's own reading of each assertion past that refusal is
-admitted or itself an analyzer limit. `#[cfg(feature = "v4")] mod v4;` with the owner
-and its tests in `src/v4.rs`, or in sibling files under `src/v4/`, reads
-`static_unknown`, also when another `mod` shares the declaration's line (the
-declaration is matched by its name and line). A gated declaration only the test's chain carries (alone or
-below a shared one), an inline gate only the test's module carries, owner and
-test under different gated declarations, and a provably disabled declaration
-gate (`cfg(any())`) keep the gap.
+one exception (#9643, #22553): a gate that the changed owner carries too. No
+build without that gate holds the changed code, so the gate cannot be what
+keeps the test from checking it. The assertions of a test are therefore read
+as in a build that satisfies every `cfg` the owner is compiled under: the
+gates on the owner and its enclosing items, on its file, and on each
+`mod name;` declaration that leads to it, taken together (the operands of an
+`all(..)` count one by one). `#[cfg(feature = "v4")] pub mod v4 { fn stamp ..
+#[cfg(test)] mod tests { .. } }` keeps the credit of its test, and so does
+`#[cfg(feature = "v4")] mod v4;` with the owner and its tests in `src/v4.rs`
+or in sibling files under `src/v4/`. An `exposed` finding read this way
+carries a `build condition: ..` evidence line that names the conditions, so a
+reader whose test run leaves the feature off knows to switch it on. This
+holds only where some known run of the tests satisfies the conditions
+(`MemberCrates::tested_build_with`): a plain `cargo test`, or a `cargo test`,
+`cargo nextest run` or `cargo hack .. test` command that the project's
+workflows, `Makefile`, `justfile` or Cargo aliases hold, with the features and
+`--cfg` names of the `RUSTFLAGS` they run under. A command with a target or
+name filter (also after `--`: a name, `--ignored`, `--skip`, `--list`), one for
+another package, and one ripr cannot read in full count for nothing. A
+platform condition (`unix`, `target_os`) counts as satisfied on some machine,
+but one for a WebAssembly target does not.
+Without such a run the refusal stays an analyzer limit. A gate
+named by a Cargo feature is shared only inside the owner's package. An owner
+that is reached through more than one declaration, or whose gate is off in
+every test build, lends its tests nothing. A gate only the test carries (the
+default run never compiles the test), alone or below a shared one, a
+different gate, a provably disabled gate (`cfg(any())`), a `cfg_attr` or
+unreadable gate and an `#[ignore]` test keep the gap. Where the shared
+reading does not settle a refusal, the earlier rule stands (#14463): the
+refusal is an analyzer limit, neither a gap nor credit, when each gate on the
+test's side is one the owner carries.
 A plain `#[cfg(..)]` that is provably true under the test file's own package's
 default features is no refusal at all (#8780): a plain `cargo test` compiles
 the test, so its assertions are read like an ungated test's, whether the gate
@@ -1775,14 +1781,15 @@ does not run it (#5432). Nothing is credited.
 - Unit tests pin the withholding, its confidence rescore, idempotence, the
   marker contract, and that named limits and non-gap classes are untouched.
 - Unit tests pin `is_analyzer_limit` for each refusal kind and attribute.
-- `shared_cfg_gate_owner_pin.rs` pins the shared-gate exception (#9643): the
-  nested `cfg(feature)` module and a spelling-insensitive shared gate read
-  `static_unknown`, while an ungated owner, another feature, `cfg(any())` and
-  an ignored test keep the gap. Its out-of-line rows (#14463) read a shared
-  gated `mod name;` declaration as `static_unknown` for the owner's own file
-  and for sibling files, and keep the gap for a test-only declaration,
-  different declarations and `cfg(any())`, and for an ignored test, an
-  expected-panic test or a conditional assertion under a shared declaration.
+- `shared_cfg_gate_owner_pin.rs` pins the shared-gate exception (#9643,
+  #22553): the nested `cfg(feature)` module, two nested gates, a
+  spelling-insensitive shared gate and a shared gated `mod name;` declaration
+  (the owner's own file and sibling files) read `exposed` and name the
+  condition when the project's commands run the tests with it, and
+  `a_gate_no_known_test_run_satisfies_keeps_the_gap` lists the commands that
+  do and do not, while an ungated owner, another feature, a test-only
+  declaration, different declarations, `cfg(any())`, an ignored test, an
+  expected-panic test and a conditional assertion keep the gap.
 - A paired fixture: a `cfg(feature)` test whose feature is off by default is
   withheld (`gap_withheld_feature_gated_test`); an `#[ignore]` test keeps the
   gap (`gap_kept_ignored_test`).

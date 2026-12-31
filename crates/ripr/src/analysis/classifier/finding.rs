@@ -505,6 +505,14 @@ pub(in crate::analysis) fn build_finding_with_origins(
         diagnostic.is_invalid() || !diagnostic.witness().digest_matches()
     });
     let mut evidence_lines = evidence.evidence;
+    // #22553: the credit was read for the builds that hold the changed code.
+    if class == ExposureClass::Exposed {
+        evidence_lines.extend(
+            context
+                .owner_pin_syntax
+                .and_then(OwnerPinSyntax::build_condition_note),
+        );
+    }
     if class == ExposureClass::WeaklyExposed && exact_oracle_covers_direct_sink {
         evidence_lines.push(
             "static limitation: exact oracle established; no assertion repair is indicated"
