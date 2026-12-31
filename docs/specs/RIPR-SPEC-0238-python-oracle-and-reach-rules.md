@@ -1753,7 +1753,13 @@ call. The store may also stand in an `if`, `try` or `with` block of the owner
 `if d is None: d = {}`) still counts as the parameter, and a local that only
 `print(...)` statements read reaches no result, provided each name in two
 different values holds a number, because printing any other object runs its
-`__str__`. A changed `print(...)` under a
+`__str__`. The owner may read another attribute or string key of the
+parameter it stores into (`p.n = 2`, then `return p.x`) when it calls nothing
+but `len` and `print` and the object is plain (#23264): a dict,
+`SimpleNamespace` or `Mock` the test builds from literals, or a class of the
+owner's module in which that attribute is no method or property and whose
+methods never hand the object on (`Part(self)`), so that no value it holds
+leads back to it. A changed `print(...)` under a
 loop, a branch or a `with open(...)` block reaches none either when both
 versions evaluate the same values and differ only in literal text, the owner's
 module replaces no stream, and every call the owner makes, through the module's
