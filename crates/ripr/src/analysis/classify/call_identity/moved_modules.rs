@@ -144,6 +144,7 @@ pub(super) fn moved_module_segments(
     }
     let mut placed = BTreeMap::new();
     let mut alternatives = BTreeSet::new();
+    let mut taken = Vec::new();
     for (file, moves) in declared {
         let parent = plain_source_segments(index, file, package)?;
         let moves = moves.as_ref()?;
@@ -183,16 +184,10 @@ pub(super) fn moved_module_segments(
                     moved.extend(paths.iter().map(|path| (path.clone(), below.clone())));
                 }
             }
-            // A file at the module's default place is compiled by nothing
-            // here, yet its place spells the moved module's path.
-            let default_taken = by_place
-                .range(segments.clone()..)
-                .take_while(|(place, _)| place.starts_with(&segments))
-                .flat_map(|(_, paths)| paths)
-                .any(|path| moved.iter().all(|(own, _)| own != path));
-            if declared_in_place || default_taken {
+            if declared_in_place {
                 return None;
             }
+            taken.push(segments);
             for (path, segments) in moved {
                 if shares_path {
                     alternatives.insert(path.clone());
@@ -202,6 +197,19 @@ pub(super) fn moved_module_segments(
                 }
             }
         }
+    }
+    // A file at a module's default place is compiled by nothing here, yet its
+    // place spells the moved module's path. One that is moved itself, such as
+    // `os/linux.rs` for `mod os;`, leaves that place.
+    let default_taken = taken.iter().any(|segments| {
+        by_place
+            .range(segments.clone()..)
+            .take_while(|(place, _)| place.starts_with(segments.as_slice()))
+            .flat_map(|(_, paths)| paths)
+            .any(|path| !placed.contains_key(path))
+    });
+    if default_taken {
+        return None;
     }
     // A moved file that moves others would need its own path first.
     declared
