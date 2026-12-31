@@ -19,12 +19,14 @@ use super::module_constants::{ModuleBindingFacts, body_bound_names, walk_expr};
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod both_sides;
 mod builtins;
 mod equal_answers;
 mod raised;
 mod telling_input;
 mod witness;
 
+pub(super) use both_sides::{FollowedTest, followed_test};
 pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
 use raised::{Answer, Raised};
 pub(super) use witness::WitnessSite;

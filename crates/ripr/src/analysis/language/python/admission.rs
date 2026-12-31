@@ -2395,6 +2395,42 @@ fn is_flat_decorator(spelled: &str) -> bool {
         })
 }
 
+/// Whether the arguments of a decorator call are literals, or `pytest.param`
+/// rows of them, so a table such as `[(0, False), (2, True)]` runs nothing
+/// but the decorator (#21506).
+fn runs_no_argument_code(decorator: &Expr) -> bool {
+    fn inert(expr: &Expr) -> bool {
+        match expr {
+            Expr::Constant(_) => true,
+            Expr::UnaryOp(unary) => inert(&unary.operand),
+            Expr::Tuple(tuple) => tuple.elts.iter().all(inert),
+            Expr::List(list) => list.elts.iter().all(inert),
+            Expr::Set(set) => set.elts.iter().all(inert),
+            Expr::Dict(dict) => {
+                dict.keys.iter().all(|key| key.as_ref().is_some_and(inert))
+                    && dict.values.iter().all(inert)
+            }
+            Expr::Call(call) => {
+                let row = matches!(call.func.as_ref(), Expr::Attribute(attribute)
+                    if attribute.attr.as_str() == "param"
+                        && matches!(attribute.value.as_ref(), Expr::Name(name)
+                            if name.id.as_str() == "pytest"));
+                row && arguments(call)
+            }
+            _ => false,
+        }
+    }
+    fn arguments(call: &ast::ExprCall) -> bool {
+        call.args.iter().all(inert)
+            && call
+                .keywords
+                .iter()
+                .all(|keyword| keyword.arg.is_some() && inert(&keyword.value))
+    }
+    matches!(decorator, Expr::Call(call)
+        if matches!(call.func.as_ref(), Expr::Attribute(_)) && arguments(call))
+}
+
 fn is_standalone_string_literal(statement: &Stmt) -> bool {
     matches!(
         statement,
@@ -2427,7 +2463,9 @@ fn header_effects(source: &str, statements: &[Stmt], names: &[String]) -> bool {
                     | "unittest.skipUnless"
                     | "unittest.expectedFailure"
             );
-        !is_flat_decorator(spelled) || !inert || mentions_import(spelled)
+        !(is_flat_decorator(spelled) || runs_no_argument_code(decorator))
+            || !inert
+            || mentions_import(spelled)
     };
     let has_call = |range: TextRange| {
         let spelled = text(range);

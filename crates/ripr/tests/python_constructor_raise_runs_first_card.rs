@@ -35,7 +35,7 @@ struct Reading {
 /// The one finding for a pytest function whose `pytest.raises` block is `block`.
 fn read(block: &str) -> Result<Reading, String> {
     read_test(&format!(
-        "import contextlib\nimport pytest\n\nfrom src.config import Config, check_retries\n\n\ndef test_negative():\n{}",
+        "import contextlib\nimport os\nimport pytest\n\nfrom src.config import Config, check_retries\n\n\ndef test_negative():\n{}",
         indented(block, "    ")
     ))
 }
@@ -43,7 +43,7 @@ fn read(block: &str) -> Result<Reading, String> {
 /// The one finding for a unittest method whose exception assertion is `block`.
 fn read_unittest(block: &str) -> Result<Reading, String> {
     read_test(&format!(
-        "import contextlib\nimport unittest\n\nfrom src.config import Config, check_retries\n\n\nclass ConfigTest(unittest.TestCase):\n    def test_negative(self):\n{}",
+        "import contextlib\nimport os\nimport unittest\n\nfrom src.config import Config, check_retries\n\n\nclass ConfigTest(unittest.TestCase):\n    def test_negative(self):\n{}",
         indented(block, "        ")
     ))
 }
@@ -118,7 +118,7 @@ fn code_that_runs_before_the_class_build_is_named_on_the_card() -> Result<(), St
             "another item on its `with` line",
         ),
         (
-            "with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n    Config(retries=int(\"-1\"))",
+            "with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n    Config(retries=-len(os.sep))",
             "an argument of its class build",
         ),
     ] {
@@ -147,7 +147,7 @@ fn code_that_runs_before_the_class_build_is_named_on_the_card() -> Result<(), St
 fn a_unittest_test_is_not_told_about_pytest_raises() -> Result<(), String> {
     for (block, named) in [
         (
-            "with self.assertRaisesRegex(ValueError, \"retries must be non-negative\"):\n    n = -1\n    Config(retries=n)",
+            "with self.assertRaisesRegex(ValueError, \"retries must be non-negative\"):\n    check_retries(-1)\n    Config(retries=-1)",
             "another statement in its exception assertion's body",
         ),
         (
@@ -155,7 +155,7 @@ fn a_unittest_test_is_not_told_about_pytest_raises() -> Result<(), String> {
             "another item on its `with` line",
         ),
         (
-            "with self.assertRaisesRegex(ValueError, \"retries must be non-negative\"):\n    Config(retries=int(\"-1\"))",
+            "with self.assertRaisesRegex(ValueError, \"retries must be non-negative\"):\n    Config(retries=-len(os.sep))",
             "an argument of its class build",
         ),
     ] {
@@ -169,6 +169,31 @@ fn a_unittest_test_is_not_told_about_pytest_raises() -> Result<(), String> {
         for text in [&reading.next_step, &reading.shape, &reading.evidence] {
             if text.contains("pytest.raises") {
                 return Err(format!("{block}: the test has no `pytest.raises`: {text}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Code that is followed to the constructor needs no card: the old message
+/// matched and the new one does not.
+#[test]
+fn a_build_whose_argument_is_followed_is_exposed() -> Result<(), String> {
+    for body in [
+        "Config(retries=int(\"-1\"))",
+        "n = -1\n    Config(retries=n)",
+    ] {
+        let match_text = "\"retries must be non-negative\"";
+        for reading in [
+            read(&format!(
+                "with pytest.raises(ValueError, match={match_text}):\n    {body}"
+            ))?,
+            read_unittest(&format!(
+                "with self.assertRaisesRegex(ValueError, {match_text}):\n    {body}"
+            ))?,
+        ] {
+            if reading.class != "exposed" {
+                return Err(format!("{body} reads {}", reading.class));
             }
         }
     }

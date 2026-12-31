@@ -180,7 +180,7 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
 
 #[test]
 fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(), String> {
-    let cases: [(&str, &str, &[&str], &str); 27] = [
+    let cases: [(&str, &str, &[&str], &str); 21] = [
         (
             "the input is off the boundary",
             HEADER,
@@ -278,12 +278,6 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(
             &["n = abs(float(value))", "if (", "    gnu", "):", "    pass"],
             "assert size(2, gnu=True) == \"2B\"",
         ),
-        (
-            "a one-line while rebinding",
-            HEADER,
-            &["n = abs(float(value))", "while n > 5: n = n - 1"],
-            ON_BOUNDARY,
-        ),
         // Review on #18214: an import rebinds the local like an assignment.
         (
             "a from-import alias rebinding",
@@ -310,6 +304,39 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(
             ON_BOUNDARY,
         ),
         (
+            "a module function named abs",
+            "def abs(x):\n    return 7\n\n\ndef size(value, gnu=False):",
+            &["n = abs(value)"],
+            ON_BOUNDARY,
+        ),
+        (
+            "an import named abs",
+            "from math import fabs as abs\n\n\ndef size(value, gnu=False):",
+            &["n = abs(value)"],
+            ON_BOUNDARY,
+        ),
+        (
+            "a truthiness assertion",
+            HEADER,
+            &["n = abs(float(value))"],
+            "assert size(1, gnu=True)",
+        ),
+    ];
+    for (name, header, setup, test) in cases {
+        let (classification, placed) = verdict(header, setup, test)?;
+        assert_ne!(classification, "exposed", "{name}");
+        assert!(!placed, "{name}");
+    }
+    // The local is still not placed on the boundary, but following the whole
+    // test shows that it passes on this version and fails on the old one.
+    let followed: [(&str, &str, &[&str], &str); 6] = [
+        (
+            "a one-line while rebinding",
+            HEADER,
+            &["n = abs(float(value))", "while n > 5: n = n - 1"],
+            ON_BOUNDARY,
+        ),
+        (
             "a binding inside a loop",
             HEADER,
             &["for _ in range(2):", "    n = value"],
@@ -328,18 +355,6 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(
             "assert size(0, gnu=True) == \"1B\"",
         ),
         (
-            "a module function named abs",
-            "def abs(x):\n    return 7\n\n\ndef size(value, gnu=False):",
-            &["n = abs(value)"],
-            ON_BOUNDARY,
-        ),
-        (
-            "an import named abs",
-            "from math import fabs as abs\n\n\ndef size(value, gnu=False):",
-            &["n = abs(value)"],
-            ON_BOUNDARY,
-        ),
-        (
             "int of a float literal",
             HEADER,
             &["n = int(value)"],
@@ -351,17 +366,13 @@ fn an_uncertain_derivation_or_an_off_boundary_input_is_not_exposed() -> Result<(
             &["n = float(value)"],
             "assert size(\"1\", gnu=True) == \"1B\"",
         ),
-        (
-            "a truthiness assertion",
-            HEADER,
-            &["n = abs(float(value))"],
-            "assert size(1, gnu=True)",
-        ),
     ];
-    for (name, header, setup, test) in cases {
-        let (classification, placed) = verdict(header, setup, test)?;
-        assert_ne!(classification, "exposed", "{name}");
-        assert!(!placed, "{name}");
+    for (name, header, setup, test) in followed {
+        assert_eq!(
+            verdict(header, setup, test)?,
+            ("exposed".to_string(), false),
+            "{name}"
+        );
     }
     Ok(())
 }

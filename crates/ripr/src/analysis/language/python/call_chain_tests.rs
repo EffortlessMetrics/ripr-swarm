@@ -259,13 +259,18 @@ fn chains_the_model_cannot_show_observe_the_edit_are_not_credited() -> Check {
     let test = "from reach.ledger import Wide\n\n\ndef test_render_ledger():\n    assert Wide().render_ledger() == \"|  |\"\n";
     withheld(&ledger_finding(&source, test)?, "subclass override");
 
-    // The class has an `__init__`, a class attribute, or a decorated hop.
+    // The chain rule does not read an `__init__`. The rule that follows the
+    // whole test does, and the assertion fails with the new body (#21437).
+    let source = new_side(LEDGER).replacen(
+        "class Ledger:\n",
+        "class Ledger:\n    def __init__(self):\n        self.width = 1\n\n",
+        1,
+    );
+    let finding = ledger_finding(&source, LEDGER_TEST)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+
+    // The class has a class attribute, or a decorated hop.
     for source in [
-        new_side(LEDGER).replacen(
-            "class Ledger:\n",
-            "class Ledger:\n    def __init__(self):\n        self.width = 1\n\n",
-            1,
-        ),
         new_side(LEDGER).replacen("class Ledger:\n", "class Ledger:\n    width = 1\n\n", 1),
         new_side(LEDGER).replacen(
             "    def render_ledger",

@@ -66,6 +66,7 @@ fn classify_with_context(
             sole_line_replacement: sole,
             module_import_unshadowed: true,
             pytest_import_unshadowed: true,
+            imports_answered: true,
             ..PythonNoBehaviorContext::default()
         },
         Some(source),
@@ -235,7 +236,6 @@ fn specific_exception_variant_declines_non_discriminating_types() -> Check {
         NEW,
     )?);
     for definition in [
-        "class TooLongError(EmptyError): pass",
         "class TooLongError(Exception, Other): pass",
         "class TooLongError(Exception, metaclass=Custom): pass",
         "@decorate\nclass TooLongError(Exception): pass",
@@ -318,10 +318,6 @@ fn specific_exception_variant_requires_import_and_binding_identity() -> Check {
         let tests = test.replace(IMPORTS, imports);
         assert_no_credit(&classify(SOURCE, &tests, OLD, NEW)?);
     }
-    let alias = test
-        .replace("TooLongError\n", "TooLongError as Expected\n")
-        .replace("pytest.raises(TooLongError)", "pytest.raises(Expected)");
-    assert_no_credit(&classify(SOURCE, &alias, OLD, NEW)?);
     for binding in [
         "TooLongError = Exception\n",
         "pytest.raises = fake\n",
@@ -392,6 +388,7 @@ fn specific_exception_variant_requires_import_and_binding_identity() -> Check {
             sole_line_replacement: true,
             module_import_unshadowed: true,
             pytest_import_unshadowed: true,
+            imports_answered: true,
             ..PythonNoBehaviorContext::default()
         },
         Some(SOURCE),
@@ -414,10 +411,6 @@ fn specific_exception_variant_requires_a_type_only_single_line_edit() -> Check {
             "        raise TooLongError('new')",
         ),
         (
-            "        raise EmptyError('old')",
-            "        raise TooLongError('new')",
-        ),
-        (
             "        raise EmptyError(make())",
             "        raise TooLongError(make())",
         ),
@@ -425,7 +418,6 @@ fn specific_exception_variant_requires_a_type_only_single_line_edit() -> Check {
             "        raise EmptyError() from cause",
             "        raise TooLongError() from cause",
         ),
-        ("        raise EmptyError", "        raise TooLongError"),
     ] {
         let source = SOURCE.replace(NEW, new);
         assert_no_credit(&classify(&source, &test, old, new)?);
@@ -444,6 +436,69 @@ fn specific_exception_variant_requires_a_type_only_single_line_edit() -> Check {
         "\t\t\t\t\t\t\t\traise EmptyError()",
         NEW,
     )?);
+    Ok(())
+}
+
+/// The variant rule reads none of these. Following the test with either line
+/// does (#21437), and real pytest passes each on one side only.
+#[test]
+fn a_swap_this_rule_does_not_read_is_credited_by_following_the_test() -> Check {
+    let test = test_source("TooLongError", "'abcdefghijklmnop'");
+    let subclass = SOURCE.replace(
+        "class TooLongError(Exception): pass",
+        "class TooLongError(EmptyError): pass",
+    );
+    let alias = test
+        .replace("TooLongError\n", "TooLongError as Expected\n")
+        .replace("pytest.raises(TooLongError)", "pytest.raises(Expected)");
+    let message = "        raise TooLongError('new')";
+    let bare = "        raise TooLongError";
+    let parent = "        raise LookupError(\"negative\")";
+    let child = "        raise KeyError(\"negative\")";
+    // The test's own `ValueError` is not the name it checks.
+    let other_name = "import pytest\nfrom fx.core import checked\nValueError = TypeError\n\ndef test_negative():\n    with pytest.raises(TypeError):\n        checked(-1)\n";
+    for (source, test, old, new) in [
+        (subclass, test.clone(), OLD, NEW),
+        (SOURCE.to_string(), alias, OLD, NEW),
+        (
+            SOURCE.replace(NEW, message),
+            test.clone(),
+            "        raise EmptyError('old')",
+            message,
+        ),
+        (
+            SOURCE.replace(NEW, bare),
+            test,
+            "        raise EmptyError",
+            bare,
+        ),
+        (
+            builtin_swap(child),
+            builtin_test("", "KeyError"),
+            parent,
+            child,
+        ),
+        (
+            builtin_swap(BUILTIN_NEW),
+            other_name.to_string(),
+            BUILTIN_OLD,
+            BUILTIN_NEW,
+        ),
+    ] {
+        let finding = classify(&source, &test, old, new)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        assert_ne!(
+            finding.alignment_reason.as_deref(),
+            Some("strong_oracle_observes_changed_exception_variant")
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|sentence| sentence.contains("step by step")),
+            "{finding:?}"
+        );
+    }
     Ok(())
 }
 
@@ -501,6 +556,7 @@ fn specific_exception_variant_requires_verified_module_import() -> Check {
                 sole_line_replacement: true,
                 module_import_unshadowed,
                 pytest_import_unshadowed: true,
+                imports_answered: module_import_unshadowed,
                 ..PythonNoBehaviorContext::default()
             },
             Some(SOURCE),
@@ -989,12 +1045,10 @@ fn a_builtin_exception_swap_declines_classes_that_accept_both() -> Check {
             BUILTIN_NEW,
         )?);
     }
-    // A parent and its subclass: `pytest.raises(LookupError)` accepts KeyError,
-    // and `pytest.raises(KeyError)` before the edit is not a parent reading.
+    // A parent and its subclass: `pytest.raises(LookupError)` accepts KeyError.
     for (old, new, expected) in [
         ("KeyError", "LookupError", "LookupError"),
         ("LookupError", "KeyError", "LookupError"),
-        ("LookupError", "KeyError", "KeyError"),
         ("ZeroDivisionError", "ArithmeticError", "ArithmeticError"),
         ("NotImplementedError", "RuntimeError", "RuntimeError"),
     ] {
@@ -1046,11 +1100,7 @@ fn a_builtin_exception_swap_requires_unshadowed_builtin_names() -> Check {
         )?);
     }
     // The test binds the name to something else.
-    for imports in [
-        "from errors import TypeError\n",
-        "from errors import ValueError\n",
-        "from errors import *\n",
-    ] {
+    for imports in ["from errors import TypeError\n", "from errors import *\n"] {
         assert_no_credit(&classify(
             &source,
             &builtin_test(imports, "TypeError"),
@@ -1064,7 +1114,6 @@ fn a_builtin_exception_swap_requires_unshadowed_builtin_names() -> Check {
     for binding in [
         "TypeError = Exception\n",
         "class TypeError(Exception):\n    pass\n",
-        "ValueError = TypeError\n",
         "if TypeError := Exception:\n    pass\n",
         "_ = [TypeError := Exception]\n",
     ] {

@@ -766,9 +766,11 @@ fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() 
         (
             "computed",
             "len(value)",
-            r#"budget("abc", 3)"#,
+            r#"budget(os.environ.get("RIPR_TEST_WORD", "abc"), 3)"#,
             "weakly_exposed",
         ),
+        // `len("abc")` is 3: the old comparison returns 0 and fails the test.
+        ("counted", "len(value)", r#"budget("abc", 3)"#, "exposed"),
         ("missing", "value", "budget(1, 3)", "weakly_exposed"),
         ("witnessed", "value", "budget(3, 3)", "exposed"),
     ] {
@@ -783,7 +785,7 @@ fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() 
         .map_err(|e| e.to_string())?;
         std::fs::write(
             root.join("tests/test_budget.py"),
-            format!("from pricing import budget\n\ndef test_budget():\n    assert {call} == 1\n"),
+            format!("import os\n\nfrom pricing import budget\n\ndef test_budget():\n    assert {call} == 1\n"),
         )
         .map_err(|e| e.to_string())?;
         for operator in ["<", "<="] {

@@ -1598,6 +1598,12 @@ impl ForeignWrites {
 }
 
 impl ForeignWrites {
+    /// Whether another file assigns an attribute named `name` with an
+    /// assignment statement (`pricing.fee = fake`), of whatever object.
+    pub(super) fn assigns_named(&self, name: &str) -> bool {
+        self.attributes.contains(name)
+    }
+
     /// Whether some other workspace file reflects ([`mentions_reflection`]),
     /// so it may write this module's namespace under a name built at runtime.
     pub(super) fn reflection_elsewhere(&self) -> bool {

@@ -285,7 +285,6 @@ fn a_length_the_owner_can_change_is_not_placed() -> Result<(), String> {
         ),
         ("an f-string field", &["text = f\"{xs.append(1)}\""][..]),
         ("a call that takes it", &["log(xs)"][..]),
-        ("a loop target", &["for xs in [xs]:", "    pass"][..]),
         (
             "a with target",
             &["with open(\"a\") as xs:", "    pass"][..],
@@ -299,6 +298,14 @@ fn a_length_the_owner_can_change_is_not_placed() -> Result<(), String> {
         let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
     }
+    // Not placed, but the followed test passes on this version only.
+    let found = edited(
+        &["for xs in [xs]:", "    pass"],
+        OLD,
+        NEW,
+        &(asserts(&[(FIVE, "big")]) + UNREAD),
+    )?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     for (name, build) in [
         ("a filtered copy", "ys = [x for x in xs if x > 1]"),
         ("a set", "ys = set(xs)"),
@@ -545,17 +552,9 @@ fn a_filled_in_value_that_may_raise_or_be_returned_is_no_witness() -> Result<(),
 fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), String> {
     for (name, setup) in [
         ("not None", &["if xs is not None:", "    xs = []"][..]),
-        (
-            "an empty list is replaced",
-            &["if not xs:", "    xs = [1]"][..],
-        ),
         ("or with an item", &["xs = xs or [1]"][..]),
         ("and", &["xs = xs and []"][..]),
         ("another test", &["if ready is None:", "    xs = []"][..]),
-        (
-            "a second statement",
-            &["if xs is None:", "    xs = []", "    xs.append(1)"][..],
-        ),
         (
             "an else that cuts",
             &["if xs is None:", "    xs = []", "else:", "    xs = xs[1:]"][..],
@@ -564,13 +563,34 @@ fn a_rebinding_that_may_change_a_passed_length_is_not_a_fill() -> Result<(), Str
             "a later cut",
             &["if xs is None:", "    xs = []", "xs = xs[1:]"][..],
         ),
+    ] {
+        let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
+        // `or` keeps the five items, and running the function shows it.
+        let expected = if name == "or with an item" {
+            "exposed"
+        } else {
+            "weakly_exposed"
+        };
+        assert_eq!(class(&found), expected, "{name}");
+    }
+    // None of these touches the five items, and running the function on them
+    // shows it: the edit changes this call's result (#21980).
+    for (name, setup) in [
         (
-            "an unread value",
+            "an empty list is replaced",
+            &["if not xs:", "    xs = [1]"][..],
+        ),
+        (
+            "a missing list is filled in two steps",
+            &["if xs is None:", "    xs = []", "    xs.append(1)"][..],
+        ),
+        (
+            "a missing list is filled by a call",
             &["if xs is None:", "    xs = defaults()"][..],
         ),
     ] {
         let found = edited(setup, OLD, NEW, &(asserts(&[(FIVE, "big")]) + UNREAD))?;
-        assert_eq!(class(&found), "weakly_exposed", "{name}");
+        assert_eq!(class(&found), "exposed", "{name}");
     }
     Ok(())
 }
@@ -1271,12 +1291,18 @@ fn the_flag_and_length_must_switch_the_same_asserted_call() -> Result<(), String
             "[1,2], False",
             "ok",
         ),
-        (before, "len(xs) > 3 or strict", "[], True", "no"),
         (before, "not (len(xs) > 2 or strict)", "[], True", "ok"),
     ] {
         let found = added_flag(before, after, &asserts(&[(argument, result)]))?;
         assert_eq!(class(&found), "weakly_exposed", "{after}: {found}");
     }
+    // The bound moves too, but only the flag decides an empty list.
+    let found = added_flag(
+        before,
+        "len(xs) > 3 or strict",
+        &asserts(&[("[], True", "no")]),
+    )?;
+    assert_eq!(class(&found), "exposed", "{found}");
     Ok(())
 }
 
@@ -1497,12 +1523,12 @@ fn unittest_siblings_must_pass_on_the_same_version() -> Result<(), String> {
         let found = added_flag("len(xs) > 2", "len(xs) > 2 or strict", &tests)?;
         assert_eq!(class(&found), "weakly_exposed", "{tests}: {found}");
     }
-    // Widening equality still reads only bare assert pins.
+    // Widening equality is noticed by bare asserts and unittest checks alike.
     for (body, expected) in [
         ("assert pick(3) == 'ok'\nassert pick(1) == 'no'", "exposed"),
         (
             "self.assertEqual(pick(3), 'ok')\nself.assertEqual(pick(1), 'no')",
-            "weakly_exposed",
+            "exposed",
         ),
     ] {
         let found = added_flag("xs == 2", "xs <= 2", &method("self", body))?;
@@ -2254,11 +2280,16 @@ fn a_rebinding_below_the_condition_leaves_the_argument_placeable() -> Result<(),
             "    if value == 2:\n        return \"ok\"\n",
         ),
         ("the other operand changed above", "    floor = 1\n"),
-        ("a step that may raise above", "    int(value)\n"),
     ] {
         let found = read(setup, &(asserts(&[("2, floor=2", "ok")]) + UNREAD))?;
         assert_eq!(class(&found), "weakly_exposed", "{name}");
     }
+    // `int(2)` does not raise, so only the old version returns "ok".
+    let found = read(
+        "    int(value)\n",
+        &(asserts(&[("2, floor=2", "ok")]) + UNREAD),
+    )?;
+    assert_eq!(class(&found), "exposed", "{}", missing(&found));
     Ok(())
 }
 
@@ -3067,7 +3098,7 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
         ),
         (
             "self.assertEqual((abs(pick(9)), pick(None)), (4, \"none\"))",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "self.assertEqual({\"a\": pick(9), \"a\": pick(None)}, {\"a\": \"none\"})",
@@ -3174,9 +3205,10 @@ fn a_reversed_comparison_counts_only_for_an_assertion_that_reads_the_call() -> R
             "weakly_exposed",
         ),
         (
+            // `int(9)` does not raise.
             below(big, "    return int(value)\n"),
             "ValueError",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             below(

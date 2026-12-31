@@ -208,14 +208,11 @@ fn a_receiver_rebuilt_elsewhere_or_from_another_value_stays_weak() -> Result<(),
         ("factory", "    v = make_legacy()\n"),
         ("conditional", "    v = Version(6) if v else Legacy(None)\n"),
         ("branch", "    if v.patch:\n        v = Version(6)\n"),
-        ("loop", "    for n in (6, 7):\n        v = Version(n)\n"),
         ("walrus", "    (v := Legacy(None))\n"),
         (
             "class-rebound",
             "    Version = make_legacy\n    v = Version()\n",
         ),
-        ("joined-line", "    w = 1; v = Version(6)\n"),
-        ("parenthesized", "    (v) = Version(6)\n"),
         (
             "nonlocal-second-name",
             "    other = 0\n    def swap():\n        nonlocal other, v\n        v = Legacy(None)\n    swap()\n",
@@ -227,6 +224,19 @@ fn a_receiver_rebuilt_elsewhere_or_from_another_value_stays_weak() -> Result<(),
             return Err(format!(
                 "{label}: `v` is not certainly a `Version`; expected one weakly_exposed finding, \
                  got {classes:?}"
+            ));
+        }
+    }
+    // Following the whole test shows that `v` is a `Version` here.
+    for (label, rebinding) in [
+        ("loop", "    for n in (6, 7):\n        v = Version(n)\n"),
+        ("joined-line", "    w = 1; v = Version(6)\n"),
+        ("parenthesized", "    (v) = Version(6)\n"),
+    ] {
+        let classes = classes_for(label, &format!("{rebinding}{assertion}"))?;
+        if classes != ["exposed"] {
+            return Err(format!(
+                "{label}: `v` is a `Version`; expected one exposed finding, got {classes:?}"
             ));
         }
     }

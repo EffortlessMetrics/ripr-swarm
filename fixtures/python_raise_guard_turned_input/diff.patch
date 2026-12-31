@@ -1,0 +1,10 @@
+diff --git a/app/ages.py b/app/ages.py
+--- a/app/ages.py
++++ b/app/ages.py
+@@ -1,5 +1,5 @@
+ def parse_age(text):
+     age = int(text) if isinstance(text, bool) else text
+-    if age < 0:
++    if age < -1:
+         raise ValueError("an age is never negative")
+     return age

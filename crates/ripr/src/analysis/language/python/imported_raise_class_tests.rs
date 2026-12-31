@@ -96,6 +96,7 @@ fn classify_facts(
             sole_line_replacement: true,
             module_import_unshadowed: true,
             pytest_import_unshadowed: true,
+            imports_answered: true,
             imported_raise_class_sole_site: sole_site,
             imported_raise_class_distinct: distinct,
             ..PythonNoBehaviorContext::default()

@@ -24380,7 +24380,7 @@ fn python_mixed_boundary_calls_do_not_invent_a_missing_discriminator() -> Result
             ),
             (
                 "tests/test_pricing.py",
-                "from pricing import eligible\n\ndef test_off():\n    assert eligible(5) == True\n\ndef test_unknown():\n    value = int(\"3\")\n    assert eligible(value) == True\n",
+                "import os\n\nfrom pricing import eligible\n\ndef test_off():\n    assert eligible(5) == True\n\ndef test_unknown():\n    value = int(os.environ.get(\"RIPR_TEST_LIMIT\", \"3\"))\n    assert eligible(value) == True\n",
             ),
         ],
         (
@@ -24435,7 +24435,7 @@ fn python_mixed_boundary_calls_do_not_invent_a_missing_discriminator() -> Result
         "{finding}"
     );
 
-    std::fs::write(root.join("tests/test_pricing.py"), "from pricing import eligible\n\ndef test_off():\n    assert eligible(5) == True\n\ndef test_unknown():\n    values = (3,)\n    assert eligible(*values) == True\n").map_err(|err| err.to_string())?;
+    std::fs::write(root.join("tests/test_pricing.py"), "import os\n\nfrom pricing import eligible\n\ndef test_off():\n    assert eligible(5) == True\n\ndef test_unknown():\n    values = (int(os.environ.get(\"RIPR_TEST_LIMIT\", \"3\")),)\n    assert eligible(*values) == True\n").map_err(|err| err.to_string())?;
     let unpack = check()?;
     assert_eq!(
         unpack["findings"][0]["classification"], "weakly_exposed",
@@ -24451,6 +24451,29 @@ fn python_mixed_boundary_calls_do_not_invent_a_missing_discriminator() -> Result
     assert!(
         unpack["findings"][0]["python_repair_card"].is_null(),
         "{unpack}"
+    );
+
+    // Inputs the analyzer can compute reach the changed boundary: under real
+    // pytest both tests fail on the old comparison and pass on the new one.
+    for (assignment, argument) in [
+        ("value = int(\"3\")", "value"),
+        ("values = (3,)", "*values"),
+    ] {
+        std::fs::write(root.join("tests/test_pricing.py"), format!("from pricing import eligible\n\ndef test_off():\n    assert eligible(5) == True\n\ndef test_computed():\n    {assignment}\n    assert eligible({argument}) == True\n")).map_err(|err| err.to_string())?;
+        let computed = check()?;
+        assert_eq!(
+            computed["findings"][0]["classification"], "exposed",
+            "{assignment}: {computed}"
+        );
+    }
+
+    // The same test asking for the old answer fails with the new line. The
+    // diff changes it too, so it is no witness for the edit.
+    std::fs::write(root.join("tests/test_pricing.py"), "from pricing import eligible\n\ndef test_off():\n    assert eligible(5) == True\n\ndef test_computed():\n    value = int(\"3\")\n    assert eligible(value) == False\n").map_err(|err| err.to_string())?;
+    let outdated = check()?;
+    assert_ne!(
+        outdated["findings"][0]["classification"], "exposed",
+        "{outdated}"
     );
 
     std::fs::write(

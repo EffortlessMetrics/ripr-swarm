@@ -1,0 +1,18 @@
+# RIPR-SPEC-0028: a plain test followed on both sides of the edit (#21436, #21437, #21506).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::an_exception_check_on_an_input_the_edit_turns_is_credited",
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::state_a_method_leaves_in_the_object_is_followed",
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::code_that_can_change_what_the_run_reads_refuses_it",
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::a_check_inside_the_tests_own_helper_is_followed",
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::a_helper_that_may_run_as_something_else_is_not_followed",
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::a_src_layout_and_reflection_that_only_reads_keep_the_reading",
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::a_function_the_test_reaches_only_through_a_caller_is_followed",
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::a_folder_no_import_can_name_is_not_followed",
+]
+fixtures = [
+  "fixtures/python_raise_guard_turned_input",
+  "fixtures/python_pytest_raises",
+  "fixtures/python_raise_guard_other_input_control",
+]

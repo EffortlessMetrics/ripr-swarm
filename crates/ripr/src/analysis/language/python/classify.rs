@@ -84,6 +84,7 @@ use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
 use super::transitive_reach::{apply_python_no_static_path_limit, has_named_reach_witness};
 use super::type_guard::removed_type_guard_credit;
+use super::version_run::{FollowedTest, followed_test};
 use super::{
     PythonOracleShape, PythonOwner, PythonTest, fingerprint_probe_id, normalize_python_expression,
     owner_for_changed_line, python_no_family_relevant_missing_summary,
@@ -257,6 +258,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// The current per-file import check used the raw workspace write view
     /// and all admitted module spellings, before legacy path refusal flags.
     pub(super) module_import_unshadowed: bool,
+    /// Nothing in the workspace but the changed file answers to its module's
+    /// names, and nothing answers to `import pytest`.
+    pub(super) imports_answered: bool,
     /// The current bounded workspace scan found no source, package or compiled
     /// module that can replace the imported pytest framework. Only the bounded
     /// class-only exception reading consumes this positive admission fact.
@@ -1220,6 +1224,38 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         None
     };
+    // A test that calls the owner only through a helper of its own file has no
+    // row above; following it finds the check that turns (#21506).
+    let follow = |asked: &dyn Fn(&PythonTest) -> bool| -> Option<FollowedTest<'a>> {
+        (no_behavior.sole_line_replacement && no_behavior.imports_answered)
+            .then(|| {
+                followed_test(
+                    &ModuleEdit {
+                        file,
+                        line,
+                        line_text,
+                        old_line_text,
+                        new_source: owner_source?,
+                    },
+                    owners,
+                    all_tests,
+                    asked,
+                )
+            })
+            .flatten()
+    };
+    let followed_by_helper = if related_candidates.is_empty() {
+        follow(&|test| !test.replacing_helpers.is_empty())
+    } else {
+        None
+    };
+    if let Some(followed) = &followed_by_helper {
+        related_candidates.push(PythonRelatedCandidate {
+            test: followed.test,
+            relation: PythonRelationKind::HelperOwnerCall,
+            forwarder: None,
+        });
+    }
     if let Some(credit) = &bool_credit {
         match related_candidates
             .iter_mut()
@@ -4066,6 +4102,49 @@ fn classify_change_for_owner_inner<'a>(
             }],
         )
     };
+    // The rules above tie an assertion to the edit by its text. Following a
+    // whole test over both versions of the module can still name a check that
+    // only one of them passes (#21436, #21437, #21506).
+    // A test that reaches the owner only through its callers is followed too.
+    let through_callers = static_limit
+        .as_ref()
+        .is_some_and(super::static_limits::is_caller_chain_cut_limit);
+    let turned_check = ((through_callers
+        || static_limit.is_none()
+            && matches!(
+                class,
+                ExposureClass::WeaklyExposed | ExposureClass::InfectionUnknown
+            ))
+        && no_behavior.sole_line_replacement)
+        .then(|| {
+            followed_by_helper
+                .or_else(|| follow(&|_| true))
+                .map(|followed| followed.sentence)
+        })
+        .flatten();
+    let (class, reach_state, observe_state, discriminate_state) = match &turned_check {
+        Some(sentence) => {
+            missing = vec![sentence.clone()];
+            boundary_downgraded = false;
+            connective_downgraded = false;
+            call_variant_downgraded = false;
+            term_downgraded = false;
+            guarded_arm_downgraded = false;
+            table_downgraded = false;
+            band_downgraded = false;
+            message_pin_downgraded = false;
+            class_attr_downgraded = false;
+            self_container_downgraded = false;
+            (
+                ExposureClass::Exposed,
+                StageState::Yes,
+                StageState::Yes,
+                StageState::Yes,
+            )
+        }
+        None => (class, reach_state, observe_state, discriminate_state),
+    };
+    let static_limit = static_limit.filter(|_| turned_check.is_none());
     let missing_branch = if class == ExposureClass::WeaklyExposed
         && !focus.feeds_only_a_raise()
         && static_limit.is_none()
@@ -4941,6 +5020,8 @@ fn classify_change_for_owner_inner<'a>(
             "Static limit `{}` prevents a safe Python discriminator claim.",
             limit.kind.as_str()
         )
+    } else if let Some(sentence) = &turned_check {
+        sentence.clone()
     } else if matches!(class, ExposureClass::Exposed) {
         format!(
             // #7752: the article follows the oracle-kind label ("an `exact_value`").

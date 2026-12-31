@@ -2338,6 +2338,7 @@ impl PythonAdapter {
         fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
             crate::analysis::disk_spelling::exists_exactly(&options.root.join(path))
         });
+        module_constants::attach_conftests(&mut all_tests, &workspace_read.sources);
         let package_star_exports =
             module_constants::package_star_export_modules(&workspace_read.sources);
         if !package_star_exports.is_empty() {
@@ -2664,6 +2665,7 @@ impl PythonAdapter {
             foreign
         };
         let mut unshadowed_modules = BTreeSet::new();
+        let mut answered_modules = BTreeSet::new();
         // Files whose only dynamic writer is environment-only `monkeypatch`
         // use, read once and only when some changed line names `environ`
         // (`environment_default.rs`, #13723).
@@ -2695,6 +2697,28 @@ impl PythonAdapter {
                 import_path_admission,
                 &foreign,
             );
+            if pytest_import_unshadowed
+                && !unchecked_bytecode
+                && !module_value::extension_beside(&options.root, &changed.path)
+                && !module_value::compiled_package_shadow(
+                    &options.root,
+                    &import_roots,
+                    &changed.path,
+                )
+                && extension_names
+                    .as_ref()
+                    .is_some_and(|names| !module_value::shadowed_by_extension(names, &changed.path))
+                && !import_identity::another_module_answers(
+                    &options.root,
+                    &changed.path,
+                    &workspace_read.sources,
+                    &import_roots,
+                )
+                && !import_identity::another_module_writes(&changed.path, &workspace_read.sources)
+                && !import_identity::imports_rerouted(&changed.path, &workspace_read.sources)
+            {
+                answered_modules.insert(changed.path.clone());
+            }
             if module_import_unshadowed {
                 unshadowed_modules.insert(changed.path.clone());
             }
@@ -3579,6 +3603,7 @@ impl PythonAdapter {
                     }),
                     module_import_unshadowed: unshadowed_modules.contains(&changed.path),
                     pytest_import_unshadowed,
+                    imports_answered: answered_modules.contains(&changed.path),
                     annotation_readers: annotation_readers.map_or(&[], Vec::as_slice),
                     entry_test_indices: entry
                         .filter(|(lines, _)| lines.contains(&added.line))

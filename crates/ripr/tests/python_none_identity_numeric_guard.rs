@@ -122,13 +122,18 @@ fn an_off_boundary_none_pin_keeps_the_boundary_discriminator() -> Result<(), Str
 fn an_unreadable_argument_or_arm_stays_below_exposed() -> Result<(), String> {
     // A string argument makes the ordering raise TypeError; a computed arm
     // is not a literal result. Neither may be read as a None flip.
-    for (arm, call) in [
-        ("return amount", "'5'"),
-        ("return amount + 0", "5"),
-        ("return amount", "5.0 + 0"),
-    ] {
+    for (arm, call) in [("return amount", "'5'"), ("return amount + 0", "5")] {
         let found = finding(arm, call)?;
         assert_ne!(found.class, ExposureClass::Exposed, "{arm} / {call}");
     }
+    Ok(())
+}
+
+/// The test followed on both sides of the edit passes on one and fails on the
+/// other, so a computed argument on the boundary earns the credit.
+#[test]
+fn a_computed_argument_on_the_boundary_is_exposed() -> Result<(), String> {
+    let found = finding("return amount", "5.0 + 0")?;
+    assert_eq!(found.class, ExposureClass::Exposed, "{found:?}");
     Ok(())
 }

@@ -1010,6 +1010,11 @@ pub(super) struct PythonTestRebinding {
     /// file cannot be read.
     #[serde(default)]
     pub(super) helpers_wired: bool,
+    /// Functions and methods of the module that a call may not run as they are
+    /// written: decorated ones, names their module or class binds twice, and
+    /// names a class binds to something else than a `def`. Shared by every test of the module (#21506).
+    #[serde(default)]
+    pub(super) altered_helpers: Arc<Vec<String>>,
     /// Names the module rewrites by a route that is not a plain rebinding
     /// statement: an assigned attribute (`mod.Stats = Other`), or, when the
     /// module writes its namespace dynamically, any name the file spells as a
@@ -1023,6 +1028,11 @@ pub(super) struct PythonTestRebinding {
     /// module-scope `match`), so any imported name may have been replaced.
     #[serde(default)]
     pub(super) unenumerable_bindings: bool,
+    /// The text of each `conftest.py` on the test's directory chain, and of the
+    /// test's own file where it may spell a name as text. Filled by the
+    /// workspace pass and never cached.
+    #[serde(skip)]
+    pub(super) conftests: Vec<Arc<str>>,
     /// The module's own `NAME = TestClient(app)` clients that nothing in the
     /// module replaces and no fixture that runs in this test can patch
     /// (#20397). Empty until read, which identifies no application.
@@ -1146,8 +1156,10 @@ pub(super) fn python_test_rebinding(
         module_subclasses: Arc::default(),
         helper_names: Arc::default(),
         helpers_wired: false,
+        altered_helpers: Arc::default(),
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
+        conftests: Vec::new(),
         module_route_clients: Arc::default(),
         class_constants: Arc::default(),
         class_constant_overrides: Arc::default(),
@@ -1258,6 +1270,9 @@ pub(super) fn with_module_rebinding(
     rewritten_names.sort();
     rewritten_names.dedup();
     let rewritten_names = Arc::new(rewritten_names);
+    let mut altered = BTreeSet::new();
+    collect_altered_helpers(statements, &mut altered);
+    let altered_helpers = Arc::new(altered.into_iter().collect::<Vec<_>>());
     for test in tests {
         let rebinding = &mut test.constant_rebinding;
         rebinding.module_instances = Arc::clone(&module_instances);
@@ -1275,9 +1290,68 @@ pub(super) fn with_module_rebinding(
         rebinding.module_opaque = module.opaque || dynamic;
         rebinding.unenumerable_bindings = module.opaque;
         rebinding.rewritten_names = Arc::clone(&rewritten_names);
+        rebinding.altered_helpers = Arc::clone(&altered_helpers);
         rebinding.plain_test_module = plain_test_module;
         rebinding.module_bound = Arc::clone(&module_bound);
         rebinding.attributes = Arc::clone(&attributes);
+    }
+}
+
+/// Functions of `statements`' scope, and methods of its classes, that are
+/// decorated or share their name with another binding of that scope, and
+/// every other name a class body binds.
+fn collect_altered_helpers(statements: &[Stmt], out: &mut BTreeSet<String>) {
+    let mut scope = ScopeBindings::default();
+    collect_scope_bindings(statements, &mut scope);
+    let counts = scope.counts();
+    for statement in statements {
+        let (name, decorated) = match statement {
+            Stmt::FunctionDef(function) => (&function.name, !function.decorator_list.is_empty()),
+            Stmt::ClassDef(class) => {
+                collect_altered_helpers(&class.body, out);
+                // `assertEqual = quiet` in the class body.
+                let mut own = ScopeBindings::default();
+                collect_scope_bindings(&class.body, &mut own);
+                let defined = |name: &String| {
+                    class.body.iter().any(|member| {
+                        matches!(member, Stmt::FunctionDef(function)
+                            if function.name.as_str() == name.as_str())
+                    })
+                };
+                out.extend(own.names.into_iter().filter(|name| !defined(name)));
+                continue;
+            }
+            _ => continue,
+        };
+        if decorated || scope.opaque || counts.get(name.as_str()).is_some_and(|&count| count > 1) {
+            out.insert(name.to_string());
+        }
+    }
+}
+
+/// Ways to reach a module's names through their text.
+const NAMES_AS_TEXT: [&str; 4] = ["getattr", "__dict__", "vars(", "attrgetter"];
+
+/// Attach to each test the text of the `conftest.py` files on its chain, and of
+/// its own file when that reaches names through their text.
+pub(super) fn attach_conftests(tests: &mut [PythonTest], sources: &HashMap<PathBuf, String>) {
+    let mut shared: HashMap<PathBuf, Option<Arc<str>>> = HashMap::new();
+    for test in tests {
+        let own = sources
+            .get(&test.file)
+            .filter(|text| NAMES_AS_TEXT.iter().any(|way| text.contains(way)))
+            .map(|_| test.file.clone());
+        test.constant_rebinding.conftests = super::fixtures::conftest_chain(&test.file)
+            .chain(own)
+            .filter_map(|path| {
+                shared
+                    .entry(path)
+                    .or_insert_with_key(|path| {
+                        sources.get(path).map(|text| Arc::from(text.as_str()))
+                    })
+                    .clone()
+            })
+            .collect();
     }
 }
 
@@ -2509,7 +2583,7 @@ pub(super) fn imported_module_names(statements: &[Stmt]) -> Vec<String> {
     modules
 }
 
-fn assigned_attribute_targets(
+pub(super) fn assigned_attribute_targets(
     statements: &[Stmt],
     pick: &dyn Fn(&ast::ExprAttribute) -> Option<String>,
 ) -> Vec<String> {

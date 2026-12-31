@@ -5164,6 +5164,55 @@ replacement under `if True:` still read `exposed`. A fixture that a plugin
 installs around every test, or an autouse fixture a test module imports by
 name, is not read and gets the stand-in reading.
 
+## A Test Followed on Both Sides (2026-12-25, #21436, #21437, #21506)
+
+An oracle's form does not say whether a test notices an edit.
+`with pytest.raises(ValueError): parse_age(-1)` fails when `x < 0` becomes
+`x < -1`; the same check with `-5` passes. For small code ripr answers this by
+following the test, statement by statement, over the module as it was and as it
+is. A check that passes with one line and fails with the other makes the
+finding read `exposed`. Nothing is executed.
+
+- Values, operators, builtins and methods are the ones RIPR-SPEC-0238 reads for
+  one function. The test adds instances of plain classes and the steps `for`,
+  `while`, `raise`, `assert` and `with pytest.raises(E)` with an optional plain
+  `match=`.
+- It is asked only where the one-function reading names no assertion.
+- A plain class has no base and no decorator, and its body holds methods and
+  `@property` getters. Exception classes with an empty body are read too.
+- Everything else is unread, and an unread step credits nothing: neither side
+  may meet one before the test ends.
+- A helper the test calls is followed like the test: a plain `def` of the test's
+  module, or a plain method of the test's class called through `self`. A
+  decorator, a second binding of its name, or an import by that name refuses
+  it. When no other relation reaches the change, the followed test is listed as
+  a related test that reaches the owner through a helper.
+- Each `parametrize` case runs on its own. Any other decorator, a fixture, a
+  test control, an autouse hook, or a test module that rebinds a used name
+  refuses the test.
+- The changed module names nothing that writes a namespace (`setattr`,
+  `globals`, `exec`, `sys.modules` and the like). No workspace file assigns an
+  attribute of a name the run used, and no `conftest.py` over the test names one
+  beside such a writer. No other file or package answers to the module's dotted
+  names or to `pytest`. No folder above the module holds a dot in its name:
+  `import fx.extra.core` never loads `fx.extra/core.py`.
+- A function the test reaches only through its callers is read the same way. A
+  check that turns answers what `python_transitive_reach_unresolved` leaves
+  open, so the finding drops that limit and no other.
+- No production file that names the module holds a word that writes attributes
+  or namespaces, and nothing reroutes the import: an import hook, `__path__`, a
+  site directory, an archive on `sys.path`, or an import path setting ripr does
+  not admit.
+- A check that names no value (`assert is_priority(amount)`, `assertTrue(f(x))`)
+  stays a smoke oracle. Where it fails, this reading credits nothing and the
+  older rules decide.
+- `unittest.TestCase` checks are read too: `assertEqual`, `assertIs`,
+  `assertIn`, `assertTrue`, `assertIsNone`, the ordered comparisons, their
+  negations, and `with self.assertRaises(E)` or `assertRaisesRegex(E, text)`.
+- A test whose file the same diff changes is followed as it stands now, because a
+  fix usually comes with its test. It counts only when it passes with the new line
+  and fails with the old one.
+
 ## Missing branch input guidance (#10705)
 
 When every readable related call to a Python function skips a direct parameter-to-literal

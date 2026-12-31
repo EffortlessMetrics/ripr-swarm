@@ -4,6 +4,7 @@
 //! This owner admits one additional root only when its source and every
 //! competing spelling of the changed module can be checked physically.
 
+use super::module_constants::mentions_identifier;
 use super::module_value::{self, ForeignWrites};
 use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
@@ -171,6 +172,154 @@ pub(super) fn module_import_unshadowed(
                 regular_path(root, base, false)
                     && module_route_unshadowed(root, base, module, file, sources)
             })
+    })
+}
+
+/// Whether an import of `file`'s module, by any of its dotted names, may load
+/// something else: another file or package under one of the import roots, or
+/// an entry a workspace file that spells the module's name puts into
+/// `sys.modules` (#21506). Package initializers are not read here; what they
+/// import does not change which file answers.
+pub(super) fn another_module_answers(
+    root: &Path,
+    file: &Path,
+    sources: &HashMap<PathBuf, String>,
+    roots: &BTreeSet<&Path>,
+) -> bool {
+    let exists = |path: PathBuf| std::fs::symlink_metadata(root.join(path)).is_ok();
+    let on_disk = owner_module_paths(file).iter().any(|module| {
+        let parts: Vec<&str> = module.split('.').collect();
+        roots.iter().any(|base| {
+            let mut directory = base.to_path_buf();
+            parts.iter().any(|part| {
+                directory.push(part);
+                let source = directory.with_extension("py");
+                let initializer = directory.join("__init__.py");
+                let own_package = initializer == file || file.starts_with(&directory);
+                // A package directory answers before a file beside it.
+                let beside = source != file && !(own_package && exists(initializer.clone()));
+                let compiled = |path: &Path| exists(path.with_extension("pyc"));
+                (beside && (compiled(&source) || exists(source)))
+                    || (!own_package && (compiled(&initializer) || exists(initializer)))
+            })
+        })
+    });
+    // Python reads `fx.core.py` as no module at all, and finds nothing below a
+    // folder `fx.extra`: `import fx.extra.core` looks for `fx/extra/core.py`.
+    let dotted_folder = file.parent().is_some_and(|folder| {
+        folder
+            .iter()
+            .any(|part| part.to_string_lossy().contains('.'))
+    });
+    let Some(name) =
+        module_name(file).filter(|name| !dotted_folder && !name.contains(['.', '-', ' ']))
+    else {
+        return true;
+    };
+    on_disk
+        || sources.iter().any(|(_, source)| {
+            source.contains("modules")
+                && mentions_identifier(source, "sys")
+                && mentions_identifier(source, "modules")
+                && mentions_identifier(source, name)
+        })
+}
+
+/// The last part of `file`'s dotted module name.
+fn module_name(file: &Path) -> Option<&str> {
+    if file.file_name()? == "__init__.py" {
+        file.parent()?.file_name()?.to_str()
+    } else {
+        file.file_stem()?.to_str()
+    }
+}
+
+/// Words that write an attribute or a namespace of another module's objects.
+const OUTSIDE_WRITERS: [&str; 12] = [
+    "setattr",
+    "delattr",
+    "__setattr__",
+    "__delattr__",
+    "__globals__",
+    "f_globals",
+    "__dict__",
+    "vars",
+    "exec",
+    "get_objects",
+    "get_referrers",
+    "get_referents",
+];
+
+/// Whether a file is production code: neither a test file nor `conftest.py`.
+fn is_production(path: &Path) -> bool {
+    !super::is_test_file(path) && path.file_name().is_none_or(|own| own != "conftest.py")
+}
+
+/// Whether some workspace file changes how Python finds modules, so that an
+/// import of `file`'s module may load something no scan of paths shows: an
+/// import hook, a package that extends its `__path__`, a site directory, an
+/// archive or a file of the module's name put on `sys.path`, or a
+/// `sys.modules` entry under a name production code builds.
+pub(super) fn imports_rerouted(file: &Path, sources: &HashMap<PathBuf, String>) -> bool {
+    let twin = || {
+        sources.keys().any(|path| {
+            path != file && module_name(path).is_some() && module_name(path) == module_name(file)
+        })
+    };
+    sources.iter().any(|(path, source)| {
+        ["meta_path", "path_hooks", "__path__", "addsitedir"]
+            .iter()
+            .any(|word| mentions_identifier(source, word))
+            || (is_production(path) && mentions_identifier(source, "f_globals"))
+            || (is_production(path) && stores_built_module_name(source))
+            || (mentions_identifier(source, "sys")
+                && mentions_identifier(source, "path")
+                && ([".zip", ".whl", ".egg"]
+                    .iter()
+                    .any(|end| source.contains(end))
+                    || twin()))
+    })
+}
+
+/// Whether `source` stores into `modules[...]` under a key that is neither a
+/// plain text nor its own `__name__`.
+fn stores_built_module_name(source: &str) -> bool {
+    source.match_indices("modules[").any(|(at, opening)| {
+        let rest = &source[at + opening.len()..];
+        let line = rest.lines().next().unwrap_or_default();
+        let Some((key, after)) = line.split_once(']') else {
+            return true;
+        };
+        let after = after.trim_start();
+        let stored = after.starts_with('=') && !after.starts_with("==");
+        let key = key.trim();
+        let plain = key == "__name__"
+            || ['"', '\''].iter().any(|quote| {
+                key.strip_prefix(*quote)
+                    .and_then(|key| key.strip_suffix(*quote))
+                    .is_some_and(|key| !key.contains(*quote))
+            });
+        stored && !plain
+    })
+}
+
+/// Whether a production file that spells the module's name can write into the
+/// module or its classes without an assignment that names the attribute
+/// (`type.__setattr__(Ledger, "_pad", fake)`,
+/// `render.__globals__["_pad"] = fake`). Test files and `conftest.py` are left
+/// to the caller, which reads the ones over its test.
+pub(super) fn another_module_writes(file: &Path, sources: &HashMap<PathBuf, String>) -> bool {
+    let Some(name) = module_name(file) else {
+        return true;
+    };
+    sources.iter().any(|(path, source)| {
+        path != file
+            && is_production(path)
+            && source.contains(name)
+            && OUTSIDE_WRITERS
+                .iter()
+                .any(|word| mentions_identifier(source, word))
+            && mentions_identifier(source, name)
     })
 }
 
