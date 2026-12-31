@@ -539,7 +539,8 @@ fn uncommitted_sources_do_not_put_a_skipped_target_in_doubt() -> Done {
 }
 
 /// A member that is not indexed can compile an indexed file, so what it holds
-/// decides whether that file's tests are placed.
+/// decides whether that file's tests are placed. The crate is `no_std`, where a
+/// glob can bind `vec!`.
 #[test]
 fn a_lost_member_still_answers_for_the_commit() -> Done {
     let package = |name: &str, more: &str| {
@@ -548,7 +549,9 @@ fn a_lost_member_still_answers_for_the_commit() -> Done {
     let root = "[workspace]\nmembers = [\"app\", \"tool\"]\nexclude = [\"rayon\"]\n";
     let app = package("app", "\n[dependencies]\nrayon = { path = \"../rayon\" }\n");
     let weight = |by: u8| {
-        format!("mod par;\nmod suite;\npub fn weight(x: u32) -> u32 {{\n    x * {by}\n}}\n")
+        format!(
+            "#![no_std] mod par;\nmod suite;\npub fn weight(x: u32) -> u32 {{\n    x * {by}\n}}\n"
+        )
     };
     let suite = "#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(crate::weight(4), 16);\n}\n";
     let target = "\n[[bin]]\nname = \"tool\"\npath = \"src/main.rs\"\n";

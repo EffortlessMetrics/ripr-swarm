@@ -428,7 +428,7 @@ fn the_refusal_names_the_include_that_makes_placement_unavailable() -> Result<()
     let repo = TempRepo::create(&[
         (
             "src/lib.rs",
-            "pub mod a;\npub mod aa;\npub mod b;\npub mod gen;\n",
+            "#![no_std] pub mod a;\npub mod aa;\npub mod b;\npub mod gen;\n",
         ),
         (
             "src/aa.rs",
@@ -474,7 +474,7 @@ fn a_separate_placement_failure_keeps_the_direct_glob_explanation() -> Result<()
     let repo = TempRepo::create(&[
         (
             "src/lib.rs",
-            "pub mod a;\npub mod b;\npub mod broken;\npub mod gen;\n",
+            "#![no_std] pub mod a;\npub mod b;\npub mod broken;\npub mod gen;\n",
         ),
         ("src/broken.rs", "fn broken(\n"),
         ("src/b.rs", &own_unit()),
@@ -549,7 +549,7 @@ fn an_unplaced_files_glob_keeps_its_direct_explanation() -> Result<(), String> {
     // would not be confined, so the workspace include is not the cause of its
     // ambiguity and must not be named.
     let repo = TempRepo::create(&[
-        ("src/lib.rs", "pub mod b;\npub mod gen;\n"),
+        ("src/lib.rs", "#![no_std] pub mod b;\npub mod gen;\n"),
         ("src/b.rs", &own_unit()),
         ("src/gen.rs", NESTED),
         ("src/generated/g.rs", "mod y;\n"),
@@ -575,7 +575,7 @@ fn a_glob_reaching_from_an_ancestor_keeps_its_direct_explanation() -> Result<(),
         ("src/a.rs", PLAIN),
         (
             "src/lib.rs",
-            "use rayon::prelude::*;\npub mod b;\npub mod gen;\n",
+            "#![no_std] use rayon::prelude::*;\npub mod b;\npub mod gen;\n",
         ),
         ("src/b.rs", &own_unit()),
         ("src/gen.rs", NESTED),
