@@ -2313,6 +2313,14 @@ impl ClosedChange {
         })
     }
 
+    /// #23192: whether both versions return one outcome at `arguments`, a
+    /// `bool` given as `1` or `0`. `None` when either does not complete. The
+    /// payload of an `Err(..)` is not evaluated, so the caller keeps a change
+    /// of one away.
+    pub(super) fn agree_at(&self, arguments: &[i128]) -> Option<bool> {
+        Some(self.after.run(arguments)? == self.before.run(arguments)?)
+    }
+
     /// Whether both versions provably return the same value for `call` (the
     /// lowered `name(0, 0)`): a test cannot tell them apart whatever it pins.
     pub(super) fn versions_agree(&self, name: &str, call: &str) -> bool {

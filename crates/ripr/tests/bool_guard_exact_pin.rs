@@ -1,5 +1,6 @@
 //! An exact test of a guarded `return Ok(..)` is credited in a function that
-//! takes a `bool` and first refuses input with owned text (#23190).
+//! takes a `bool` and first refuses input with owned text (#23190). A test at
+//! which both versions of such a function return one value is not (#23192).
 
 use std::path::Path;
 use std::process::Command;
@@ -12,6 +13,15 @@ const OWNER: &str = "pub fn discount(total: i64, member: bool) -> Result<i64, St
         return Ok(total - total / 10);
     }
     Ok(total)
+}
+";
+
+const BRANCHES: &str = "pub fn discount(total: i64, member: bool) -> i64 {
+    if member {
+        total - total / 5
+    } else {
+        total + 1
+    }
 }
 ";
 
@@ -32,9 +42,14 @@ fn git(root: &Path, args: &[&str]) -> Result<(), String> {
     }
 }
 
-/// The class of the one finding for `total / 10` edited to `total / 5`, with
-/// `assertion` as the only test.
-fn class_with(label: &str, assertion: &str) -> Result<String, String> {
+/// The class of the one finding for `edit` made to `owner`, with `assertion`
+/// as the only test.
+fn class_with(
+    label: &str,
+    owner: &str,
+    edit: (&str, &str),
+    assertion: &str,
+) -> Result<String, String> {
     let root = std::env::temp_dir().join(format!("ripr-23190-{label}-{}", std::process::id()));
     if root.exists() {
         std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
@@ -49,7 +64,7 @@ fn class_with(label: &str, assertion: &str) -> Result<String, String> {
         "Cargo.toml",
         "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
     )?;
-    write("src/lib.rs", OWNER)?;
+    write("src/lib.rs", owner)?;
     write(
         "tests/discount.rs",
         &format!("use shop::discount;\n\n#[test]\nfn price() {{\n    {assertion}\n}}\n"),
@@ -57,7 +72,7 @@ fn class_with(label: &str, assertion: &str) -> Result<String, String> {
     git(&root, &["init", "-q", "-b", "main", "."])?;
     git(&root, &["add", "-A"])?;
     git(&root, &["commit", "-q", "-m", "base"])?;
-    write("src/lib.rs", &OWNER.replace("total / 10", "total / 5"))?;
+    write("src/lib.rs", &owner.replace(edit.0, edit.1))?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--root", ".", "--json"])
         .current_dir(&root)
@@ -81,7 +96,12 @@ fn class_with(label: &str, assertion: &str) -> Result<String, String> {
 
 #[test]
 fn a_test_that_pins_the_member_price_is_credited() -> Result<(), String> {
-    let class = class_with("member", "assert_eq!(discount(200, true), Ok(180));")?;
+    let class = class_with(
+        "member",
+        OWNER,
+        ("total / 10", "total / 5"),
+        "assert_eq!(discount(200, true), Ok(180));",
+    )?;
     if class != "exposed" {
         return Err(format!("expected exposed, got {class}"));
     }
@@ -95,9 +115,30 @@ fn a_test_that_passes_on_both_versions_is_not_credited() -> Result<(), String> {
         ("at-limit", "assert_eq!(discount(100, true), Ok(100));"),
         ("is-ok", "assert!(discount(200, true).is_ok());"),
     ] {
-        let class = class_with(label, assertion)?;
+        let class = class_with(label, OWNER, ("total / 10", "total / 5"), assertion)?;
         if class == "exposed" {
             return Err(format!("{label}: `{assertion}` must not be credited"));
+        }
+    }
+    Ok(())
+}
+
+/// `12 / 5` and `12 / 6` are both 2, so the first test passes on both versions.
+#[test]
+fn a_branch_value_that_does_not_move_at_the_tested_input_is_not_credited() -> Result<(), String> {
+    for (label, assertion, credited) in [
+        ("same", "assert_eq!(discount(12, true), 10);", false),
+        (
+            "bound",
+            "let m = true; assert_eq!(discount(12, m), 10);",
+            false,
+        ),
+        ("other", "assert_eq!(discount(12, false), 13);", false),
+        ("moved", "assert_eq!(discount(20, true), 16);", true),
+    ] {
+        let class = class_with(label, BRANCHES, ("total / 5", "total / 6"), assertion)?;
+        if (class == "exposed") != credited {
+            return Err(format!("{label}: `{assertion}` reads {class}"));
         }
     }
     Ok(())

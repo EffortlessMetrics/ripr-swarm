@@ -1,4 +1,4 @@
-# Exact pins of a guarded return beside a `bool` parameter or an owned-text error (#23190).
+# Exact pins of a guarded return beside a `bool` parameter or an owned-text error (#23190, #23192).
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
@@ -11,7 +11,9 @@ tests = [
   "crates/ripr/src/analysis/classify/owner_value/bool_param_tests.rs::an_owned_text_error_is_read_and_a_call_is_not",
   "crates/ripr/tests/bool_guard_exact_pin.rs::a_test_that_pins_the_member_price_is_credited",
   "crates/ripr/tests/bool_guard_exact_pin.rs::a_test_that_passes_on_both_versions_is_not_credited",
+  "crates/ripr/tests/bool_guard_exact_pin.rs::a_branch_value_that_does_not_move_at_the_tested_input_is_not_credited",
 ]
 code = [
+  "crates/ripr/src/analysis/classify/infection.rs",
   "crates/ripr/src/analysis/classify/owner_value.rs",
 ]

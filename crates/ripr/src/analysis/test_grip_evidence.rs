@@ -67,7 +67,9 @@ pub(in crate::analysis) use value_contradiction::{
 pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
-pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
+pub(in crate::analysis) use value_contradiction::{
+    flagged_change_is_invisible, std_call_change_is_invisible,
+};
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{

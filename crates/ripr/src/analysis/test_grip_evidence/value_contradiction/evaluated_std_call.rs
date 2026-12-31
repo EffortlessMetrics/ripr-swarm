@@ -77,7 +77,64 @@ pub(in crate::analysis) fn std_call_change_is_invisible<'s>(
             let value = changed.at(arguments);
             value.is_some() && value == unchanged.at(arguments)
         })
-        && some_input_separates(&changed, &unchanged, &[current, &baseline])
+        && some_input_separates(&changed.parameters, &[current, &baseline], |arguments| {
+            matches!(
+                (changed.at(arguments), unchanged.at(arguments)),
+                (Some(changed), Some(unchanged)) if changed.stays_apart_from(&unchanged)
+            )
+        })
+        && std::iter::once((&owner.file, current))
+            .chain(tests.iter().map(|test| (&test.file, test.body.as_str())))
+            .all(|(file, body)| source(file).is_some_and(|text| !rebinds_a_read_name(text, body)))
+}
+
+/// #23192: [`std_call_change_is_invisible`] for an owner of integers and at
+/// least one `bool`, which neither that evaluation (it runs no `if`) nor the
+/// integer fold (it takes no `bool`) reads. `agree` runs both versions of the
+/// owner at one call, a `bool` as `1` or `0`, and says whether they return one
+/// value; `None` when either does not complete.
+pub(in crate::analysis) fn flagged_change_is_invisible<'s>(
+    owner: &FunctionSummary,
+    baseline: &str,
+    tests: &[&TestSummary],
+    source: impl Fn(&Path) -> Option<&'s str>,
+    agree: impl Fn(&[i128]) -> Option<bool>,
+) -> bool {
+    let current = owner.body.as_str();
+    let Some(parameters) = Version::read(current).map(|version| version.parameters) else {
+        return false;
+    };
+    if !parameters
+        .iter()
+        .any(|(_, shape)| matches!(shape, Shape::Bool))
+    {
+        return false;
+    }
+    let numbers = |arguments: &[StdValue]| {
+        arguments
+            .iter()
+            .map(|argument| match argument {
+                StdValue::Int(integer) => Some(integer.value),
+                StdValue::Bool(flag) => Some(i128::from(*flag)),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let agree_at = |arguments: &[StdValue]| agree(&numbers(arguments)?);
+    let mut calls = Vec::new();
+    for test in tests {
+        let Some(found) = owner_calls(test, &owner.name, &parameters) else {
+            return false;
+        };
+        calls.extend(found);
+    }
+    !calls.is_empty()
+        && calls
+            .iter()
+            .all(|arguments| agree_at(arguments) == Some(true))
+        && some_input_separates(&parameters, &[current, baseline], |arguments| {
+            agree_at(arguments) == Some(false)
+        })
         && std::iter::once((&owner.file, current))
             .chain(tests.iter().map(|test| (&test.file, test.body.as_str())))
             .all(|(file, body)| source(file).is_some_and(|text| !rebinds_a_read_name(text, body)))
@@ -736,10 +793,13 @@ fn literal_value(literal: &ast::Literal) -> Option<StdValue> {
 /// The samples come from the parameter types and the literals of both texts:
 /// texts and lists around each spelled length, and texts that hold each
 /// spelled character or string.
-fn some_input_separates(changed: &Version, unchanged: &Version, texts: &[&str]) -> bool {
+fn some_input_separates(
+    parameters: &[(String, Shape)],
+    texts: &[&str],
+    separates: impl Fn(&[StdValue]) -> bool,
+) -> bool {
     let literals = Literals::read(texts);
-    let samples: Vec<Vec<StdValue>> = changed
-        .parameters
+    let samples: Vec<Vec<StdValue>> = parameters
         .iter()
         .map(|(_, shape)| literals.samples(shape))
         .collect();
@@ -759,10 +819,7 @@ fn some_input_separates(changed: &Version, unchanged: &Version, texts: &[&str]) 
                 value
             })
             .collect();
-        match (changed.at(&arguments), unchanged.at(&arguments)) {
-            (Some(changed), Some(unchanged)) => changed.stays_apart_from(&unchanged),
-            _ => false,
-        }
+        separates(&arguments)
     })
 }
 

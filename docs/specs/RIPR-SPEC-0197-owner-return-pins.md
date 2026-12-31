@@ -4147,6 +4147,13 @@ pub fn discount(total: i64, member: bool) -> Result<i64, String> {
 `assert_eq!(discount(200, true), Ok(180))` is `exposed`, and a call with
 `false`, or at a total of 100, stays `weakly_exposed`.
 
+The same reading also withholds (#23192). When every related test calls such an
+owner with arguments it reads, both versions return one value at each of those
+calls, and some other input separates them, a changed branch value stays
+`weakly_exposed` with the same-value reason. `total / 5` changed to `total / 6`
+under `assert_eq!(f(12, true), 10)` is an example. A change that touches an
+`Err(..)` is left alone, because its payload is not evaluated.
+
 A literal that takes an earlier guard or the tail, a pinned value that
 neither version returns, a non-literal argument, an `Err(..)` result whose
 payload the subset leaves unevaluated, and two versions that agree at the

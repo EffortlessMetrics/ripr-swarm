@@ -4113,7 +4113,9 @@ mod helper_call;
 mod item_receiver_change;
 pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
-pub(in crate::analysis) use evaluated_std_call::std_call_change_is_invisible;
+pub(in crate::analysis) use evaluated_std_call::{
+    flagged_change_is_invisible, std_call_change_is_invisible,
+};
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
 pub(in crate::analysis) use let_bound_argument::with_let_bound_values;
