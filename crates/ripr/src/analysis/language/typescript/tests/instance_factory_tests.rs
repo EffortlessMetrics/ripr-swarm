@@ -67,6 +67,10 @@ fn assert_related(label: &str, owner_source: &str, test_source: &str) -> Result<
     Ok(())
 }
 
+/// Tests that do run the getter in a form no relation covers: the answer is
+/// "cannot tell" (#23638).
+const RUNS_THE_GETTER: [&str; 2] = ["chained-read", "read-outside-expect"];
+
 fn assert_no_static_path(label: &str, owner_source: &str, test_source: &str) -> Result<(), String> {
     let finding = getter_finding(label, owner_source, test_source)?;
     assert!(
@@ -74,7 +78,12 @@ fn assert_no_static_path(label: &str, owner_source: &str, test_source: &str) -> 
         "{label}: no reach is established, related: {:?}",
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    let class = if RUNS_THE_GETTER.contains(&label) {
+        ExposureClass::StaticUnknown
+    } else {
+        ExposureClass::NoStaticPath
+    };
+    assert_eq!(finding.class, class, "{label}");
     Ok(())
 }
 

@@ -1081,6 +1081,8 @@ fn declarations_using(
         if let Some(name) = member
             && !name.starts_with('#')
             && name != CONSTRUCTOR
+            // Not the export `f` of a module in `{ js: ns }`.
+            && used.member.as_deref() == member
             && declared.extends.is_none()
             && made.contains(declared.name.as_str())
             && let User::Place(mut place) = place(Some(name.to_string()), used.thrown)

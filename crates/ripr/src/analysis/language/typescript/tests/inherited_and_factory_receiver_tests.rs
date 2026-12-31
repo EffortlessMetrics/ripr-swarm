@@ -12,7 +12,8 @@
 //! (same relation, and the same class or `weakly_exposed` where only the
 //! constructed form earns the exact boundary witness of #16482), so the new
 //! receivers can lend nothing a constructed receiver does not. Every shape that could make the
-//! receiver or the method something else must stay `no_static_path`.
+//! receiver or the method something else must stay `no_static_path`, or
+//! `static_unknown` where the test may still run the method.
 
 use super::*;
 
@@ -168,6 +169,17 @@ fn assert_reads_like_constructed(
     Ok(())
 }
 
+/// Rows no relation covers although the test may well run the method on what
+/// the factory hands back, so the answer is "cannot tell" (#23638).
+const MAY_RUN_THE_METHOD: [&str; 6] = [
+    "recv-neg-factory-cached-return",
+    "recv-neg-factory-async",
+    "recv-neg-overloaded-factory-cached-return",
+    "recv-neg-test-member-of-factory-result",
+    "recv-inline-neg-chained-continuation",
+    "recv-inline-neg-constructed-callee",
+];
+
 fn assert_no_static_path(label: &str, files: &[(&str, &str)], test: &str) -> Result<(), String> {
     let finding = finding(label, files, test)?;
     assert!(
@@ -175,7 +187,12 @@ fn assert_no_static_path(label: &str, files: &[(&str, &str)], test: &str) -> Res
         "{label}: no path is established, related: {:?}",
         finding.related_tests
     );
-    assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    let class = if MAY_RUN_THE_METHOD.contains(&label) {
+        ExposureClass::StaticUnknown
+    } else {
+        ExposureClass::NoStaticPath
+    };
+    assert_eq!(finding.class, class, "{label}");
     Ok(())
 }
 
