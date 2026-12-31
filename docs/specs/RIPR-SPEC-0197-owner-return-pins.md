@@ -5321,16 +5321,48 @@ file has the same limit. This is a recorded limit. The rows are in
   `a_wrapped_extern_crate_leaves_other_members_credited`).
 - An opaque macro argument that spells a core-prelude assertion, or an unread
   `include!`, refuses only a test that may be compiled inside that expansion
-  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659). A
-  test in another file is outside it when ordinary module declarations compile
+  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659).
+  A `#[macro_use]` in the arguments (`cfg_trace! { #[macro_use] mod trace; }`)
+  is read the same way: rustc gives the same E0659 for what the expanded module
+  or crate brings (#23181). `no_implicit_prelude` in the arguments lifts that
+  rule and still reaches every test
+  (`a_macro_use_in_macro_arguments_reaches_its_own_file_alone`).
+  A test in another file is outside it when ordinary module declarations compile
   the file from a library root whose unit tests `cargo test` runs, or from a
   `tests/<name>.rs` or `tests/<name>/main.rs` root Cargo discovers and runs
-  (#22563). A target the manifest switches off or does not discover, and a test
-  in the macro call's own file, stay refused, and so does a test crate with
+  (#22563). In the macro call's own file, only a test or an assertion among the
+  call's arguments is inside the expansion (#23459); a call written in a macro
+  definition runs elsewhere, so it still refuses the whole file. `vec`,
+  `format`, `print`, `println`, `eprint`, `eprintln` and `dbg` follow the same
+  rule in a crate whose roots are known and do not spell `no_std`, which would
+  take these names out of the prelude
+  (`a_test_outside_the_macro_call_keeps_its_credit`,
+  `what_the_expansion_can_rebind_stays_in_doubt`). A target the manifest
+  switches off or does not discover stays refused, and so does a test crate with
   `#[macro_use] extern crate` of the exporting crate, where rustc reports no
   ambiguity
   (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,
   `integration_test_that_takes_the_holding_crates_macros_loses_credit`).
+- A `use` that names what it binds (`use other as vec;`) binds it in its own
+  module. At the top of a file it refuses tests in that file, and tests in
+  another file only where an `include!` may join the two, or where the name is
+  one of the `std` prelude's own and the test's crate may be `no_std` (#23470).
+  Names no prelude holds (`json`) keep the workspace-wide refusal, because a glob
+  can hand them on
+  (`an_import_in_another_file_leaves_the_credit`,
+  `an_import_the_test_can_see_gives_no_credit`).
+- A glob import from outside the workspace (`use other::*;`) cannot bring in a
+  macro that the prelude also supplies: rustc refuses the bare call (E0659). For
+  `vec`, `format`, `print`, `println`, `eprint`, `eprintln` and `dbg` it refuses
+  a test only where the test's crate may be `no_std`, or where RIPR does not know
+  the crate (#23502). Names no prelude holds keep the refusal
+  (`a_glob_from_another_crate_leaves_the_credit`,
+  `a_glob_keeps_its_doubt_without_the_standard_prelude`).
+  A glob in a macro's body and an unread `include!` count the same. Where an unread `#[path]` or
+  `include!` withholds the crates of every file, the target Cargo builds the test
+  for by the module edges answers instead (#23583,
+  `an_unread_module_path_does_not_wake_a_glob`,
+  `a_test_crate_without_std_keeps_the_doubt_of_an_unplaced_glob`).
 - A manifest-established binary context is also a containment boundary for
   exported bindings and opaque macro arguments (#10191). A binary cannot be
   imported by another crate, so `fuzz_target!` in a separate fuzz binary does

@@ -2349,9 +2349,9 @@ fn open_files_already_selected_count_once() {
 #[test]
 fn dependent_scope_folds_in_withheld_macro_bindings() -> Result<(), String> {
     use dependent_scope::DependentScopeMode;
-    // `vec!` is a name a glob can bind; a glob cannot rebind the bare
-    // `assert_eq!` (#16060).
-    let gauge_test = "#[test]\nfn gauge_pins_both_arms() {\n    \
+    // Without `std`'s prelude `vec!` is a name a glob can bind (#23502); a
+    // glob cannot rebind the bare `assert_eq!` (#16060).
+    let gauge_test = "#![no_std]\n#[test]\nfn gauge_pins_both_arms() {\n    \
                           let _ = vec![0u8];\n    \
                           assert_eq!(scope_a::quarble_gauge(true), true);\n    \
                           assert_eq!(scope_a::quarble_gauge(false), false);\n}\n";
@@ -2394,7 +2394,7 @@ fn dependent_scope_folds_in_withheld_macro_bindings() -> Result<(), String> {
 
     // #16060: a withheld foreign glob binds every name but the core
     // prelude macros, so the fold continues past it and a later withheld
-    // import of `assert_eq` still reaches a plain `assert_eq!` test.
+    // exported `assert_eq` still reaches a plain `assert_eq!` test.
     let plain_test = gauge_test.replace("let _ = vec![0u8];\n    ", "");
     assert!(!plain_test.contains("vec!"), "{plain_test}");
     let later_root = temp_root("dependent-scope-macro-bindings-later")?;
@@ -2404,7 +2404,7 @@ fn dependent_scope_folds_in_withheld_macro_bindings() -> Result<(), String> {
     )?;
     write(
         &later_root.join("e/src/z.rs"),
-        "pub use other::assert_eq;\n",
+        "#[macro_export]\nmacro_rules! assert_eq {\n    ($($t:tt)*) => {};\n}\n",
     )?;
     write(&later_root.join("a/tests/gauge_tests.rs"), &plain_test)?;
     let (later_full, _, _) = scoped_findings(&later_root, DependentScopeMode::Full)?;
@@ -2420,8 +2420,8 @@ fn dependent_scope_folds_in_withheld_macro_bindings() -> Result<(), String> {
         later_named, later_full,
         "a later withheld binding must count past the glob"
     );
-    // Without the later import the glob alone leaves the plain
-    // assertion credited, so the import is what decides.
+    // Without the later macro the glob alone leaves the plain
+    // assertion credited, so the macro is what decides.
     let glob_root = temp_root("dependent-scope-macro-bindings-glob-only")?;
     write_dependent_scope_workspace(&glob_root, glob_e)?;
     write(&glob_root.join("a/tests/gauge_tests.rs"), &plain_test)?;
@@ -2431,7 +2431,7 @@ fn dependent_scope_folds_in_withheld_macro_bindings() -> Result<(), String> {
     assert_ne!(
         rooted(&glob_full, &glob_root),
         rooted(&later_full, &later_root),
-        "the later import must change the decision"
+        "the later macro must change the decision"
     );
 
     let private_root = temp_root("dependent-scope-macro-bindings-private")?;

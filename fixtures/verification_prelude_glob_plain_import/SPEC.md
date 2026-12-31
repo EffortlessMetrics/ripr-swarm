@@ -12,7 +12,8 @@ audited 0.3.3, so an exact `use prusti_contracts::*;` would be an admitted
 verification-prelude glob. But the same file first imports
 `shim::prusti_contracts` by name, so in this edition-2015 crate the glob reads
 `shim`'s module, whose `vec!` ripr cannot see. The test also calls
-`vec!`; the glob cannot rebind `assert_eq!` (rustc E0659, #16060).
+`vec!`; the glob cannot rebind `assert_eq!` (rustc E0659, #16060). The crate may
+be `no_std`, where no prelude macro named `vec` makes the call ambiguous (#23502).
 
 ## When
 

@@ -5798,17 +5798,18 @@ fn owner_pin_macro_ambiguity_in_other_files_and_run_memo() {
             &syntax
         ));
     }
-    // The private `use std::fs::write;` binds only in the test's own crate.
+    // The private `use std::fs::write;` binds only in the test's own file.
     assert_eq!(
         syntax.ambiguous_macro_bindings.borrow().as_ref(),
         Some(&BTreeSet::new())
     );
     assert_eq!(
         syntax.crate_macro_bindings.borrow().as_ref(),
-        Some(&BTreeMap::from([(
-            PathBuf::from(TESTS),
-            BTreeSet::from(["write".to_string()])
-        )]))
+        Some(&BTreeMap::new())
+    );
+    assert_eq!(
+        syntax.expansion_names_for(index.tests().at(0), &index),
+        ["write".to_string()]
     );
     assert_eq!(syntax.by_file.borrow().len(), 1);
 }
@@ -6435,7 +6436,7 @@ fn a_withheld_unparsable_sibling_disables_crate_root_routing() {
     );
     withheld.disable_crate_root_routing();
     assert!(withheld.by_root.is_empty());
-    assert!(withheld.trusted.contains("vec"));
+    assert!(withheld.expansion.contains_key("vec"));
 }
 
 #[test]
@@ -6450,13 +6451,13 @@ fn a_withheld_first_glob_cannot_certify_field_macro_safety() {
         &Default::default(),
     ));
     assert!(matches!(
-        withheld.sites.get("vec").map(|(_, site)| &site.kind),
+        withheld.sites.get("json").map(|(_, site)| &site.kind),
         Some(MacroBindingKind::ForeignGlob(_))
     ));
     let syntax = OwnerPinSyntax::default().with_withheld(withheld);
     assert!(
         syntax
-            .field_blocking_macro_site(index.tests().at(0), 3, "vec", &index)
+            .field_blocking_macro_site(index.tests().at(0), 3, "json", &index)
             .is_some()
     );
 }
@@ -6585,17 +6586,18 @@ fn a_crate_local_binding_in_another_target_does_not_reach_the_test() {
             "macro_rules! assert_eq { ($a:expr, $b:expr) => {} }",
         ),
         ("build.rs", "#![no_implicit_prelude]"),
+        // #23470: an import binds the name in its own module alone.
+        ("benches/b.rs", "pub use other::assert_eq;"),
     ] {
         assert_eq!(weight_refusal(tests, &[other]), None, "{other:?}");
     }
-    // Exported or re-exported bindings, and files ripr cannot place in a
-    // recognized target root, still reach every test.
+    // Exported bindings, and files ripr cannot place in a recognized target
+    // root, still reach every test.
     for other in [
         (
             "benches/b.rs",
             "#[macro_export] macro_rules! assert_eq { ($a:expr, $b:expr) => {} }",
         ),
-        ("benches/b.rs", "pub use other::assert_eq;"),
         // An unresolved `#[macro_use] mod` may `#[macro_export]` its macros.
         ("benches/b.rs", "#[macro_use]\nmod generated;"),
         ("src/tests/b.rs", "#[macro_use]\nextern crate bencher;"),
@@ -7260,6 +7262,13 @@ fn a_private_import_confined_to_an_inline_module_refuses_only_tests_inside_it() 
         "mod a { mod tests { use other::assert_eq as assert_eq; } }".to_string(),
         // A glob cannot rebind a bare `assert_eq!` wherever it reaches (#16060).
         "mod tests { use proptest::prelude::*; mod child; }".to_string(),
+        // #23470: nor does an import at the top of another file, a re-exported
+        // one, or one a child file could glob: rustc refuses the bare call
+        // where such a glob meets the prelude's macro (E0659).
+        "use similar::assert_eq;".to_string(),
+        "mod tests { pub use similar::assert_eq; }".to_string(),
+        "mod tests { pub(crate) use similar::assert_eq; }".to_string(),
+        "mod tests { use similar::assert_eq; mod child; }".to_string(),
     ] {
         assert_eq!(
             weight_refusal(outside, &[("src/other.rs", &other)]),
@@ -7267,24 +7276,13 @@ fn a_private_import_confined_to_an_inline_module_refuses_only_tests_inside_it() 
             "{other}"
         );
     }
-    // A file-level or re-exported import, or one a child file could reach
-    // through `super`, stays ambiguous everywhere.
-    for other in [
-        "use similar::assert_eq;".to_string(),
-        "mod tests { pub use similar::assert_eq; }".to_string(),
-        "mod tests { pub(crate) use similar::assert_eq; }".to_string(),
-        "mod tests { use similar::assert_eq; mod child; }".to_string(),
-    ] {
-        assert!(
-            matches!(
-                weight_refusal(outside, &[("src/other.rs", &other)]),
-                Some(AssertionRefusal::Syntax(
-                    AssertionContextRefusal::MacroBinding(_)
-                ))
-            ),
-            "{other}"
-        );
-    }
+    // A file that imports the name for its own tests keeps the doubt.
+    assert!(matches!(
+        weight_refusal(&format!("use similar::assert_eq;\n{outside}"), &[]),
+        Some(AssertionRefusal::Syntax(
+            AssertionContextRefusal::MacroBinding(_)
+        ))
+    ));
     let inside = "use demo::weight;\nmod tests {\n    use super::*;\n    use similar::assert_eq;\n    #[test]\n    fn weighs() { assert_eq!(weight(4), 12); }\n}\n";
     assert!(matches!(
         weight_refusal(inside, &[]),
@@ -7344,20 +7342,18 @@ fn pretty_assertions_imported_under_its_own_name_is_the_standard_assertion() -> 
     ];
     let mut outcomes = Vec::new();
     for other in imports {
-        let others = [("src/other.rs", other)];
+        // #23470: an import counts in its own file alone.
+        let own = format!("{other}\n{outside}");
         outcomes.push((
             other,
-            weight_refusal_under(outside, &others, Some(&plain)),
-            weight_refusal_under(outside, &others, Some(&aliased)),
-            weight_refusal(outside, &others),
+            weight_refusal_under(&own, &[], Some(&plain)),
+            weight_refusal_under(&own, &[], Some(&aliased)),
+            weight_refusal(&own, &[]),
         ));
     }
     // The refusal names the import and what would verify it.
-    let mut index = index(&[
-        (LIB, WEIGHT_LIB),
-        (TESTS, outside),
-        ("src/other.rs", "use pretty_assertions::assert_eq;"),
-    ]);
+    let own = format!("use pretty_assertions::assert_eq;\n{outside}");
+    let mut index = index(&[(LIB, WEIGHT_LIB), (TESTS, own.as_str())]);
     index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&aliased);
     let test = index.tests().at(0);
     let probe = return_probe(owner(&index, "weight"), "x * 3");
@@ -7395,7 +7391,7 @@ fn pretty_assertions_imported_under_its_own_name_is_the_standard_assertion() -> 
     assert_eq!(
         located.as_ref().map(AssertionRefusal::describe).as_deref(),
         Some(
-            "src/other.rs:1 imports `assert_eq` from `pretty_assertions`, and no Cargo.toml ripr read declares `pretty_assertions` as the plain registry package; declare it by version only (no `package`, `path`, `git`, `registry` or `[patch]`)"
+            "tests/buf_tests.rs:1 imports `assert_eq` from `pretty_assertions`, and no Cargo.toml ripr read declares `pretty_assertions` as the plain registry package; declare it by version only (no `package`, `path`, `git`, `registry` or `[patch]`)"
         )
     );
     for other in [
@@ -7410,9 +7406,11 @@ fn pretty_assertions_imported_under_its_own_name_is_the_standard_assertion() -> 
         "use other as pretty_assertions;\nuse pretty_assertions::assert_eq;",
         "extern crate other as pretty_assertions;\nuse ::pretty_assertions::assert_eq;",
     ] {
+        // #23470: an import counts in its own file alone.
+        let own = format!("{other}\n{outside}");
         assert!(
             matches!(
-                weight_refusal(outside, &[("src/other.rs", other)]),
+                weight_refusal(&own, &[]),
                 Some(AssertionRefusal::Syntax(
                     AssertionContextRefusal::MacroBinding(_)
                 ))
@@ -8213,7 +8211,8 @@ fn trusted_macro_scan_skips_files_only_once_every_name_is_ambiguous() {
                     &|_| false,
                 )
             })
-            .filter(|(_, site)| site.scope.is_none())
+            // #23502: a glob gives a `std`-only name to some crates alone.
+            .filter(|(name, site)| site.scope.is_none() && !std_glob_site(name, site))
             .map(|(name, _)| name)
             .collect::<BTreeSet<_>>()
     };
@@ -8301,7 +8300,8 @@ fn saturation_hint_skips_workspace_owned_globs() {
 /// trusted name and saturates the ambiguity set from the pass's likely
 /// files; the private `matches` definition in `src/lib.rs` is a
 /// crate-local rebinding there; and the two `tests/*.rs` files are
-/// separate test-target roots the crate-local site must not reach.
+/// separate test-target roots the crate-local site must not reach. They are
+/// `#![no_std]`, so a glob can bring in the `vec!` they call (#23502).
 const CONVERGENCE_GLOB: &str = "src/globs.rs";
 const CONVERGENCE_OTHER_TESTS: &str = "tests/other_tests.rs";
 
@@ -8317,11 +8317,11 @@ fn convergence_index() -> RustIndex {
         ),
         (
             TESTS,
-            "use demo::gate;\n\n#[test]\nfn pins() {\n    let _ = vec![0u8];\n    assert_eq!(gate(10), true);\n}\n",
+            "#![no_std] use demo::gate;\n\n#[test]\nfn pins() {\n    let _ = vec![0u8];\n    assert_eq!(gate(10), true);\n}\n",
         ),
         (
             CONVERGENCE_OTHER_TESTS,
-            "use demo::gate;\n\n#[test]\nfn pins_elsewhere() {\n    let _ = vec![0u8];\n    assert_eq!(gate(11), true);\n}\n",
+            "#![no_std] use demo::gate;\n\n#[test]\nfn pins_elsewhere() {\n    let _ = vec![0u8];\n    assert_eq!(gate(11), true);\n}\n",
         ),
     ])
 }
@@ -9949,6 +9949,7 @@ fn binding_refusal(kind: Option<MacroBindingKind>) -> AssertionRefusal {
                     scope_bytes: None,
                     crate_local: false,
                     module_local: false,
+                    call: None,
                 },
             )
         }),
@@ -14845,8 +14846,9 @@ fn a_macro_body_that_binds_a_trusted_name_makes_it_ambiguous() {
         // Words that may bring in any name.
         "macro_rules! m { () => { #[macro_use] extern crate other; }; }\nm!();\n",
         "macro_rules! m { () => { #![no_implicit_prelude] }; }\nm!();\n",
-        "macro_rules! m { () => { use other::*; }; }\nm!();\n",
-        "macro_rules! m { ($k:ident) => { use $k::*; }; }\nm!(other);\n",
+        // Beside a glob, a name still counts.
+        "macro_rules! m { () => { use other::{prelude::*, assert_eq}; }; }\nm!();\n",
+        "macro_rules! m { () => { use other::*; #[macro_use] extern crate more; }; }\nm!();\n",
         // A trusted-named macro whose body imports its caller's name, as a
         // whole tree.
         "macro_rules! vec { ($n:ident) => { use $n; }; }\nvec!(assert_eq);\n",
@@ -14873,8 +14875,12 @@ fn a_macro_body_that_binds_a_trusted_name_makes_it_ambiguous() {
         assert!(refused(other), "{other}");
     }
     // A test-generating macro whose body only calls `assert_eq!`, renames it
-    // away, or glob-imports this crate binds nothing.
+    // away, or glob-imports this crate binds nothing. A foreign glob leaves a
+    // core prelude macro alone: rustc refuses the bare call beside a glob that
+    // offers another one (#23179).
     for other in [
+        "macro_rules! m { () => { use other::*; }; }\nm!();\n",
+        "macro_rules! m { ($k:ident) => { use $k::*; }; }\nm!(other);\n",
         "macro_rules! m { ($n:ident) => { mod $n { use super::*; #[test] fn t() { assert_eq!(1, 1); } } }; }\nm!(one);\n",
         "macro_rules! m { () => { use other::assert_eq as _; use $crate::prelude::*; use self::x::*; }; }\nm!();\n",
         "macro_rules! m { () => { use other::assert_eq as check; }; }\nm!();\n",
@@ -14909,7 +14915,7 @@ fn a_private_macro_bodys_any_binding_stays_in_its_own_target() {
     // macro keeps its binding.
     let exported = (
         "benches/b.rs",
-        "#[macro_export]\nmacro_rules! m { () => { use other::*; }; }\nm!();\n",
+        "#[macro_export]\nmacro_rules! m { () => { #[macro_use] extern crate other; }; }\nm!();\n",
     );
     assert!(matches!(
         weight_refusal(tests, &[exported]),
@@ -14917,7 +14923,9 @@ fn a_private_macro_bodys_any_binding_stays_in_its_own_target() {
             AssertionContextRefusal::MacroBinding(_)
         ))
     ));
-    let own = format!("macro_rules! m {{ () => {{ use other::*; }}; }}\nm!();\n{tests}");
+    let own = format!(
+        "macro_rules! m {{ () => {{ #[macro_use] extern crate other; }}; }}\nm!();\n{tests}"
+    );
     assert!(matches!(
         weight_refusal(&own, &[]),
         Some(AssertionRefusal::Syntax(
@@ -14956,14 +14964,15 @@ fn a_macro_body_site_names_the_macro_and_its_reach() {
         sites("macro_rules! f { () => { #[macro_export] macro_rules! write { () => {} } }; }\n"),
         vec![("write".to_string(), body("f"), false)]
     );
-    // A glob from a fragment root may import anything, and a private
-    // macro's reach stops at its own crate, like a direct glob's would; the
-    // exported twin reaches other crates.
+    // A glob from a fragment root may import anything but a core prelude
+    // macro (#23179), and a private macro's reach stops at its own crate, like
+    // a direct glob's would; the exported twin reaches other crates.
     let any = sites("macro_rules! h { ($k:ident) => { use $k::*; }; }\n");
-    assert_eq!(any.len(), trusted.len());
+    let names: Vec<&str> = any.iter().map(|(name, _, _)| name.as_str()).collect();
+    assert_eq!(names, ["vec", "format", "dbg"]);
     assert!(any.iter().all(|(_, kind, crate_local)| {
         *kind
-            == MacroBindingKind::BodyBindsAny {
+            == MacroBindingKind::BodyGlob {
                 macro_name: "h".to_string(),
                 binding: "use $k::*".to_string(),
             }
@@ -15093,11 +15102,11 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     ] {
         assert_eq!(refusal_beside(sibling), None, "{sibling}");
     }
-    // Still not credited: a real definition or import of the name, even
-    // beside a standard glob.
+    // Still not credited: a real definition of the name, even beside a
+    // standard glob.
     for sibling in [
         "use core::simd::prelude::*;\nmacro_rules! assert_eq { ($($tokens:tt)*) => {} }\n",
-        "use std::io::prelude::*;\nuse other::assert_eq;\n",
+        "use std::io::prelude::*;\n#[macro_export]\nmacro_rules! assert_eq { ($($tokens:tt)*) => {} }\n",
     ] {
         assert!(rebound(refusal_beside(sibling)), "{sibling}");
     }
@@ -15106,6 +15115,8 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     // rustc rejects a bare `assert_eq!` that both a glob and the macro
     // prelude supply (E0659, #16060).
     for sibling in [
+        // #23470: an import binds the name in its own file alone.
+        "use std::io::prelude::*;\nuse other::assert_eq;\n",
         "use rayon::prelude::*;\n",
         "use stdx::prelude::*;\n",
         "use ::rayon::prelude::*;\n",
@@ -15217,9 +15228,9 @@ fn prelude_refusal(
     let manifest = format!(
         "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n\n[dependencies]\n{dependencies}"
     );
-    // `vec!` is a name a glob can bind; a glob cannot rebind the bare
-    // `assert_eq!` (#16060).
-    let tests = "use demo::weight;\n\n#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(weight(4), 12);\n}\n";
+    // Without `std`'s prelude `vec!` is a name a glob can bind (#23502); a
+    // glob cannot rebind the bare `assert_eq!` (#16060).
+    let tests = "#![no_std] use demo::weight;\n\n#[test]\nfn weighs() {\n    let _ = vec![0u8];\n    assert_eq!(weight(4), 12);\n}\n";
     let mut files = vec![("Cargo.toml", manifest.as_str())];
     if let Some(lock) = lock {
         files.push(("Cargo.lock", lock));
@@ -15712,6 +15723,15 @@ fn verification_prelude_globs_keep_assertion_credit_only_for_plain_registry_crat
             "{sibling} under {dependencies}"
         );
     }
+    // #23470: an import of the name counts in its own file alone.
+    assert_eq!(
+        refusal_under(
+            "owner-pin-prelude-import",
+            prusti,
+            "use prusti_contracts::*;\nuse other::assert_eq;\n",
+        )?,
+        None
+    );
     // Still refused: spellings outside the checked export lists, an older
     // crate name, and a sibling that may rebind the macro.
     for (label, dependencies, sibling) in [
@@ -15736,11 +15756,6 @@ fn verification_prelude_globs_keep_assertion_credit_only_for_plain_registry_crat
             "owner-pin-prelude-sibling-glob",
             prusti,
             "use prusti_contracts::*;\nuse rayon::prelude::*;\n",
-        ),
-        (
-            "owner-pin-prelude-import",
-            prusti,
-            "use prusti_contracts::*;\nuse other::assert_eq;\n",
         ),
         (
             "owner-pin-prelude-module",
@@ -16729,9 +16744,13 @@ fn an_integration_test_macro_argument_does_not_rebind_library_unit_test_assertio
     assert!(!rebound(&in_library), "{in_library:?}");
     let undiscovered = refusal("undiscovered", "autotests = false\n", "tests/quick.rs", "")?;
     assert!(!rebound(&undiscovered), "{undiscovered:?}");
-    // Control: a wrapper in the unit test's own file may hold the test.
+    // #23459: nor does one beside the unit test in its own file.
     let own_file = refusal("own-file", "", "tests/quick.rs", wrapper)?;
-    assert!(rebound(&own_file), "{own_file:?}");
+    assert!(!rebound(&own_file), "{own_file:?}");
+    // Control: an exported macro of that name in the library does.
+    let exported = "#[macro_export]\nmacro_rules! assert {\n    ($($t:tt)*) => {};\n}\n";
+    let defined = refusal("defined", "", "tests/quick.rs", exported)?;
+    assert!(rebound(&defined), "{defined:?}");
     Ok(())
 }
 

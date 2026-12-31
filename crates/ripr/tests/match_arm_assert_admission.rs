@@ -30,7 +30,15 @@ fn analyze_output(definition: &str, body: &str) -> Result<CheckOutput, String> {
         ),
         (
             "src/lib.rs",
-            include_str!("../../../fixtures/match_arm_shadowed_assert/input/src/lib.rs").to_owned(),
+            format!(
+                "{}{}",
+                if body == GLOB_BINDABLE_BODY {
+                    "#![no_std] "
+                } else {
+                    ""
+                },
+                include_str!("../../../fixtures/match_arm_shadowed_assert/input/src/lib.rs")
+            ),
         ),
         (
             "diff.patch",
@@ -243,8 +251,10 @@ fn shadowed_and_deferred_helper_assertions_are_refused() -> Result<(), String> {
         false,
     )
 }
-/// `vec!` is a name a foreign glob can bind; a glob cannot rebind the bare
-/// `assert!` or `matches!` (#16060).
+/// `vec!` is a name a foreign glob can bind in a `no_std` crate, which
+/// `analyze_output` makes of the package for this body: with `std`'s macro
+/// prelude rustc refuses the bare call (E0659, #23502). A glob can never rebind
+/// the bare `assert!` or `matches!` (#16060).
 const GLOB_BINDABLE_BODY: &str =
     "let _ = vec![0u8];\nassert!(matches!(actual, super::SelectionRequest::Unresolved(_)));";
 #[test]

@@ -17,6 +17,7 @@ fn scan() -> PersistedMacroSiteScan {
                 scope_bytes: Some((30, 90)),
                 crate_local: true,
                 module_local: false,
+                call: None,
             },
         )],
         singletons: Vec::new(),

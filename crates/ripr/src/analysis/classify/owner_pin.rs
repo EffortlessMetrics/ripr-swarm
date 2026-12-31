@@ -893,9 +893,10 @@ pub(in crate::analysis) struct WithheldMacroBindings {
     /// stay out of `trusted`/`sites` and reach a test only as
     /// [`OwnerPinSyntax::expansion_reaches`] allows.
     expansion: ExpansionMacroBindings,
-    /// The first such site per (name, holding file, own-file reach), for
-    /// disclosure.
-    expansion_sites: BTreeMap<(String, PathBuf, bool), MacroBindingSite>,
+    /// #23470: the withheld files that join no other file through `include!`.
+    joins_no_file: BTreeSet<PathBuf>,
+    /// The first such site per name and holder, for disclosure.
+    expansion_sites: BTreeMap<(String, ExpansionHolder), MacroBindingSite>,
 }
 
 impl WithheldMacroBindings {
@@ -913,15 +914,16 @@ impl WithheldMacroBindings {
     /// core-prelude site goes to `expansion` (#16197), anything else
     /// refuses `name` for every test as before.
     fn absorb_workspace_site(&mut self, name: String, path: PathBuf, site: MacroBindingSite) {
-        if expansion_prelude_site(&name, &site) {
-            let own_file = expansion_reaches_own_file(&site);
+        if expansion_prelude_site(&name, &site)
+            || file_import_site(&name, &site)
+            || std_glob_site(&name, &site)
+        {
+            let holder = ExpansionHolder::new(&path, &site, None);
             self.expansion
                 .entry(name.clone())
                 .or_default()
-                .insert((path.clone(), own_file));
-            self.expansion_sites
-                .entry((name, path, own_file))
-                .or_insert(site);
+                .insert(holder.clone());
+            self.expansion_sites.entry((name, holder)).or_insert(site);
             return;
         }
         self.any_name |= site.kind.binds_every_trusted_name();
@@ -973,6 +975,9 @@ impl WithheldMacroBindings {
     ) -> bool {
         if self.any_name {
             return true;
+        }
+        if !source_may_include(source) {
+            self.joins_no_file.insert(path.to_path_buf());
         }
         let drop_in_verified = |krate: &str| {
             if krate == "serde_json" {
@@ -1980,7 +1985,7 @@ impl OwnerPinSyntax {
                                 site, path, &test.file, roots, index, &carries, &jumps,
                             ) =>
                     {
-                        roots.workspace_include.clone()
+                        roots.workspace_include.clone().map(Box::new)
                     }
                     _ => None,
                 };
@@ -2880,8 +2885,8 @@ impl OwnerPinSyntax {
                 keep_earliest_site(&mut field_blocking, rank.field_blocking.as_ref());
             }
         }
-        for ((file, own_file), names) in &retained.expansion {
-            if self.expansion_reaches(file, *own_file, test_file, index)
+        for (holder, names) in &retained.expansion {
+            if self.expansion_reaches(name, holder, test_file, index)
                 && let Some(rank) = names.get(name)
             {
                 merge_macro_site_rank(&mut rebinding, &mut may_rebind, rank);
@@ -3830,9 +3835,35 @@ type ScopedMacroBindings = BTreeMap<PathBuf, Vec<(String, MacroBindingSite)>>;
 type CrateMacroBindings = BTreeMap<PathBuf, BTreeSet<String>>;
 /// #16197: per core-prelude name, the files holding a macro-expanded site
 /// ([`expansion_prelude_site`]) that would otherwise make it ambiguous for
-/// every test, each with whether the site may rebind the name for a test in
-/// its own file.
-type ExpansionMacroBindings = BTreeMap<String, BTreeSet<(PathBuf, bool)>>;
+/// every test.
+type ExpansionMacroBindings = BTreeMap<String, BTreeSet<ExpansionHolder>>;
+
+/// Where a site that some tests cannot see sits, and what bounds its reach.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ExpansionHolder {
+    file: PathBuf,
+    /// Whether the site may rebind the name for any test in `file`. A test
+    /// inside the call that holds the site reads it as a scoped one.
+    own_file: bool,
+    /// Whether the site is a named import ([`file_import_site`]).
+    import: bool,
+    /// Whether the site is a glob import ([`std_glob_site`]).
+    glob: bool,
+    /// The only crates the site can reach (#17106), when known.
+    roots: Option<BTreeSet<PathBuf>>,
+}
+
+impl ExpansionHolder {
+    fn new(file: &Path, site: &MacroBindingSite, roots: Option<BTreeSet<PathBuf>>) -> Self {
+        Self {
+            file: file.to_path_buf(),
+            own_file: expansion_reaches_own_file(site),
+            import: is_named_import(site),
+            glob: binds_through_glob(site),
+            roots,
+        }
+    }
+}
 /// Keyed by trusted name and the test's recognized root.
 type TestFileMacroSites = BTreeMap<(String, PathBuf), Vec<(String, MacroBindingSite)>>;
 
@@ -3853,11 +3884,10 @@ struct WorkspaceMacroSiteIndex {
     /// ancestry is established: they reach only that file's own tests and
     /// the tests of modules declared beneath it.
     by_module: BTreeMap<PathBuf, ModuleLocalBinding>,
-    /// #16197: per holding file (and whether the site may reach a test in
-    /// that file), the macro-expanded core-prelude sites that would
+    /// #16197: per holder, the macro-expanded prelude sites that would
     /// otherwise be global. They reach a test only as
     /// [`OwnerPinSyntax::expansion_reaches`] allows.
-    expansion: BTreeMap<(PathBuf, bool), BTreeMap<String, MacroSiteRank>>,
+    expansion: BTreeMap<ExpansionHolder, BTreeMap<String, MacroSiteRank>>,
     /// Whether every indexed file contributed. The ambiguity pass stops
     /// after the likely files once every trusted name is already ambiguous
     /// — later files cannot change an admission, but an earlier file's
@@ -4934,10 +4964,10 @@ impl OwnerPinSyntax {
         self.withheld
             .expansion_sites
             .iter()
-            .find(|((site_name, path, own_file), _)| {
-                site_name == name && self.expansion_reaches(path, *own_file, Some(test_file), index)
+            .find(|((site_name, holder), _)| {
+                site_name == name && self.expansion_reaches(name, holder, Some(test_file), index)
             })
-            .map(|((_, path, _), site)| (path.clone(), site.clone()))
+            .map(|((_, holder), site)| (holder.file.clone(), site.clone()))
     }
 
     /// #16197: core-prelude names a macro-expanded site makes ambiguous for
@@ -4949,26 +4979,44 @@ impl OwnerPinSyntax {
         };
         included
             .iter()
-            .filter(|(_, files)| {
-                files.iter().any(|(file, own_file)| {
-                    self.expansion_reaches(file, *own_file, Some(&test.file), index)
-                })
+            .filter(|(name, holders)| {
+                holders
+                    .iter()
+                    .any(|holder| self.expansion_reaches(name, holder, Some(&test.file), index))
             })
             .map(|(name, _)| name.clone())
             .collect()
     }
 
     /// [`expansion_site_reaches`], where a site read with no test file stays
-    /// reached.
+    /// reached, a site its crates confine reaches no other crate, and a
+    /// `std`-only name is rebound in any crate that may lack it (#23459).
     fn expansion_reaches(
         &self,
-        holding: &Path,
-        own_file: bool,
+        name: &str,
+        holder: &ExpansionHolder,
         test_file: Option<&Path>,
         index: &RustIndex,
     ) -> bool {
-        test_file
-            .is_none_or(|test_file| expansion_site_reaches(holding, own_file, test_file, index))
+        let Some(test_file) = test_file else {
+            return true;
+        };
+        let other_crate = holder.roots.as_ref().is_some_and(|roots| {
+            self.target_roots(index)
+                .roots(test_file, index)
+                .is_some_and(|tests| tests.is_disjoint(roots))
+        });
+        let reached = if holder.glob {
+            false
+        } else if holder.import {
+            import_reaches(&holder.file, test_file, index, &self.withheld.joins_no_file)
+        } else {
+            expansion_site_reaches(&holder.file, holder.own_file, test_file, index)
+        };
+        !other_crate
+            && (reached
+                || (crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name)
+                    && tests_may_lack_std_prelude(self.target_roots(index), test_file, index)))
     }
 
     /// Trusted names a private file-level foreign glob makes ambiguous for
@@ -5094,7 +5142,11 @@ fn site_covers_assertion(
     assertion_line: usize,
     bytes: SiteCoverBytes,
 ) -> bool {
-    if site_covers(site, test, bytes.test) {
+    let beside_assertion = matches!(site.kind, MacroBindingKind::MacroArgument(_))
+        && site
+            .scope
+            .is_some_and(|lines| !call_may_hold_test(lines, test));
+    if !beside_assertion && site_covers(site, test, bytes.test) {
         return true;
     }
     let Some((start, end)) = site.scope else {
@@ -5229,7 +5281,7 @@ pub(in crate::analysis) enum AssertionRefusal {
         /// The first include that disabled placement, when a private unscoped
         /// foreign glob that would otherwise be module-confined is ambiguous
         /// because it cannot be. `None` when placement is not the cause.
-        placement_include: Option<RustIncludeLimitation>,
+        placement_include: Option<Box<RustIncludeLimitation>>,
     },
     /// The test's only `return` sits under `if <condition> { return; }`,
     /// whose condition compares `subject` (the call the assertion compares)
@@ -5610,6 +5662,9 @@ impl AssertionRefusal {
                         MacroBindingKind::Import => {
                             format!("{place} imports a different `{name}` by name")
                         }
+                        MacroBindingKind::StandardRootAlias(root) => {
+                            format!("{place} gives the name `{root}` to another crate")
+                        }
                         MacroBindingKind::UnverifiedDropIn(krate) => format!(
                             "{place} imports `{name}` from `{krate}`, and no Cargo.toml ripr read declares `{krate}` as the plain registry package; declare it by version only (no `package`, `path`, `git`, `registry` or `[patch]`)"
                         ),
@@ -5626,6 +5681,10 @@ impl AssertionRefusal {
                             "{place} defines its own `{wrapper}!`, which may replace the audited one for calls in its scope and paste their arguments where they can bring in a different `{name}!`"
                         ),
                         MacroBindingKind::BodyBindsAny {
+                            macro_name,
+                            binding,
+                        }
+                        | MacroBindingKind::BodyGlob {
                             macro_name,
                             binding,
                         } => format!(
@@ -5710,6 +5769,13 @@ fn workspace_macro_binding_site_for(
         // The same rule as the decision: a crate-local site in another
         // recognized root does not reach this test.
         let reaches = |site: &MacroBindingSite| {
+            if std_glob_site(name, site)
+                && (idle_std_glob(name, site, path, roots, index)
+                    || test_file
+                        .is_some_and(|file| !tests_may_lack_std_prelude(roots, file, index)))
+            {
+                return false;
+            }
             if site.module_local
                 && !roots.disabled
                 && index.execution_context(path).is_some()
@@ -5773,6 +5839,7 @@ fn field_site_blocks(site: &MacroBindingSite) -> bool {
                 | MacroBindingKind::MacroArgument(_)
                 | MacroBindingKind::MacroBody(_)
                 | MacroBindingKind::BodyBindsAny { .. }
+                | MacroBindingKind::BodyGlob { .. }
                 | MacroBindingKind::WrapperRedefinition(_)
                 | MacroBindingKind::ArgumentAttribute { .. }
         )
@@ -5825,7 +5892,9 @@ fn cfg_if_layout_file(file: &Path) -> bool {
 fn rebinds(site: &MacroBindingSite) -> bool {
     matches!(
         site.kind,
-        MacroBindingKind::Definition | MacroBindingKind::Import
+        MacroBindingKind::Definition
+            | MacroBindingKind::Import
+            | MacroBindingKind::StandardRootAlias(_)
     )
 }
 
@@ -5920,6 +5989,12 @@ fn macro_binding_sites(
         )
     };
     bind_literal_macro_use_exports(path, &mut sites, index, roots);
+    // Behind every site as written, which a lookup prefers.
+    let inside: Vec<_> = sites
+        .iter()
+        .filter_map(|(name, site)| Some((name.clone(), confined_to_call(name, site)?)))
+        .collect();
+    sites.extend(inside);
     sites
 }
 
@@ -6318,29 +6393,179 @@ fn package_src_dirs(index: &RustIndex) -> BTreeSet<PathBuf> {
         .collect()
 }
 
-/// #16197: whether `site` binds the core-prelude macro `name` only through
+/// #16197: whether `site` binds the prelude macro `name` only through
 /// a macro expansion ripr does not read: an unread item-position `include!`
 /// (the spliced text is an expansion of `include!`) or a macro whose
-/// arguments mention the name. Such a site is routed by
+/// arguments mention the name or carry an attribute that may bring it in. Such
+/// a site is routed by
 /// [`OwnerPinSyntax::expansion_reaches`] instead of reaching every test.
 fn expansion_prelude_site(name: &str, site: &MacroBindingSite) -> bool {
-    binds_through_expansion(site) && crate::analysis::syntax::CORE_PRELUDE_MACROS.contains(&name)
+    binds_through_expansion(site)
+        && (crate::analysis::syntax::CORE_PRELUDE_MACROS.contains(&name)
+            || crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name))
+}
+
+/// Whether `site` is an import that names what it binds, not a glob.
+fn is_named_import(site: &MacroBindingSite) -> bool {
+    matches!(
+        site.kind,
+        MacroBindingKind::Import | MacroBindingKind::UnverifiedDropIn(_)
+    )
+}
+
+/// #23470: whether `site` is a named import of the prelude macro `name` that is
+/// read with no scope: one at the top of a file, or a `pub` one. It binds the
+/// name in its own module alone. A glob of that module cannot bring a prelude
+/// name along (E0659), and an import that names it again is its own site.
+pub(super) fn file_import_site(name: &str, site: &MacroBindingSite) -> bool {
+    is_named_import(site)
+        && site.scope.is_none()
+        && (crate::analysis::syntax::CORE_PRELUDE_MACROS.contains(&name)
+            || crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name))
+}
+
+/// Whether `site` is a glob import, written out or in a macro's body.
+fn binds_through_glob(site: &MacroBindingSite) -> bool {
+    matches!(
+        site.kind,
+        MacroBindingKind::ForeignGlob(_) | MacroBindingKind::BodyGlob { .. }
+    )
+}
+
+/// Whether `site` is a glob that may bring in the `std`-only prelude macro
+/// `name`. rustc refuses the bare call as ambiguous (E0659) wherever `std`'s
+/// macro prelude supplies the name too, so the glob matters only in a crate
+/// that may lack that prelude ([`crate_may_lack_std_prelude`]).
+pub(super) fn std_glob_site(name: &str, site: &MacroBindingSite) -> bool {
+    binds_through_glob(site) && crate::analysis::syntax::STD_ONLY_PRELUDE_MACROS.contains(&name)
+}
+
+/// Whether the [`std_glob_site`] `site` stays inside crates that all have
+/// `std`'s macro prelude, so it rebinds the name for no call.
+fn idle_std_glob(
+    name: &str,
+    site: &MacroBindingSite,
+    path: &Path,
+    roots: &TargetRoots,
+    index: &RustIndex,
+) -> bool {
+    std_glob_site(name, site)
+        && (site.crate_local || site.scope.is_some())
+        && !may_lack_std_prelude(roots, path, index)
+}
+
+/// Whether a crate that compiles `file` may be `#![no_std]`: one of its roots
+/// spells `no_std`, or its roots are not known.
+fn may_lack_std_prelude(roots: &TargetRoots, file: &Path, index: &RustIndex) -> bool {
+    roots
+        .roots(file, index)
+        .is_none_or(|roots| roots_may_lack_std_prelude(&roots, index))
+}
+
+/// Whether no crate known to have `std`'s prelude runs the tests of `file`.
+/// One unread `#[path]` anywhere withholds every file's crates, because
+/// another crate may compile `file` too. The target Cargo builds it for by
+/// the module edges still runs its tests (#23583).
+fn tests_may_lack_std_prelude(roots: &TargetRoots, file: &Path, index: &RustIndex) -> bool {
+    match roots.roots(file, index) {
+        Some(roots) => roots_may_lack_std_prelude(&roots, index),
+        None => !ordinarily_tested(file, index) || crate_may_lack_std_prelude(file, index),
+    }
+}
+
+/// [`may_lack_std_prelude`] by the module edges alone.
+pub(super) fn crate_may_lack_std_prelude(file: &Path, index: &RustIndex) -> bool {
+    index
+        .execution_context(file)
+        .is_none_or(|context| roots_may_lack_std_prelude(&context.roots, index))
+}
+
+fn roots_may_lack_std_prelude(roots: &BTreeSet<PathBuf>, index: &RustIndex) -> bool {
+    roots.is_empty()
+        || roots.iter().any(|root| {
+            index
+                .files()
+                .get(root)
+                .is_none_or(|facts| facts.source.contains("no_std"))
+        })
+}
+
+/// Whether the import that [`file_import_site`] describes in `holding` may
+/// stand in the module of a test in `test_file`: the same file, or two files
+/// that an `include!` may join. `joins_no_file` answers for files outside the
+/// index.
+pub(super) fn import_reaches(
+    holding: &Path,
+    test_file: &Path,
+    index: &RustIndex,
+    joins_no_file: &BTreeSet<PathBuf>,
+) -> bool {
+    holding == test_file
+        || [holding, test_file]
+            .into_iter()
+            .any(|file| !joins_no_file.contains(file) && file_may_include(file, index))
+}
+
+fn file_may_include(file: &Path, index: &RustIndex) -> bool {
+    let memo = &index.call_identity_memos.may_include;
+    if let Some(known) = memo.borrow().get(file) {
+        return *known;
+    }
+    let may = index
+        .files()
+        .get(file)
+        .is_none_or(|facts| source_may_include(&facts.source));
+    memo.borrow_mut().insert(file.to_path_buf(), may);
+    may
+}
+
+fn source_may_include(source: &str) -> bool {
+    source.contains("include")
+        && contains_as_whole_word(&mask_comments_and_strings(source), "include")
+}
+
+/// #23459: a mention in a macro call's arguments that may rebind the prelude
+/// macro `name`, read as a site scoped to that call. rustc refuses the bare
+/// name elsewhere in the file (E0659); [`expansion_site_reaches`] answers for
+/// other files.
+fn confined_to_call(name: &str, site: &MacroBindingSite) -> Option<MacroBindingSite> {
+    let (lines, bytes) = site.call.filter(|_| expansion_prelude_site(name, site))?;
+    Some(MacroBindingSite {
+        scope: Some(lines),
+        scope_bytes: Some(bytes),
+        call: None,
+        ..site.clone()
+    })
 }
 
 /// Whether `site` binds its name only through a macro expansion ripr does
 /// not read ([`expansion_prelude_site`]).
 pub(super) fn binds_through_expansion(site: &MacroBindingSite) -> bool {
-    matches!(
-        site.kind,
-        MacroBindingKind::Included | MacroBindingKind::MacroArgument(_)
-    )
+    match &site.kind {
+        MacroBindingKind::Included | MacroBindingKind::MacroArgument(_) => true,
+        // `cfg_trace! { #[macro_use] mod trace; }`: rustc gives E0659 for what
+        // such a module or crate brings too (#23181). `no_implicit_prelude`
+        // lifts that rule, so it keeps reaching every test.
+        MacroBindingKind::ArgumentAttribute { attribute, .. } => attribute == "macro_use",
+        _ => false,
+    }
+}
+
+/// Whether a macro call on `lines` may hold `test` in its arguments. A call
+/// inside the test's own body does not: rustc refuses the bare name beside it
+/// (E0659), so it counts only for an assertion among its arguments (#23459).
+pub(super) fn call_may_hold_test((start, end): (usize, usize), test: &TestSummary) -> bool {
+    test.start_line <= end
+        && start <= test.end_line
+        && !(test.start_line < start && end < test.end_line)
 }
 
 /// Whether an [`expansion_prelude_site`] may rebind its name for a test in
-/// its own file: a macro's arguments may hold the test itself, an
-/// `include!` cannot mount its own file.
+/// any place of its own file. An `include!` cannot mount its own file, and a
+/// macro call reaches only the tests its own arguments hold
+/// ([`confined_to_call`]).
 pub(super) fn expansion_reaches_own_file(site: &MacroBindingSite) -> bool {
-    !matches!(site.kind, MacroBindingKind::Included)
+    !matches!(site.kind, MacroBindingKind::Included) && site.call.is_none()
 }
 
 /// Both initial absorption and deferred completion exclude every scoped site.
@@ -6351,7 +6576,7 @@ fn retain_macro_sites(
     index: &RustIndex,
 ) {
     for (path, name, position, site) in sites {
-        if site.scope.is_some() {
+        if site.scope.is_some() || idle_std_glob(name, site, path, roots, index) {
             continue;
         }
         if module_confined(site, path, roots, index) {
@@ -6364,7 +6589,19 @@ fn retain_macro_sites(
                 .absorb(path, *position, site);
             continue;
         }
-        if let Some(contexts) = roots.binding_roots(path, site, index) {
+        let contexts = roots.binding_roots(path, site, index);
+        if site.call.is_some() && expansion_prelude_site(name, site)
+            || file_import_site(name, site)
+            || std_glob_site(name, site)
+        {
+            retained
+                .expansion
+                .entry(ExpansionHolder::new(path, site, contexts))
+                .or_default()
+                .entry(name.clone())
+                .or_default()
+                .absorb(path, *position, site);
+        } else if let Some(contexts) = contexts {
             for root in contexts {
                 retained
                     .by_root
@@ -6377,7 +6614,7 @@ fn retain_macro_sites(
         } else if expansion_prelude_site(name, site) {
             retained
                 .expansion
-                .entry((path.clone(), expansion_reaches_own_file(site)))
+                .entry(ExpansionHolder::new(path, site, None))
                 .or_default()
                 .entry(name.clone())
                 .or_default()
@@ -6496,6 +6733,9 @@ fn absorb_macro_sites(
 ) {
     retain_macro_sites(&sites.retained, retained, roots, index);
     for (path, name, site) in &sites.ambiguities {
+        if idle_std_glob(name, site, path, roots, index) {
+            continue;
+        }
         if site.scope.is_some() {
             scoped
                 .entry(path.clone())
@@ -6509,7 +6749,22 @@ fn absorb_macro_sites(
             binding.names.insert(name.clone());
             continue;
         }
-        if let Some(contexts) = roots.binding_roots(path, site, index) {
+        if let Some(inside) = confined_to_call(name, site) {
+            scoped
+                .entry(path.clone())
+                .or_default()
+                .push((name.clone(), inside));
+        }
+        let contexts = roots.binding_roots(path, site, index);
+        if site.call.is_some() && expansion_prelude_site(name, site)
+            || file_import_site(name, site)
+            || std_glob_site(name, site)
+        {
+            expansion
+                .entry(name.clone())
+                .or_default()
+                .insert(ExpansionHolder::new(path, site, contexts));
+        } else if let Some(contexts) = contexts {
             for root in contexts {
                 by_root.entry(root).or_default().insert(name.clone());
             }
@@ -6517,7 +6772,7 @@ fn absorb_macro_sites(
             expansion
                 .entry(name.clone())
                 .or_default()
-                .insert((path.clone(), expansion_reaches_own_file(site)));
+                .insert(ExpansionHolder::new(path, site, None));
         } else {
             global.insert(name.clone());
         }

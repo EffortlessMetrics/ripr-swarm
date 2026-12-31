@@ -183,12 +183,6 @@ fn a_rebound_build_environment_macro_keeps_the_assertion_uncredited() -> Result<
             "macro_rules! leave { () => {{ return; \"\" }}; }\n",
             "let _ = format!(\"{}\", leave!());",
         ),
-        // An untrusted macro whose arguments mention `include_str` may
-        // define it.
-        (
-            "wrap! { macro_rules! include_str { ($path:expr) => { return }; } }\n",
-            "include_str!(\"../Cargo.toml\");",
-        ),
         // An unrelated macro called in the test stays opaque.
         ("macro_rules! leave { () => { return }; }\n", "leave!();"),
     ] {
@@ -198,5 +192,14 @@ fn a_rebound_build_environment_macro_keeps_the_assertion_uncredited() -> Result<
             "the macro in the test may leave it early: {prelude:?} {lead:?}"
         );
     }
+    // rustc refuses the bare name beside a macro call that defines it (E0659,
+    // #23459), so the call in the test is the standard macro.
+    assert_eq!(
+        class_with(
+            "wrap! { macro_rules! include_str { ($path:expr) => { return }; } }\n",
+            "include_str!(\"../Cargo.toml\");",
+        )?,
+        ExposureClass::Exposed
+    );
     Ok(())
 }

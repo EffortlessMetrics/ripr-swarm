@@ -1,0 +1,9 @@
+# A wildcard import elsewhere leaves format! and vec! alone (#23583), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_import_in_other_file.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+]

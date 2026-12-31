@@ -356,6 +356,9 @@ pub(crate) struct CallIdentityMemos {
     /// `cargo test` runs compiles it.
     pub(super) ordinarily_tested:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<std::path::PathBuf, bool>>,
+    /// #23470: per file, whether it holds the word `include`.
+    pub(super) may_include:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<std::path::PathBuf, bool>>,
     /// #22234: how many parse-assertion prep tables were built on this index.
     /// Test-only scaling probe: every assertion of one related test must reuse
     /// the first prep instead of re-parsing its body.
