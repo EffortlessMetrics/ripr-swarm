@@ -339,7 +339,7 @@ pub(super) fn changed_expression_is_equivalent(
 }
 
 /// Builtins a test body may call without the call reaching the owner.
-const INERT_BUILTINS: [&str; 20] = [
+const INERT_BUILTINS: [&str; 22] = [
     "abs",
     "all",
     "any",
@@ -358,8 +358,52 @@ const INERT_BUILTINS: [&str; 20] = [
     "repr",
     "round",
     "set",
+    "sorted",
     "str",
+    "sum",
     "tuple",
+];
+
+/// Methods of texts, numbers, lists and dicts. No code of the project runs in
+/// one, unless a function of the project has its name.
+const INERT_METHODS: [&str; 37] = [
+    "bit_length",
+    "capitalize",
+    "casefold",
+    "copy",
+    "count",
+    "endswith",
+    "find",
+    "format",
+    "get",
+    "index",
+    "isalnum",
+    "isalpha",
+    "isdecimal",
+    "isdigit",
+    "islower",
+    "isnumeric",
+    "isspace",
+    "isupper",
+    "items",
+    "join",
+    "keys",
+    "ljust",
+    "lower",
+    "lstrip",
+    "removeprefix",
+    "removesuffix",
+    "replace",
+    "rjust",
+    "rstrip",
+    "split",
+    "splitlines",
+    "startswith",
+    "strip",
+    "title",
+    "upper",
+    "values",
+    "zfill",
 ];
 
 /// The run's owners and tests, for the caller scan.
@@ -659,6 +703,10 @@ fn paths_enumerated(
                         .map(|import| import.imported.as_str())
                         .collect(),
                     methods: reach.map_or(&[], |reach| &reach.methods),
+                    built_in: INERT_METHODS
+                        .into_iter()
+                        .filter(|name| !owners.iter().any(|other| other.name == *name))
+                        .collect(),
                     imported: test
                         .imports
                         .iter()
@@ -1601,6 +1649,8 @@ struct AlsoInert<'a> {
     functions: Vec<&'a str>,
     /// Methods of the owner's module that cannot reach the owner.
     methods: &'a [String],
+    /// Methods of the built-in types that no function of the run is named as.
+    built_in: Vec<&'a str>,
     /// The names the test file imports: `json.load(...)` is no call of a
     /// method `load`.
     imported: Vec<&'a str>,
@@ -1732,6 +1782,8 @@ fn body_calls_enumerated(
                 || (receiver == Some("self")
                     && !is(i.checked_sub(3), &Tok::Dot)
                     && spelled.starts_with("assert"))
+                || (also.built_in.contains(&spelled.as_str())
+                    && receiver.is_none_or(|object| !also.imported.contains(&object)))
                 || (also.methods.contains(spelled)
                     && match receiver {
                         Some(object) => {

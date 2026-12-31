@@ -504,3 +504,71 @@ fn a_name_another_module_writes_keeps_the_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// How a check reads the result decides whether it can notice an edit
+/// (#23177). `f(2)` is 4 with `n * 2` and with `n + 2`; `f(3)` is 6 and 5.
+#[test]
+fn a_check_that_comes_out_the_same_is_not_credited() -> Result<(), String> {
+    const F: &str = "def f(n):\n    return EDIT\n";
+    let row = |body: &'static str| (F, "n + 2", "n * 2", body);
+    let blind = [
+        "assert str(f(2)).strip() == '4'",
+        "assert str(f(2)).count('4') == 1",
+        "assert '{}'.format(f(2)) == '4'",
+        "assert {'a': f(3), 'b': 1}['b'] == 1",
+        "assert dict(a=f(3), b=1).get('b') == 1",
+        "assert [f(3), 1][1] == 1",
+        "assert len([f(3)]) == 1",
+        "assert [f(n) for n in [2]] == [4]",
+        "assert {f(n) for n in (2,)} == {4}",
+        "assert {n: f(n) for n in (2,)} == {2: 4}",
+        "assert sum(f(n) for n in [2]) == 4",
+        "assert [f(n) for n in [2, 3] if n < 3] == [4]",
+        "xs = [2]\nassert [f(n) for n in xs] == [4]",
+        "n = 3\nassert [f(n) for n in [2]] == [4]",
+    ];
+    let telling = [
+        "assert str(f(3)).strip() == '6'",
+        "assert '{}'.format(f(3)) == '6'",
+        "assert {'a': f(3)}['a'] == 6",
+        "assert dict(a=f(3), b=1) == {'a': 6, 'b': 1}",
+        "assert [f(3), 1][0] == 6",
+        "assert [f(n) for n in (2, 3)] == [4, 6]",
+        "assert {f(n) for n in (2, 3)} == {4, 6}",
+        "assert {n: f(n) for n in (3,)} == {3: 6}",
+        "assert sum(f(n) for n in [2, 3]) == 10",
+        "n = 2\nassert [f(n) for n in [3]] == [6]",
+        "def check():\n    assert f(3) == 6\ncheck()\nassert f(2) == 4",
+        // It fails on both lines: the reading or the test is wrong.
+        "assert [f(n) for n in [2]] == [5]",
+        // Not read: a call of another function.
+        "assert [other(f(n)) for n in [2]] == [4]",
+    ];
+    let wrong = other_than(ExposureClass::WeaklyExposed, &blind.map(row))?;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let wrong = other_than(ExposureClass::Exposed, &telling.map(row))?;
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    Ok(())
+}
+
+/// A method of a built-in type is no way to the function, unless the project
+/// has one of that name, and neither is a class beside it.
+#[test]
+fn a_method_or_class_that_may_call_the_function_keeps_the_credit() -> Result<(), String> {
+    let class = |method: &str, value: &str| {
+        format!(
+            "def f(n):\n    return EDIT\n\n\nclass Box:\n    def {method}(self):\n        return {value}\n"
+        )
+    };
+    let plain = "assert str(f(2)).strip() == '4'";
+    let both = format!("{plain}\nassert Box().strip() == 6");
+    for (source, body, wanted) in [
+        (class("left", "1"), plain, ExposureClass::WeaklyExposed),
+        (class("strip", "f(3)"), &both, ExposureClass::Exposed),
+    ] {
+        let tests = test_of(body).replace("import f", "import Box, f");
+        let found = finding(&source, "n + 2", "n * 2", &tests)?.class;
+        assert_eq!(found, wanted, "{source}");
+    }
+    Ok(())
+}

@@ -11,6 +11,23 @@ const MODULE: &str = "import math\n\nLIMIT = 5\n\n\ndef helper(value, by=10):\n 
 /// Expressions and their `repr`, printed by Python 3.13.
 const EXPRESSIONS: &[(&str, &str)] = &[
     ("1 + 2 * 3", "7"),
+    (r#"[x * 2 for x in [1, 2, 3] if x != 2]"#, r#"[2, 6]"#),
+    (
+        r#"[a + b for a in (1, 2) for b in [10, 20]]"#,
+        r#"[11, 21, 12, 22]"#,
+    ),
+    (r#"{x: x + 1 for x in (1, 2)}"#, r#"{1: 2, 2: 3}"#),
+    (r#"sum(x for x in [1, 2])"#, r#"3"#),
+    (r#"any(x > 1 for x in (1, 2))"#, r#"True"#),
+    (r#"all([1, 0])"#, r#"False"#),
+    (r#"sorted([3, 1, 2])"#, r#"[1, 2, 3]"#),
+    (r#"sorted({"b": 1, "a": 2})"#, r#"['a', 'b']"#),
+    (r#"{x % 2 for x in [1, 2, 3]} == {0, 1}"#, r#"True"#),
+    (r#"{1, 2} != {2, 1, 1}"#, r#"False"#),
+    (r#"dict(a=1, b=2)"#, r#"{'a': 1, 'b': 2}"#),
+    (r#""-7".zfill(4)"#, r#"'-007'"#),
+    (r#""banana".count("an")"#, r#"2"#),
+    (r#"[x for x in [1] for x in (x, 5)]"#, r#"[1, 5]"#),
     ("7 // -2", "-4"),
     ("-7 % 3", "2"),
     ("7 % -3", "-2"),
@@ -97,6 +114,11 @@ const EXPRESSIONS: &[(&str, &str)] = &[
 /// Expressions that raise, or that Python decides by more than the model has.
 const UNREAD_EXPRESSIONS: &[&str] = &[
     "1 / 0",
+    "[1 / x for x in [0]]",
+    "[x for x in 5]",
+    "{x: 1 for x in [1, 1]}",
+    "{[1]} == {1}",
+    "len(x for x in [1])",
     "1 // 0",
     r#""abc"[5]"#,
     r#"{"a": 1}["b"]"#,
@@ -111,7 +133,6 @@ const UNREAD_EXPRESSIONS: &[&str] = &[
     "round(2.5)",
     "round(2.567, 1)",
     r#""é".upper()"#,
-    "[x for x in [1]]",
     "(lambda: 1)()",
     r#"print("a")"#,
     "unknown",

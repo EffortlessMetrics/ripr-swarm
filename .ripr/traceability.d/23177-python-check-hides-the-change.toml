@@ -1,0 +1,10 @@
+# A check that comes out the same on both versions (#23177).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_check_that_comes_out_the_same_is_not_credited",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_method_or_class_that_may_call_the_function_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers.rs::equal_answers",
+]
