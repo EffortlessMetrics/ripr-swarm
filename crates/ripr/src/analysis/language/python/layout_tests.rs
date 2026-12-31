@@ -288,8 +288,10 @@ fn a_package_reexport_name_is_not_claimed_outside_every_project() -> Result<(), 
     Ok(())
 }
 
+/// The folder that holds the package names it for the tests beside it, without a
+/// project file too (#23645).
 #[test]
-fn a_package_reexport_without_a_project_marker_claims_no_bare_name() -> Result<(), String> {
+fn a_package_reexport_without_a_project_marker_is_named_from_its_folder() -> Result<(), String> {
     let finding = analyze_one_line(
         "layout-reexport-no-marker",
         &[
@@ -300,8 +302,33 @@ fn a_package_reexport_without_a_project_marker_claims_no_bare_name() -> Result<(
         "svc/a/pkg/core.py",
         2,
     )?;
-    if finding.class == ExposureClass::Exposed {
-        return Err("an unmarked project claimed a bare package name".to_string());
+    if finding.class != ExposureClass::Exposed {
+        return Err(format!(
+            "the test beside the package reads {:?}",
+            finding.class
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_package_reexport_without_a_project_marker_is_not_another_folders() -> Result<(), String> {
+    for test in ["tests/test_core.py", "svc/b/tests/test_core.py"] {
+        let finding = analyze_one_line(
+            "layout-reexport-no-marker-twin",
+            &[
+                ("svc/a/pkg/__init__.py", PKG_INIT),
+                ("svc/a/pkg/core.py", CORE_PY),
+                ("svc/b/pkg/__init__.py", PKG_INIT),
+                ("svc/b/pkg/core.py", CORE_PY),
+                (test, PKG_TEST),
+            ],
+            "svc/a/pkg/core.py",
+            2,
+        )?;
+        if finding.class == ExposureClass::Exposed {
+            return Err(format!("{test} credited one of two packages of the name"));
+        }
     }
     Ok(())
 }
