@@ -1814,6 +1814,24 @@ a number, every call of the test must pass one for that parameter. A
 `SimpleNamespace` keep each argument in the field of its name. Anything else
 keeps the credit.
 
+A test whose stand-in ignores the changed argument earns no credit either
+(`result_unread_store/deaf_stand_in.rs`, #23305): after `c.get.return_value =
+5`, `load(c, 1) == 5` holds whatever `load` passes to `c.get`. The change is
+in the arguments of one call, or in a local that only such calls take. The call
+is made on a parameter of the owner (`c.get(..)`, `get(..)`) or on a field that
+`__init__` fills from one (`self.c.get(..)`). Both versions pass as many
+arguments under the same names and raise on the same inputs. Every call of the
+owner in the test must get, written out in that test:
+
+- a `Mock`, `MagicMock` or `AsyncMock` of `unittest.mock` whose called function
+  has no `side_effect` but a list of answers or a built-in exception;
+- a `lambda` or local function that names none of its parameters; or
+- a `SimpleNamespace` that holds one of these.
+
+A mock whose arguments the test may read (`assert_called_with`, `call_args`,
+`mock_calls`, a helper that takes it) keeps the credit, as does any other
+object, a fixture, and a class of the test file.
+
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or
 value that merely spells the name (`labels["render"] == "string"`,

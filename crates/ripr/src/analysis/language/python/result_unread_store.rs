@@ -1831,5 +1831,7 @@ pub(super) fn shape(expr: &Expr, exact: bool) -> Option<String> {
     })
 }
 
+pub(super) mod deaf_stand_in;
+
 #[cfg(test)]
 mod tests;

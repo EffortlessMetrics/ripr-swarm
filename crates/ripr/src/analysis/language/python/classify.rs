@@ -59,6 +59,7 @@ use super::related_tests::{
     python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
     sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
+use super::result_unread_store::deaf_stand_in::DeafStandIn;
 use super::row_miss::{RowMissChange, annotate_row_misses, unconfirmed_strong_row};
 use super::self_container_reader;
 use super::sink_alignment::field_apart::FieldsApart;
@@ -1406,6 +1407,8 @@ fn classify_change_for_owner_inner<'a>(
     });
     let fields_apart =
         owner_source.and_then(|source| FieldsApart::of(source, owner, line, old_line_text));
+    let deaf_stand_in =
+        owner_source.and_then(|source| DeafStandIn::of(source, owner, line, old_line_text));
     let changed_local_unread = owner_source.is_some_and(|source| {
         super::dead_local_store::changed_local_rebound_unread(
             source,
@@ -1480,6 +1483,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
+            deaf_stand_in: deaf_stand_in.as_ref(),
             unread_store: unread_store.is_some(),
         },
         SinkAlignmentChange {
@@ -3877,6 +3881,12 @@ fn classify_change_for_owner_inner<'a>(
                 )
             } else if let Some(store) = &unread_store {
                 store.missing_summary(&owner.name)
+            } else if let Some(deaf) = deaf_stand_in.as_ref().filter(|deaf| {
+                related_candidates
+                    .iter()
+                    .any(|candidate| deaf.is_all_of(candidate.test, owner))
+            }) {
+                deaf.missing_summary(&owner.name)
             } else {
                 output_not_observed_missing(owner)
             }],
@@ -4007,6 +4017,7 @@ fn classify_change_for_owner_inner<'a>(
                 unreturned_field_store,
                 self_returned_fields,
                 fields_apart: fields_apart.as_ref(),
+                deaf_stand_in: deaf_stand_in.as_ref(),
                 unread_store: unread_store.is_some(),
             },
             SinkAlignmentChange {
@@ -5120,6 +5131,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
+            deaf_stand_in: deaf_stand_in.as_ref(),
             unread_store: unread_store.is_some(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(

@@ -88,24 +88,28 @@ fn is_plain_mock(test: &PythonTest, value: &Expr) -> bool {
     let Expr::Call(call) = value else {
         return false;
     };
-    if !call.args.is_empty() || !call.keywords.is_empty() {
-        return false;
-    }
-    let Some(callee) = expr_full_name(&call.func) else {
-        return false;
-    };
+    call.args.is_empty() && call.keywords.is_empty() && mock_class(test, &call.func).is_some()
+}
+
+/// The class `callee` names when that is one of the three mock classes of
+/// `unittest.mock`.
+pub(in crate::analysis::language::python) fn mock_class(
+    test: &PythonTest,
+    callee: &Expr,
+) -> Option<String> {
+    let callee = expr_full_name(callee)?;
     let (module, class) = callee.rsplit_once('.').unwrap_or(("", &callee));
     if !matches!(class, "Mock" | "MagicMock" | "AsyncMock") {
-        return false;
+        return None;
     }
     let first = callee.split('.').next().unwrap_or(&callee);
     let mut bound = test.imports.iter().filter(|import| {
         import.alias == first || import.alias.is_empty() && import.imported == first
     });
     let (Some(import), None) = (bound.next(), bound.next()) else {
-        return false;
+        return None;
     };
-    !test.constant_rebinding.module_rebinds(first)
+    let is_mock = !test.constant_rebinding.module_rebinds(first)
         && match module {
             "" => {
                 import.imported == class
@@ -116,5 +120,6 @@ fn is_plain_mock(test: &PythonTest, value: &Expr) -> bool {
                     && matches!(import.source_module.as_str(), "unittest" | "")
             }
             _ => false,
-        }
+        };
+    is_mock.then(|| class.to_string())
 }

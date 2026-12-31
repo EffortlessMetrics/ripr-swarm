@@ -23,7 +23,7 @@ use rustpython_parser::text_size::TextRange;
 
 use std::rc::Rc;
 
-mod mock_call_count;
+pub(super) mod mock_call_count;
 #[cfg(test)]
 mod mock_call_count_tests;
 

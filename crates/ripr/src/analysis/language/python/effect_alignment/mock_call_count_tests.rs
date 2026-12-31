@@ -64,6 +64,15 @@ fn a_check_that_a_mock_was_called_tells_no_argument() -> Result<(), String> {
             "from unittest import mock",
             "c = mock.Mock()\nassert f(c, 1) is True\nassert c.send.called",
         ),
+        // Neither reaches the arguments of `send` (#23305).
+        (
+            WITH_SEND,
+            "c = Mock(side_effect=send)\nassert f(c, 1) is True\nassert c.send.called",
+        ),
+        (
+            WITH_CLIENT,
+            "c = Mock(spec=Client)\nassert f(c, 1) is True\nassert c.send.called",
+        ),
     ] {
         assert_eq!(
             class_of(head, body)?,
@@ -92,14 +101,6 @@ fn any_other_use_of_the_mock_keeps_the_credit() -> Result<(), String> {
         (
             WITH_SEND,
             "c = Mock()\nc.send.side_effect = send\nassert f(c, 1) is True\nassert c.send.called",
-        ),
-        (
-            WITH_SEND,
-            "c = Mock(side_effect=send)\nassert f(c, 1) is True\nassert c.send.called",
-        ),
-        (
-            WITH_CLIENT,
-            "c = Mock(spec=Client)\nassert f(c, 1) is True\nassert c.send.called",
         ),
         (
             WITH_CLIENT,
