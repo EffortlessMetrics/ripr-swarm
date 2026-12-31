@@ -32,6 +32,8 @@ mod let_bound_literal_rebound;
 mod let_bound_lone_equality_pin;
 #[path = "let_named_like_owner.rs"]
 mod let_named_like_owner;
+#[path = "let_read_on_changed_lines.rs"]
+mod let_read_on_changed_lines;
 #[path = "lib_root_outside_src_module_identity.rs"]
 mod lib_root_outside_src_module_identity;
 #[path = "lib_root_outside_src_repair_start.rs"]
