@@ -124,6 +124,9 @@ fn evaluate_and_write(
     if let Some(warning) = output::gate::gate_decision_other_commit_warning(&report) {
         eprintln!("ripr gate: {warning}");
     }
+    if let Some(detail) = output::gate::gate_decision_baseline_change(&report) {
+        eprintln!("ripr gate: {detail}");
+    }
     let rendered_json = output::gate::render_gate_decision_json(&report)?;
     let rendered_md = output::gate::render_gate_decision_markdown(&report);
     write_text_file(&options.out, &rendered_json)?;

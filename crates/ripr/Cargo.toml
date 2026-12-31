@@ -45,6 +45,7 @@ test = [
   { name = "backslash_file_name_repair_route", path = "tests/backslash_file_name_repair_route.rs", test = false },
   { name = "badge_json_schema", path = "tests/badge_json_schema.rs", test = false },
   { name = "base_owner_cfg_gates", path = "tests/base_owner_cfg_gates.rs", test = false },
+  { name = "baseline_edited_by_change", path = "tests/baseline_edited_by_change.rs", test = false },
   { name = "baseline_owner_opt_out", path = "tests/baseline_owner_opt_out.rs", test = false },
   { name = "baseline_update_config_error", path = "tests/baseline_update_config_error.rs", test = false },
   { name = "bitflags_trait_receiver", path = "tests/bitflags_trait_receiver.rs", test = false },
