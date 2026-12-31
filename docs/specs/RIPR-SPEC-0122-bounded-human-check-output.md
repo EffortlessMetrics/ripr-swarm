@@ -1684,9 +1684,9 @@ input for which that observable effect would differ, and every other family (a
 scalar return value, an error variant, a field) asks what the changed expression
 produces for each input and to name an input for which the original and changed
 code would differ, never the "other side" of a condition that is not there. It does not
-restate that the classification is unknown as the instruction, and it keeps the
-existing statement that `ripr.toml` has no fixture/builder value mappings and
-the instruction to add or strengthen a test only when the inspection finds a
+restate that the classification is unknown as the instruction, says nothing
+about what `ripr.toml` can or cannot configure (#20306), and keeps the
+instruction to add or strengthen a test only when the inspection finds a
 gap. The wording is static guidance only; it does not claim a runtime outcome.
 The assertion-shaped owner reframing (RIPR-SPEC-0133) is unchanged.
 

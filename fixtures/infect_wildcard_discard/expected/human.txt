@@ -33,9 +33,9 @@ Start here:
     existing tests. Trace their inputs through the local or computed operand (including default and
     empty cases) to see whether the call runs and what it does or changes that a test could observe,
     then name an input for which that observable effect would differ between the original and
-    changed code. ripr.toml does not support fixture/builder value mappings. Add or tighten a test
-    only if this finds a gap; compare old and new code with the project's configured test runner
-    (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+    changed code. Add or tighten a test only if this finds a gap; compare old and new code with the
+    project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may
+    remain unknown
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion weak
     - reach yes: Related tests appear to reach process: process_returns_amount_unchanged
     - propagation unknown: Propagation is not statically obvious from syntax-first analysis

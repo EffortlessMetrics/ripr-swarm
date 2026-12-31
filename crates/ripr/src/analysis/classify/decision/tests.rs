@@ -136,10 +136,22 @@ fn infection_unknown_next_step_only_names_condition_sides_for_predicates() {
         scalar.contains("what the changed expression produces for each"),
         "{scalar}"
     );
-    assert!(
-        scalar.contains("ripr.toml does not support fixture/builder value mappings."),
-        "{scalar}"
-    );
+    // #20306: the user asked about code, so the step says nothing about what
+    // their configuration file cannot do.
+    for family in [
+        ProbeFamily::Predicate,
+        ProbeFamily::MatchArm,
+        ProbeFamily::CallDeletion,
+        ProbeFamily::SideEffect,
+        ProbeFamily::ReturnValue,
+        ProbeFamily::ErrorPath,
+        ProbeFamily::FieldConstruction,
+        ProbeFamily::StaticUnknown,
+    ] {
+        let step = step_for(family, "value");
+        assert!(!step.contains("ripr.toml"), "{step}");
+        assert!(!step.contains("fixture/builder"), "{step}");
+    }
     for family in [
         ProbeFamily::ErrorPath,
         ProbeFamily::FieldConstruction,

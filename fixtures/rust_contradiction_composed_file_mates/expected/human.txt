@@ -34,9 +34,9 @@ Start here:
   Next step: Open the related test, check whether it reaches the changed code, and inspect other
     existing tests. Trace their inputs through the local or computed operand (including default and
     empty cases) to see which side of the changed condition they exercise, then name an input that
-    would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or
-    tighten a test only if this finds a gap; compare old and new code with the project's configured
-    test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+    would exercise the other side. Add or tighten a test only if this finds a gap; compare old and
+    new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The
+    static class may remain unknown
   Evidence: reach yes · infection unknown · propagation yes · observation yes · assertion not established
     - reach yes: Related tests appear to reach is_adult: adult_boundary
     - propagation yes: Changed behavior appears to influence returned value: age >= 18

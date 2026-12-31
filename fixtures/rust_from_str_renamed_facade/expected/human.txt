@@ -24,9 +24,9 @@ Start here:
   Next step: Open the related test, check whether it reaches the changed code, and inspect other
     existing tests. Trace their inputs through the local or computed operand (including default and
     empty cases) to see which match arm each input selects, then name an input that would select the
-    changed arm. ripr.toml does not support fixture/builder value mappings. Add or tighten a test
-    only if this finds a gap; compare old and new code with the project's configured test runner
-    (`cargo test` for ordinary Cargo tests). The static class may remain unknown
+    changed arm. Add or tighten a test only if this finds a gap; compare old and new code with the
+    project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may
+    remain unknown
   File: ./src/unit.rs:9
   Static exposure: unknown (severity: note, confidence 0.43)
   Why unknown: the change reaches something a test can check, but ripr could not tell which inputs would trigger it
