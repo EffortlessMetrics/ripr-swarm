@@ -200,7 +200,7 @@ fn holds_predicate_operator(masked: &str) -> bool {
 fn same_leading_identifier(left: &str, right: &str) -> bool {
     fn leading(text: &str) -> Option<String> {
         crate::analysis::mask_comments_and_strings(text)
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .find(|word| {
                 word.chars()
                     .next()

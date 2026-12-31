@@ -31,6 +31,10 @@ concurrency:
 #   - **Evidence generation is not advisory.** A missing log or exit status, or a
 #     test run that executed zero tests, fails the job. A lane that reports
 #     success while proving nothing is a false-confidence surface.
+#   - **A job that cannot run is skipped, not failed.** The library-test jobs
+#     need the executable a build leg hands over, so they run only when every
+#     leg of `macos-advisory` succeeded. A failed leg leaves them skipped; it
+#     must not start them and fail them on an artifact that was never uploaded.
 #
 # Not a required check. Do not promote it to required until the first runs show
 # which macOS-only failures are real and the lane is stable.
@@ -250,10 +254,19 @@ jobs:
   # The library tests, run from the executable `lib-build` compiled. This is
   # the same test binary `cargo test -p ripr --lib` would run, started the way
   # Cargo starts it: from the package directory with `CARGO_MANIFEST_DIR` set.
+  #
+  # `success()`, not `!cancelled()`: a build leg that fails (the 57-minute step
+  # deadline above all) hands over no executable, and `!cancelled()` started
+  # this job anyway and failed it on the missing artifact. One build timeout
+  # then read as two red jobs, the second saying nothing about the product
+  # (run 52065603306: `macos-advisory-lib-build` failed at its deadline, and
+  # `macos-advisory-lib-tests` failed 47 seconds later fetching an artifact
+  # that was never uploaded). A failed leg leaves this job skipped instead: it
+  # has nothing to run, and the lane's red job is the leg that actually failed.
   macos-advisory-lib-tests:
     name: macos-advisory-lib-tests-${{ matrix.part }}
     needs: macos-advisory
-    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')))
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (success() && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: macos-15
     timeout-minutes: 40
     strategy:

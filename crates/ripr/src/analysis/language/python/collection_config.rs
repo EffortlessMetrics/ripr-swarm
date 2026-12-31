@@ -44,10 +44,18 @@
 //! default, or be named by another file that can run it (`NamedModules::loads`,
 //! #20122).
 //!
-//! Not modelled (credit is unchanged): the default `norecursedirs`, `-k` /
-//! `-m` / `--deselect` selection, other `pytest_collection_modifyitems` bodies, positional
-//! arguments given on the command line, and plugins. Those are named limits of
-//! this pass, not claims that the tests run.
+//! `addopts` `-m` / `-k` expressions and a chain conftest's
+//! `pytest_collection_modifyitems` hook are read by [`selection`] (#17966): a
+//! test they deselect, or one whose selection cannot be settled, is withheld.
+//! A hook `collection_item_filter` reads in full withholds only the tests it
+//! removes.
+//!
+//! Not modelled (credit is unchanged): the default `norecursedirs`,
+//! `--deselect` selection, positional arguments given on the command line,
+//! and plugins. Those are named limits of this pass, not claims that the
+//! tests run.
+
+mod selection;
 
 use super::collection_item_filter::{self, ItemFilter};
 use super::collection_item_keywords::{Carriers, may_add_keyword, project_module};
@@ -63,6 +71,8 @@ use std::path::{Path, PathBuf};
 
 mod runxfail_option;
 use std::sync::Arc;
+
+use selection::{ChainFacts, Expression, FileMarks, ModifyItems, Verdict};
 
 /// Largest configuration file this pass reads; a bigger one is unevaluated.
 const MAX_CONFIG_BYTES: u64 = 1 << 20;
@@ -114,6 +124,7 @@ pub(super) fn apply_collection_config(
     };
     let mut chains: BTreeMap<PathBuf, Vec<(PathBuf, Arc<DirRules>)>> = BTreeMap::new();
     let mut file_reasons: BTreeMap<PathBuf, Option<&'static str>> = BTreeMap::new();
+    let mut file_marks: BTreeMap<PathBuf, FileMarks> = BTreeMap::new();
     let mut named = NamedModules::new(sources);
     let mut plain = PlainClasses::default();
     for test in tests.iter_mut() {
@@ -163,14 +174,40 @@ pub(super) fn apply_collection_config(
         let configured = file_reason
             .or_else(|| nearest_config.and_then(|(_, rules)| rules.test_exclusion(test)));
         // A configured exclusion says more than the module's name does.
-        let reason = configured.or_else(|| {
-            (!test.doctest_example
-                && !module_name_selected(&collected, chain, || {
-                    test.qualified_name.contains('.') && !plain.holds(sources, &collected, test)
+        let reason = configured
+            .or_else(|| {
+                if !chain.iter().any(|(_, rules)| rules.selects_tests()) {
+                    return None;
+                }
+                // The collecting module's marks: a test inherited from another
+                // module is not among them, so its selection stays
+                // unevaluated (its marks come from both files).
+                let marks =
+                    file_marks.entry(collected.clone()).or_insert_with(|| {
+                        match read_source(root, &collected) {
+                            Source::Text(text) => FileMarks::parse(root, &collected, &text),
+                            Source::Missing | Source::Unreadable => FileMarks::unread(),
+                        }
+                    });
+                let facts = ChainFacts {
+                    added_marks: chain
+                        .iter()
+                        .filter_map(|(_, rules)| rules.conftest.as_ref())
+                        .flat_map(|conftest| conftest.added_marks.iter().map(String::as_str))
+                        .collect(),
+                };
+                chain.iter().find_map(|(dir, rules)| {
+                    rules.selection_exclusion(test, &relative_to(&collected, dir), marks, &facts)
                 })
-                && !named.loads(root, &collected, test))
-            .then_some(MODULE_NAME)
-        });
+            })
+            .or_else(|| {
+                (!test.doctest_example
+                    && !module_name_selected(&collected, chain, || {
+                        test.qualified_name.contains('.') && !plain.holds(sources, &collected, test)
+                    })
+                    && !named.loads(root, &collected, test))
+                .then_some(MODULE_NAME)
+            });
         let reason = reason.or_else(|| {
             item_filters
                 .iter()
@@ -364,29 +401,37 @@ impl SessionFilters<'_> {
         found
     }
 
-    /// The project modules a conftest names in `pytest_plugins`.
+    /// Whether a project module that a conftest names in `pytest_plugins` can
+    /// add the keyword, or the conftest cannot be read.
     fn plugins_may_add(&self, conftest: &Path, text: &str, keyword: &str) -> bool {
-        text.contains("pytest_plugins")
-            && string_values(text).iter().any(|module| {
-                project_module(self.root, conftest, module).is_some_and(|plugin| match read_source(
-                    self.root, &plugin,
-                ) {
+        if !text.contains("pytest_plugins") {
+            return false;
+        }
+        let Some(modules) = string_values(text) else {
+            return true;
+        };
+        modules.iter().any(|module| {
+            project_module(self.root, conftest, module).is_some_and(|plugin| {
+                match read_source(self.root, &plugin) {
                     Source::Text(text) => may_add_keyword(&text, keyword),
                     Source::Missing | Source::Unreadable => true,
-                })
+                }
             })
+        })
     }
 }
 
-/// The string literals of a module.
-fn string_values(source: &str) -> Vec<String> {
-    lex(source, Mode::Module)
-        .flatten()
-        .filter_map(|(token, _)| match token {
-            Tok::String { value, .. } => Some(value),
-            _ => None,
-        })
-        .collect()
+/// The string literals of a module, or `None` at the first text the tokenizer
+/// cannot read: at the end of an open bracket it returns the same error for
+/// ever (#22134).
+fn string_values(source: &str) -> Option<Vec<String>> {
+    let mut values = Vec::new();
+    for token in lex(source, Mode::Module) {
+        if let Tok::String { value, .. } = token.ok()?.0 {
+            values.push(value);
+        }
+    }
+    Some(values)
 }
 
 /// Whether `dir` holds a file pytest reads as its configuration. An unreadable
@@ -412,7 +457,9 @@ fn module_name_selected(
     unittest_class: impl FnOnce() -> bool,
 ) -> bool {
     let stem = file_stem(file);
-    let importable = stem.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    let importable = stem
+        .chars()
+        .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     if stem.starts_with("test_") || stem.ends_with("_test") {
         return true;
     }
@@ -543,7 +590,7 @@ fn words_of(text: &str) -> FileWords {
     for line in text.lines() {
         let code = line.split('#').next().unwrap_or(line);
         let words = || {
-            code.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            code.split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                 .filter(|word| !word.is_empty())
                 .map(str::to_string)
         };
@@ -698,6 +745,59 @@ impl DirRules {
             .iter()
             .find_map(|rules| rules.test_exclusion(test))
     }
+
+    /// Whether this directory has an `addopts` expression or a hook that
+    /// selects among collected tests.
+    fn selects_tests(&self) -> bool {
+        self.conftest
+            .as_ref()
+            .is_some_and(|conftest| conftest.modify_items.is_some())
+            || self.configs.iter().any(|rules| {
+                rules.marker_expression.is_some() || rules.keyword_expression.is_some()
+            })
+    }
+
+    /// The reason `addopts -m` / `-k` or the conftest hook withholds `test`.
+    /// The expressions select pytest and unittest tests alike.
+    fn selection_exclusion(
+        &self,
+        test: &PythonTest,
+        relative: &str,
+        marks: &FileMarks,
+        facts: &ChainFacts<'_>,
+    ) -> Option<&'static str> {
+        if let Some(hook) = self.conftest.as_ref().and_then(|c| c.modify_items.as_ref())
+            && hook.affects(test, relative, marks)
+        {
+            return Some(selection::MODIFY_ITEMS);
+        }
+        self.configs.iter().find_map(|rules| {
+            let marker = rules.marker_expression.as_ref().map(|expression| {
+                (
+                    selection::marker_verdict(expression, test, marks, facts),
+                    selection::MARKER_EXPRESSION,
+                )
+            });
+            let keyword = rules.keyword_expression.as_ref().map(|expression| {
+                (
+                    selection::keyword_verdict(expression, test, relative, marks, facts),
+                    selection::KEYWORD_EXPRESSION,
+                )
+            });
+            let verdicts = [marker, keyword];
+            let deselected = verdicts
+                .iter()
+                .flatten()
+                .find_map(|(verdict, reason)| (*verdict == Verdict::Deselected).then_some(*reason));
+            deselected.or_else(|| {
+                verdicts
+                    .iter()
+                    .flatten()
+                    .any(|(verdict, _)| *verdict == Verdict::Unknown)
+                    .then_some(UNEVALUATED_CONFIG)
+            })
+        })
+    }
 }
 
 /// Directory-relative ignores and the optional session item filter of one conftest.
@@ -710,6 +810,10 @@ struct ConftestRules {
     // parametrized test runs, independently of file collection (#19032).
     may_set_runxfail: bool,
     unevaluated: bool,
+    /// A `pytest_collection_modifyitems` hook that can deselect or skip.
+    modify_items: Option<ModifyItems>,
+    /// Mark names the conftest spells while calling `add_marker`.
+    added_marks: Vec<String>,
 }
 
 /// Names whose presence in a statement this pass does not evaluate marks the
@@ -738,10 +842,14 @@ impl ConftestRules {
             && !self.unevaluated
             && self.ignore.is_empty()
             && self.ignore_glob.is_empty()
+            && self.modify_items.is_none()
+            && self.added_marks.is_empty()
     }
 
     fn parse(source: &str) -> Self {
         let mut rules = Self {
+            modify_items: ModifyItems::parse(source),
+            added_marks: selection::conftest_added_marks(source),
             may_set_runxfail: runxfail_option::may_be_set(source),
             ..Self::default()
         };
@@ -755,9 +863,14 @@ impl ConftestRules {
         let Ok(Mod::Module(module)) =
             super::source_facts::parse_module_result(Path::new("conftest.py"), source)
         else {
-            return Self::unevaluated();
+            rules.unevaluated = true;
+            return rules;
         };
         rules.item_filter = ItemFilter::from_module(source, &module.body);
+        if rules.item_filter.is_some() {
+            // The whole hook is read there, so no other test is in doubt.
+            rules.modify_items = None;
+        }
         for stmt in &module.body {
             rules.visit(stmt, source, false);
         }
@@ -1144,18 +1257,7 @@ impl ConfigFormat {
                 let Ok(document) = toml::from_str::<toml::Table>(text) else {
                     return ConfigCandidate::Unsure;
                 };
-                let rules: Vec<IniRules> = tables
-                    .iter()
-                    .filter_map(|path| toml_table(&document, path))
-                    .map(|table| {
-                        IniRules::from_options(
-                            table
-                                .iter()
-                                .map(|(key, value)| (key.clone(), toml_words(value)))
-                                .collect(),
-                        )
-                    })
-                    .collect();
+                let rules = toml_rules(&document, tables);
                 if rules.is_empty() && !inifile_matches_by_presence(name) {
                     ConfigCandidate::Absent
                 } else {
@@ -1181,21 +1283,29 @@ impl ConfigFormat {
                 let Ok(document) = toml::from_str::<toml::Table>(text) else {
                     return vec![IniRules::unevaluated()];
                 };
-                tables
-                    .iter()
-                    .filter_map(|path| toml_table(&document, path))
-                    .map(|table| {
-                        IniRules::from_options(
-                            table
-                                .iter()
-                                .map(|(key, value)| (key.clone(), toml_words(value)))
-                                .collect(),
-                        )
-                    })
-                    .collect()
+                toml_rules(&document, tables)
             }
         }
     }
+}
+
+/// The pytest sections a TOML document writes. `[tool.pytest.ini_options]`
+/// makes `tool.pytest` a table too: with nothing else in it, that table is not
+/// a second section that leaves `python_files` at its default (#22812).
+fn toml_rules(document: &toml::Table, tables: &[&[&str]]) -> Vec<IniRules> {
+    tables
+        .iter()
+        .filter_map(|path| toml_table(document, path))
+        .filter(|table| table.len() != 1 || !table.contains_key("ini_options"))
+        .map(|table| {
+            IniRules::from_options(
+                table
+                    .iter()
+                    .map(|(key, value)| (key.clone(), toml_words(value)))
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 fn toml_table<'a>(document: &'a toml::Table, path: &[&str]) -> Option<&'a toml::Table> {
@@ -1323,6 +1433,10 @@ struct IniRules {
     warnings_filtered: bool,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
+    /// The last `-m` expression of `addopts` (pytest keeps the last one).
+    marker_expression: Option<Expression>,
+    /// The last `-k` expression of `addopts`.
+    keyword_expression: Option<Expression>,
     unevaluated: bool,
     /// `addopts` contains `-c` / `--rootdir` / `--config-file`, so pytest may
     /// not be using this file as the inifile.
@@ -1498,6 +1612,24 @@ impl IniRules {
                         .iter()
                         .any(|prefix| name.starts_with(prefix));
                 }
+            } else if let Some((kind, attached)) = selection_option(word) {
+                let text = match attached {
+                    Some(text) => Some(text.to_string()),
+                    None => {
+                        let value = words.get(index).cloned();
+                        index += usize::from(value.is_some());
+                        value
+                    }
+                };
+                match text {
+                    None => self.unevaluated = true,
+                    // An empty expression selects everything, as in pytest.
+                    Some(text) if text.trim().is_empty() => *self.selection_slot(kind) = None,
+                    Some(text) => match Expression::parse(&text) {
+                        Some(expression) => *self.selection_slot(kind) = Some(expression),
+                        None => self.unevaluated = true,
+                    },
+                }
             } else if word.starts_with('-') {
                 // `-o name=value` and `-c file` rewrite configuration.
                 if word.starts_with("-o") || word.starts_with("-c") {
@@ -1513,6 +1645,14 @@ impl IniRules {
         self.warnings_filtered |= words
             .iter()
             .any(|word| word.starts_with("-W") || word.starts_with("--pythonwarnings"));
+    }
+
+    fn selection_slot(&mut self, kind: char) -> &mut Option<Expression> {
+        if kind == 'm' {
+            &mut self.marker_expression
+        } else {
+            &mut self.keyword_expression
+        }
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
@@ -1630,6 +1770,22 @@ impl IniRules {
         }
         None
     }
+}
+
+/// A short option that selects by marker (`-m`) or keyword (`-k`): its
+/// letter, and the expression when it is attached (`-mslow`). The letter may
+/// follow value-less short flags (`-qm`).
+fn selection_option(word: &str) -> Option<(char, Option<&str>)> {
+    let letters = word
+        .strip_prefix('-')
+        .filter(|rest| !rest.starts_with('-'))?;
+    let at = letters.find(|ch| !"qvxsl".contains(ch))?;
+    let kind = letters[at..]
+        .chars()
+        .next()
+        .filter(|ch| *ch == 'm' || *ch == 'k')?;
+    let attached = &letters[at + 1..];
+    Some((kind, (!attached.is_empty()).then_some(attached)))
 }
 
 /// A `norecursedirs` entry with an interior `/` that holds no glob
