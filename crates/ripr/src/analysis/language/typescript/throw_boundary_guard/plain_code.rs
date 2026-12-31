@@ -53,6 +53,9 @@ struct Accept {
     /// built-in errors with a literal message written in this file, which the
     /// repeated-text rule reads.
     named_errors: bool,
+    /// Whether a function of the file may throw at all: a function that the
+    /// code only makes, returns or stores counts as called.
+    any_function: bool,
 }
 
 /// The names the owner's file declares at its top level.
@@ -84,6 +87,19 @@ impl<'x, 'a> Module<'x, 'a> {
                 .iter()
                 .any(|(name, _)| *name == owner)
                 && (line(span.start)?..=line(span.end)?).contains(&owner_line);
+        }
+        // A statement of the file may put a function into a value it names.
+        for statement in program {
+            let Statement::ExpressionStatement(item) = statement else {
+                continue;
+            };
+            let code = source.get(item.span.start as usize..item.span.end as usize)?;
+            for (name, found) in &mut module.names {
+                if matches!(found, TopLevel::Data | TopLevel::Function(..)) && mentions(code, name)
+                {
+                    *found = TopLevel::Other;
+                }
+            }
         }
         owner_found.then_some(module)
     }
@@ -187,14 +203,14 @@ impl<'x, 'a> Module<'x, 'a> {
     /// comment counts as well.
     pub(super) fn may_throw_from(&self, code: &str) -> bool {
         self.names.iter().any(|(name, _)| {
-            let mentioned = code.match_indices(name).any(|(at, _)| {
-                !code[..at].ends_with(super::is_identifier_char)
-                    && !code[at + name.len()..].starts_with(super::is_identifier_char)
-            });
-            mentioned
+            mentions(code, name)
                 && match self.get(name) {
                     Some(TopLevel::Function(params, statements)) => {
-                        let mut reader = Reader::new(Some(self), Accept::default());
+                        let accept = Accept {
+                            any_function: true,
+                            ..Accept::default()
+                        };
+                        let mut reader = Reader::new(Some(self), accept);
                         reader.body(params, &[], statements).is_none()
                     }
                     Some(TopLevel::Other) => true,
@@ -214,6 +230,14 @@ impl<'x, 'a> Module<'x, 'a> {
             first
         })
     }
+}
+
+/// Whether `name` stands in `code` as a whole word.
+fn mentions(code: &str, name: &str) -> bool {
+    code.match_indices(name).any(|(at, _)| {
+        !code[..at].ends_with(super::is_identifier_char)
+            && !code[at + name.len()..].starts_with(super::is_identifier_char)
+    })
 }
 
 /// A value without its parentheses and type assertions.
@@ -425,6 +449,18 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
         self.block(statements)
     }
 
+    /// The body of a function that the code makes, read as if it were called.
+    fn function_body(
+        &mut self,
+        params: &'x FormalParameters<'a>,
+        statements: &'x [Statement<'a>],
+    ) -> Option<()> {
+        let outer = self.names.len();
+        self.body(params, &[], statements)?;
+        self.names.truncate(outer);
+        Some(())
+    }
+
     fn block(&mut self, statements: &'x [Statement<'a>]) -> Option<()> {
         let outer = self.names.len();
         for statement in statements {
@@ -492,6 +528,16 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
             // A helper of the file that throws a literal message.
             Statement::ThrowStatement(throw) if self.accept.named_errors && self.depth > 0 => {
                 self.literal_error(&throw.argument)?;
+            }
+            // An imported function may be handed it, and so may a caller of
+            // a function of the file.
+            Statement::FunctionDeclaration(function)
+                if self.accept.any_function || self.accept.named_errors =>
+            {
+                if function.r#async || function.generator {
+                    return None;
+                }
+                self.function_body(&function.params, &function.body.as_ref()?.statements)?;
             }
             Statement::FunctionDeclaration(_)
             | Statement::EmptyStatement(_)
@@ -691,9 +737,22 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                 Kind::Any
             }
             // Nothing that is read here runs it. An imported function may.
-            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
-                if !self.accept.named_errors =>
-            {
+            Expression::ArrowFunctionExpression(arrow) if !self.accept.named_errors => {
+                if self.accept.any_function {
+                    if arrow.r#async {
+                        return None;
+                    }
+                    self.function_body(&arrow.params, &arrow.body.statements)?;
+                }
+                Kind::Any
+            }
+            Expression::FunctionExpression(function) if !self.accept.named_errors => {
+                if self.accept.any_function {
+                    if function.r#async || function.generator {
+                        return None;
+                    }
+                    self.function_body(&function.params, &function.body.as_ref()?.statements)?;
+                }
                 Kind::Any
             }
             Expression::AssignmentExpression(item) => {

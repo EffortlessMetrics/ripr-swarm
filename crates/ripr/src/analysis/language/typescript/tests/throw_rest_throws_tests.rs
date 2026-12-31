@@ -100,7 +100,7 @@ fn a_built_in_that_can_throw_after_the_guard_withdraws_the_check() -> Result<(),
     for rest in [
         "const out: any[] = [];\n  out.length = 9 - n;\n  return out;",
         "const d = n > 9 ? 0n : 1n;\n  return 100n / d;",
-        "const box = { get size(): number { throw new RangeError(\"x\"); } };\n  return box.size;",
+        "const box = { get size(): number { return new Array(-1).length; } };\n  return box.size;",
         "return Array(9 - n);",
         "return n.toString(n * 20);",
         "return n.toPrecision(n * 20);",
@@ -173,6 +173,63 @@ fn a_thrower_of_the_file_that_is_not_called_by_name_withdraws_the_check() -> Res
     ));
     rows.push((EVEN, LIMIT, "return [n].map(even);", "toThrow(LimitError)"));
     expect_class(ExposureClass::WeaklyExposed, &rows)
+}
+
+/// A function that a helper only makes and hands back may still be run.
+#[test]
+fn a_thrower_that_a_helper_of_the_file_hands_back_withdraws_the_check() -> Result<(), String> {
+    const ERROR: &str = "Error(\"big\")";
+    const SNAPSHOT: &str = "toThrowErrorMatchingInlineSnapshot(`[Error: big]`)";
+    let mut rows = Vec::new();
+    for (made, call) in [
+        (
+            "function make() {\n  return (x: number) => {\n    if (x % 2 === 0) throw new LimitError(\"odd\");\n    return x;\n  };\n}",
+            "return make()(n);",
+        ),
+        (
+            "const make = () => function (x: number) {\n  throw new LimitError(\"odd\");\n};",
+            "return make()(n);",
+        ),
+        (
+            "function make() {\n  return {\n    run(x: number) {\n      throw new LimitError(\"odd\");\n    },\n  };\n}",
+            "return make().run(n);",
+        ),
+        (
+            "function make() {\n  return [(x: number) => {\n    throw new LimitError(\"odd\");\n  }];\n}",
+            "return make()[0](n);",
+        ),
+        (
+            "function make() {\n  function inner(x: number) {\n    throw new LimitError(\"odd\");\n  }\n  return inner;\n}",
+            "return make()(n);",
+        ),
+        (
+            "function make() {\n  return function (x: number) {\n    throw new LimitError(\"odd\");\n  };\n}",
+            "return new (make() as any)(n);",
+        ),
+        (
+            "const table: any = {};\ntable.run = (x: number) => {\n  throw new LimitError(\"odd\");\n};",
+            "return table.run(n);",
+        ),
+    ] {
+        let beside = format!("export class LimitError extends Error {{}}\n{made}");
+        rows.push((beside.clone(), LIMIT, call, "toThrow(LimitError)"));
+        let plain = beside.replace("new LimitError(\"odd\")", "new Error(\"big\")");
+        rows.push((plain, ERROR, call, SNAPSHOT));
+    }
+    let rows = rows
+        .iter()
+        .map(|(beside, thrown, rest, check)| (beside.as_str(), *thrown, *rest, *check))
+        .collect::<Vec<_>>();
+    expect_class(ExposureClass::WeaklyExposed, &rows)?;
+    // What it hands back cannot throw.
+    let beside = "export class LimitError extends Error {}\nfunction make() {\n  return (x: number) => x * 2;\n}";
+    expect_class(
+        ExposureClass::Exposed,
+        &[
+            (beside, LIMIT, "return make()(n);", "toThrow(LimitError)"),
+            (beside, ERROR, "return make()(n);", SNAPSHOT),
+        ],
+    )
 }
 
 #[test]
