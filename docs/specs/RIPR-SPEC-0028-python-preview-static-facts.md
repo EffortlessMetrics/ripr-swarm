@@ -2041,6 +2041,21 @@ decides nothing, and the finding keeps its verdict. So do `__class__`,
 `__bases__` or `eval` in the owner module, a call nesting deeper than 16, more
 than 4096 calls, and any name, call, operator or value outside that model.
 
+For a changed module function, the same evaluator also reads a scalar from
+`return [f("value") for f in (str,)][0]` (#19111). The iterable is a
+one-element tuple or list containing the unshadowed builtin `str`, `int` or
+`bool`. The target calls that constructor on one literal of the same type.
+There is one generator, no filter and the index is the integer zero. Both
+sides must qualify. The owning module has an unambiguous import path and
+contains only strings and plain function definitions. The function may
+define plain nested functions before its return. It accepts positional
+arguments with optional literal defaults, and the call supplies only
+literals within its declared arity. A possible competing binding or
+workspace write to the constructor withholds this reading. Access to the
+implicit `__builtins__` mapping in another file also withholds it because
+that file can replace a constructor through the mapping. The assertion
+must still pass on the old result and fail on the new result.
+
 Reflection refuses the credit wherever it appears, in the owner module or in
 any other workspace file: a reflective spelling (`getattr`, `dir`,
 `getmembers`, `locals`, `inspect`, `gc`, `exec`, `compile`, `attrgetter`,
@@ -2623,6 +2638,15 @@ case with a starred item or any other value leaves that call unread.
 Where such rows still leave the boundary unplaced (a parameter the owner
 changes first, an owner that calls itself), the finding fails closed like one
 with an unread input.
+Such rows are not taken for every call when another test runs the owner in a
+way they do not show (#21949): a caller that a test with a strong assertion calls,
+a test helper module that such a test uses, a test that names the owner without
+calling it there (`run = pick`), or a setup hook, a fixture or other code outside
+the test functions that names the owner. Rows like direct calls that never reach
+the changed line keep it `weakly_exposed` beside
+such a test. The finding then names that way and no missing input, and carries
+no repair card: ripr does not read which inputs the test passes. A caller that
+only forwards its arguments is read as calls of the owner.
 When no strong related call binds a literal
 argument, static evidence cannot see the activating input either way. If a
 strong related test does make a recognized owner call but passes its inputs in
@@ -3866,7 +3890,26 @@ observes its own call only.
 The arithmetic rule needs every input the tests pass, and stands down when code
 outside the test functions names the changed function (#16973). A helper whose
 every call was replaced is not such code: its calls are read in the tests
-(#22204). It still is when nothing in the file called it, when a call of its
+(#22204). Neither is a function that nothing can run: one `def` or `async def`
+at module level with no decorator, a name that pytest and unittest do not run
+by themselves (not `test...`, `setup...`, `teardown...`, `pytest_...`,
+`load_tests` or a name that starts with two underscores), and no other spelling
+anywhere in the file, comments and strings included. A file that reads its own
+names at run time (`globals()`, `locals()`, `vars()`, `dir()`, `exec`, `eval`,
+`sys.modules`, `inspect`, `__import__`, `import_module`, `__dict__`,
+`f_globals`, `__globals__`, `run_path`, `run_module`, a `.module` attribute, a
+star import, a module `__getattr__`, a `setattr` whose target is not read) has
+no such function. Its body is read again when a pytest setting in a folder
+above the file names `python_functions` or cannot be evaluated, since the
+function may be a test there, and when something outside the file may run it:
+another Python file of the run spells the test file's name, in an import, a
+string or anywhere else; the test file's name is not one word, which no such
+search finds; any file of the run reaches test modules without naming them
+(`.module`, `session.items`, `run_path`, `run_module`, `__globals__`); or a
+file of the run was refused or could not be read. A caller in a file the run
+never lists (a doctest text file, a folder the walk skips, an installed
+plugin) is not seen. A method that nothing
+calls is still such code. A helper is still such code when a call of its
 simplest shape was read beside one that stayed, or when another test file may
 call it: an import statement of that file, at any depth, names this file or a
 folder of its path that has `test` in its name. A helper handed on another way,
@@ -3904,6 +3947,16 @@ and seen only through its call in the test body, a discriminating call under
 a non-strong oracle (`assert not pick(0, 3)`), and an owner doctest the
 reader does not see. The change is only `exposed` to `weakly_exposed`, the
 conservative direction.
+
+### A condition that becomes a comparison (#23015)
+
+A call on the new bound is no witness when the old condition was no comparison
+and took the same branch for it: `not total` to `total <= 0`, tested with `0`,
+differs only for a negative number. When every strong related call can be read
+and gives the old and the new condition the same truth value, the finding is
+`weakly_exposed`. It names the missing input only where no test reaches the
+function through other code. A call the edit turns, or one that cannot be read,
+keeps the existing verdict.
 
 ### Compound and `self.<attr>` operands (#11890)
 

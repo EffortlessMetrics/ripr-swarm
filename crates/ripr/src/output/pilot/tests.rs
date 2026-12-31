@@ -121,6 +121,7 @@ fn pilot_context(artifacts: &PilotArtifacts) -> PilotSummaryContext<'_> {
 
 fn python_repair_card() -> PythonRepairCard {
     PythonRepairCard {
+        line_break_names: Default::default(),
         card_version: "python_repair_card.v1".to_string(),
         source: "check_python_preview".to_string(),
         canonical_gap_id:

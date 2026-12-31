@@ -1,0 +1,2 @@
+crates/ripr/tests/after_phase_check_reading.rs|Command::new|2|23045-after-phase-check-reading|Fixture setup runs local git (init/commit) in a temp repository and the built ripr binary (pilot, agent repair, check) against it; no shell or network.
+crates/ripr/tests/after_phase_check_reading.rs|use std::process::Command|1|23045-after-phase-check-reading|Imports the process command used to run local git and the built ripr binary in the temp repository.

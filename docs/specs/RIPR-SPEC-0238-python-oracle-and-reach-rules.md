@@ -395,8 +395,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    If EVERY
    strong `exact_error_variant` assertion of the strong related tests is a
    `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with a
-   literal pattern made of literal characters (`.` is read as the regex
-   wildcard) that matches both messages, the patterns pin only the exception
+   pattern, written as a literal or as `re.escape("...")`, that matches both
+   messages (`re.search` reading: characters, `.`, `\d` `\w` `\s` and their
+   opposites, sets, escaped punctuation, counts, anchors and uncounted
+   groups, #17973, #20809), the patterns pin only the exception
    class and the finding is `weakly_exposed` with missing discriminator
    `message "<new message>"`. A literal pattern that matches NEITHER message
    cannot pass against the changed raise before or after the edit. The
@@ -468,7 +470,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    the test and the owner. In the two-step
    `name = "..."` form, the enclosing-block conditions are read at the
    resolved `raise Exc(name)` line, not the changed assignment. One pattern that matches exactly one of the two
-   messages, regex syntax in a pattern, a non-literal pattern, a comparison of
+   messages, other regex syntax (alternatives, counted groups, look-around,
+   back-references, `\b`, flags), any regex syntax where the changed `raise`
+   has several arguments and the test names the caught exception again after
+   the `with` header, a computed pattern, a comparison of
    `str(exc.value)`, an unreadable interpolated message (a call, subscript or
    operator value, a changed value, or an unreadable `%` / `format`
    specifier), an exception class change and a
@@ -1840,6 +1845,19 @@ build the object, set its fields and return it, and the test may only bind the
 result and read its fields. The class has no base, hook, property of that name
 or computed use of the changed argument, and the argument is a name or a
 literal in both versions. Anything else keeps the credit.
+
+The changed-sink-token branch does not credit a changed method from the
+same-named method of another class (#23094). `message = FileError("q").format_message()` with
+`assert message == ".."` reads nothing of a changed `return self.message` in
+`NoOption.format_message`, although the test spells `message`. This holds when
+everything the assertion reads is a literal or the result of that method on an
+object the test builds from a top-level class of the owner's file, imported
+from that file or from a package that re-exports the changed class, and every
+use of the method's name in the test is such a call. The class may not descend
+from the changed one, its bases must be readable, and neither it nor a base may
+name the changed class, a function that leads to it, or run the method, or a
+value it was given, on another object. The credit also stays when the test
+names the changed class, a subclass of it or such a function.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or
