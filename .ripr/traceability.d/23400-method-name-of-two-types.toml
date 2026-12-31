@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0158"
 tests = [
-  "crates/ripr/tests/rust_other_types_method.rs",
+  "crates/ripr/tests/rust_shared_method_name.rs",
 ]
 code = [
   "crates/ripr/src/analysis/classify/helper_transfer/shared_method_name.rs",
