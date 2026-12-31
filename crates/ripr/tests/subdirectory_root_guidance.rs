@@ -291,6 +291,12 @@ fn walk(name: &str, package: &str) -> Result<(), String> {
         &format!("inside the Cargo package at {}", shown(&member)?),
     )?;
     assert_commands(&doctor, &source, &root)?;
+    // Doctor's checks describe the selected directory, so it names the
+    // doctor run that checks the recommended root; that run has no such line.
+    // `assert_commands` above replayed it and held it to the package root.
+    assert_contains(&doctor, "`ripr doctor --root ")?;
+    let at_root = run(RIPR, &source, &["doctor", "--root", &shown(&root)?])?;
+    assert_absent(&at_root, "Analysis root:")?;
 
     let init = run(RIPR, &source, &["init"])?;
     assert_contains(&init, &format!("the analysis root is `{}`", shown(&root)?))?;
