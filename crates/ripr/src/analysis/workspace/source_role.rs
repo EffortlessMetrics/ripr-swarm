@@ -103,6 +103,9 @@ pub(crate) struct SourceRoleContext {
     /// entries, plus the asked-about `src/` modules only such a target
     /// compiles (`apply_module_graph_evidence`, #21212).
     pub(crate) declared_bench_targets: BTreeSet<PathBuf>,
+    /// Relative paths of the files of demo packages below an `examples/`
+    /// folder (`super::example_packages`, #23450).
+    pub(crate) example_package_files: BTreeSet<PathBuf>,
     /// Relative paths opted in via `[analysis] production_like_targets`.
     pub(crate) production_like_targets: BTreeSet<PathBuf>,
     /// Relative paths registered via `[analysis.test_harnesses]` (#3532):
@@ -162,6 +165,9 @@ pub(crate) fn classify_with(path: &Path, context: &SourceRoleContext) -> SourceR
     }
     if context.declared_bench_targets.contains(&normalized) {
         return SourceRole::BenchEvidence;
+    }
+    if context.example_package_files.contains(&normalized) {
+        return SourceRole::ExampleEvidence;
     }
     classify(&normalized)
 }

@@ -5,6 +5,7 @@ mod classify;
 mod discover;
 mod enclosing;
 mod enclosing_package;
+mod example_packages;
 mod module_graph;
 mod named_dependent_scope;
 mod path_dependencies;

@@ -200,6 +200,7 @@ test = [
   { name = "everyday_shape_credit", path = "tests/everyday_shape_credit.rs", test = false },
   { name = "evidence_only_change", path = "tests/evidence_only_change.rs", test = false },
   { name = "evidence_refusal_next_step", path = "tests/evidence_refusal_next_step.rs", test = false },
+  { name = "example_packages", path = "tests/example_packages.rs", test = false },
   { name = "expect_test_owner_pins", path = "tests/expect_test_owner_pins.rs", test = false },
   { name = "explain_assertions_not_observing", path = "tests/explain_assertions_not_observing.rs", test = false },
   { name = "explain_location_miss_cause", path = "tests/explain_location_miss_cause.rs", test = false },

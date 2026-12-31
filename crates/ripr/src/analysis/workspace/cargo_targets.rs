@@ -1884,6 +1884,8 @@ where
             }
         }
     }
+    context.example_package_files =
+        super::example_packages::example_package_files(workspace_root, &files, &context);
     context
 }
 
