@@ -912,7 +912,7 @@ fn default_exported_locals(body: &[Statement<'_>]) -> std::collections::HashSet<
 
 /// The class a module exports under its own name and as `default` too:
 /// `export class Cart {}` or `export { Cart }` beside `export default Cart;`
-/// (#LATER). Its methods carry no `class_default_export` marker, so a default
+/// (#23428). Its methods carry no `class_default_export` marker, so a default
 /// import of the module is read as the import of that name. The name has to
 /// be one top-level class that the file never writes.
 pub(crate) fn class_exported_as_default_too(body: &[Statement<'_>]) -> Option<String> {

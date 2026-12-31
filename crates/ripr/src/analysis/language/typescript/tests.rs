@@ -23098,6 +23098,9 @@ mod module_value_read_tests;
 mod namespace_reexport_tests;
 mod nest_testing_module_tests;
 mod nested_callback_tests;
+
+mod named_and_default_class_tests;
+
 mod nullish_chain_tests;
 mod object_key_change_tests;
 mod object_member_hook_spy_tests;

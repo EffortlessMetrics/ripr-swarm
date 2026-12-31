@@ -1973,6 +1973,7 @@ impl ReExportIndex {
                 let namespace_target = (!import.namespace)
                     .then_some(import.imported.as_deref())
                     .flatten()
+                    .filter(|imported| *imported != "default")
                     .and_then(|imported| {
                         let module = normalized_relative_import_module(
                             &test.file,
@@ -2488,7 +2489,6 @@ impl ReExportIndex {
                 let target = (!import.namespace)
                     .then_some(import.imported.as_deref())
                     .flatten()
-                    .filter(|imported| *imported != "default")
                     .and_then(|imported| {
                         let module = normalized_relative_import_module(
                             &test.file,
@@ -2860,7 +2860,7 @@ pub(crate) struct ModuleExportFacts {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) commonjs_class_aliases: Vec<(String, String)>,
     /// The class the module exports under its own name and as `default` too
-    /// (#LATER).
+    /// (#23428).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) named_default_class: Option<String>,
     /// Unique first-statement const binding from a direct, single-key require destructure.
