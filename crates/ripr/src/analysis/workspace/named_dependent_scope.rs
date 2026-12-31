@@ -63,14 +63,13 @@ pub(crate) fn composes_modules(bytes: &[u8]) -> bool {
 
 /// Whether the attribute whose text after the opening bracket `rest` starts
 /// with may hold the word `path` outside a string, without which a `cfg_attr`
-/// loads no file (`#[cfg_attr(ci, serial)]`, #23263). A raw string, a character
-/// literal, a comment or a missing bracket is not read and counts.
+/// loads no file (`#[cfg_attr(ci, serial)]`, #23263). A character literal, a
+/// comment or a missing bracket is not read and counts.
 fn attribute_may_say_path(rest: &[u8]) -> bool {
     let mut depth = 0usize;
     let mut at = 0;
     while let Some(byte) = rest.get(at) {
         match byte {
-            b'"' if at > 0 && matches!(rest[at - 1], b'#' | b'r') => return true,
             b'"' => {
                 at += 1;
                 while let Some(inner) = rest.get(at).filter(|inner| **inner != b'"') {
@@ -90,6 +89,13 @@ fn attribute_may_say_path(rest: &[u8]) -> bool {
                     return true;
                 }
                 at += word;
+                if matches!(&rest[at - word..at], b"r" | b"br" | b"cr") {
+                    match raw_string_end(rest, at) {
+                        RawString::EndsAt(end) => at = end,
+                        RawString::Open => return true,
+                        RawString::NotOne => {}
+                    }
+                }
                 continue;
             }
             _ => {}
@@ -97,6 +103,36 @@ fn attribute_may_say_path(rest: &[u8]) -> bool {
         at += 1;
     }
     true
+}
+
+/// What follows an `r`, `br` or `cr` in an attribute.
+enum RawString {
+    /// A raw string that ends before this byte.
+    EndsAt(usize),
+    /// A raw string with no end.
+    Open,
+    /// Something else, such as the raw identifier `r#path`.
+    NotOne,
+}
+
+/// The raw string whose hashes or quote start at byte `at` of `rest`.
+fn raw_string_end(rest: &[u8], at: usize) -> RawString {
+    let hashes = rest[at..].iter().take_while(|byte| **byte == b'#').count();
+    let start = at + hashes + 1;
+    if rest.get(start - 1) != Some(&b'"') {
+        return RawString::NotOne;
+    }
+    (start..rest.len())
+        .find(|end| {
+            rest[*end] == b'"'
+                && rest[end + 1..]
+                    .iter()
+                    .take(hashes)
+                    .filter(|byte| **byte == b'#')
+                    .count()
+                    == hashes
+        })
+        .map_or(RawString::Open, |end| RawString::EndsAt(end + 1 + hashes))
 }
 
 fn skip_attribute_head_comments(bytes: &[u8], mut at: usize) -> usize {

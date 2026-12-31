@@ -81,6 +81,15 @@ fn a_cfg_attr_that_never_says_path_composes_nothing() {
             true,
         ),
         ("#[cfg_attr(a, doc = r\"]\", path = \"b.rs\")] mod m;", true),
+        (
+            "#[cfg_attr(a, doc = r##\"\"# ]\"##, path = \"b.rs\")] mod m;",
+            true,
+        ),
+        ("#[cfg_attr(a, doc = r#\"never closed\")] mod m;", true),
+        (
+            "#[cfg_attr(a, r#case(r#\"a\"path]\"#, br\"path\"))] mod m;",
+            false,
+        ),
         ("#[cfg_attr(a, /* ] */ path = \"b.rs\")] mod m;", true),
         ("#[cfg_attr(a, b(']'), path = \"b.rs\")] mod m;", true),
         ("#[cfg_attr(a, b", true),
