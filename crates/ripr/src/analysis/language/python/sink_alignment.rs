@@ -2370,8 +2370,10 @@ pub(super) fn sink_alignment_and_rows(
             && helper_owner_supported(unit)
             && fstring_credit_ok(unit)
             && !fields_apart.is_some_and(|apart| {
-                unit.test
-                    .is_some_and(|test| apart.is_all_read_by(&unit.text, &test.body_text))
+                unit.test.is_some_and(|test| {
+                    apart.is_all_read_by(&unit.text, &test.body_text)
+                        && apart.holds_for(test, owner)
+                })
             })
             && !expected_computed_through_owner(&unit.text, &owner_reference_tokens)
             && !owner_call_only_inside_opaque_wrapper(&unit.text, &owner_reference_tokens)

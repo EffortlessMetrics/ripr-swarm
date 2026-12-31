@@ -390,20 +390,7 @@ impl UnreadStore {
     /// `Some(())` when nothing in `test` can see the store.
     fn unread_in(&self, test: &PythonTest, owner: &PythonOwner) -> Option<()> {
         let (_, body) = parse_test_function_scope(&test.body_text)?;
-        // A call on a receiver the test rebuilds is credited as an owner
-        // call, so it is one here too (#20533).
-        let names = owner_call_names_by_class(test, owner);
-        let mut calls: Vec<OwnerCall> = Vec::new();
-        visit_exprs_in_statements(&body, &mut |expr| {
-            if let Expr::Call(call) = expr
-                && dotted(&call.func).is_some_and(|callee| names.contains(&callee))
-            {
-                calls.push(OwnerCall {
-                    range: call.range(),
-                    arguments: bind_arguments(call, owner),
-                });
-            }
-        });
+        let calls = owner_calls(test, owner, &body);
         if calls.is_empty() {
             return None;
         }
@@ -413,15 +400,7 @@ impl UnreadStore {
             body: &body,
             calls: &calls,
         };
-        for call in &calls {
-            for name in &self.numeric {
-                let argument = match call.argument(name)? {
-                    Argument::Given(expr) => expr.clone(),
-                    Argument::Default => default_of(owner, name)?,
-                };
-                view.always_number(&argument).then_some(())?;
-            }
-        }
+        view.numbers_passed(owner, &self.numeric)?;
         match self.root {
             Root::Local => Some(()),
             Root::Module => {
@@ -1257,6 +1236,45 @@ fn slot_is_number(value: &Expr, steps: &[Step]) -> bool {
     }
 }
 
+/// Whether every call of the owner in `test` passes a written-out number for
+/// each of `parameters`. `false` when the test makes no such call.
+pub(super) fn passes_numbers(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    parameters: &[String],
+) -> bool {
+    let Some((_, body)) = parse_test_function_scope(&test.body_text) else {
+        return false;
+    };
+    let calls = owner_calls(test, owner, &body);
+    let view = TestView {
+        test,
+        bound: body_bound_names(&body),
+        body: &body,
+        calls: &calls,
+    };
+    !calls.is_empty() && view.numbers_passed(owner, parameters).is_some()
+}
+
+/// The calls `body` makes on the owner, with the parameters they bind.
+fn owner_calls(test: &PythonTest, owner: &PythonOwner, body: &[Stmt]) -> Vec<OwnerCall> {
+    // A call on a receiver the test rebuilds is credited as an owner call, so
+    // it is one here too (#20533).
+    let names = owner_call_names_by_class(test, owner);
+    let mut calls = Vec::new();
+    visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && dotted(&call.func).is_some_and(|callee| names.contains(&callee))
+        {
+            calls.push(OwnerCall {
+                range: call.range(),
+                arguments: bind_arguments(call, owner),
+            });
+        }
+    });
+    calls
+}
+
 /// How one owner call binds a parameter.
 enum Argument<'a> {
     Given(&'a Expr),
@@ -1393,6 +1411,20 @@ impl TestView<'_> {
             },
             _ => None,
         })
+    }
+
+    /// `Some(())` when each owner call passes a number for each parameter.
+    fn numbers_passed(&self, owner: &PythonOwner, parameters: &[String]) -> Option<()> {
+        for call in self.calls {
+            for name in parameters {
+                let argument = match call.argument(name)? {
+                    Argument::Given(expr) => expr.clone(),
+                    Argument::Default => default_of(owner, name)?,
+                };
+                self.always_number(&argument).then_some(())?;
+            }
+        }
+        Some(())
     }
 
     /// Whether `value` is a number on every run of the test.
@@ -1609,7 +1641,16 @@ fn values_raise_alike(old: &Store, new: &Store, into_slice: bool) -> Option<Vec<
             return None;
         }
     }
-    for (value, other) in [(&old.value, &new.value), (&new.value, &old.value)] {
+    expressions_raise_alike(&old.value, &new.value)
+}
+
+/// [`values_raise_alike`] for two expressions.
+pub(super) fn expressions_raise_alike(old: &Expr, new: &Expr) -> Option<Vec<String>> {
+    let mut numeric = Vec::new();
+    if shape(old, false)? == shape(new, false)? {
+        return Some(numeric);
+    }
+    for (value, other) in [(old, new), (new, old)] {
         let mut shared = Vec::new();
         walk_expr(other, &mut |inner| {
             shared.extend(shape(inner, true));
