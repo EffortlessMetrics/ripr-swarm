@@ -731,17 +731,27 @@ fn classify_with_owner(
     // #5334: a test that pins the whole text of a function's error reaches the
     // `Display` line that writes it, though it names neither.
     let display_text_flow = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
-        let (flow, tests) = evaluate_display_text_flow(
+        let reading = evaluate_display_text_flow(
             probe,
             owner,
             changed,
             index,
             candidate_index.owner_pin_syntax(),
             candidate_index.module_declarations(),
-            workspace_complete,
+            workspace_complete && candidate_index.changed_line_counts().is_some(),
         )?;
-        put_first(&mut related_tests, tests, RelationReason::HelperOwnerCall);
-        Some(flow)
+        related_tests.retain(|(test, _)| {
+            !reading
+                .renamed
+                .iter()
+                .any(|renamed| std::ptr::eq(*renamed, *test))
+        });
+        put_first(
+            &mut related_tests,
+            reading.tests,
+            RelationReason::HelperOwnerCall,
+        );
+        reading.flow
     });
     // #5334: a test that parses the text of a changed `from_str` arm notices it,
     // though it may name neither.
@@ -1076,7 +1086,7 @@ fn classify_with_owner(
                 index,
                 None,
                 context.owner_file_changed_lines.as_deref(),
-                None,
+                super::classify::OldOwner::default(),
             )?;
             Some(returned)
         })
@@ -1107,6 +1117,10 @@ fn classify_with_owner(
         .zip(owner_fn)
         .filter(|_| context.owner_sole_change.is_none())
         .and_then(|(changed, owner)| owner_old_body(changed, owner, probe.location.line));
+    context.owner_whole_old_body = changed_file
+        .zip(owner_fn)
+        .filter(|_| context.owner_sole_change.is_none())
+        .map(|(changed, owner)| owner_old_body(changed, owner, owner.end_line));
     context.owner_suffix_unchanged = changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
         let after = |at: usize| at > probe.location.line && at <= owner.end_line + 1;
         !changed
