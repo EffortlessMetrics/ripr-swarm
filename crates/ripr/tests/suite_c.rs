@@ -46,6 +46,8 @@ mod cfg_disabled_module_mount;
 mod cfg_exclusive_alternative_links;
 #[path = "changed_constant_reader.rs"]
 mod changed_constant_reader;
+#[path = "changed_field_no_test_reads.rs"]
+mod changed_field_no_test_reads;
 #[path = "changed_line_branch_16524.rs"]
 mod changed_line_branch_16524;
 #[path = "check_agent_repair_route_agree.rs"]
