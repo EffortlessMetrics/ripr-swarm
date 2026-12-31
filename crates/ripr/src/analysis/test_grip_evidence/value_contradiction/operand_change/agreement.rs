@@ -13,7 +13,7 @@
 use super::float::{Float, Width};
 use super::{
     BodyOwner, Constants, Operand, OperandFiles, Reading, Receiver, baseline_text,
-    compared_operands, count_name_tokens, invisibility_operands, mask_comments_and_strings,
+    compared_operands, count_name_tokens, mask_comments_and_strings,
     parse_clean_source_file_memoized, versions,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
