@@ -655,22 +655,8 @@ fn git_ignored_directory_prefixes_uncached(root: &Path) -> Option<Vec<String>> {
     let deadline = crate::app::env_or_default_git_timeout(std::env::var("RIPR_GIT_TIMEOUT"))
         .ok()
         .flatten();
-    let status = git_bytes(
-        root,
-        &[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            "--ignored=matching",
-            "--",
-            ".",
-        ],
-        deadline,
-    )
-    .ok()?;
-    let prefix =
-        String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], deadline).ok()?).ok()?;
+    let status = one_run_reads::ignored_status(root, deadline).ok()?;
+    let prefix = String::from_utf8(one_run_reads::show_prefix(root, deadline).ok()?).ok()?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
     let records = parse_porcelain_z(&status, prefix).ok()?;
     let directories: Vec<String> = records
@@ -692,22 +678,8 @@ fn git_ignored_directory_prefixes_uncached(root: &Path) -> Option<Vec<String>> {
 /// ignored" or "ignored".
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn ignored_untracked_paths(root: &Path) -> Option<IgnoredUntrackedPaths> {
-    let status = git_bytes(
-        root,
-        &[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            "--ignored=matching",
-            "--",
-            ".",
-        ],
-        None,
-    )
-    .ok()?;
-    let prefix =
-        String::from_utf8(git_bytes(root, &["rev-parse", "--show-prefix"], None).ok()?).ok()?;
+    let status = one_run_reads::ignored_status(root, None).ok()?;
+    let prefix = String::from_utf8(one_run_reads::show_prefix(root, None).ok()?).ok()?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
     let records = parse_porcelain_z(&status, prefix).ok()?;
     let below_root = |paths: Vec<String>| -> Vec<String> {
@@ -1490,21 +1462,9 @@ fn untracked_and_counted_ignored_routed_paths(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Result<(Vec<String>, Vec<String>), CoreError> {
-    let status = git_bytes(
-        root,
-        &[
-            "status",
-            "--porcelain",
-            "-z",
-            "--untracked-files=all",
-            // Ignored files are listed too (an ignored directory as one
-            // `dir/` record): discovery does not apply `.gitignore`.
-            "--ignored=matching",
-            "--",
-            ".",
-        ],
-        git_timeout,
-    )?;
+    let status = // Ignored files are listed too (an ignored directory as one `dir/`
+    // record): discovery does not apply `.gitignore`.
+    one_run_reads::ignored_status(root, git_timeout)?;
     // The strict reading answers a tree with nothing local without asking Git
     // for the prefix, so a failed prefix read cannot fail that check. Any other
     // status needs the prefix, which may skip a neighbour above a nested root.
@@ -1515,15 +1475,12 @@ fn untracked_and_counted_ignored_routed_paths(
     }) {
         return Ok((Vec::new(), Vec::new()));
     }
-    let prefix = String::from_utf8(git_bytes(
-        root,
-        &["rev-parse", "--show-prefix"],
-        git_timeout,
-    )?)
-    .map_err(|_utf8_error| {
-        "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix"
-            .to_string()
-    })?;
+    let prefix = String::from_utf8(one_run_reads::show_prefix(root, git_timeout)?).map_err(
+        |_utf8_error| {
+            "committed-source probe: `git rev-parse --show-prefix` returned a non-UTF-8 prefix"
+                .to_string()
+        },
+    )?;
     let prefix = prefix.trim_end_matches(['\n', '\r']);
     let records = parse_porcelain_z(&status, prefix)?;
     if records.untracked.is_empty()
@@ -2113,7 +2070,11 @@ fn utf8_path(bytes: &[u8]) -> Result<String, String> {
 
 mod head_cargo_root;
 pub(crate) use head_cargo_root::{CargoMetadataRoot, HeadCargoRoot, cargo_metadata_root};
+mod one_run_reads;
 mod undeclared_rust_module;
+pub(crate) use one_run_reads::{
+    current_one_run_read_scope, with_one_read_per_run, with_one_run_read_scope,
+};
 
 #[cfg(test)]
 mod tests;
