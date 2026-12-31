@@ -164,6 +164,9 @@ struct Scan {
     heads: HashSet<u32>,
     /// References to runners seen so far.
     runner_references: usize,
+    /// References to imports and to values of unknown origin, which may be or
+    /// hand out a runner: `() => myTest`.
+    foreign_references: usize,
 }
 
 impl Scan {
@@ -221,8 +224,14 @@ impl Scan {
         }
     }
 
-    /// What a declarator binds, given how many runners its value refers to.
-    fn declared(&self, init: &Expression<'_>, runner_references: usize) -> Kind {
+    /// Runner and foreign references seen so far.
+    fn outside_references(&self) -> usize {
+        self.runner_references + self.foreign_references
+    }
+
+    /// What a declarator binds, given how many runner or foreign references
+    /// its value holds.
+    fn declared(&self, init: &Expression<'_>, outside: usize) -> Kind {
         if let Some(source) = loaded(init) {
             return if TEST_RUNNER_MODULES.contains(&source) {
                 Kind::Open
@@ -230,7 +239,7 @@ impl Scan {
                 Kind::Imported
             };
         }
-        if runner_references == 0 && self.built_here(init) {
+        if outside == 0 && self.built_here(init) {
             Kind::Own
         } else {
             Kind::Open
@@ -252,12 +261,12 @@ impl<'a> Visit<'a> for Scan {
         flags: oxc_syntax::scope::ScopeFlags,
     ) {
         let declared = function.is_declaration();
-        let before = self.runner_references;
+        let before = self.outside_references();
         self.scoped(function.span, true, |scan| {
             walk::walk_function(scan, function, flags);
         });
         if declared && let Some(id) = &function.id {
-            let kind = if self.runner_references == before {
+            let kind = if self.outside_references() == before {
                 Kind::Own
             } else {
                 Kind::Open
@@ -283,10 +292,16 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
-        if let Some(id) = &class.id {
-            self.bind(id.name.as_str(), Kind::Own, false);
-        }
+        let before = self.outside_references();
         walk::walk_class(self, class);
+        if let Some(id) = &class.id {
+            let kind = if self.outside_references() == before {
+                Kind::Own
+            } else {
+                Kind::Open
+            };
+            self.bind(id.name.as_str(), kind, false);
+        }
     }
 
     fn visit_formal_parameter(&mut self, parameter: &oxc_ast::ast::FormalParameter<'a>) {
@@ -332,9 +347,9 @@ impl<'a> Visit<'a> for Scan {
                 chain(init).is_some_and(|(root, at, _)| self.names.is_runner(root, at));
             let runner_module =
                 loaded(init).is_some_and(|source| TEST_RUNNER_MODULES.contains(&source));
-            let before = self.runner_references;
+            let before = self.outside_references();
             walk::walk_variable_declarator(self, declarator);
-            let kind = self.declared(init, self.runner_references - before);
+            let kind = self.declared(init, self.outside_references() - before);
             for id in declarator.id.get_binding_identifiers() {
                 self.bind(id.name.as_str(), kind, hoisted);
             }
@@ -435,7 +450,12 @@ impl<'a> Visit<'a> for Scan {
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
         let at = identifier.span().start;
-        if self.names.is_runner(identifier.name.as_str(), at) {
+        let name = identifier.name.as_str();
+        self.foreign_references += usize::from(matches!(
+            self.names.kind(name, at),
+            Some(Kind::Imported | Kind::Open)
+        ));
+        if self.names.is_runner(name, at) {
             self.runner_references += 1;
             self.names.passed_around |= !self.heads.contains(&at);
         }

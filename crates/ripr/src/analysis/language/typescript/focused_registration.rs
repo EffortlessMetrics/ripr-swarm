@@ -191,6 +191,9 @@ impl<'f> Focus<'f> {
             self.may_hide |= !runner
                 && (name == "only" || FOCUS_GLOBALS.contains(&name))
                 && !self.names.is_own(root, at);
+        } else {
+            // `new Holder().get().only`: a receiver with no name to follow.
+            self.may_hide |= name == "only" || FOCUS_GLOBALS.contains(&name);
         }
         self.focused |= FOCUS_GLOBALS.contains(&name)
             && matches!(object.get_inner_expression(), Expression::Identifier(id)

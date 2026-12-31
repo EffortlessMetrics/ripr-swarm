@@ -125,6 +125,9 @@ fn a_focused_sibling_in_any_spelling_skips_the_asserting_test() -> Result<(), St
         "const h = { t: test };\nh.t.only('o', () => {});",
         "let t;\nt = test;\nt.only('o', () => {});",
         "let t = {};\nt = test;\nt('o', { only: true }, () => {});",
+        "const h = {};\nh.t = test;\nh.t.only('o', () => {});",
+        "let t;\n({ test: t } = { test });\nt.only('o', () => {});",
+        "const mine = test.extend({});\nconst get = () => mine;\nget().only('o', () => {});",
         "const { test: t2 } = require('vitest');\nt2.only('o', () => {});",
         "const { test: t2 } = await import('vitest');\nconst noop = () => {};\nt2.only('o', noop);",
     ] {
