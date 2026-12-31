@@ -3109,7 +3109,7 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
                 || ((imported_module_matches_owner(import, owner, &test.file)
                     || imports_owner_module(import, owner))
                     && (calls_through(&import.alias) || calls_through(&import.imported)))
-                || submodule_receivers(import, owner, &test.file)
+                || submodule_receivers(import, owner, test)
                     .iter()
                     .any(|receiver| calls_through(receiver))
         })
@@ -4604,7 +4604,7 @@ fn import_alias_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bool {
                 && !test_rebinds_import_alias(test, &import.alias)
                 && calls(&|text| contains_attribute_call(text, &import.alias, &owner.name)))
             || (!is_method_owner
-                && submodule_receivers(import, owner, &test.file)
+                && submodule_receivers(import, owner, test)
                     .iter()
                     .any(|receiver| {
                         calls(&|text| contains_attribute_call(text, receiver, &owner.name))
@@ -4703,7 +4703,7 @@ pub(super) fn module_callees_named(
         let reexporting_package = reexported
             && bound_reexporting_module(import, owner, &owner.reexport_modules)
                 .is_some_and(|module| module_name_identifies_owner_for(owner, module, &test.file));
-        let receivers = submodule_receivers(import, owner, &test.file)
+        let receivers = submodule_receivers(import, owner, test)
             .into_iter()
             .chain(reexporting_package.then(|| import.alias.clone()));
         for receiver in receivers {
@@ -5186,36 +5186,50 @@ pub(super) fn oracle_operand_name_count(text: &str, name: &str) -> usize {
 pub(super) fn submodule_receivers(
     import: &PythonImport,
     owner: &PythonOwner,
-    test_file: &Path,
+    test: &PythonTest,
 ) -> Vec<String> {
     // Every owner module path joins segments of the owner's file path, so a
     // bound name whose last segment that path never spells reaches none of
     // them; this skips the allocations below for most imports (#10914).
     if import.imported == "*" {
-        return submodule_receivers_scan(import, owner, test_file);
+        return submodule_receivers_scan(import, owner, test);
     }
     let last = import.imported.rsplit('.').next().unwrap_or_default();
     if !last.is_empty() && owner.file.to_str().is_some_and(|file| !file.contains(last)) {
         debug_assert!(
-            submodule_receivers_scan(import, owner, test_file).is_empty(),
+            submodule_receivers_scan(import, owner, test).is_empty(),
             "`{last}` is absent from {} yet reaches it",
             owner.file.display()
         );
         return Vec::new();
     }
-    submodule_receivers_scan(import, owner, test_file)
+    submodule_receivers_scan(import, owner, test)
+}
+
+fn star_exported_submodule_shadowed(
+    test: &PythonTest,
+    star_import: &PythonImport,
+    receiver: &str,
+) -> bool {
+    test_rebinds_import_alias(test, receiver)
+        || test.imports.iter().any(|other| {
+            other.alias == receiver
+                && (other.source_module != star_import.source_module || other.imported != "*")
+        })
 }
 
 fn submodule_receivers_scan(
     import: &PythonImport,
     owner: &PythonOwner,
-    test_file: &Path,
+    test: &PythonTest,
 ) -> Vec<String> {
+    let test_file = &test.file;
     if import.imported == "*"
         && !import.source_module.is_empty()
         && let Some(scope) = classify_relation_scope()
         && let Some(sources) = scope.workspace_sources.as_ref()
         && let Some(receiver) = star_import_submodule_receiver(import, owner, sources)
+        && !star_exported_submodule_shadowed(test, import, &receiver)
     {
         return vec![receiver];
     }
@@ -6404,7 +6418,7 @@ pub(super) fn owner_class_locals(
         // The class through a module receiver that reaches the owner's module
         // (`from shared import calc`, then `calc.Calculator`), like a
         // module-qualified free-function call (#4567).
-        for receiver in submodule_receivers(import, owner, &test.file) {
+        for receiver in submodule_receivers(import, owner, test) {
             let qualified = format!("{receiver}.{class}");
             if !test_rebinds_import_alias(test, &import.alias) && !locals.contains(&qualified) {
                 locals.push(qualified);
@@ -6463,7 +6477,7 @@ pub(super) fn owner_module_function_locals(
         {
             locals.push(import.alias.clone());
         }
-        for receiver in submodule_receivers(import, owner, &test.file) {
+        for receiver in submodule_receivers(import, owner, test) {
             let qualified = format!("{receiver}.{name}");
             if !locals.contains(&qualified) {
                 locals.push(qualified);
@@ -7191,7 +7205,7 @@ fn test_references_module_symbol(test: &PythonTest, owner: &PythonOwner, symbol:
         // scan reads the whole body, so it runs only for a matching import.
         ((imported_module_matches_owner(import, owner, &test.file)
             && contains_member_reference(body, &import.alias, symbol))
-            || submodule_receivers(import, owner, &test.file)
+            || submodule_receivers(import, owner, test)
                 .iter()
                 .any(|receiver| contains_member_reference(body, receiver, symbol)))
             && !test_binds_local(test, &import.alias)

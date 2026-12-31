@@ -384,22 +384,51 @@ fn submodule_receivers_star_import_returns_receiver() -> Result<(), String> {
         .iter()
         .find(|row| row.name == "check")
         .ok_or("owner")?;
-    let import = extract_tests(
+    let test = extract_tests(
         Path::new("tests/test_other.py"),
         "from pkg import *\n\n\ndef test_other():\n    f = m.check\n    assert f(0, 5) is False\n",
     )
     .into_iter()
     .next()
-    .ok_or("test")?
-    .imports
-    .into_iter()
-    .find(|import| import.imported == "*")
-    .ok_or("star import")?;
+    .ok_or("test")?;
+    let import = test
+        .imports
+        .iter()
+        .find(|import| import.imported == "*")
+        .ok_or("star import")?;
     let _guard = related_tests::push_classify_relation_scope(Some(&sources), &owners);
     assert_eq!(
-        related_tests::submodule_receivers(&import, owner, Path::new("tests/test_other.py")),
+        related_tests::submodule_receivers(import, owner, &test),
         vec!["m".to_string()]
     );
+    Ok(())
+}
+
+#[test]
+fn star_import_submodule_name_shadowed_stays_weak() -> Result<(), String> {
+    let init = "__all__ = [\"m\"]\n";
+    let module = CHECK;
+    let sources = HashMap::from([
+        (PathBuf::from("pkg/__init__.py"), init.to_string()),
+        (PathBuf::from("pkg/m.py"), module.to_string()),
+    ]);
+    let class = classify_edit(
+        "pkg/m.py",
+        module,
+        &[
+            (
+                "tests/test_m.py",
+                "from pkg.m import check\n\n\ndef test_row():\n    assert check(1, 0) is True\n",
+            ),
+            (
+                "tests/test_two.py",
+                "from pkg import *\nfrom fake import m\n\n\ndef test_two():\n    assert m.check(0, 5) == 5\n",
+            ),
+        ],
+        &[("pkg/__init__.py", init)],
+        &sources,
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed);
     Ok(())
 }
 

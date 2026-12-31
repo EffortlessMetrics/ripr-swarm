@@ -2894,7 +2894,7 @@ fn credits<'a>(
                 // may be a name the package `__init__` rebinds.
                 if test.imports.iter().any(|import| {
                     (import_source_module_matches_owner(import, forwarder.owner, &test.file)
-                        || !submodule_receivers(import, forwarder.owner, &test.file).is_empty())
+                        || !submodule_receivers(import, forwarder.owner, test).is_empty())
                         && !(import.imported == forwarder.owner.name
                             && import
                                 .source_module
@@ -3718,7 +3718,7 @@ pub(super) fn constant_spellings(
         {
             spellings.push(import.alias.clone());
         }
-        for receiver in submodule_receivers(import, module_owner, &test.file) {
+        for receiver in submodule_receivers(import, module_owner, test) {
             if !package_init_refuses_submodule(&module_owner.file, &module_owner.foreign_writes) {
                 spellings.push(format!("{receiver}.{name}"));
             }
@@ -3737,7 +3737,7 @@ pub(super) fn reader_spellings(
         let blocked = test
             .imports
             .iter()
-            .flat_map(|import| submodule_receivers(import, owner, &test.file))
+            .flat_map(|import| submodule_receivers(import, owner, test))
             .collect::<std::collections::BTreeSet<_>>();
         callees.retain(|callee| {
             blocked
@@ -3761,7 +3761,7 @@ fn direct_reader_spellings(
         if import.imported == owner.name && modules.contains(&import.source_module) {
             direct.insert(import.alias.clone());
         }
-        for receiver in submodule_receivers(import, owner, &test.file) {
+        for receiver in submodule_receivers(import, owner, test) {
             direct.insert(format!("{receiver}.{}", owner.name));
         }
     }

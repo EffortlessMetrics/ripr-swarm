@@ -116,7 +116,7 @@ fn used_name(
             return Some(import.imported.clone());
         }
         let root = import.alias.split('.').next().unwrap_or_default();
-        if let Some(receiver) = submodule_receivers(import, owner, &test.file)
+        if let Some(receiver) = submodule_receivers(import, owner, test)
             .into_iter()
             .find(|receiver| body.contains(receiver.as_str()) && uses_local(root))
         {
