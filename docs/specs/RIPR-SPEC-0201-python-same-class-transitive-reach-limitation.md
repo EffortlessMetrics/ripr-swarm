@@ -352,6 +352,12 @@ in a module list (`left + right` with `(Duration(3), Duration(4))`, #21231). An
 argname the rows give only plain values (`right` in `(Duration(3), 5)`), one the
 body rebinds, or one `indirect=` routes to a fixture does not count.
 
+A method that its class body binds to a second name (`__iand__ = keep`,
+`also = keep`, #23462) reads `dynamic_dispatch` in the same way when no test
+relates to it and a test that names the class uses that name: as an attribute,
+or through the operator, builtin or call that runs a dunder of that name. The
+name relates no test and credits none.
+
 The relation is `helper_owner_call`: reach only, never an oracle, so the finding
 reads `static_unknown` with a limit that names the callers (#21313), never
 `exposed`, and the limitation below does not attach because a test is
