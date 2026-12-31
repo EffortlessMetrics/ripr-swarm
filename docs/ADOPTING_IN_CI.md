@@ -251,7 +251,7 @@ keep a gap advisory. For that example's boundary change:
 | `calibrated-gate` (needs a baseline) | `advisory` without calibration input; a new gap blocks only when supplied calibration supports it |
 
 `calibrated-gate` also blocks, with no calibration input, when a changed Rust
-source file could not be parsed (an unparsed file under `tests/` read `pass`
+source file could not be parsed (an unparsed file under `tests/` did not block
 in our runs), or when a changed file is missing from the working
 tree ([exit codes](EXIT_CODES.md)). A Python or TypeScript file with a syntax
 error did not block it in our runs: `ripr gate check` reported `advisory`. The

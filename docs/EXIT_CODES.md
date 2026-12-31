@@ -42,7 +42,7 @@ uncommitted changes. A gap in the head commit can be missing from such a
 review. The other modes warn (#21184).
 
 The exit `3` for an unparsed Rust file is for source files: with an unparsed
-file under `tests/` the gate read `pass` in our runs. It also holds only when
+file under `tests/` the gate did not block in our runs. It also holds only when
 the guidance carries no `ripr check` outcome. Guidance from
 `review-comments --check-output`, as in the generated workflow, that records a
 partial analysis is a `config_error` (exit `2`) in every mode.

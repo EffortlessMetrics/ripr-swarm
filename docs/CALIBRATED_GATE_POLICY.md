@@ -107,7 +107,7 @@ The gate mode is the policy boundary:
 | `calibrated-gate` | yes, narrowly | You have baseline and calibration inputs and want only new, high-confidence, policy-eligible gaps to block. |
 
 `calibrated-gate` also blocks, with no calibration input, when a changed Rust
-source file could not be parsed (an unparsed file under `tests/` read `pass`
+source file could not be parsed (an unparsed file under `tests/` did not block
 in our runs), when a changed file is missing from the working
 tree, or when the files read were not the head commit's: another commit is
 checked out, or tracked files have uncommitted changes
