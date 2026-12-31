@@ -28,8 +28,8 @@ use super::super::bool_oracle::count_bindings;
 use super::super::sink_alignment::field_apart::with_old_line;
 use super::super::source_utils::{SourceText, line_for_range_start};
 use super::{
-    Argument, OwnerCall, TestView, bind_arguments, callers_of, dotted, expressions_raise_alike,
-    names_in, owner_calls,
+    Argument, OwnerCall, TestView, UnreadStore, bind_arguments, callers_of, dotted,
+    expressions_raise_alike, names_in, owner_calls,
 };
 use crate::analysis::language::python::module_constants::{
     body_bound_names, mentions_identifier, visit_exprs_in_statements, visit_statements,
@@ -72,6 +72,31 @@ enum Holder {
         parameter: String,
         position: Option<usize>,
     },
+}
+
+/// A change that moves nothing a test asserts of the result: an argument that
+/// no stand-in reads, or a store that nobody reads.
+pub(in crate::analysis::language::python) enum UnreadChange {
+    Argument(DeafStandIn),
+    Store(UnreadStore),
+}
+
+impl UnreadChange {
+    pub(in crate::analysis::language::python) fn of(
+        argument: Option<DeafStandIn>,
+        store: Option<UnreadStore>,
+    ) -> Option<Self> {
+        argument
+            .map(Self::Argument)
+            .or_else(|| store.map(Self::Store))
+    }
+
+    pub(in crate::analysis::language::python) fn missing_summary(&self, owner: &str) -> String {
+        match self {
+            Self::Argument(stand_in) => stand_in.missing_summary(owner),
+            Self::Store(store) => store.missing_summary(owner),
+        }
+    }
 }
 
 impl DeafStandIn {

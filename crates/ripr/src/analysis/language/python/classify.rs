@@ -59,7 +59,7 @@ use super::related_tests::{
     python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
     sort_related_candidates, unfollowed_method_caller, verify_command_for_test,
 };
-use super::result_unread_store::deaf_stand_in::DeafStandIn;
+use super::result_unread_store::deaf_stand_in::{DeafStandIn, UnreadChange};
 use super::row_miss::{RowMissChange, annotate_row_misses, unconfirmed_strong_row};
 use super::self_container_reader;
 use super::sink_alignment::field_apart::FieldsApart;
@@ -1424,9 +1424,7 @@ fn classify_change_for_owner_inner<'a>(
         DeafStandIn::of(source, owner, line, old_line_text)
             .filter(|stand_in| stand_in.is_passed_by_all(&related_candidates, owner))
     });
-    // Neither a store that nobody reads nor an argument that nobody reads
-    // moves what a test asserts of the result.
-    let unread_change = unread_store.is_some() || deaf_stand_in.is_some();
+    let unread_store = UnreadChange::of(deaf_stand_in, unread_store);
     let line_facts = ChangedLineFacts {
         equality_blind,
         guard_entered,
@@ -1488,7 +1486,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
-            unread_store: unread_change,
+            unread_store: unread_store.is_some(),
         },
         SinkAlignmentChange {
             line_text,
@@ -3883,8 +3881,6 @@ fn classify_change_for_owner_inner<'a>(
                     "A strong Python oracle reaches `{}`, but the changed value is replaced before `{}` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
                     owner.name, owner.name
                 )
-            } else if let Some(stand_in) = &deaf_stand_in {
-                stand_in.missing_summary(&owner.name)
             } else if let Some(store) = &unread_store {
                 store.missing_summary(&owner.name)
             } else {
@@ -4017,7 +4013,7 @@ fn classify_change_for_owner_inner<'a>(
                 unreturned_field_store,
                 self_returned_fields,
                 fields_apart: fields_apart.as_ref(),
-                unread_store: unread_change,
+                unread_store: unread_store.is_some(),
             },
             SinkAlignmentChange {
                 line_text,
@@ -5130,7 +5126,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
-            unread_store: unread_change,
+            unread_store: unread_store.is_some(),
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,
