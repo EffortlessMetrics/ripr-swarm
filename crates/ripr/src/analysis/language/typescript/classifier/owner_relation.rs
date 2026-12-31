@@ -16,6 +16,7 @@ use super::*;
 /// call with that of another one (`normalize(normalize(text))` against
 /// `normalize(text)`), and every owner call of the related tests sits in such
 /// an assertion. Either side may be a local that holds the result (#23051).
+/// Two calls that agree on the new version alone keep the credit too (#23124).
 /// Any other assertion on the owner (a weak matcher included), an owner call
 /// outside the assertions and any further use of such a local keeps the credit.
 pub(super) fn assertions_only_relate_owner_calls(context: &TsPostLadderContext<'_>) -> bool {
@@ -68,6 +69,33 @@ pub(super) fn assertions_only_relate_owner_calls(context: &TsPostLadderContext<'
                 && observes_result
                 && (is_owner_call(expected) || holds(expected)))
                 || assertion.compares_reference_identity && remembers_results(context)
+            {
+                return false;
+            }
+            // `expect(f("A")).toBe(f("a"))` notices a dropped `toLowerCase()`.
+            let call_of = |text: &str| {
+                let held = results.iter().find(|(local, _)| *local == text.trim());
+                let call = held.map_or(text, |(_, call)| *call);
+                // The reader below leaves out what a spread hands over.
+                if call.contains("...") {
+                    return None;
+                }
+                ts_whole_owner_call_arguments(call, &names, owner, &receivers)
+            };
+            if context.single_line_replacement
+                && let Some(one) = call_of(observed)
+                && let Some(other) = call_of(expected)
+                && one != other
+                && unseen_change::ts_calls_agree_on_new_alone(
+                    &unseen_change::ReplacedLine {
+                        number: context.line,
+                        text: context.line_text,
+                        old_text: context.old_line_text,
+                    },
+                    owner,
+                    (&one, &other),
+                    context.workspace_root,
+                )
             {
                 return false;
             }

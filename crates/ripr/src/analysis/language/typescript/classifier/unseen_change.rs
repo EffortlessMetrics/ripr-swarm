@@ -17,8 +17,8 @@ use super::{
 };
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
-    versions_that_return,
+    Observed, ObservingFile, OwnerVersions, ReturnsExpected, calls_agree_on_new_alone,
+    change_is_unseen, results_differ, versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
 
@@ -209,6 +209,18 @@ pub(super) fn ts_versions_that_return(
         arguments,
         expected,
     )
+}
+
+/// Whether two calls with these written arguments give one value on the new
+/// version alone (#23124).
+pub(super) fn ts_calls_agree_on_new_alone(
+    line: &ReplacedLine<'_>,
+    owner: &TypeScriptOwner,
+    (one, other): (&[String], &[String]),
+    workspace_root: Option<&Path>,
+) -> bool {
+    called_versions(line, owner, workspace_root)
+        .is_some_and(|versions| calls_agree_on_new_alone(versions, one, other))
 }
 
 /// Both versions of a function a test can call.

@@ -388,6 +388,13 @@ counts as the owner call of that side. A second write or declaration, a type
 annotation, a multi-line initializer, an initializer that is not a whole owner
 call, or any other mention of the local keeps the credit.
 
+Two calls with different inputs can notice an edit after all:
+`expect(f("A")).toBe(f("a"))` fails when a new `toLowerCase()` is undone
+(#23124). Where the changed line is the only one and both calls, with their
+arguments written out, are read to the end on both versions, the credit stays
+when the two results are one primitive value on the new version and two
+different ones on the old version.
+
 A matcher that compares objects by identity (`toBe`) keeps the credit when the
 owner may hand out a result it kept: its text names a cache or a memo, calls
 `.get(` or `.has(`, uses `??=` or `||=`, or writes a name it does not declare

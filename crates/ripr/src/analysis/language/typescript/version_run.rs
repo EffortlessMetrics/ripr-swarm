@@ -140,7 +140,10 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
 /// called with `arguments`, each written without a name (`11`, `{ n: 11 }`).
 /// `None` when either version, or an argument, is not read to the end.
 pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Option<bool> {
-    judged_results(owner, arguments, None, |before, after, _| {
+    judged_results(owner, &[arguments], None, |results, _| {
+        let [before, after] = results else {
+            return None;
+        };
         (!before.holds_function() && !after.holds_function()).then(|| before.always_differs(after))
     })
 }
@@ -244,6 +247,27 @@ impl VersionMatch {
     }
 }
 
+/// Whether the calls with `one` and with `other` give the same primitive on the
+/// new version and two different ones on the old version (#23124).
+pub(super) fn calls_agree_on_new_alone(
+    owner: OwnerVersions,
+    one: &[String],
+    other: &[String],
+) -> bool {
+    judged_results(owner, &[one, other], None, |results, _| {
+        let [one_before, other_before, one_after, other_after] = results else {
+            return None;
+        };
+        if other_before.has_identity() || other_after.has_identity() {
+            return None;
+        }
+        let old = VersionMatch::read(one_before, other_before)?;
+        let new = VersionMatch::read(one_after, other_after)?;
+        Some(PrimitiveMatch::between(old.raw, new.raw) == PrimitiveMatch::OnlyNew)
+    })
+    .unwrap_or(false)
+}
+
 /// Which version of the owner returns the value `expected` writes (#22299).
 /// `None` when a result or `expected` is not read, or for an expected array
 /// or object.
@@ -252,47 +276,44 @@ pub(super) fn versions_that_return(
     arguments: &[String],
     expected: &str,
 ) -> Option<ReturnsExpected> {
-    judged_results(
-        owner,
-        arguments,
-        Some(expected),
-        |before, after, expected| {
-            let expected = expected?;
-            if expected.has_identity() {
-                return None;
-            }
-            let old = VersionMatch::read(before, expected)?;
-            let new = VersionMatch::read(after, expected)?;
-            Some(ReturnsExpected {
-                raw: PrimitiveMatch::between(old.raw, new.raw),
-                awaited: PrimitiveMatch::between(old.awaited, new.awaited),
-                resolved: (old.thenable || new.thenable)
-                    .then(|| PrimitiveMatch::between(old.resolved(), new.resolved())),
-            })
-        },
-    )
+    judged_results(owner, &[arguments], Some(expected), |results, expected| {
+        let ([before, after], Some(expected)) = (results, expected) else {
+            return None;
+        };
+        if expected.has_identity() {
+            return None;
+        }
+        let old = VersionMatch::read(before, expected)?;
+        let new = VersionMatch::read(after, expected)?;
+        Some(ReturnsExpected {
+            raw: PrimitiveMatch::between(old.raw, new.raw),
+            awaited: PrimitiveMatch::between(old.awaited, new.awaited),
+            resolved: (old.thenable || new.thenable)
+                .then(|| PrimitiveMatch::between(old.resolved(), new.resolved())),
+        })
+    })
 }
 
-/// Calls both versions with `arguments` and hands the two results, the old one
-/// first, and the value `expected` writes to `judge`.
+/// Makes the `calls`, each given by its arguments, on both versions and hands
+/// the results, those of the old one first, and the value `expected` writes to
+/// `judge`.
 fn judged_results<T: Send + 'static>(
     owner: OwnerVersions,
-    arguments: &[String],
+    calls: &[&[String]],
     expected: Option<&str>,
-    judge: fn(&Value<'_>, &Value<'_>, Option<&Value<'_>>) -> Option<T>,
+    judge: fn(&[Value<'_>], Option<&Value<'_>>) -> Option<T>,
 ) -> Option<T> {
     if owner.new_source.len() > MAX_SOURCE {
         return None;
     }
     let path = owner.file.clone();
     // A comment or a comma cannot join two arguments: each must parse alone.
-    let written: Vec<String> = arguments
+    let written = |text: &str| format!("({text}\n);");
+    let calls: Vec<Vec<String>> = calls
         .iter()
-        .map(String::as_str)
-        .chain(expected)
-        .map(|text| format!("({text}\n);"))
+        .map(|arguments| arguments.iter().map(|text| written(text)).collect())
         .collect();
-    let has_expected = expected.is_some();
+    let expected = expected.map(written);
     let source = owner.new_source.clone();
     parse_on_worker(&path, &source, move |path, _, allocator| {
         budget::start();
@@ -304,28 +325,24 @@ fn judged_results<T: Send + 'static>(
         ] {
             let mut version = Version::read(path, source, &owner.name, line, allocator)?;
             let nameless = version.run.frame(None, true, Vec::new());
-            let mut input = Vec::new();
-            for text in &written {
-                let [Statement::ExpressionStatement(only)] =
-                    parsed(path, text, allocator)?.body.as_slice()
-                else {
-                    return None;
-                };
-                input.push(version.run.value(&only.expression, nameless)?);
+            for arguments in &calls {
+                let mut input = Vec::new();
+                for text in arguments {
+                    let only = only_expression(path, text, allocator)?;
+                    input.push(version.run.value(only, nameless)?);
+                }
+                let function = version.owner.clone();
+                results.push(version.run.call(&function, input)?);
             }
-            if has_expected {
-                wanted = Some(input.pop()?);
+            if let Some(text) = &expected {
+                let only = only_expression(path, text, allocator)?;
+                wanted = Some(version.run.value(only, nameless)?);
             }
-            let function = version.owner.clone();
-            results.push(version.run.call(&function, input)?);
             if !version.keeps_shared() || version.run.shared_holds_more {
                 return None;
             }
         }
-        let [before, after] = results.as_slice() else {
-            return None;
-        };
-        let answer = judge(before, after, wanted.as_ref());
+        let answer = judge(&results, wanted.as_ref());
         budget::is_left().then_some(answer).flatten()
     })
     .ok()
@@ -407,6 +424,18 @@ fn parsed<'a>(path: &Path, source: &str, allocator: &'a Allocator) -> Option<&'a
         return None;
     }
     Some(allocator.alloc(parsed.program))
+}
+
+/// The expression `text` is, when it holds nothing else.
+fn only_expression<'a>(
+    path: &Path,
+    text: &str,
+    allocator: &'a Allocator,
+) -> Option<&'a Expression<'a>> {
+    match parsed(path, text, allocator)?.body.as_slice() {
+        [Statement::ExpressionStatement(only)] => Some(&only.expression),
+        _ => None,
+    }
 }
 
 /// The names `statements` declare; one the file writes, or declares with

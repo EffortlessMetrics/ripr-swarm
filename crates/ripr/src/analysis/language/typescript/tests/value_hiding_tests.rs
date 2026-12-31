@@ -571,3 +571,74 @@ fn a_fresh_or_local_result_compared_by_identity_earns_no_credit() -> Result<(), 
     }
     Ok(())
 }
+
+/// Two calls with different inputs that agree on the new version alone notice
+/// the edit (#23124).
+#[test]
+fn two_inputs_that_agree_on_the_new_version_alone_keep_credit() -> Result<(), String> {
+    let owner = |line: &str| format!("export function f(s: any): any {{\n{line}\n}}\n");
+    let trim = "  return s.trim();";
+    let lower = "  return s.trim().toLowerCase();";
+    let upper = "  return s.trim().toUpperCase();";
+    let same = "  return Number(s);";
+    let size = "  return Math.abs(s);";
+    for (label, old, new, body, class) in [
+        (
+            "case",
+            trim,
+            lower,
+            "  expect(f(\"A\")).toBe(f(\"a\"));",
+            ExposureClass::Exposed,
+        ),
+        (
+            "sign",
+            same,
+            size,
+            "  expect(f(-2)).toEqual(f(2));",
+            ExposureClass::Exposed,
+        ),
+        (
+            "case-held",
+            trim,
+            lower,
+            "  const a = f(\"A\");\n  const b = f(\"a\");\n  expect(a).toBe(b);",
+            ExposureClass::Exposed,
+        ),
+        // Both versions agree, or both differ.
+        (
+            "both-agree",
+            lower,
+            upper,
+            "  expect(f(\"A\")).toBe(f(\"a\"));",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "same-input",
+            trim,
+            lower,
+            "  expect(f(\"A\")).toBe(f(\"A\"));",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "blank",
+            trim,
+            lower,
+            "  expect(f(\" a\")).toBe(f(\"a\"));",
+            ExposureClass::WeaklyExposed,
+        ),
+        // The spread is not read.
+        (
+            "spread",
+            trim,
+            lower,
+            "  const x = [\"a\"];\n  expect(f(...x)).toBe(f(...[\"a\"]));",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let test =
+            format!("import {{ f }} from \"../src/lib\";\ntest(\"f\", () => {{\n{body}\n}});\n");
+        let finding = finding_for(label, &owner(new), old, new, &test)?;
+        assert_eq!(finding.class, class, "{label}: {finding:?}");
+    }
+    Ok(())
+}

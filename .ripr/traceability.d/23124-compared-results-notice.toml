@@ -1,0 +1,6 @@
+# Registers the test for two compared results that notice an edit (#23124) under RIPR-SPEC-0248 rule 3.
+[[extend]]
+id = "RIPR-SPEC-0248"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/value_hiding_tests.rs::two_inputs_that_agree_on_the_new_version_alone_keep_credit",
+]
