@@ -1,0 +1,19 @@
+{
+  "id": "ts_destructured_other_member",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_destructured_other_member",
+  "vector": "another_function_of_the_same_name_out_of_the_module",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    }
+  ]
+}
