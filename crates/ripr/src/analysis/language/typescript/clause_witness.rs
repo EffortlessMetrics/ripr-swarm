@@ -916,6 +916,48 @@ pub(super) enum HeldValue {
     Shared,
 }
 
+/// Owner source text strictly above the changed line: the first
+/// `lines_from_start` lines of `source`, matching [`line_start_in`] in
+/// `strictness_edit`.
+pub(super) fn source_before_line(source: &str, lines_from_start: usize) -> &str {
+    let end = source
+        .split_inclusive('\n')
+        .take(lines_from_start)
+        .map(str::len)
+        .sum::<usize>();
+    source.get(..end).unwrap_or("")
+}
+
+/// Whether no line above `line_index` is seen to write an owner-parameter
+/// operand of the changed comparison.
+pub(super) fn operands_kept_above_line(
+    source: &str,
+    line_index: usize,
+    left: &str,
+    right: &str,
+    params: &[String],
+) -> bool {
+    [left, right]
+        .iter()
+        .all(|operand| parameter_operand_kept_above_line(source, line_index, operand, params))
+}
+
+fn parameter_operand_kept_above_line(
+    source: &str,
+    line_index: usize,
+    operand: &str,
+    params: &[String],
+) -> bool {
+    let base = operand.split_once('.').map_or(operand, |(base, _)| base);
+    if !params.iter().any(|param| param == base) {
+        return true;
+    }
+    let field = operand.split_once('.').map(|(_, field)| field);
+    // A bare use (`for (const c of s)`, `s.trim()`) may share the value, which
+    // is no write: the readers below decide what they make of it.
+    held_value(source_before_line(source, line_index), base, field) != HeldValue::Written
+}
+
 pub(super) fn held_value(source: &str, name: &str, field: Option<&str>) -> HeldValue {
     let (code, closed) = lex_code(source);
     if !closed || name_written(&code, name, true) {
@@ -1045,7 +1087,7 @@ fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
             || starts_with_word(after, "in")
             || head.ends_with("++")
             || head.ends_with("--")
-            || head.ends_with("...")
+            || rest_element_is_bound(head, after)
             || ["const", "let", "var", "function"]
                 .iter()
                 .any(|keyword| ends_with_word(head, keyword))
@@ -1053,9 +1095,7 @@ fn name_written(source: &str, name: &str, signature_first: bool) -> bool {
                 .strip_suffix('(')
                 .is_some_and(|rest| ends_with_word(rest.trim_end(), "catch"))
             || pattern_is_bound(head, after)
-            || after.strip_prefix(')').is_some_and(|rest| {
-                starts_with_assignment(rest.trim_start_matches(')').trim_start())
-            })
+            || super::wrapped_identifier_write::wrapped_identifier_write(head, after)
         {
             return true;
         }
@@ -1131,6 +1171,30 @@ fn pattern_is_bound(head: &str, after: &str) -> bool {
                     || starts_with_word(rest, "in")
             })
     })
+}
+
+/// Whether a name after `...` is a rest element or a rest parameter, which
+/// binds it, and not a spread, which only reads it. `[a, ...name] = xs`,
+/// `(...name) => ..`, `(...name: T[])` and `({ a, ...name }) {` bind;
+/// `[...name]`, `call(...name)` and `for (const c of [...name]) {` read.
+fn rest_element_is_bound(head: &str, after: &str) -> bool {
+    let Some(head) = head.strip_suffix("...") else {
+        return false;
+    };
+    let head = head.trim_end();
+    if head
+        .strip_suffix('[')
+        .is_some_and(|before| ends_with_word(before.trim_end(), "of"))
+    {
+        return false;
+    }
+    let past_pattern = after.trim_start_matches([']', '}']).trim_start();
+    after.starts_with(':')
+        || pattern_is_bound(head, after)
+        || past_pattern.strip_prefix(')').is_some_and(|rest| {
+            let rest = rest.trim_start();
+            rest.starts_with(['{', ':']) || rest.starts_with("=>")
+        })
 }
 
 /// Whether `text` closes a bracket it did not open: the `]`, `}` or `)` of
