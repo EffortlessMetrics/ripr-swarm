@@ -28,6 +28,18 @@ fn a_generic_builtin_collection_initializer_is_also_ignored() -> Result<(), Stri
 }
 
 #[test]
+fn a_product_method_call_still_counts_as_the_enclosing_function() -> Result<(), String> {
+    let body = "const store = make();\nit('applies', () => { store.add(1); });";
+    let code = super::super::mask_comments_and_strings_text(body);
+    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
+    assert!(
+        super::is_named_function_call(body, &code, at, "add"),
+        "a call on the product under test must still count"
+    );
+    Ok(())
+}
+
+#[test]
 fn the_changed_line_is_named_by_the_functions_that_hold_it() {
     let cases: [(&str, &[&str]); 16] = [
         (
@@ -71,16 +83,4 @@ fn the_changed_line_is_named_by_the_functions_that_hold_it() {
     for (text, expected) in cases {
         assert_eq!(function_names_at(text), expected, "{text}");
     }
-}
-
-#[test]
-fn a_product_method_call_still_counts_as_the_enclosing_function() -> Result<(), String> {
-    let body = "const store = make();\nit('applies', () => { store.add(1); });";
-    let code = super::super::mask_comments_and_strings_text(body);
-    let at = code.find(".add").map(|dot| dot + 1).ok_or("missing .add")?;
-    assert!(
-        super::is_named_function_call(body, &code, at, "add"),
-        "a call on the product under test must still count"
-    );
-    Ok(())
 }
