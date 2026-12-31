@@ -15,7 +15,8 @@
 //!   `trait` headers);
 //! - the whole body reads the same, or the statement on the line does and so
 //!   do the statements it is paired with by position;
-//! - no statement that differs stands on the line;
+//! - nothing else stands on the line: no statement that differs, of any
+//!   function, and no code outside the compared functions;
 //! - it is in no macro that can read its own tokens or its position in the file
 //!   (`line!()`, `stringify!`, a project's own macro).
 //!
@@ -30,7 +31,7 @@ use crate::analysis::diff::ChangedFile;
 use crate::analysis::syntax::{parse_clean_source_file_memoized, ra::LineIndex};
 use canonical::Tail;
 use ra_ap_syntax::ast::HasModuleItem;
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, ast};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, TextRange, ast};
 use std::collections::{BTreeSet, HashMap};
 
 /// New-side and old-side line numbers (1-based) of code that means the same.
@@ -62,6 +63,8 @@ pub(super) fn same_meaning_lines(
     let mut changed_old: Vec<usize> = changed.removed_lines.iter().map(|line| line.line).collect();
     changed_new.sort_unstable();
     changed_old.sort_unstable();
+    let mut found = Found::default();
+    let mut paired = (Vec::new(), Vec::new());
     for (key, new_body) in &new.bodies {
         let Some((new_body, old_body)) = new_body
             .as_ref()
@@ -69,6 +72,8 @@ pub(super) fn same_meaning_lines(
         else {
             continue;
         };
+        paired.0.extend(function_range(new_body));
+        paired.1.extend(function_range(old_body));
         let (new_lines, old_lines) = (new.lines_of(new_body), old.lines_of(old_body));
         let touches = |lines: &(usize, usize), changed: &[usize]| {
             let at = changed.partition_point(|line| *line < lines.0);
@@ -77,11 +82,10 @@ pub(super) fn same_meaning_lines(
         if !touches(&new_lines, &changed_new) && !touches(&old_lines, &changed_old) {
             continue;
         }
-        let mut found = Found::default();
         found.compare(new_body, old_body, Tail::Returned);
-        result.added.extend(new.lines_only(&found.new));
-        result.removed.extend(old.lines_only(&found.old));
     }
+    result.added = new.lines_only(&found.new, &paired.0);
+    result.removed = old.lines_only(&found.old, &paired.1);
     result.added.retain(|line| !opaque_new(*line));
     result.removed.retain(|line| !opaque_old(*line));
     result
@@ -209,9 +213,16 @@ fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> + use<> {
         .filter(|token| !token.kind().is_trivia())
 }
 
+/// The range of the function whose body `list` is.
+fn function_range(list: &SyntaxNode) -> Option<TextRange> {
+    let function = list.ancestors().find_map(ast::Fn::cast)?;
+    Some(function.syntax().text_range())
+}
+
 /// One file: the body of each function by its owner and header, or `None` when
 /// two functions share them.
 struct Side {
+    file: SyntaxNode,
     lines: LineIndex,
     bodies: HashMap<String, Option<SyntaxNode>>,
 }
@@ -220,6 +231,7 @@ impl Side {
     fn of(source: &str) -> Option<Self> {
         let file = parse_clean_source_file_memoized(source)?.tree();
         let mut side = Self {
+            file: file.syntax().clone(),
             lines: LineIndex::new(source),
             bodies: HashMap::new(),
         };
@@ -293,13 +305,24 @@ impl Side {
     }
 
     /// The lines that hold a token of the same statements and none of an
-    /// edited one.
-    fn lines_only(&self, verdicts: &Verdicts) -> BTreeSet<usize> {
+    /// edited one or of code outside the `paired` functions.
+    fn lines_only(&self, verdicts: &Verdicts, paired: &[TextRange]) -> BTreeSet<usize> {
+        if verdicts.same.is_empty() {
+            return BTreeSet::new();
+        }
+        let mut paired = paired.to_vec();
+        paired.sort_unstable_by_key(|range| range.start());
+        let outside = tokens(&self.file).filter(|token| {
+            let at = token.text_range().start();
+            let next = paired.partition_point(|range| range.start() <= at);
+            !paired[..next].last().is_some_and(|range| at < range.end())
+        });
         let lines = |token: &SyntaxToken| {
             let range = token.text_range();
             self.lines.line(range.start())..=self.lines.line_for_range_end(range.end())
         };
-        let edited: BTreeSet<usize> = verdicts.edited.iter().flat_map(lines).collect();
+        let mut edited: BTreeSet<usize> = verdicts.edited.iter().flat_map(lines).collect();
+        edited.extend(outside.flat_map(|token| lines(&token)));
         verdicts
             .same
             .iter()

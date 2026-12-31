@@ -28,7 +28,7 @@ pub(super) fn list(list: &SyntaxNode, tail: Tail) -> String {
 /// The form of one statement, or of the last expression, of a list.
 pub(super) fn statement(node: &SyntaxNode, tail: Tail) -> String {
     let mut form = Form::default();
-    form.statements(&[node.clone()], tail);
+    form.statements(std::slice::from_ref(node), tail);
     form.text
 }
 

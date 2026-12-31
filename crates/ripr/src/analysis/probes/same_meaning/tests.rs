@@ -198,6 +198,11 @@ fn a_change_of_meaning_changes_the_form() -> Result<(), String> {
         ("unsafe { g() }", "{ g() }"),
         ("format!(\"{} {}\", a, b)", "format!(\"{b} {a}\")"),
         ("format!(\"{0} {0}\", g())", "format!(\"{} {}\", g(), g())"),
+        // `f()` runs first on one side and `g()` on the other.
+        (
+            "format!(\"{1} {0}\", f(), g())",
+            "format!(\"{} {}\", g(), f())",
+        ),
         ("format!(\"{:>3}\", n)", "format!(\"{n:<3}\")"),
         ("format!(\"{{n}}\")", "format!(\"{n}\")"),
         ("println!(\"{}\", n)", "print!(\"{n}\")"),
@@ -266,4 +271,20 @@ fn an_edit_beside_a_rewrite_keeps_its_own_lines() {
     // A line in a macro that reads its tokens is never named.
     let (added, _) = named(OLD, NEW, &|line| line == 7);
     assert!(!added.contains(&7) && added.contains(&6));
+
+    // Another function or item stands on the line of a rewritten one.
+    for (old, new) in [
+        (
+            "fn f() -> u8 { 1 } fn g() -> u8 { return 2; }\n",
+            "fn f() -> u8 { 3 } fn g() -> u8 { 2 }\n",
+        ),
+        (
+            "static A: u8 = 1; fn g() -> u8 { return 2; }\n",
+            "static A: u8 = 3; fn g() -> u8 { 2 }\n",
+        ),
+    ] {
+        assert_eq!(named(old, new, clear), (vec![], vec![]), "{new}");
+    }
+    let (old, new) = ("fn g() -> u8 { return 2; }\n", "fn g() -> u8 { 2 }\n");
+    assert_eq!(named(old, new, clear), (vec![1], vec![1]));
 }

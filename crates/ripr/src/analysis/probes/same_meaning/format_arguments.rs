@@ -2,7 +2,8 @@
 //!
 //! Clippy's `uninlined_format_args` moves plain names into the text. The form
 //! names each placeholder's argument in its place. An argument that is no
-//! plain name stays a number, because `{0} {0}` runs it once.
+//! plain name stays a number, because `{0} {0}` runs it once, and keeps its
+//! place in the order the arguments are written in and run.
 
 use ra_ap_syntax::{AstNode, NodeOrToken, SyntaxKind, ast};
 
@@ -51,7 +52,11 @@ pub(super) fn form(call: &ast::MacroCall) -> Option<String> {
             _ => positional.push(argument.join(" ")),
         }
     }
-    let mut values = Vec::new();
+    let runs: Vec<&String> = positional
+        .iter()
+        .chain(named.iter().map(|(_, value)| value))
+        .filter(|value| !is_name(value))
+        .collect();
     let mut used = vec![false; positional.len()];
     let mut next = 0;
     let mut out = String::new();
@@ -71,6 +76,7 @@ pub(super) fn form(call: &ast::MacroCall) -> Option<String> {
             return None;
         }
         let argument = argument.trim();
+        let inside_name = argument.to_string();
         let position = if argument.is_empty() {
             next += 1;
             Some(next - 1)
@@ -80,26 +86,19 @@ pub(super) fn form(call: &ast::MacroCall) -> Option<String> {
         let value = match position {
             Some(position) => {
                 *used.get_mut(position)? = true;
-                positional.get(position)?.clone()
+                positional.get(position)?
             }
             None if is_name(argument) => named
                 .iter()
                 .find(|(name, _)| *name == argument)
-                .map_or_else(|| argument.to_string(), |(_, value)| value.clone()),
+                .map_or(&inside_name, |(_, value)| value),
             None => return None,
         };
         out.push('{');
-        if is_name(&value) {
-            out.push_str(&value);
+        if is_name(value) {
+            out.push_str(value);
         } else {
-            let key = position.map_or_else(|| argument.to_string(), |at| at.to_string());
-            let at = values
-                .iter()
-                .position(|(known, _)| *known == key)
-                .unwrap_or_else(|| {
-                    values.push((key, value));
-                    values.len() - 1
-                });
+            let at = runs.iter().position(|run| std::ptr::eq(*run, value))?;
             out.push_str(&at.to_string());
         }
         out.push(':');
@@ -119,7 +118,7 @@ pub(super) fn form(call: &ast::MacroCall) -> Option<String> {
         form.push_str(", ");
     }
     form.push_str(&out);
-    for (_, value) in &values {
+    for value in runs {
         form.push_str(", ");
         form.push_str(value);
     }
