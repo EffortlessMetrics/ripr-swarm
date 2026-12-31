@@ -581,7 +581,7 @@ export function show(n: number): string {
 @@ -1,5 +1,5 @@
 -const K = 1;
 +const K = 0;
- 
+\x20
  function helper(n: number): string {
 -  return `${n + K}u`;
 +  return `${n + K + 1}u`;
