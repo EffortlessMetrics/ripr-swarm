@@ -1,0 +1,10 @@
+# A trait of an unread file takes a method call only where the test's file imports it (#23425), RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/rust_unread_trait_import.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer/shared_method_name/imported_trait.rs",
+  "crates/ripr/src/analysis/classify/helper_transfer/shared_method_name.rs",
+]
