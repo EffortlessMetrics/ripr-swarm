@@ -600,6 +600,32 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "vitest.config.ts",
             "const aliases = { '@': '/src' };\nObject.assign(aliases, { '@testing-library/react': './src/test-utils.ts' });\nexport default { resolve: { alias: aliases } };\n",
         ),
+        // The ts-jest mapper over anything but the read tsconfig's paths,
+        // and a function of that name from somewhere else.
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper({ '@testing-library/react': ['./src/test-utils'] }) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst { compilerOptions } = require('./tsconfig.jest.json');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('./jest.helpers');\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "require('ts-jest');\nconst pathsToModuleNameMapper = () => ({ '^@testing-library/react$': './src/test-utils' });\nconst { compilerOptions } = require('./tsconfig');\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "jest.config.js",
+            "const { pathsToModuleNameMapper } = require('ts-jest');\nconst compilerOptions = { paths: { '@testing-library/react': ['./src/test-utils'] } };\nmodule.exports = { moduleNameMapper: pathsToModuleNameMapper(compilerOptions.paths) };\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import { lib } from './aliases';\nconst aliases = {} && lib;\nexport default { resolve: { alias: aliases } };\n",
+        ),
         (
             "jest.config.js",
             "const { makeMapper } = require('./mapper');\nmodule.exports = { moduleNameMapper: makeMapper() };\n",

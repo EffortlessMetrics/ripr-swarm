@@ -722,8 +722,9 @@ fn runner_config_maps_library(
 /// `true` when the mapping value that starts at byte `at` may name Testing
 /// Library. `code` is `text` with comments and string contents blanked in
 /// place. A literal object or array is read; a number or keyword is no
-/// mapping; `pathsToModuleNameMapper(..)` builds its entries from the
-/// `paths` of a tsconfig, which is read as a file of its own; a name is
+/// mapping; ts-jest's `pathsToModuleNameMapper(compilerOptions.paths, ..)`
+/// builds its entries from the `paths` of a tsconfig, which is read as a
+/// file of its own (see `ts_jest_paths_mapper`); a name is
 /// followed once to its `const` in the same file (`follow_names`). Anything
 /// else (another call, an imported value) cannot be read and refuses.
 fn value_names_library(text: &str, code: &str, at: usize, follow_names: bool) -> bool {
@@ -772,11 +773,14 @@ fn value_names_library(text: &str, code: &str, at: usize, follow_names: bool) ->
             !literal_code[spread + 3..]
                 .trim_start()
                 .strip_prefix(PATHS_MAPPER)
-                .is_some_and(|rest| rest.trim_start().starts_with('('))
+                .is_some_and(|rest| ts_jest_paths_mapper(text, code, rest))
         });
-        let built_on = value_code[(end + 1).min(value_code.len())..]
-            .trim_start()
-            .starts_with('.');
+        // Anything joined to the literal (`[].concat(more)`, `{} && lib`):
+        // a member on a later line, or more code on the closing line.
+        let tail = &value_code[(end + 1).min(value_code.len())..];
+        let closing_line = tail.lines().next().unwrap_or_default().trim();
+        let built_on = tail.trim_start().starts_with('.')
+            || !(closing_line.is_empty() || closing_line.starts_with([',', '}', ']', ')', ';']));
         return literal.contains("testing-library") || opaque_spread || opaque_array || built_on;
     }
     let name_len = value_code
@@ -784,7 +788,7 @@ fn value_names_library(text: &str, code: &str, at: usize, follow_names: bool) ->
         .unwrap_or(value_code.len());
     let (name, after) = value_code.split_at(name_len);
     let after = after.trim_start();
-    if name == PATHS_MAPPER && after.starts_with('(') {
+    if name == PATHS_MAPPER && ts_jest_paths_mapper(text, code, after) {
         return false;
     }
     // The value must end with its first word: `aliases,` or `1 }`, not
@@ -798,6 +802,51 @@ fn value_names_library(text: &str, code: &str, at: usize, follow_names: bool) ->
         return false;
     }
     !follow_names || same_file_const_names_library(text, code, name)
+}
+
+/// `true` when `after_name`, the code after a `pathsToModuleNameMapper`
+/// name, calls ts-jest's function on the `paths` of a tsconfig this module
+/// reads as a config of its own: the file names the `ts-jest` package and
+/// declares no function of that name itself, the first argument is
+/// `compilerOptions.paths`, and every tsconfig the file names is
+/// `./tsconfig`, `./tsconfig.json` or `./tsconfig.base.json`.
+fn ts_jest_paths_mapper(text: &str, code: &str, after_name: &str) -> bool {
+    const NAME: &str = "pathsToModuleNameMapper";
+    let first_argument = after_name
+        .trim_start()
+        .strip_prefix('(')
+        .and_then(|arguments| arguments.trim_start().strip_prefix("compilerOptions"))
+        .and_then(|rest| rest.trim_start().strip_prefix('.'))
+        .and_then(|rest| rest.trim_start().strip_prefix("paths"))
+        .is_some_and(|rest| rest.trim_start().starts_with([',', ')']));
+    let from_ts_jest = ["'ts-jest'", "\"ts-jest\""]
+        .iter()
+        .any(|package| text.contains(package));
+    // Every mention is the import binding or a call; none declares it.
+    let only_imported = bare_occurrences(code, NAME).iter().all(|&at| {
+        let after = code[at + NAME.len()..].trim_start();
+        (after.starts_with(['(', '}', ',']))
+            && !code[..at].trim_end().ends_with("function")
+            && (!code[..at].ends_with('.') || code[..at].ends_with("..."))
+    });
+    let options_declared_once = bare_occurrences(code, "compilerOptions")
+        .iter()
+        .filter(|&&at| {
+            let after = code[at + "compilerOptions".len()..].trim_start();
+            !after.starts_with('.')
+        })
+        .count()
+        == 1;
+    let read_tsconfigs_only = text.match_indices("tsconfig").all(|(at, _)| {
+        let quoted = |name: &str| {
+            ['\'', '"'].iter().any(|quote| {
+                text[..at].ends_with(&format!("{quote}./"))
+                    && text[at..].starts_with(&format!("{name}{quote}"))
+            })
+        };
+        quoted("tsconfig") || quoted("tsconfig.json") || quoted("tsconfig.base.json")
+    });
+    first_argument && from_ts_jest && only_imported && options_declared_once && read_tsconfigs_only
 }
 
 /// `true` unless `name` is declared once in the file, as a `const` with a

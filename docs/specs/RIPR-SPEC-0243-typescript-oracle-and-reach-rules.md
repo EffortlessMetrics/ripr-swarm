@@ -3441,9 +3441,12 @@ read the call's arguments see them. The test must establish the reading:
   or `paths` key (a whole key; a package name such as `tsconfig-paths` is
   not one). A mapping value that is not a literal object or array there is read
   in three more forms only (#23026): a number or keyword, which is no
-  mapping; ts-jest's `pathsToModuleNameMapper(..)`, alone or spread into a
-  literal, whose entries come from the `paths` of a tsconfig that is read
-  as a file of its own; and a name (a shorthand property included) that the
+  mapping; ts-jest's `pathsToModuleNameMapper(compilerOptions.paths, ..)`, alone or
+  spread into a literal, whose entries come from the `paths` of a tsconfig
+  that is read as a file of its own (the file must name the `ts-jest`
+  package, declare no function of that name, bind `compilerOptions` once
+  and name no tsconfig but `./tsconfig`, `./tsconfig.json` or
+  `./tsconfig.base.json`); and a name (a shorthand property included) that the
   same file declares once as an untyped `const` with such a literal and
   uses nowhere else. Any other value (another call, a value another file
   exports, a name the file touches again), a literal with any other spread
