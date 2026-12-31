@@ -603,6 +603,17 @@ the pre-edit comparison of the same two operands:
   `n > self.limit`. The call's argument at that position is the boundary. Every
   argument of the call is an integer literal, or a name the test binds once to
   one. The receiver may be borrowed with `&`, not with `&mut`.
+- The receiver may be a call of a helper beside the test, `cap_of(5)`, and a
+  value may be named by a constant beside it, `const LIMIT: u32 = 5;` (#23677).
+  Both stand in the test's own module and are the only item of their name in the
+  file, without an attribute that could drop or rewrite them. The helper is a
+  plain function without type parameters, and its whole body is one expression.
+  The call then reads as that expression with the arguments in place, and the
+  rules above apply to it. The constant is a plain integer literal. A statement,
+  a branch or arithmetic in the helper, a local name in its expression, a
+  pattern, item or `use` in the test that may give the name another meaning, and
+  a test that stands beside production code decline. A helper in another file is
+  not read.
 
 The stored value and the boundary are the ones the new code has. So a row (the
 tuple-field ones above included) is read only when the old text of the owner's

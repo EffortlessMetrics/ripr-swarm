@@ -1,0 +1,10 @@
+# A Rust test may build its object by a one-line helper of its own module and name the limit by a constant beside it (#23677), RIPR-SPEC-0158.
+[[extend]]
+id = "RIPR-SPEC-0158"
+tests = [
+  "crates/ripr/tests/rust_receiver_built_by_a_helper.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/helper_transfer/receiver_value/test_helper.rs",
+  "crates/ripr/src/analysis/classify/activation.rs",
+]
