@@ -58,6 +58,7 @@ pub(super) fn mark_other_uses<'c>(
             }
         }
     }
+    let tests = tests_by_file(tests, |file| files.contains_key(file));
     let mut files: Vec<(&Path, (&str, Vec<usize>))> = files.into_iter().collect();
     files.sort_by_key(|(path, (source, _))| (Reverse(source.len()), *path));
     let answers: Vec<FileAnswers> = owners.iter().map(|_| FileAnswers::default()).collect();
@@ -68,6 +69,7 @@ pub(super) fn mark_other_uses<'c>(
         .with_max_len(1)
         .for_each(|(path, (source, named))| {
             crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+                let tests = tests.get(path).map_or(&[][..], Vec::as_slice);
                 for &index in named {
                     let owner = &read_owners[index];
                     answers[index].ask(|raises_are_read| {
@@ -82,6 +84,20 @@ pub(super) fn mark_other_uses<'c>(
             owner.used_beyond_raises = uses.beyond_raises.into_inner();
         }
     }
+}
+
+/// The tests of each file that `wanted` holds. A test file asks for its own
+/// tests once per test function and changed function, so it must not search
+/// the tests of the whole workspace each time.
+fn tests_by_file(
+    tests: &[PythonTest],
+    wanted: impl Fn(&Path) -> bool,
+) -> HashMap<&Path, Vec<&PythonTest>> {
+    let mut by_file: HashMap<&Path, Vec<&PythonTest>> = HashMap::new();
+    for test in tests.iter().filter(|test| wanted(&test.file)) {
+        by_file.entry(&test.file).or_default().push(test);
+    }
+    by_file
 }
 
 /// What the files read so far say about one function. Both answers are "does
@@ -112,6 +128,8 @@ impl FileAnswers {
 thread_local! {
     /// Files read for the asked names, for runs started on this thread.
     static MENTION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests a test function's name was compared with on this thread.
+    static TESTS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The files that mention each asked name as a whole word, from one read of
@@ -166,13 +184,13 @@ impl<'s> Mentions<'s> {
 }
 
 /// Whether the file uses the owner in a way no walk follows. A file that does
-/// not parse may. `raises_are_read` when `raises(Error, f, ...)` in a test is
+/// not parse may. `tests` are the file's own. `raises_are_read` when `raises(Error, f, ...)` in a test is
 /// no such use.
 fn used_otherwise(
     file: &Path,
     source: &str,
     owner: &PythonOwner,
-    tests: &[PythonTest],
+    tests: &[&PythonTest],
     modules: &Modules<'_>,
     raises_are_read: bool,
 ) -> bool {
@@ -197,9 +215,11 @@ fn used_otherwise(
     let uncollected = |function: &str, body: &[Stmt]| {
         function.starts_with("test")
             && locals.iter().any(|name| names(body, name).spelled > 0)
-            && !tests
-                .iter()
-                .any(|test| test.file == file && test.name == function)
+            && !tests.iter().any(|test| {
+                #[cfg(test)]
+                TESTS_COMPARED.with(|count| count.set(count.get() + 1));
+                test.name == function
+            })
     };
     let mut found = false;
     visit_statements(&module.body, &mut |stmt| {
@@ -219,14 +239,14 @@ fn used_otherwise(
     }
     // A file without a test of its own (`tests/util.py`) works for the tests
     // of other files: it calls the function for them, or renames it.
-    let collects = tests.iter().any(|test| test.file == file);
+    let collects = !tests.is_empty();
     !collects && !aliases.is_empty()
         || locals.iter().any(|name| {
             let uses = names(&module.body, name);
             // Without a direct call the file may be related to no test the
             // rows read, so its `raises(Error, f, ...)` stays unread.
             let raised = if raises_are_read && uses.called > 0 {
-                raised_by_name(file, tests, name)
+                raised_by_name(tests, name)
             } else {
                 0
             };
@@ -511,10 +531,9 @@ fn dotted_root(expression: &Expr) -> Option<&str> {
 /// `body_calls_enumerated` decides whether a rule may rely on it. One in a
 /// nested function or in dead code relates its test to nothing, so the rows
 /// may not read the file at all.
-fn raised_by_name(file: &Path, tests: &[PythonTest], name: &str) -> usize {
+fn raised_by_name(tests: &[&PythonTest], name: &str) -> usize {
     tests
         .iter()
-        .filter(|test| test.file == file)
         .flat_map(|test| {
             test.assertions.iter().filter(|assertion| {
                 !assertion

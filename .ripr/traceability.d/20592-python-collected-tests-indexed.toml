@@ -1,0 +1,9 @@
+# A test function is looked up among the tests of its own file (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/other_uses/tests.rs::a_test_function_is_looked_up_among_the_tests_of_its_file",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/other_uses.rs",
+]

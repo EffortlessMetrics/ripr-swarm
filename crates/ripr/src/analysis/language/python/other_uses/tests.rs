@@ -1,7 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 
 use super::{
-    FileAnswers, MENTION_READS, Mentions, Modules, is_test_file, mark_other_uses, used_otherwise,
+    FileAnswers, MENTION_READS, Mentions, Modules, TESTS_COMPARED, is_test_file, mark_other_uses,
+    used_otherwise,
 };
 use crate::analysis::language::python::admission::mentions_word;
 use crate::analysis::language::python::module_parse::uncached_module_parses;
@@ -41,7 +42,7 @@ fn otherwise_beside(
         file,
         source,
         owner,
-        &tests,
+        &tests.iter().collect::<Vec<_>>(),
         &Modules::of(&sources),
         raises_are_read,
     ))
@@ -427,4 +428,38 @@ fn answers_of_several_files_add_up() {
     assert_eq!(ask(&[(true, false), (false, false)]), (true, false));
     assert_eq!(ask(&[(true, false), (true, true)]), (true, true));
     assert_eq!(ask(&[(true, true), (true, false)]), (true, true));
+}
+
+/// Each of the four test functions is looked up among the two tests of its
+/// file, not among those of every file.
+#[test]
+fn a_test_function_is_looked_up_among_the_tests_of_its_file() -> Result<(), String> {
+    let core = "def f(n):\n    return n\n";
+    let mut sources = HashMap::from([(PathBuf::from("core.py"), core.to_string())]);
+    let mut tests = Vec::new();
+    for name in ["test_a.py", "test_b.py"] {
+        let source = "from core import f\n\n\ndef test_one():\n    assert f(1) == 1\n\n\ndef test_two():\n    assert f(2) == 2\n";
+        tests.extend(extract_tests(Path::new(name), source));
+        sources.insert(PathBuf::from(name), source.to_string());
+    }
+    assert_eq!(tests.len(), 4);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .map_err(|err| err.to_string())?;
+    let mut owners = extract_owners(Path::new("core.py"), core);
+    let compared = pool.install(|| {
+        let before = TESTS_COMPARED.with(std::cell::Cell::get);
+        mark_other_uses(
+            &mut owners,
+            std::iter::once(Path::new("core.py")),
+            &sources,
+            &tests,
+        );
+        TESTS_COMPARED.with(std::cell::Cell::get) - before
+    });
+    assert!(!owners[0].used_otherwise);
+    // First test: one comparison. Second test: two. In each of two files.
+    assert_eq!(compared, 6);
+    Ok(())
 }
