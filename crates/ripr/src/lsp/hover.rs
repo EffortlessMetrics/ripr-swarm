@@ -891,7 +891,11 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
         {
             witness.changed_expression = joined;
         }
-        push_diagnostic_witness(&mut lines, &witness);
+        push_diagnostic_witness(
+            &mut lines,
+            &witness,
+            super::diagnostics::FixSiteRole::of(finding, &witness),
+        );
         let summary = crate::domain::FixInstructionSummary::from_witness(&witness);
         // A blank line ends the witness list; without it Markdown folds this
         // line into the last bullet (#14464).
@@ -927,6 +931,9 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
                 ),
                 (Some(why), None) => format!(" {label}: {why}"),
                 (why, Some(oracle)) => {
+                    // The assertion is source text: as plain Markdown a
+                    // wrapped call ends the list row, and `__name__` or `*args`
+                    // loses its characters to emphasis.
                     let mut text = format!(
                         " \u{2014} {}: {}",
                         crate::output::related_test_miss::oracle_projection(
@@ -934,10 +941,11 @@ fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Findin
                             &test.oracle_kind,
                             true,
                         ),
-                        oracle
+                        code_span(&crate::output::related_test_miss::checked_assertion_text(
+                            oracle
+                        ))
                     );
                     if let Some(why) = why {
-                        text.truncate(text.trim_end_matches(';').len());
                         text.push_str(&format!("; {label}: {why}"));
                     }
                     text
@@ -1007,9 +1015,7 @@ fn fix_instruction_label(
         // unresolved source) keeps the limitation label: pointing it at
         // related tests would offer a repair route the other surfaces
         // withhold (#11821).
-        FixInstructionState::StaticLimitation
-            if finding.static_limit_kind.is_some() || !finding.is_candidate_actionable() =>
-        {
+        state if super::diagnostics::is_static_limit_instruction(state, finding) => {
             "none — this is a limit of static analysis, so ripr offers no repair step"
         }
         FixInstructionState::StaticLimitation if finding.related_tests.is_empty() => {
@@ -1026,7 +1032,11 @@ fn fix_instruction_label(
     .to_string()
 }
 
-fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness) {
+fn push_diagnostic_witness(
+    lines: &mut Vec<String>,
+    witness: &DiagnosticWitness,
+    role: super::diagnostics::FixSiteRole,
+) {
     lines.push(String::new());
     lines.push("## Missing check details".to_string());
     lines.push(format!("- kind: {}", code_span(&witness.kind)));
@@ -1064,7 +1074,8 @@ fn push_diagnostic_witness(lines: &mut Vec<String>, witness: &DiagnosticWitness)
     }
     if let Some(fix_site) = &witness.fix_site {
         lines.push(format!(
-            "- fix site: {} {}",
+            "- {}: {} {}",
+            role.hover_label(),
             code_span(&format!("{}:{}", fix_site.file, fix_site.line)),
             code_span(&fix_site.test_name)
         ));
@@ -1657,34 +1668,42 @@ fn selected_new_test_proposal(
 
 fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
-    lines.push(String::new());
-    lines.push("## Suggested test shape".to_string());
+    let mut shape = Vec::new();
     // #13204: the selected new-test proposal reads from the one shared
     // projection the repair card, agent packet and MCP also consume, so the
     // hover never names a different target than they do.
     if let Some(selected) = selected_new_test_proposal(entry) {
-        lines.push(format!("- proposed new test: {}", selected.statement()));
+        shape.push(format!("- proposed new test: {}", selected.statement()));
     }
-    lines.push(format!("- file: {}", code_span(&outline.suggested_file)));
-    lines.push(format!("- name: {}", code_span(&outline.suggested_name)));
-    if let Some(candidate) = outline.candidate_value {
-        lines.push(format!("- candidate value: {}", code_span(&candidate)));
-    }
-    lines.push(format!("- assertion shape: {}", outline.assertion_shape));
-    if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
-        lines.push(note);
+    let applicable = !outline.is_not_applicable();
+    if applicable {
+        shape.push(format!("- file: {}", code_span(&outline.suggested_file)));
+        shape.push(format!("- name: {}", code_span(&outline.suggested_name)));
+        if let Some(candidate) = &outline.candidate_value {
+            shape.push(format!("- candidate value: {}", code_span(candidate)));
+        }
+        shape.push(format!("- assertion shape: {}", outline.assertion_shape));
+        if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
+            shape.push(note);
+        }
     }
     // #9244 item 3: do not print a second "assertion template" line. That
     // label reads as unfilled template text; the outline already carries the
     // shape, and a distinct suggested assertion is still a shape, not a
     // paste-ready template.
     if let Some(assertion) = suggested_assertion_for_classified_seam(entry)
-        && assertion != outline.assertion_shape
+        && !(applicable && assertion == outline.assertion_shape)
     {
-        lines.push(format!("- assertion shape: {}", code_span(&assertion)));
+        shape.push(format!("- assertion shape: {}", code_span(&assertion)));
         if let Some(note) = fill_in_note_line("  ", &assertion) {
-            lines.push(note);
+            shape.push(note);
         }
+    }
+    // With nothing to suggest, the next step already says why.
+    if !shape.is_empty() {
+        lines.push(String::new());
+        lines.push("## Suggested test shape".to_string());
+        lines.extend(shape);
     }
 }
 
@@ -2149,3 +2168,6 @@ mod witness_change_lines_tests;
 
 #[cfg(test)]
 mod typescript_repair_hover_tests;
+
+#[cfg(test)]
+mod related_test_row_tests;

@@ -1,5 +1,6 @@
-//! #17986: a focused registration (`it.only`, `describe.only`) makes the
-//! runner skip every unfocused test of the same file.
+//! #17986: a focused registration (`it.only`, `describe.only`, Jest's `fit`
+//! and `fdescribe`, Vitest's `{ only: true }`) makes the runner skip every
+//! unfocused test of the same file.
 //!
 //! Jest, Vitest, mocha, AVA and Playwright run only the focused tests of a
 //! file that holds one, so an unfocused test there cannot notice a change.
@@ -7,6 +8,8 @@
 //! imports it is left alone. Inside a focused suite the runners disagree on
 //! whether a plain test beside a focused one runs (Vitest runs it, Jest and
 //! mocha skip it), so every test under a focused suite keeps its reading.
+//! `fit` and `fdescribe` are globals: a file that binds the name itself is
+//! left alone.
 
 mod file_names;
 
@@ -16,8 +19,22 @@ use oxc_ast::ast::{BindingIdentifier, BindingPattern, IdentifierReference, Objec
 use oxc_ast_visit::{Visit, walk};
 use std::collections::HashSet;
 
-/// The condition text an unfocused test of a focused file is indexed under.
+/// How a file's focus is written, as the condition text its unfocused tests
+/// are indexed under.
 pub(crate) const FOCUSED_ELSEWHERE: &str = "a `.only` registration elsewhere in this file";
+const FIT_ELSEWHERE: &str = "a `fit` or `fdescribe` registration elsewhere in this file";
+const ONLY_OPTION_ELSEWHERE: &str = "an `only: true` registration elsewhere in this file";
+
+/// The words that name the focus an indexed condition stands for.
+pub(crate) fn focus_named_by(condition: &str) -> Option<&'static str> {
+    [
+        (FOCUSED_ELSEWHERE, "`.only`"),
+        (FIT_ELSEWHERE, "`fit` or `fdescribe`"),
+        (ONLY_OPTION_ELSEWHERE, "`only: true`"),
+    ]
+    .into_iter()
+    .find_map(|(text, name)| condition.contains(text).then_some(name))
+}
 
 /// The names a runner registers tests and suites through.
 const ROOTS: [&str; 6] = ["test", "it", "specify", "describe", "context", "suite"];
@@ -162,9 +179,19 @@ struct Focus<'f> {
     options: HashSet<String>,
     /// `fit` / `fdescribe` the file declares or imports as something else.
     own: HashSet<String>,
-    /// References to `fit` / `fdescribe`.
+    /// References to `fit` / `fdescribe`, other than a call too short to
+    /// register anything.
     globals: HashSet<String>,
-    focused: bool,
+    /// Offsets of such calls' callees: `fit(1)`.
+    short_calls: HashSet<u32>,
+    /// The file imports `vitest`, whose registrations read an options object.
+    vitest: bool,
+    /// An `only` member is read off a runner, or called to register.
+    only: bool,
+    /// `fit` / `fdescribe` read off the global object.
+    global_fit: bool,
+    /// A registration is given options that focus it.
+    option: bool,
     /// Something this reading does not follow may carry a focus to a
     /// registration.
     may_hide: bool,
@@ -177,7 +204,11 @@ impl<'f> Focus<'f> {
             options: HashSet::new(),
             own: HashSet::new(),
             globals: HashSet::new(),
-            focused: false,
+            short_calls: HashSet::new(),
+            vitest: false,
+            only: false,
+            global_fit: false,
+            option: false,
             may_hide: names.runner_is_passed_around(),
         }
     }
@@ -186,7 +217,7 @@ impl<'f> Focus<'f> {
     fn member_read(&mut self, object: &Expression<'_>, name: &str) {
         if let Some((root, at, _)) = chain(object) {
             let runner = self.names.is_runner(root, at);
-            self.focused |= runner && name == "only";
+            self.only |= runner && name == "only";
             // Kept or called under a name this reading does not know.
             self.may_hide |= !runner
                 && (name == "only" || FOCUS_GLOBALS.contains(&name))
@@ -195,7 +226,7 @@ impl<'f> Focus<'f> {
             // `new Holder().get().only`: a receiver with no name to follow.
             self.may_hide |= name == "only" || FOCUS_GLOBALS.contains(&name);
         }
-        self.focused |= FOCUS_GLOBALS.contains(&name)
+        self.global_fit |= FOCUS_GLOBALS.contains(&name)
             && matches!(object.get_inner_expression(), Expression::Identifier(id)
                 if GLOBAL_OBJECTS.contains(&id.name.as_str()));
     }
@@ -220,7 +251,7 @@ impl<'f> Focus<'f> {
             )
         });
         // `myTest.only("..", fn)` on an imported or extended test.
-        self.focused |= only && registers;
+        self.only |= only && registers;
         let reading = if runner {
             Reading::Runner
         } else {
@@ -232,9 +263,12 @@ impl<'f> Focus<'f> {
                 Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
             )
         });
-        if (registers || runner) && call.arguments.len() > 1 {
+        // Jest and mocha read no options object; an imported test may be an
+        // extended Vitest one.
+        let reads_options = self.vitest || self.names.is_imported(root, at);
+        if reads_options && (registers || runner) && call.arguments.len() > 1 {
             for argument in call.arguments.iter().filter_map(Argument::as_expression) {
-                self.focused |= focusing_value(argument, reading, &self.options);
+                self.option |= focusing_value(argument, reading, &self.options);
             }
         }
         // A title is never an option; anything else unread may be one.
@@ -276,8 +310,8 @@ impl<'a> Visit<'a> for Focus<'_> {
                         let Some(key) = property.key.static_name() else {
                             continue;
                         };
-                        self.focused |= from_runner && key == "only";
-                        self.focused |= global && FOCUS_GLOBALS.contains(&key.as_ref());
+                        self.only |= from_runner && key == "only";
+                        self.global_fit |= global && FOCUS_GLOBALS.contains(&key.as_ref());
                     }
                 }
                 _ => {}
@@ -323,12 +357,19 @@ impl<'a> Visit<'a> for Focus<'_> {
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        if call.arguments.len() < 2
+            && let Expression::Identifier(callee) = &call.callee
+        {
+            self.short_calls.insert(callee.span.start);
+        }
         self.registration(call);
         walk::walk_call_expression(self, call);
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
-        if FOCUS_GLOBALS.contains(&identifier.name.as_str()) {
+        if FOCUS_GLOBALS.contains(&identifier.name.as_str())
+            && !self.short_calls.contains(&identifier.span.start)
+        {
             self.globals.insert(identifier.name.to_string());
         }
     }
@@ -346,7 +387,7 @@ impl<'a> Visit<'a> for Focus<'_> {
 }
 
 /// Whether a focus may reach a registration of this file in a form
-/// [`file_has_focused_registration`] does not read: a runner passed around as
+/// [`file_focus`] does not read: a runner passed around as
 /// a value, or a registration or helper given options it cannot see into.
 pub(crate) fn focus_may_be_hidden(program: &oxc_ast::ast::Program<'_>) -> bool {
     let names = FileNames::of_program(program);
@@ -355,20 +396,19 @@ pub(crate) fn focus_may_be_hidden(program: &oxc_ast::ast::Program<'_>) -> bool {
     focus.may_hide
 }
 
-/// Whether the file holds a focused registration that its runner honours
-/// without a flag.
-pub(crate) fn file_has_focused_registration(
+/// The condition text for the file's unfocused tests, when it holds a
+/// focused registration that its runner honours without a flag.
+pub(crate) fn file_focus(
     program: &oxc_ast::ast::Program<'_>,
     imports: &[TypeScriptImport],
-) -> bool {
-    if imports
-        .iter()
-        .any(|import| matches!(import.source.as_str(), "node:test" | "test"))
-    {
-        return false;
+) -> Option<&'static str> {
+    let loads = |source: &str| imports.iter().any(|import| import.source == source);
+    if loads("node:test") || loads("test") {
+        return None;
     }
     let names = FileNames::of_program(program);
     let mut focus = Focus::of(&names);
+    focus.vitest = loads("vitest");
     focus.visit_program(program);
     // Jest exports its focus globals too.
     for import in imports {
@@ -376,5 +416,12 @@ pub(crate) fn file_has_focused_registration(
             focus.own.remove(&import.local);
         }
     }
-    focus.focused || focus.globals.difference(&focus.own).next().is_some()
+    let fit = focus.global_fit || focus.globals.difference(&focus.own).next().is_some();
+    [
+        (focus.only, FOCUSED_ELSEWHERE),
+        (fit, FIT_ELSEWHERE),
+        (focus.option, ONLY_OPTION_ELSEWHERE),
+    ]
+    .into_iter()
+    .find_map(|(found, text)| found.then_some(text))
 }

@@ -40,10 +40,10 @@ Next: drill into the top finding:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:2 (unknown: infection unclear); kind: predicate; reason: No detected boundary input for the changed predicate
+    - ./src/lib.rs:2 (unknown: propagation unclear); kind: predicate; reason: No clear propagation path from changed behavior to an observable sink
       Finding id: probe:src_lib.rs:predicate:22800016
       If no existing test covers it, start one:
         ripr agent stub --root <cwd>/fixtures/guard_operand_added_deciding_row/input --seam-id 57359518da1e39e4 --was true
   Hidden classes:
-    unknown: infection unclear = ripr could not tell what input makes the change take effect
+    unknown: propagation unclear = ripr could not follow the change through an opaque boundary
   More: rerun with --format human-full (full evidence) or --format json (machine data)

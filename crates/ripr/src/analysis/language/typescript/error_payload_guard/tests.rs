@@ -1081,6 +1081,7 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
                 kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
             }),
             observed_start: None,
+            observed_file_len: None,
             observed_expression: Some("bad".into()),
             expected_value_or_variant: Some("{ message: 'x' }".into()),
             has_dynamic_matcher_arg: false,

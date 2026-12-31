@@ -88,6 +88,10 @@ impl FileNames {
         true
     }
 
+    pub(super) fn is_imported(&self, name: &str, at: u32) -> bool {
+        self.kind(name, at) == Some(Kind::Imported)
+    }
+
     pub(super) fn runner_is_passed_around(&self) -> bool {
         self.passed_around
     }
