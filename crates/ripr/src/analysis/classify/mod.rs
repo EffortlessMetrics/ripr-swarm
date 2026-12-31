@@ -124,7 +124,9 @@ mod tolerance_macro;
 pub(in crate::analysis) use activation::MovedConstant;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 pub(in crate::analysis) use shared_owner_value::both_sides_read_one_owner_value;
+pub(in crate::analysis) use skipped_error_return::SkippedErrorReturn;
 mod scanner_transfer;
+mod skipped_error_return;
 mod slice_boundary;
 mod slice_counter_boundary;
 #[cfg(test)]
