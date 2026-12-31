@@ -35,6 +35,7 @@ use super::reveal::{
     matching_parenthesis, split_top_level_arguments, string_span_ranges,
 };
 use crate::analysis::extract::{mask_comments_and_strings, mask_with_char_literals};
+use crate::analysis::facts::cfg_predicates::rust_ident_name;
 use crate::analysis::syntax::HelperLoan;
 use crate::domain::{Probe, ProbeFamily};
 
@@ -987,9 +988,12 @@ enum ScrutineeBinding {
 pub(in crate::analysis) struct ArmSelector {
     alternatives: Vec<PatternHead>,
     /// The alternatives of each arm before the changed one, in source
-    /// order. `None` for an arm that cannot be read (a guard): such an arm
-    /// may take any input first.
+    /// order. `None` for an arm that cannot be read: such an arm may take
+    /// any input first.
     earlier: Vec<Option<Vec<PatternHead>>>,
+    /// Whether each arm of `earlier` carries a guard: it may let an input its
+    /// pattern matches fall through, and never takes one it does not (#22773).
+    earlier_guarded: Vec<bool>,
     pattern_text: String,
     scrutinee: String,
     /// The scrutinee's type name (`Mode` for `mode: Mode`, the impl's self
@@ -1414,10 +1418,13 @@ impl ArmSelector {
         // old line when another arm of the owner changed too, so a whole
         // old line, even with an equal body, never reads as one.
         let original_same_body = before_head_cut;
-        let earlier = earlier_patterns
+        let (earlier, earlier_guarded): (Vec<_>, Vec<_>) = earlier_patterns
             .iter()
-            .map(|pattern| earlier_arm(pattern))
-            .collect::<Vec<_>>();
+            .map(|arm| {
+                let (pattern, guard) = split_guard(arm);
+                (earlier_arm(pattern.trim()), guard.is_some())
+            })
+            .unzip();
         let field = tuple_scrutinee::scrutinee_parameters(&scrutinee)
             .is_none()
             .then(|| scrutinee.split_once('.'))
@@ -1607,6 +1614,7 @@ impl ArmSelector {
         Some(Self {
             alternatives,
             earlier,
+            earlier_guarded,
             pattern_text,
             scrutinee,
             scrutinee_type,
@@ -2955,7 +2963,9 @@ impl ArmSelector {
         if self
             .earlier
             .iter()
-            .flatten()
+            .zip(&self.earlier_guarded)
+            .filter(|(_, guarded)| !**guarded)
+            .filter_map(|(arm, _)| arm.as_ref())
             .any(|arm| judge_alternatives(arm, input) == ArmSelection::Selects)
         {
             return ArmSelection::SelectsOther;
@@ -5344,12 +5354,21 @@ pub(super) fn arm_expression_end(masked: &str, from: usize, end: usize) -> Optio
         index += 1;
     }
     let block = bytes.get(index) == Some(&b'{');
+    // #22773: an unbraced `if`, `match`, `unsafe` or loop needs no `,`.
+    let block_like = starts_block_like(masked.get(index..end)?);
     let mut depth = 0usize;
     while index < end {
         match bytes[index] {
             b'(' | b'[' | b'{' => depth += 1,
             b')' | b']' | b'}' => {
                 depth = depth.checked_sub(1)?;
+                if block_like
+                    && depth == 0
+                    && bytes[index] == b'}'
+                    && let Some(next) = next_pattern_after(masked, index + 1)
+                {
+                    return Some(next.min(end));
+                }
                 if block && depth == 0 {
                     let mut next = index + 1;
                     while next < end && bytes[next].is_ascii_whitespace() {
@@ -5362,15 +5381,40 @@ pub(super) fn arm_expression_end(masked: &str, from: usize, end: usize) -> Optio
                 }
             }
             b',' if depth == 0 => return Some(index + 1),
-            // A block-like body (`match`, `if .. else`, `unsafe`, a labeled
-            // block) may end without a comma; a second `=>` before the
-            // comma means the next arm was swallowed.
+            // A block-like body this scan did not see end (a labeled block)
+            // may have no comma; a second `=>` before the comma means the
+            // next arm was swallowed.
             b'=' if depth == 0 && !block && bytes.get(index + 1) == Some(&b'>') => return None,
             _ => {}
         }
         index += 1;
     }
     None
+}
+
+/// Whether `expression` starts with a keyword whose block ends an arm without
+/// a comma.
+fn starts_block_like(expression: &str) -> bool {
+    ["if", "match", "unsafe", "loop", "while", "for"]
+        .iter()
+        .any(|keyword| {
+            expression
+                .strip_prefix(keyword)
+                .is_some_and(|rest| rest.starts_with([' ', '\n', '\r', '\t', '{', '(']))
+        })
+}
+
+/// The offset of the pattern that starts after a block-like body whose block
+/// closes just before `from`. `None` when something else follows: a `,`, an
+/// `else`, the block of a condition that itself ends in one, a method call or
+/// an operator. Only a name, a number or `_` is read as a pattern.
+fn next_pattern_after(masked: &str, from: usize) -> Option<usize> {
+    let rest = masked.get(from..)?;
+    let next = rest.trim_start();
+    let word = next
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .next()?;
+    (!word.is_empty() && !matches!(word, "else" | "as")).then_some(from + rest.len() - next.len())
 }
 
 /// The type segment before the variant in a qualified input path
@@ -5597,29 +5641,64 @@ pub(in crate::analysis) fn test_shadows_owner(test: &TestSummary, owner: &str) -
 /// `Cmp::sign`, nor does it shadow a method or a `super::` path. A bare call of
 /// that name would run the test itself, which returns nothing to compare.
 /// Offsets are kept. A mention in the body stays a mention.
-pub(super) fn body_without_own_name<'t>(
-    test: &'t TestSummary,
-    owner: &str,
-) -> std::borrow::Cow<'t, str> {
+fn body_without_own_name<'t>(test: &'t TestSummary, owner: &str) -> std::borrow::Cow<'t, str> {
     let body = test.body.as_str();
     let borrowed = std::borrow::Cow::Borrowed(body);
-    if test.name != owner {
+    if rust_ident_name(test.name.as_str()) != rust_ident_name(owner) {
         return borrowed;
     }
     let masked = mask_comments_and_strings(body);
     let signature = masked.find('{').map_or("", |open| &masked[..open]);
-    let Some(name) = whole_word_offsets(signature, owner)
-        .into_iter()
-        .find(|offset| signature[..*offset].trim_end().ends_with("fn"))
-    else {
+    let Some((name, len)) = test_fn_name_spelling_in_signature(signature, owner) else {
         return borrowed;
     };
     std::borrow::Cow::Owned(format!(
         "{}{}{}",
         &body[..name],
-        "_".repeat(owner.len()),
-        &body[name + owner.len()..]
+        "_".repeat(len),
+        &body[name + len..]
     ))
+}
+
+/// Byte span of this test function's name in its signature when it is named
+/// like `owner` (#20458, #21552): `fn pick`, `fn r#pick`, and `fn r#try`
+/// for owner `try` or `r#try`.
+fn test_fn_name_spelling_in_signature(signature: &str, owner: &str) -> Option<(usize, usize)> {
+    let bare = rust_ident_name(owner);
+    if bare.is_empty() {
+        return None;
+    }
+    let bytes = signature.as_bytes();
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut search_from = 0;
+    while let Some(rel) = signature[search_from..].find("fn") {
+        let fn_at = search_from + rel;
+        let after_fn = fn_at + 2;
+        let whitespace = signature[after_fn..].len() - signature[after_fn..].trim_start().len();
+        let at = after_fn + whitespace;
+        if signature[at..].starts_with("r#")
+            && signature[at + 2..].starts_with(bare)
+            && !bytes
+                .get(at.wrapping_sub(1))
+                .is_some_and(|byte| is_word(*byte))
+        {
+            let after = at + 2 + bare.len();
+            if !bytes.get(after).is_some_and(|byte| is_word(*byte)) {
+                return Some((at, 2 + bare.len()));
+            }
+        }
+        if signature[at..].starts_with(bare) {
+            let before = at.checked_sub(1).and_then(|index| bytes.get(index));
+            let after = at + bare.len();
+            if !before.is_some_and(|byte| is_word(*byte))
+                && !bytes.get(after).is_some_and(|byte| is_word(*byte))
+            {
+                return Some((at, bare.len()));
+            }
+        }
+        search_from = fn_at + 2;
+    }
+    None
 }
 
 /// One direct owner call: `owner(..)`, `Path::owner(..)` or
@@ -5850,6 +5929,8 @@ fn line_starts_of(text: &str, offsets: &[usize]) -> Vec<usize> {
     starts
 }
 
+#[cfg(test)]
+mod body_without_own_name_tests;
 #[cfg(test)]
 mod match_layout_tests;
 #[cfg(test)]

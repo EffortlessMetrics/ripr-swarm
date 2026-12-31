@@ -615,6 +615,20 @@ impl PointerReturnChange {
         }
     }
 
+    /// #22022: a new absolute-import reading needs positive evidence at
+    /// this call. The expected integer must match exactly one version.
+    pub(in crate::analysis) fn literal_pin_separates(&self, call: &str, expected: &str) -> bool {
+        let comparison = owner_comparison_integer_suffix(self.current.as_ref());
+        if expected_integer_literal_fits_its_spelling(expected, comparison) != Some(true) {
+            return false;
+        }
+        let Some(value) = fold_expression(expected, &BTreeMap::new()) else {
+            return false;
+        };
+        self.versions_at_call(call, None)
+            .is_some_and(|(after, before)| (value == after) != (value == before))
+    }
+
     /// #19662 review: whether `expected` is an integer the fold reads that
     /// neither version returns at `call` (`assert_eq!(delay_ms(6), 999)`
     /// against 6400 and 5000). Such an assertion fails on the code before

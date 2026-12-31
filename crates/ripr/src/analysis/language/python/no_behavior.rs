@@ -649,6 +649,7 @@ pub(super) fn multi_line_string_line_ranges(
     // One running count of line breaks, so a file with many strings is read
     // once.
     let (mut line, mut scanned) = (1usize, 0usize);
+    crate::analysis::work_counts::record_python_text_read(source.len());
     let mut line_at = |offset: usize| {
         line += source
             .get(scanned..offset)

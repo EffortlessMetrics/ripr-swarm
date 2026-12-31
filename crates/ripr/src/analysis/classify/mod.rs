@@ -430,7 +430,9 @@ pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_
 pub(in crate::analysis) use text::{
     changed_error_variant, enclosing_err_construction, enum_variant_values,
     error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
-    exact_error_variant, is_wildcard_discard_binding, one_line_call_text, rust_string_literals,
+    error_result_payload_numeric_literals, exact_error_variant, is_wildcard_discard_binding,
+    numeric_err_literal_parseable, numeric_err_literals_differ, numeric_err_literals_equal,
+    one_line_call_text, rust_string_literals,
 };
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the
@@ -446,6 +448,7 @@ pub(in crate::analysis) use transitive_reach::{
 };
 
 pub(in crate::analysis) use arm_selection::test_shadows_owner;
+pub(in crate::analysis) use helper_transfer::namesake_delegation_chain;
 pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};

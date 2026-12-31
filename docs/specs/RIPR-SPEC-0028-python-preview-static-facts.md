@@ -1019,6 +1019,42 @@ findings. So do tests that all open by replacing the function with a stand-in
 (`monkeypatch.setattr("m.f", ...)` or `patch("m.f", ...).start()`). A patch in a
 decorator, in a `with` block or by object and name is not read as a replacement of the
 function, so such a test gets this limit.
+A changed `return` or `raise` line that holds a fixed text can still read
+`exposed` through such a chain, because the text itself shows where the value
+came from (#21345, #21431). So can a line of `message = "..."` when the next
+statement of the same block returns or raises that name. A test must require it in a check that always runs:
+`==`, `"text" in value`, `pytest.raises(..., match="text")`, or `assertEqual`,
+`assertIn` and `assertRaisesRegex` of a class whose only base is
+`unittest.TestCase`. `pytest` and `TestCase` must be the plain imports. A
+pattern may not hold a choice, an optional or repeated part, a class or a flag
+unless it is one `re.escape(...)`. The text stands on the expected side only:
+written there, or in the literal `parametrize` cells of one argument that the
+test names only there. The text is
+one run of three or more words outside `{...}` fields, without `%`, and not one
+of the messages of the interpreter, `argparse` or click. It must stand nowhere else. No other string
+of the workspace outside the test functions may hold it, or hold two or more
+of its words that a template could complete. Nor may its letters stand
+anywhere else in the code, as a name, a comment or in another case. The test's other strings may not
+spell it. An edit that only moves the text, changes its case or punctuation, or
+extends it is not read this way. Nor is a test file or `conftest.py` that names
+a runtime skip outside its other tests. When a class of the workspace defines
+`__eq__` or `__contains__`, the compared value must be a `str(...)` call or the
+output of a run (`.out`, `.err`, `.output`, `.stdout`, `.stderr`, `.text`). The
+test's file must import from the package that holds the changed file, or one of
+its tests must reach the function: a test of a command line calls no function
+by name. A test that replaces names (`monkeypatch.setattr`, `mock.patch`) is
+read too, with such a compared value: no replacement holds the text, so none
+can have supplied it, unless a file of the workspace tells a mock what `==` or
+`in` answers. An added `raise X(` or `return x(` with only such a text on its
+next lines is one finding with the text's verdict; with a second argument its
+lines keep their own findings. A file that is
+not Python and holds the text in or below the folder of the test or of the
+changed file refuses the reading too, and so does a data file or template
+(JSON, YAML, TOML, INI, CSV, text, XML, HTML, gettext) anywhere else in the
+project, `docs` and build folders apart. A test that reads a file (`open`,
+`read_text`, `read_bytes`, `readlines`), itself or through a name of its file
+or a `conftest.py` that it uses, is refused as well: it may check a document. Texts from installed packages are not
+checked, nor is code that rewrites the new text back into the old one.
 When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed
 caller, the finding is `static_unknown` with the limit
@@ -1110,6 +1146,22 @@ undecorated `def` in its class body, and the call is in the function's own
 scope. A module that names `setattr`, `delattr`, `vars`, `__setattr__`,
 `__delattr__`, `__dict__` or `__class__`, or whose bindings cannot be
 enumerated, yields no such edge.
+
+A method the function calls on an object it builds in place relates the same
+way (#21667): `return Parser().run(text)`. `Parser` is a class of the module
+under the conditions above, or a class name imported once, that no parameter,
+binding or nested scope of the function names again.
+So does a method called on an object the module binds once: `_p = Parser()` as
+a plain assignment of the module's own body, then `return _p.run(text)`. The
+name is bound nowhere else in the module, under no `global` declaration, and no
+parameter, binding or nested scope of the function names it again.
+A function owner that such a method calls in its own scope relates to the tests
+of the same callers: `parse` returns `Parser().run(text)`, and `run` calls
+`convert(text)`. The evidence names the method between them, and the relation
+stays the weak `helper_owner_call`. The method itself makes the call to the
+owner, or to functions of the module that lead to it; a method that gets there
+through `self.` is not followed for a call, nor is a second object built on the
+way.
 
 A method that makes the call is not taken as a caller, since a test's
 `x.method(...)` is matched on the method name alone. The call site is still
@@ -2099,6 +2151,27 @@ line: the body lines carry its behavior. A header with a default value, a
 changed header, a one-line `def f(x): return x`, and a multi-line header keep
 their probe.
 
+A changed default value on a one-line method header (`def dump(self, n=1):`
+to `n=2`) reads no `exposed` when every strong related test calls the method
+through a receiver (`Box().dump(7)`, `b.dump(n=7)`, `Box.dump(7)` on a
+`@staticmethod` or `@classmethod`) and binds the parameter in each call,
+counting `self` or `cls` as filled by the receiver (#21821). The rule that a
+free function already follows then applies. A constructor or other dunder, a
+decorator other than those two, a multi-line header, an instance method called
+through its class or a class receiver (`Box.dump(b, 7)`, `Sub.dump(b)`,
+`type(b).dump(b)`), a bare call of the name, and an unpacked argument keep the
+earlier reading. So does a default the tests can reach another way: the name
+in a test body other than as a read call (`g = b.dump`, `getattr(b, "dump")`,
+`Box.dump.__defaults__`), the name in a related test file outside its test
+functions (a fixture, `setUp`, a helper, a subclass), and a use of the name in
+the owner's own file at module scope, inside the method, or inside a function
+whose name a test spells (`def save(self): return self.dump()` with
+`b.save()` in a test), or inside a dunder Python runs without its name
+(`__str__`, `__eq__`). Any other workspace file that spells the name, except
+as a method call (`.dump(`) in a test file, keeps the earlier reading too
+(`def main(): return Box().dump()` in another module, `f = b.dump` in another
+test file).
+
 In a diff, a fully added wrapped statement or compound header can produce
 one finding (#21522). Its lexical boundary includes nested brackets and
 explicit joins and stops before the suite. All physical lines must be new.
@@ -2371,9 +2444,17 @@ against `type(value)`, or against an unrebound parameter for which every strong
 call spells a builtin type (`f(int)`); any other value may bring its own
 equality, as `numpy.dtype("float64") == float` does. It holds for a name bound once to `object()`, a member of a plain
 `Enum` of the owner's file, also through one local (`YEARS = Unit.YEARS`), a
-flag of `A, B, C = range(3)`, and a string of at most one Latin-1 character.
-It holds for a name-like string or an int from -5 to 256 against an unrebound
-parameter that every strong call binds to a literal. The finding is
+flag of `A, B, C = range(3)`, and a string of at most one Latin-1 character
+that is read from another string. CPython shares the character `text[0]`,
+`text.split(":")[0]` or `chr(97)` gives, not one that `text.lower()`,
+`text.replace(..)`, `str(5)` or an f-string builds. An element of a parameter
+counts when every strong call binds it to a display of literals.
+It holds for a name-like or one-character string or an int from -5 to 256
+against an unrebound parameter that every strong call binds to a literal.
+The rules that read what the tests pass apply only when direct calls are the
+only way a test reaches the owner, or a function of its module hands its own
+parameter on (`return f(t)`): a test of `g`, which returns
+`f(text.lower())`, may pass a value no direct call shows. The finding is
 `weakly_exposed`, names no input and carries no repair card, since no ordinary
 input tells the two spellings apart. Two plain names, a longer computed
 string, `LIMIT = 1000`, an `IntEnum`, a class with its own `__eq__`, a display
@@ -3959,6 +4040,12 @@ holds ` if ... else ` still reads as a predicate. The `match=` message pin
 still reads only a plain literal on its own line, so a literal that closes the
 call (`"msg")`) is not pinned.
 
+A line wholly inside a multi-line plain string statement is a no-op too, wherever
+the statement stands in a module, class or function body (#21335). A line the
+string shares with code, an f-string, bytes and an assigned string stay analyzed.
+Quotes that an edit puts around code, or takes away from it, are no such string:
+the code stops or starts running.
+
 Tests: `tests.rs::a_changed_message_string_on_a_continuation_line_gets_a_probe`,
 `tests.rs::a_changed_message_argument_with_a_trailing_comma_is_an_error_path`,
 `tests.rs::a_changed_message_argument_with_a_trailing_comment_is_an_error_path`,
@@ -4667,6 +4754,16 @@ Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`
 `route_apps/tests.rs::a_definition_of_include_router_is_not_an_inclusion`,
 `route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
 `route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
+
+## Returned Comparison Amendment (#22036)
+
+The numeric literal rule (#16973) also reads a changed comparison operator:
+`return 0 <= n < 10` to `return 0 <= n <= 10`, in brackets, after `not` or as
+the one argument of the builtin `bool`. Each strong related call must bind every
+parameter the expression names to a literal. When both versions give the same
+result for all of them the finding reads `weakly_exposed`; a call on the changed
+edge (`f(10)`) keeps `exposed`. A returned `n < 10` stays a boundary finding when
+a comment follows it.
 
 ## Module-Level Route-Client Amendment (#20397)
 

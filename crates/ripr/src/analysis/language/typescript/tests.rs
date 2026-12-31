@@ -23003,6 +23003,7 @@ mod changed_field_tests;
 mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
+mod class_helper_tests;
 mod class_receiver_overclaim_tests;
 mod close_to_pin_tests;
 mod closure_entry_tests;
@@ -24327,6 +24328,19 @@ fn names_are_read_after_a_wide_character() {
     assert!(!super::module_entries::hands_this_out(&format!(
         "const handler = this[type];{space}handler.call(this)"
     )));
+}
+
+/// #21281: a message outside ASCII does not hide a one-line guarded throw.
+#[test]
+fn a_guarded_throw_is_read_with_a_message_outside_ascii() {
+    use super::throw_boundary_guard::guarded_throw_operand;
+    for message in ["too big", "größer", "日本"] {
+        let line = format!("  if (n > 5) throw new RangeError(\"{message}\");");
+        assert_eq!(
+            guarded_throw_operand(&line),
+            Some(format!("new RangeError(\"{message}\")")),
+        );
+    }
 }
 
 /// #17514: a source line is cut to its length limit between two characters.
