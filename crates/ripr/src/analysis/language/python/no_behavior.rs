@@ -1911,6 +1911,15 @@ pub(super) fn call_arglists_with_offsets<'a>(
         if line_prefix_looks_like_comment_or_string(body, name_start) {
             continue;
         }
+        // `def check():` inside a test gives the name and calls nothing.
+        let before = body[..name_start].trim_end_matches([' ', '\t']);
+        if before.len() < name_start
+            && before
+                .strip_suffix("def")
+                .is_some_and(|rest| rest.is_empty() || rest.ends_with(char::is_whitespace))
+        {
+            continue;
+        }
         let rest = &body[name_end..];
         // Not part of a longer identifier after the name (`renderer`).
         if let Some(next) = rest.chars().next()

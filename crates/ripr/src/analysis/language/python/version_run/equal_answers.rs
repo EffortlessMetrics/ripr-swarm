@@ -233,7 +233,7 @@ impl Reader<'_, '_> {
         let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
             return None;
         };
-        let statements = &function.body;
+        let statements = &super::super::unrun_functions::run_statements(&function.body);
         let bound = body_bound_names(statements)?;
         if bound
             .iter()

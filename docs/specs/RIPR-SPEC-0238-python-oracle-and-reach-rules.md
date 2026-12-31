@@ -3870,6 +3870,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     project has the same name; a check with one that ripr cannot run keeps the
     credit when a call in it has two answers.
 
+    A call outside the tests stops the reading, since it may be another input.
+    One in a function that nothing runs does not: an undecorated function or
+    method whose name the file spells only in its `def`, and that is no name
+    pytest, unittest or Python calls. The class must have no base but
+    `TestCase`, the file must not look names up at run time (`getattr`,
+    `globals()`), and no other test file may import from it.
+    A function written inside a test that nothing in the test names is dead code
+    in the same way.
+
     The function's assignments, `if` statements and expressions over numbers,
     ASCII text, lists, tuples and dicts are run, with calls of plain functions of
     its module, and of `floor`, `ceil`, `trunc`, `fabs` and `sqrt` of the
