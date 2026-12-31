@@ -1,0 +1,117 @@
+//! A changed line in the body of a class written directly in a function's
+//! body (#23276).
+//!
+//! The body of such a class runs each time the function does, so its lines
+//! belong to the function, and a test of the function reaches them:
+//!
+//! ```python
+//! def describe(n):
+//!     class Row:
+//!         size = n + 1
+//!
+//!     return Row.size
+//! ```
+//!
+//! Reach is all this reading establishes. Whether the function's result
+//! carries what the line puts in the class depends on how the function uses
+//! the class afterwards (`return Row.size`, `return Row().other`, `return n`),
+//! which nothing here follows. So [`class_holding`] names the class, and the
+//! classifier gives no result credit for the line: the test is related, and
+//! the finding says ripr cannot tell whether its assertion sees the change.
+//!
+//! A class under a block of the function (`if`, `for`, `with`, `try`) was
+//! never an owner of its own and keeps the reading it had. A method of the
+//! class is an owner of its own.
+
+use super::PythonOwner;
+use super::module_parse::parse_module_shared;
+use rustpython_parser::ast::{Mod, Ranged, Stmt};
+
+/// The class written directly in the body of `owner` whose own body holds
+/// the changed `line` (1-based).
+pub(super) fn class_holding(source: &str, owner: &PythonOwner, line: usize) -> Option<String> {
+    let at = code_offset(source, line)?;
+    let parsed = parse_module_shared(&owner.file, source).ok()?;
+    let Mod::Module(module) = parsed.as_ref() else {
+        return None;
+    };
+    let (name, body) = innermost_function(&module.body, at)?;
+    if name != owner.name {
+        return None;
+    }
+    body.iter().find_map(|statement| match statement {
+        Stmt::ClassDef(class) if holds(class.range(), at) => Some(class.name.to_string()),
+        _ => None,
+    })
+}
+
+/// Byte offset of the first code character of the 1-based `line`.
+fn code_offset(source: &str, line: usize) -> Option<usize> {
+    let mut start = 0;
+    for (index, text) in source.split_inclusive('\n').enumerate() {
+        if index + 1 == line {
+            let indent = text.len() - text.trim_start().len();
+            return (!text.trim().is_empty()).then_some(start + indent);
+        }
+        start += text.len();
+    }
+    None
+}
+
+fn holds(range: rustpython_parser::text_size::TextRange, at: usize) -> bool {
+    range.start().to_usize() <= at && at < range.end().to_usize()
+}
+
+/// The innermost function whose body holds `at`, through any block and any
+/// class around it: a method of a class written inside a function is the
+/// innermost function of its own lines.
+fn innermost_function(statements: &[Stmt], at: usize) -> Option<(&str, &[Stmt])> {
+    let statement = statements
+        .iter()
+        .find(|statement| holds(statement.range(), at))?;
+    let (name, body) = match statement {
+        Stmt::FunctionDef(function) => (function.name.as_str(), function.body.as_slice()),
+        Stmt::AsyncFunctionDef(function) => (function.name.as_str(), function.body.as_slice()),
+        Stmt::ClassDef(class) => return innermost_function(&class.body, at),
+        _ => {
+            return blocks(statement)
+                .into_iter()
+                .find_map(|block| innermost_function(block, at));
+        }
+    };
+    innermost_function(body, at).or(Some((name, body)))
+}
+
+/// The statement lists a compound statement holds, definitions aside.
+fn blocks(statement: &Stmt) -> Vec<&[Stmt]> {
+    match statement {
+        Stmt::If(stmt) => vec![stmt.body.as_slice(), stmt.orelse.as_slice()],
+        Stmt::For(stmt) => vec![stmt.body.as_slice(), stmt.orelse.as_slice()],
+        Stmt::AsyncFor(stmt) => vec![stmt.body.as_slice(), stmt.orelse.as_slice()],
+        Stmt::While(stmt) => vec![stmt.body.as_slice(), stmt.orelse.as_slice()],
+        Stmt::With(stmt) => vec![stmt.body.as_slice()],
+        Stmt::AsyncWith(stmt) => vec![stmt.body.as_slice()],
+        Stmt::Try(stmt) => try_blocks(&stmt.body, &stmt.handlers, &stmt.orelse, &stmt.finalbody),
+        Stmt::TryStar(stmt) => {
+            try_blocks(&stmt.body, &stmt.handlers, &stmt.orelse, &stmt.finalbody)
+        }
+        Stmt::Match(stmt) => stmt.cases.iter().map(|case| case.body.as_slice()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn try_blocks<'a>(
+    body: &'a [Stmt],
+    handlers: &'a [rustpython_parser::ast::ExceptHandler],
+    orelse: &'a [Stmt],
+    finalbody: &'a [Stmt],
+) -> Vec<&'a [Stmt]> {
+    let mut blocks = vec![body, orelse, finalbody];
+    blocks.extend(handlers.iter().map(
+        |rustpython_parser::ast::ExceptHandler::ExceptHandler(handler)| handler.body.as_slice(),
+    ));
+    blocks
+}
+
+#[cfg(test)]
+mod tests;

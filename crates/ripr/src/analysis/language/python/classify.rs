@@ -1467,10 +1467,11 @@ fn classify_change_for_owner_inner<'a>(
     });
     let fields_apart =
         owner_source.and_then(|source| FieldsApart::of(source, owner, line, old_line_text));
-    // A class written inside the owner that the owner never uses (#23276).
-    let unused_local_class = owner_source
-        .and_then(|source| super::local_class_unread::unused_local_class(source, owner, line));
-    let changed_local_unread = unused_local_class.is_some()
+    // A class written directly in the owner's body: its lines are reached
+    // with the owner, and nothing follows them to the result (#23276).
+    let local_class =
+        owner_source.and_then(|source| super::local_class_body::class_holding(source, owner, line));
+    let changed_local_unread = local_class.is_some()
         || owner_source.is_some_and(|source| {
             super::dead_local_store::changed_local_rebound_unread(
                 source,
@@ -4085,9 +4086,9 @@ fn classify_change_for_owner_inner<'a>(
                     "A strong Python list oracle reaches `{}`, but static evidence cannot establish that list equality discriminates this change. Review the old and new return values under Python equality; mixed scalar kinds and nonliteral returns remain outside this bounded evidence.",
                     owner.name
                 )
-            } else if let Some(class) = &unused_local_class {
+            } else if let Some(class) = &local_class {
                 format!(
-                    "A strong Python oracle reaches `{}`, but `{}` never uses what the changed line puts in its class `{class}`, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
+                    "A strong Python oracle reaches `{}`, and the changed line is in the body of its class `{class}`, which runs with it. ripr does not follow what `{}` does with that class, so static evidence cannot establish that the assertion on its output sees this change.",
                     owner.name, owner.name
                 )
             } else if changed_local_unread {

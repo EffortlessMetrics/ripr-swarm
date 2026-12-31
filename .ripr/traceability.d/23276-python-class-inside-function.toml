@@ -1,12 +1,14 @@
-# The body of a class written inside a function belongs to that function (#23276), RIPR-SPEC-0238.
+# The body of a class written directly in a function belongs to that function (#23276), RIPR-SPEC-0238.
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
-  "crates/ripr/src/analysis/language/python/local_class_unread/tests.rs::given_a_class_written_inside_a_function_then_its_body_belongs_to_the_function",
-  "crates/ripr/src/analysis/language/python/local_class_unread/tests.rs::given_a_function_that_never_uses_its_class_then_the_class_is_named",
-  "crates/ripr/src/analysis/language/python/local_class_unread/tests.rs::given_a_function_that_may_use_its_class_then_nothing_is_named",
+  "crates/ripr/src/analysis/language/python/local_class_body/tests.rs::given_a_class_written_directly_in_a_function_then_its_body_belongs_to_the_function",
+  "crates/ripr/src/analysis/language/python/local_class_body/tests.rs::given_a_line_outside_such_a_class_body_then_no_class_is_named",
+  "crates/ripr/tests/python_local_class_body.rs::given_a_class_written_in_a_function_then_the_test_is_related_without_credit",
+  "crates/ripr/tests/python_local_class_body.rs::given_a_class_under_a_block_then_the_reading_is_unchanged",
 ]
 code = [
-  "crates/ripr/src/analysis/language/python/local_class_unread.rs",
+  "crates/ripr/src/analysis/language/python/local_class_body.rs",
   "crates/ripr/src/analysis/language/python/owners_tests.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
 ]

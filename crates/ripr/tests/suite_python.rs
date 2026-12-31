@@ -70,6 +70,8 @@ mod python_installed_package_cross_project;
 mod python_installed_package_path_rival;
 #[path = "python_length_repair_loop.rs"]
 mod python_length_repair_loop;
+#[path = "python_local_class_body.rs"]
+mod python_local_class_body;
 #[path = "python_missing_branch_input.rs"]
 mod python_missing_branch_input;
 #[path = "python_moved_bound.rs"]

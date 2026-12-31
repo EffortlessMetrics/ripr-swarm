@@ -284,8 +284,10 @@ pub(super) fn collect_owners_from_statements(
                 }
                 // The body of a class written inside a function runs each
                 // time the function does, like any other statement there, so
-                // its lines stay with that function (#23276). A class owner of
-                // its own would read as a top-level class no test names.
+                // its lines stay with that function (#23276), as those of a
+                // class under a block of the function always did. A class
+                // owner of its own would read as a top-level class no test
+                // names. `local_class_body.rs` keeps the result credit back.
                 if function_context.is_none() {
                     out.push(owner_from_class(
                         PythonOwnerContext {
