@@ -865,6 +865,35 @@ pub(super) fn closure_owner_scope_names(
     Some(names)
 }
 
+/// Whether an owner that may define closures may bind `name` in its own
+/// scope: [`closure_owner_scope_names`] with walrus targets read from the
+/// text even where one sits in a branch test (#21643). True when the answer
+/// cannot be read.
+pub(super) fn closure_owner_may_bind(
+    args: &ast::Arguments,
+    body: &[Stmt],
+    body_text: &str,
+    name: &str,
+) -> bool {
+    if mentions_identifier(body_text, "nonlocal") || mentions_identifier(body_text, "global") {
+        return true;
+    }
+    let mut locals = ScopeBindings::default();
+    collect_scope_bindings(body, &mut locals);
+    locals.unenumerable
+        || locals.names.iter().any(|bound| bound == name)
+        || args
+            .posonlyargs
+            .iter()
+            .chain(&args.args)
+            .chain(&args.kwonlyargs)
+            .map(|arg| &arg.def)
+            .chain(args.vararg.as_deref())
+            .chain(args.kwarg.as_deref())
+            .any(|arg| arg.arg.as_str() == name)
+        || walrus_target_names(body_text).contains(name)
+}
+
 /// What a test file can do to a module constant's value, for one test.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PythonTestRebinding {
@@ -2734,12 +2763,27 @@ pub(super) fn scope_binding_count(statements: &[Stmt], name: &str) -> Option<usi
     (!bindings.opaque).then(|| bindings.names.iter().filter(|bound| *bound == name).count())
 }
 
+/// How many statements bind `name` in the scope that owns `statements`, not
+/// counting walrus targets, which the caller reads from the expressions
+/// itself. `None` when a star import or a `match` can bind names unseen.
+pub(super) fn scope_binding_count_beside_walruses(
+    statements: &[Stmt],
+    name: &str,
+) -> Option<usize> {
+    let mut bindings = ScopeBindings::default();
+    collect_scope_bindings(statements, &mut bindings);
+    (!bindings.unenumerable).then(|| bindings.names.iter().filter(|bound| *bound == name).count())
+}
+
 /// Every binding of a name in one scope, counted per occurrence. `opaque`
 /// marks a construct that can bind names this walk does not enumerate.
 #[derive(Default)]
 struct ScopeBindings {
     names: Vec<String>,
     opaque: bool,
+    /// A star import or a `match`: bindings no walk here can name. A walrus
+    /// sets `opaque` alone, since its target can be read from the expression.
+    unenumerable: bool,
 }
 
 impl ScopeBindings {
@@ -2832,6 +2876,7 @@ fn collect_scope_bindings(statements: &[Stmt], out: &mut ScopeBindings) {
                 for alias in &import.names {
                     if alias.name.as_str() == "*" {
                         out.opaque = true;
+                        out.unenumerable = true;
                     }
                     out.names
                         .push(alias.asname.as_ref().unwrap_or(&alias.name).to_string());
@@ -2839,7 +2884,10 @@ fn collect_scope_bindings(statements: &[Stmt], out: &mut ScopeBindings) {
             }
             // Case patterns capture names in forms this walk does not
             // enumerate, so a `match` in scope resolves nothing.
-            Stmt::Match(_) => out.opaque = true,
+            Stmt::Match(_) => {
+                out.opaque = true;
+                out.unenumerable = true;
+            }
             Stmt::Expr(stmt) => opaque_on_walrus(&stmt.value, out),
             _ => {}
         }
