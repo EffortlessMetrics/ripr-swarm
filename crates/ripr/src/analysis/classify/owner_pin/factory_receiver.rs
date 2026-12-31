@@ -27,16 +27,19 @@
 
 use super::type_binding::{
     CrateAliases, Declaration, call_names_function, crate_aliases, crate_path_names_type,
-    declaration_bound_in_scope, workspace_type_declaration,
+    declaration_bound_in_scope, gate_holds_in_tests, test_build_holds_file,
+    workspace_type_declaration,
 };
+use super::unseen_rebinding::first_line_hides_file;
 use super::{
-    ReceiverType, binds_outside_let, bound_by_macro, contains_as_whole_word,
-    free_call_reaches_definition, is_plain_identifier, matching_close, next_call_dot,
-    same_file_free_helper_call_reaches_owner, test_body_shadows_owner,
+    OwnerPinSyntax, ReceiverType, binds_outside_let, bound_by_macro, composed_root,
+    contains_as_whole_word, free_call_reaches_definition, is_plain_identifier, matching_close,
+    next_call_dot, same_file_free_helper_call_reaches_owner, test_body_shadows_owner,
 };
 use crate::analysis::classify::call_identity::entry_prelude_macros_are_std;
 use crate::analysis::classify::related_tests::{
-    declared_return_type, may_be_mounted_module_function, test_root_binds_module_function,
+    declared_return_type, may_be_mounted_module_function, test_module_rebinds_free_function,
+    test_root_binds_module_function,
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, inert_attribute::attribute_is_inert_builtin};
@@ -55,7 +58,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default)]
 pub(super) struct FactoryMemo {
     /// By the test's file and first line and the called name.
-    calls: BTreeMap<(PathBuf, usize, String), Option<String>>,
+    calls: BTreeMap<(PathBuf, usize, String, bool), Option<String>>,
     /// By the function's file, first line and name.
     returns: BTreeMap<(PathBuf, usize, String), Option<String>>,
     /// The workspace's one declaration of a type name.
@@ -67,6 +70,8 @@ pub(super) struct FactoryMemo {
     /// Each name an `extern crate .. as name` gives, with its file and whether
     /// it renames `self`.
     crate_aliases: Option<Arc<CrateAliases>>,
+    /// Whether the unit tests of its crate compile a file.
+    test_build: BTreeMap<PathBuf, bool>,
     /// Whether a type name means that declaration in a module of a file.
     bound: BTreeMap<(PathBuf, Vec<String>, String), bool>,
 }
@@ -78,30 +83,47 @@ pub(super) fn factory_receiver_type(
     test: &TestSummary,
     index: &RustIndex,
 ) -> Option<ReceiverType> {
-    called_function_type(bare_call_name(initializer)?, test, index).map(ReceiverType::Named)
+    let name = bare_call_name(initializer)?;
+    // As careful as the relation: a module that imports the name may hold a
+    // macro that writes it too.
+    let careful = test_module_rebinds_free_function(index, test, name);
+    called_function_type(name, test, index, careful).map(ReceiverType::Named)
 }
 
 /// Whether a bare call `name(..)` in `test` builds a `type_name`. The relation
 /// of a test to a method asks this for a helper whose name another item of the
 /// workspace shares: a second test file's copy of it, or the constructor it
-/// wraps (`fn parse(..) -> V { V::parse(..).unwrap() }`).
+/// wraps (`fn parse(..) -> V { V::parse(..).unwrap() }`). `careful` is for a
+/// test whose module may bind the name: it also refuses where a macro ripr
+/// cannot read may write a second item of it.
 pub(in crate::analysis::classify) fn called_function_builds(
     name: &str,
     type_name: &str,
     test: &TestSummary,
     index: &RustIndex,
+    careful: bool,
 ) -> bool {
-    called_function_type(name, test, index).as_deref() == Some(type_name)
+    called_function_type(name, test, index, careful).as_deref() == Some(type_name)
 }
 
 /// The workspace type a bare call `name(..)` in `test` builds.
-fn called_function_type(name: &str, test: &TestSummary, index: &RustIndex) -> Option<String> {
+fn called_function_type(
+    name: &str,
+    test: &TestSummary,
+    index: &RustIndex,
+    careful: bool,
+) -> Option<String> {
     let memo = &index.call_identity_memos.receiver_pin_syntax.factory_memo;
-    let key = (test.file.clone(), test.start_line, name.to_string());
+    let key = (
+        test.file.clone(),
+        test.start_line,
+        name.to_string(),
+        careful,
+    );
     if let Some(known) = memo.borrow().calls.get(&key) {
         return known.clone();
     }
-    let built = called_function(name, test, index).and_then(|function| {
+    let built = called_function(name, test, index, careful).and_then(|function| {
         let key = (
             function.file.clone(),
             function.start_line,
@@ -128,6 +150,7 @@ fn called_function<'i>(
     name: &str,
     test: &TestSummary,
     index: &'i RustIndex,
+    careful: bool,
 ) -> Option<&'i FunctionSummary> {
     // A name outside ASCII has several spellings that mean the same.
     if !name.is_ascii() || body_declares_unset(&test.body, name) {
@@ -144,17 +167,24 @@ fn called_function<'i>(
             .filter_map(|&position| functions.get(position))
             .filter(|function| function.item.container == FunctionContainer::Free)
     };
+    let gated = |function: &FunctionSummary| {
+        let mut attributes = function.attrs.iter();
+        attributes.any(|attribute| gate_holds_in_tests(attribute))
+    };
     if let Some(beside) = free().find(|function| {
         function.file == test.file
             && same_file_free_helper_call_reaches_owner(test, function, None, index, syntax)
-            && call_names_function(test, function, index, syntax)
+            && call_names_function(test, function, index, syntax, careful || gated(function))
     }) {
         return Some(beside);
     }
     let mut elsewhere = free().filter(|function| function.file != test.file);
     if let (Some(only), None) = (elsewhere.next(), free().nth(1))
-        && free_call_reaches_definition(test, only, None, index, syntax, false)
-        && call_names_function(test, only, index, syntax)
+        && ((free_call_reaches_definition(test, only, None, index, syntax, false)
+            && call_names_function(test, only, index, syntax, careful))
+            || (in_the_test_build(only, test, index, syntax)
+                && free_call_reaches_definition(test, only, None, index, syntax, true)
+                && call_names_function(test, only, index, syntax, true)))
     {
         return Some(only);
     }
@@ -163,6 +193,38 @@ fn called_function<'i>(
         .find(|function| {
             !body_may_bind(test, name) && test_root_binds_module_function(test, function, index)
         })
+}
+
+/// Whether the test's own build compiles the file of `function`, a function
+/// that some other build may leave out: `#[cfg(test)] mod test_util;` (#20447).
+fn in_the_test_build(
+    function: &FunctionSummary,
+    test: &TestSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    composed_root(&function.file, index) == composed_root(&test.file, index)
+        && known_test_build_file(index, syntax, &function.file)
+        && index.files().get(&test.file).is_some_and(|facts| {
+            !first_line_hides_file(index, syntax, &test.file, &facts.data().source)
+        })
+}
+
+/// Whether the unit tests of its crate compile `file` whatever else is set.
+pub(super) fn known_test_build_file(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    file: &Path,
+) -> bool {
+    let memo = &syntax.factory_memo;
+    if let Some(known) = memo.borrow().test_build.get(file) {
+        return *known;
+    }
+    let answer = test_build_holds_file(index, syntax, file);
+    memo.borrow_mut()
+        .test_build
+        .insert(file.to_path_buf(), answer);
+    answer
 }
 
 /// Whether the test's body declares `name` with a `let` that sets no value
@@ -238,7 +300,10 @@ fn declared_workspace_type(function: &FunctionSummary, index: &RustIndex) -> Opt
         .split('#')
         .skip(1)
         .any(|rest| rest.trim_start().starts_with('!'));
-    if inner || !function.attrs.iter().all(|attr| attribute_is_inert(attr)) {
+    // A `cfg` that holds in the test's build only leaves it there; the caller
+    // settles that the test is of that build.
+    let kept = |attr: &String| attribute_is_inert(attr) || gate_holds_in_tests(attr);
+    if inner || !function.attrs.iter().all(kept) {
         return None;
     }
     let returned = declared_return_type(function, index, "")?

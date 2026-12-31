@@ -45,7 +45,7 @@ pub(in crate::analysis) use value_contradiction::fold_integer_payload;
 pub(in crate::analysis) use value_contradiction::with_let_bound_values;
 
 use boolean_boundary_pin::BooleanBoundaryPin;
-pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
+pub(in crate::analysis) use both_diff_versions::{BaselineOwner, test_fails_on_both_diff_versions};
 use local_operand_alias::boundary_local_operand_parameter_index;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
 use value_contradiction::{
@@ -3760,7 +3760,13 @@ fn reach_evidence(
             owner_fn,
             None,
             crate::analysis::classify::ProximityMacros(&rebound),
-            || owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner)),
+            || {
+                owner_fn.is_none_or(|owner| {
+                    context
+                        .unseen_reach_names()
+                        .may_be_entered_unseen(owner, context.index)
+                })
+            },
         );
         if shared.state != StageState::No {
             return shared;
@@ -5464,7 +5470,14 @@ fn boundary_constant_operand(
     let argument = boundary_operand_argument(owner_fn, &parameters, tested)?;
     let lookup = index.files().get(&owner_fn.file).map_or(
         super::value_resolution::NamedConstant::Undeclared,
-        |facts| super::value_resolution::named_constant(&facts.source, name),
+        |facts| {
+            super::value_resolution::owner_scoped_constant(
+                &facts.source,
+                name,
+                owner_fn.start_line,
+                super::value_resolution::ConstantSpelling::of(name, bound),
+            )
+        },
     );
     Some(BoundaryConstantOperand {
         name: name.to_string(),

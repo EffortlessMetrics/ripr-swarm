@@ -228,7 +228,7 @@ fn rebinds_macro(masked: &str, name: &str) -> bool {
     }
     let mut previous = "";
     for token in masked
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|token| !token.is_empty())
     {
         if token == name && previous == "macro_rules" {
@@ -408,7 +408,7 @@ fn body_may_rebind_names(body: &str) -> bool {
     let masked = mask_comments_and_strings(body);
     let mut fn_words = 0usize;
     masked
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .any(|token| {
             if token == "fn" {
                 fn_words += 1;
@@ -798,7 +798,7 @@ fn declarations_in(masked: &str, name: &str) -> usize {
     let mut previous = "";
     let mut count = 0usize;
     for token in masked
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|token| !token.is_empty())
     {
         if token == name && matches!(previous, "struct" | "enum" | "union" | "type") {
@@ -1224,7 +1224,7 @@ fn plain_arguments(arguments: &str) -> bool {
     !arguments.contains(['{', '|'])
         && !arguments.contains("=>")
         && !arguments
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .any(|token| matches!(token, "match" | "if" | "let"))
 }
 
