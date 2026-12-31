@@ -1,0 +1,7 @@
+# Readers of a changed line share the parsed file instead of copying it (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/module_parse_tests.rs::a_changed_line_does_not_copy_its_whole_file_per_reader",
+  "crates/ripr/src/analysis/language/python/sink_alignment/field_apart/tests.rs::the_old_file_is_parsed_only_when_a_field_may_be_apart",
+]

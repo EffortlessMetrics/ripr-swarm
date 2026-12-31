@@ -19,7 +19,7 @@ use super::admission::nested_blocks;
 use super::discriminators::first_python_string_literal;
 use super::expr_full_name;
 use super::message_pin::plain_message_runs;
-use super::source_facts::parse_module_result;
+use super::module_parse::parse_module_shared;
 use super::source_utils::{SourceText, line_for_range_end, line_for_range_start};
 use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
 use std::path::Path;
@@ -62,7 +62,8 @@ pub(super) fn raised_message_discriminator(
 
 /// The class and the plain message runs of the raise that `line` belongs to.
 fn raised_runs(source: &str, line: usize) -> Option<(String, Vec<String>)> {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<raised-message>"), source) else {
+    let module = parse_module_shared(Path::new("<raised-message>"), source).ok()?;
+    let Mod::Module(module) = module.as_ref() else {
         return None;
     };
     let (exception, message) = raise_at(&module.body, &SourceText::new(source), line)?;

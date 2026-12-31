@@ -162,3 +162,32 @@ fn an_assertion_on_fields_apart_reads_nothing_of_the_change() {
         );
     }
 }
+
+/// Reading the file before the edit is a second whole parse. A constructed
+/// object whose fields nothing here describes has the same answer without it.
+#[test]
+fn the_old_file_is_parsed_only_when_a_field_may_be_apart() -> Result<(), String> {
+    use crate::analysis::language::python::module_parse::uncached_module_parses;
+    let unknown = "from lib import Report\n\n\ndef make():\n    return Report(\"b\")\n";
+    let known = "class Report:\n    def __init__(self, role):\n        self.role = role\n        self.size = 1\n\n\ndef make():\n    return Report(\"b\")\n";
+    for (module, parses, fields) in [
+        (unknown, 0, None),
+        (known, 1, Some(vec!["size".to_string()])),
+    ] {
+        // Extracting the owner parses the new file; every later ask shares it.
+        let owner = extract_owners(Path::new("subject.py"), module)
+            .into_iter()
+            .find(|owner| owner.name == "make")
+            .ok_or("`make` is an owner")?;
+        let line = owner.start_line + 1;
+        parse_module_shared(Path::new("subject.py"), module)?;
+        let before = uncached_module_parses();
+        let apart = FieldsApart::of(module, &owner, line, Some("    return Report(\"a\")"));
+        assert_eq!(uncached_module_parses() - before, parses, "{module}");
+        assert_eq!(
+            apart.map(|apart| apart.fields.into_iter().collect::<Vec<_>>()),
+            fields
+        );
+    }
+    Ok(())
+}
