@@ -1,5 +1,5 @@
 # A path call, a root re-export and a glob of the other file's type (#23219),
-# and a call of its constructor (#23244).
+# a call of its constructor (#23244) and of its trait method (#23251).
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
@@ -7,6 +7,7 @@ tests = [
   "crates/ripr/tests/same_type_name_in_two_files.rs::a_mutable_value_of_the_other_type_is_not_credited",
   "crates/ripr/tests/same_type_name_in_two_files.rs::a_path_call_a_root_export_and_a_glob_of_the_changed_type_keep_the_credit",
   "crates/ripr/tests/same_type_name_in_two_files.rs::a_path_call_a_root_export_and_a_glob_of_the_other_type_are_not_credited",
+  "crates/ripr/tests/same_type_name_in_two_files.rs::a_trait_method_of_the_other_files_type_is_not_credited",
 ]
 fixtures = [
   "fixtures/same_type_name_root_export_agreeing",

@@ -4845,7 +4845,7 @@ although both names match. It is set aside like an assertion on another type
 (#17875) when all of these are read:
 
 - each `State` is a `struct`, `enum` or `union` declared in the same module as
-  its own inherent `impl`, with no `cfg` around either, and the two files differ;
+  its own `impl`, with no `cfg` around either, and the two files differ;
 - the name in the test means the other one: its own file declares it, or one
   plain `use` names its module path in the same crate or through the library's
   name. `use super::*` and `use super::State` are followed; a rename and an
@@ -4859,8 +4859,12 @@ although both names match. It is set aside like an assertion on another type
   type of its first value, so it is read only with the whole test (#23219):
   plain `let`s, standard assertions and statements without a macro, in which
   every call of the name is on the other type;
-- none of those methods may run the owner, and no trait of the workspace has a
-  method of the name.
+- none of those methods may run the owner. Neither may any trait method of the
+  name in the workspace, whether in an `impl` or as a default body.
+
+The changed method may be a trait's, in an `impl` without generic parameters
+(#23251). It is then read this way only when no file of the workspace names
+`Deref`, since the other type may lead on to the owner's through it.
 
 A changed function without `self` (`State::new`, #23244) is called by path only
 and read the same way; no trait can take such a call from the type's own

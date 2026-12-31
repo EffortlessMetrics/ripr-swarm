@@ -14,8 +14,8 @@
 //!   (`State::step(..)`) or a method call on a value written there from that
 //!   type: a variant, a record, a constructor that returns the type, or a
 //!   chain of its methods that return it;
-//! - none of those methods may run the owner, no trait gives the name to a
-//!   type, and every local in the assertion is bound once, by a plain `let`
+//! - none of those methods may run the owner, nor any trait method of the
+//!   name, and every local in the assertion is bound once, by a plain `let`
 //!   whose initializer is read the same way. A `let mut` counts only when the
 //!   whole test is read and none of its calls may run the owner.
 //!
@@ -146,6 +146,16 @@ pub(in crate::analysis::classify) fn test_calls_only_the_owner(
     own.owner_calls_in_test(test).is_some_and(|calls| calls > 0)
 }
 
+/// Whether `function` sits in an `impl` of one type: its own, or a trait's for
+/// it. An impl with generic parameters may be one for every type.
+pub(super) fn is_of_a_type(function: &FunctionSummary) -> bool {
+    match &function.item.container {
+        FunctionContainer::Inherent { .. } => true,
+        FunctionContainer::TraitImpl { impl_generics, .. } => impl_generics.is_none(),
+        _ => false,
+    }
+}
+
 /// How many calls deep a function named in a test is followed.
 const MAX_CALLS: usize = 3;
 
@@ -188,14 +198,24 @@ impl<'a> NamedType<'a> {
             .filter_map(|&position| functions.get(position))
             .filter(|function| function.id != owner.id)
             .collect();
-        // A trait method taken by value is found before an inherent `&self`
-        // one. A call by path runs the type's own function first.
-        if owner.item.has_self_param
+        // A trait's method may be found before the type's own one. Whichever of
+        // the name runs on a value of the other type, it must not be able to
+        // run the owner: not in another impl, nor as a trait's default body
+        // (#23251). A call by path runs the type's own function first.
+        let is_method = |function: &FunctionSummary| {
+            !matches!(
+                function.item.container,
+                FunctionContainer::Inherent { .. } | FunctionContainer::Free
+            )
+        };
+        if (owner.item.has_self_param || is_method(owner))
             && named.iter().any(|function| {
-                !matches!(
-                    function.item.container,
-                    FunctionContainer::Inherent { .. } | FunctionContainer::Free
-                )
+                let is_declaration =
+                    matches!(function.item.container, FunctionContainer::Trait { .. })
+                        && !function.body.contains('{');
+                is_method(function)
+                    && !is_declaration
+                    && method_may_run_owner(index, function, &owner.name, reaches_owner)
             })
         {
             return None;
@@ -210,7 +230,7 @@ impl<'a> NamedType<'a> {
         let mut others = named.iter().filter(|function| {
             (function.file != owner.file || owner_type != type_name)
                 && function.item.has_self_param == owner.item.has_self_param
-                && matches!(function.item.container, FunctionContainer::Inherent { .. })
+                && is_of_a_type(function)
                 && impl_self_type(function).as_deref() == Some(type_name)
                 && !method_may_run_owner(index, function, &owner.name, reaches_owner)
                 && !means(function).is_empty()
@@ -219,6 +239,16 @@ impl<'a> NamedType<'a> {
             return None;
         };
         type_declared_beside(index, owner, &owner_type)?;
+        // Without its trait in scope the method is not found on the other type,
+        // and a `Deref` may lead on to the owner's.
+        if (is_method(owner) || is_method(method))
+            && index
+                .files()
+                .values()
+                .any(|facts| facts.source.contains("Deref"))
+        {
+            return None;
+        }
         Some(Self {
             index,
             name: type_name,

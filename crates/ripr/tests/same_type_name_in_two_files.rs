@@ -3,7 +3,8 @@
 //! `lamp::State::step` passes whichever way the change goes, so it does not
 //! credit the change, although the type name and the method name both match.
 //! It does not count as a test of the changed type either (#22961). Nor does
-//! a call by path, a root re-export or a glob import of that type (#23219), or a call of its constructor (#23244).
+//! a call by path, a root re-export or a glob import of that type (#23219), a call of its constructor (#23244)
+//! or a direct call of its trait method (#23251).
 //! The rows were checked with real `cargo test` runs on both versions.
 
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
@@ -575,5 +576,76 @@ fn a_constructor_of_the_other_files_type_is_not_credited() -> Result<(), String>
     }
     assert!(wrong.is_empty(), "credited: {wrong:#?}");
     assert!(lost.is_empty(), "not credited: {lost:#?}");
+    Ok(())
+}
+
+const PRICED: &str = "#[derive(Debug, Clone, PartialEq)]
+pub struct State { pub base: i32 }
+
+impl crate::Price for State {
+    fn cost(&self, n: i32) -> i32 {
+        self.base + n * 2
+    }
+}
+";
+
+/// Two types of one name each implement one trait (#23251).
+#[test]
+fn a_trait_method_of_the_other_files_type_is_not_credited() -> Result<(), String> {
+    let library =
+        format!("{LIBRARY}\npub trait Price {{\n    fn cost(&self, n: i32) -> i32;\n}}\n");
+    let diff = "diff --git a/src/door.rs b/src/door.rs
+--- a/src/door.rs
++++ b/src/door.rs
+@@ -6 +6 @@
+-        self.base + n * 3
++        self.base + n * 2
+";
+    let body = "assert_eq!(State { base: 1 }.cost(2), 5);";
+    let handing_over = PRICED.replace(
+        "self.base + n * 2",
+        "crate::door::State { base: self.base }.cost(n)",
+    );
+    // The method is the changed one's, found through `Deref`.
+    let deref = "#[derive(Debug, Clone, PartialEq)]
+pub struct State { pub base: i32 }
+
+impl std::ops::Deref for State {
+    type Target = crate::door::State;
+    fn deref(&self) -> &crate::door::State {
+        Box::leak(Box::new(crate::door::State { base: self.base }))
+    }
+}
+";
+    for (name, lamp, module, credited) in [
+        ("the other type", PRICED, "lamp", false),
+        ("the changed type", PRICED, "door", true),
+        (
+            "a method that hands over",
+            handing_over.as_str(),
+            "lamp",
+            true,
+        ),
+        ("a type that derefs to the changed one", deref, "lamp", true),
+    ] {
+        let test = integration(&format!("use app::{{Price, {module}::State}};"), body);
+        let findings = findings_of(
+            &[
+                ("src/lib.rs", library.as_str()),
+                ("src/door.rs", PRICED),
+                ("src/lamp.rs", lamp),
+                ("tests/steps.rs", test.as_str()),
+            ],
+            diff,
+        )?;
+        assert!(!findings.is_empty(), "{name}: no finding");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.class == ExposureClass::Exposed),
+            credited,
+            "{name}"
+        );
+    }
     Ok(())
 }

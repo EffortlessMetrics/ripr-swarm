@@ -55,12 +55,22 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     assertion_text: &str,
     reaches_owner: &dyn Fn(&str) -> bool,
 ) -> bool {
-    if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
+    if !same_named_type::is_of_a_type(owner) {
         return false;
     }
     let Some(owner_type) = impl_self_type(owner) else {
         return false;
     };
+    if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
+        return same_named_type::assertion_reads_it(
+            index,
+            test,
+            owner,
+            &owner_type,
+            assertion,
+            reaches_owner,
+        );
+    }
     if assertion_calls_bind_other_type(index, test, owner, &owner_type, assertion, reaches_owner) {
         return true;
     }

@@ -29,7 +29,7 @@ const MAX_PARENTS: usize = 4;
 const PRELUDE_TYPES: &[&str] = &["Box", "Option", "Result", "String", "Vec"];
 
 /// The `struct`, `enum` or `union` named `type_name` that sits in the same
-/// module as the inherent `impl` block holding `method`.
+/// module as the `impl` block holding `method`.
 pub(in crate::analysis::classify) fn type_declared_beside(
     index: &RustIndex,
     method: &FunctionSummary,
@@ -41,7 +41,10 @@ pub(in crate::analysis::classify) fn type_declared_beside(
     let declaration = indexed_declaration(index, method)?;
     let block = declaration.syntax().ancestors().find_map(ast::Impl::cast)?;
     let scope = block.syntax().parent()?;
-    if block.trait_().is_some()
+    // `impl crate::lamp::State` is about a type of another module.
+    if block
+        .self_ty()
+        .is_none_or(|own| own.syntax().text().contains_char(':'))
         || !attributes_are_inert(block.syntax())
         || !attributes_are_inert(declaration.syntax())
         || !enclosing_items_are_inert(block.syntax())
