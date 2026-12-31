@@ -415,7 +415,7 @@ fn two_held_results_compared_with_each_other_are_a_relation() -> Result<(), Stri
         ),
     ] {
         // Another rule may see that both sides are one call and say so first
-        // (#20322). One of the two reasons is given, never both.
+        // (#20322), or name an input that is missing. Never both reasons.
         let finding = normalize_finding(label, body)?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
         let reasons = finding
@@ -426,16 +426,16 @@ fn two_held_results_compared_with_each_other_are_a_relation() -> Result<(), Stri
                     || line.contains("comes from the same `normalize(...)` call")
             })
             .count();
-        assert_eq!(reasons, 1, "{label}: {:?}", finding.missing);
-        // Of an owner that reads a name of its file only this rule speaks.
+        assert!(reasons <= 1, "{label}: {:?}", finding.missing);
+        // No other rule reads an owner that calls an imported function.
         let test = format!(
             "import {{ normalize }} from \"../src/lib\";\ntest(\"normalize\", () => {{\n{body}\n}});\n"
         );
         let finding = finding_for(
             label,
-            "const TAIL = \"!\";\nexport function normalize(text: string): string {\n  return text.trim() + TAIL;\n}\n",
-            "  return text + TAIL;",
-            "  return text.trim() + TAIL;",
+            "import { join } from \"./join\";\nexport function normalize(text: string): string {\n  return join(text, \"+\");\n}\n",
+            "  return join(text, \"-\");",
+            "  return join(text, \"+\");",
             &test,
         )?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
