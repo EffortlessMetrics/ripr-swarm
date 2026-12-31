@@ -1241,7 +1241,8 @@ when a step leaves the range of the type an operand shows, since the code
 panics or wraps there (`MIN % -1` included), when a division has a zero
 divisor, when no operand shows a type (two literals alone), or when a
 parameter in the expression is written with a type that is not an integer
-primitive (an alias hides its range). A file
+primitive (an alias hides its range), or when the file declares or imports
+a name spelled like an integer primitive. A file
 that redeclares, imports or renames `Some`, `Ok`, `Err` or `None` by name
 refuses.
 

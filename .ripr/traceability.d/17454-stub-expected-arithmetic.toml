@@ -5,6 +5,7 @@ id = "RIPR-SPEC-0122"
 tests = [
   "crates/ripr/src/analysis/test_stub/tests.rs::expected_fill_in_names_what_the_changed_code_returns",
   "crates/ripr/src/analysis/test_stub/tests.rs::boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expected_value",
+  "crates/ripr/src/analysis/test_stub/tests.rs::boundary_stub_compares_wrapped_and_tuple_returns_by_value",
 ]
 code = [
   "crates/ripr/src/analysis/test_stub/expected_value.rs",

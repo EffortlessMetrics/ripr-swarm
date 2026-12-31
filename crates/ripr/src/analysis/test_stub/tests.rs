@@ -4504,6 +4504,17 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             boundary("n == -128"),
             None,
         ),
+        // #17454 review: a file that respells an integer primitive name
+        // changes what the cast means (`300 as u32` is 44 here).
+        (
+            format!(
+                "type u32 = u8;\npub fn tax(n: u16) -> u32 {{\n    if n >= 300 {{ n as u32 }} else {{ 0 }}\n}}\n{module}"
+            ),
+            "n >= 300",
+            SeamKind::PredicateBoundary,
+            boundary("n == 300"),
+            None,
+        ),
         // An aliased parameter beside the boundary one. Today no stub
         // writes a value for an alias-typed parameter (it stays a fill-in
         // even with a donor call), so the alias guard is a backstop this

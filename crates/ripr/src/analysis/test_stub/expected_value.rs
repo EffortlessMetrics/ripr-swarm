@@ -1100,7 +1100,22 @@ impl Context<'_> {
                             .find(|param| param.name.as_deref().map(unraw) == Some(unraw(&name)))
                             .is_none_or(|param| !is_integer_type(param.ty.trim()))
                     });
-                if hidden {
+                // A file that declares or imports a name spelled like an
+                // integer primitive (`type u32 = u8;`) changes what a
+                // written type or a cast means: no value is named.
+                let respelled = self.file.syntax().descendants().any(|node| {
+                    ast::Name::cast(node.clone())
+                        .map(|name| is_integer_type(unraw(name.text())))
+                        .or_else(|| {
+                            ast::UseTree::cast(node)
+                                .and_then(|tree| tree.path())
+                                .and_then(|path| path.segment())
+                                .and_then(|segment| segment.name_ref())
+                                .map(|imported| is_integer_type(unraw(imported.text())))
+                        })
+                        .unwrap_or(false)
+                });
+                if hidden || respelled {
                     return None;
                 }
                 let (value, range) = self.arithmetic(expr)?;
