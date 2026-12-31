@@ -489,6 +489,18 @@ impl Operand {
         }
     }
 
+    /// Whether the two name different unit variants of one enum. A constant
+    /// in capitals may hold any value.
+    fn is_another_variant(&self, other: &Self) -> bool {
+        let (Self::Path(left), Self::Path(right)) = (self, other) else {
+            return false;
+        };
+        let variant = |name: &str| name.contains(|ch: char| ch.is_ascii_lowercase());
+        (left.rsplit_once("::").zip(right.rsplit_once("::"))).is_some_and(|(left, right)| {
+            left.0 == right.0 && left.1 != right.1 && variant(left.1) && variant(right.1)
+        })
+    }
+
     /// Whether two results of one expression are the same value. An
     /// unsuffixed literal takes the type of the value it stands beside
     /// (`Some(5).unwrap_or(5)`), so an unknown type agrees with a known one.
@@ -629,11 +641,21 @@ impl Reading<'_> {
     /// Whether each of `operands` has one value on both versions. `None` when
     /// one of them is not read.
     fn agree(&self, operands: &[super::ResolvedOperand]) -> Option<bool> {
-        operands.iter().try_fold(true, |alike, operand| {
+        let mut current = Vec::new();
+        let mut alike = true;
+        for operand in operands {
             let operand = parse_operand(operand.binding.as_deref().unwrap_or(&operand.text))?;
             let (changed, unchanged) = self.on_both(&operand)?;
-            Some(alike && changed.same(&unchanged))
-        })
+            alike &= changed.same(&unchanged);
+            current.push(changed);
+        }
+        // `assert_eq!(tier(10), Tier::Bronze)` where the run gives
+        // `Tier::Silver`: the test does not pass, so its value is not read.
+        let fails = matches!(&current[..], [left, right] if left.is_another_variant(right))
+            && !["_ne!", "!="]
+                .iter()
+                .any(|not| self.assertion.contains(not));
+        (!fails).then_some(alike)
     }
 
     fn call_tokens(&self, text: &str) -> usize {
