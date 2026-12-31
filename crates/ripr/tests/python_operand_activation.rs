@@ -783,3 +783,34 @@ fn an_operand_edit_is_noticed_only_by_a_call_that_activates_it() -> Result<(), S
         Err(wrong.join("\n"))
     }
 }
+
+/// #23265: an edited limit asks for the number where the two versions differ,
+/// and a test at that number is credited.
+#[test]
+fn an_edited_limit_names_the_number_that_separates_the_versions() -> Result<(), String> {
+    let row = |assertion, class| -> Row {
+        (
+            "limit-number",
+            "if flag and a > 100:",
+            "if flag and a >= 100:",
+            "return \"yes\"",
+            assertion,
+            class,
+        )
+    };
+    let findings = findings_for(&row(
+        "check(500, 0, flag=True) == \"yes\"",
+        "weakly_exposed",
+    ))?;
+    let value = serde_json::to_string(&findings).map_err(|error| error.to_string())?;
+    let wanted = "call `check` with inputs where `a` is 100 and every other operand is true";
+    if !value.contains(wanted) {
+        return Err(format!("the advice does not name the number: {value}"));
+    }
+    let classes = classes_for(&row("check(100, 0, flag=True) == \"yes\"", "exposed"))?;
+    if classes == ["exposed"] {
+        Ok(())
+    } else {
+        Err(format!("the asked test is not credited: {classes:?}"))
+    }
+}

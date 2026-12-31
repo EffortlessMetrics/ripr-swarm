@@ -28,6 +28,7 @@
 
 #[cfg(test)]
 mod bool_reading_tests;
+mod separating_value;
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
@@ -94,7 +95,11 @@ impl PythonOperandEvidence {
         match &self.replaced {
             Some(replaced) => format!(
                 "call `{owner}` with inputs where {} and every other operand is {}",
-                if self.by_truth {
+                if let Some((value, number)) =
+                    separating_value::separating_number(replaced, &self.operand)
+                {
+                    format!("`{value}` is {number}")
+                } else if self.by_truth {
                     format!("exactly one of `{replaced}` and `{}` is true", self.operand)
                 } else {
                     format!("`{replaced}` and `{}` differ", self.operand)
