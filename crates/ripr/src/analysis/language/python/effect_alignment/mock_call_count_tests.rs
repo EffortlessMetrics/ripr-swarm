@@ -29,6 +29,8 @@ fn class_of(head: &str, body: &str) -> Result<ExposureClass, String> {
 }
 
 const MOCK: &str = "from unittest.mock import AsyncMock, MagicMock, Mock";
+const WITH_SEND: &str =
+    "from unittest.mock import Mock\n\n\ndef send(n, timeout):\n    assert timeout == 5\n";
 
 #[test]
 fn a_check_that_a_mock_was_called_tells_no_argument() -> Result<(), String> {
@@ -87,11 +89,11 @@ fn any_other_use_of_the_mock_keeps_the_credit() -> Result<(), String> {
             "c = Mock()\nassert f(c, 1) is True\nassert c.send.called\ncheck(c)",
         ),
         (
-            MOCK,
+            WITH_SEND,
             "c = Mock()\nc.send.side_effect = send\nassert f(c, 1) is True\nassert c.send.called",
         ),
         (
-            MOCK,
+            WITH_SEND,
             "c = Mock(side_effect=send)\nassert f(c, 1) is True\nassert c.send.called",
         ),
         (
