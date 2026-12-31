@@ -4374,7 +4374,11 @@ fn reexport_owner_call_locals_from<'t>(
             // `vi.spyOn(module, 'alias').mockReturnValue(..)` replaces what a
             // call of the alias returns (#21415).
             if imported_name != owner.name
-                && test_spies_owner_with_fabrication_for_owner(test, imported_name, false)
+                && (test_spies_owner_with_fabrication_for_owner(test, imported_name, false)
+                    || super::function_replacement::exported_name_replaced_in_file(
+                        test,
+                        imported_name,
+                    ))
             {
                 return false;
             }

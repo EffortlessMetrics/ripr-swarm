@@ -300,6 +300,20 @@ pub(crate) fn owner_replacement_beside(
     }
 }
 
+/// `true` when the test's file replaces the export `name` of a module it
+/// imports: a further name its module gives the owner (#21415).
+pub(crate) fn exported_name_replaced_in_file(test: &TypeScriptTest, name: &str) -> bool {
+    test.function_replacements_in_file.iter().any(|entry| {
+        entry.split_once('.').is_some_and(|(local, member)| {
+            (member == name || member == "*")
+                && test
+                    .imports_in_file
+                    .iter()
+                    .any(|import| import.local == local)
+        })
+    })
+}
+
 /// `true` when `entry` is a module-table write whose key may name the
 /// owner's module: an unreadable key, or one ending in the module's file
 /// stem (the directory name too for an `index` module). Case is ignored.
