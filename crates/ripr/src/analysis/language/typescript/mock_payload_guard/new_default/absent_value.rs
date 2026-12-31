@@ -10,6 +10,7 @@ use super::super::super::owners::identifier_writes;
 use super::super::super::parse::parse_on_worker;
 use super::super::super::source_type_for;
 use super::module_scan::{Clear, Lines, Runs, plain_functions};
+use super::settled_effect::runs_again_only_for;
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -35,6 +36,9 @@ pub(super) struct ReadCall {
     /// The call runs only while the caller of the owner waits for it: not in a
     /// callback or another render that a later test can start.
     pub(super) runs_at_once: bool,
+    /// While the component stays mounted, only another value makes it call
+    /// again.
+    pub(super) settled: bool,
 }
 
 impl ReadCall {
@@ -56,12 +60,16 @@ impl ReadCall {
             };
             search.visit_function_body(function.body);
             let (path, default, later) = search.found?;
+            let settled = function.runs_at_once
+                && runs_again(&owner)
+                && runs_again_only_for(&path, function.body, &method);
             let (input, locals) = read_input(function.params, function.body, path)?;
             Some(Self {
                 input,
                 default,
                 locals,
                 runs_at_once: !later,
+                settled,
             })
         })
         .ok()?
@@ -129,7 +137,7 @@ fn value_path(value: &Expression<'_>) -> Option<(Vec<String>, Option<String>)> {
     Some((member_path(value)?, None))
 }
 
-fn member_path(value: &Expression<'_>) -> Option<Vec<String>> {
+pub(super) fn member_path(value: &Expression<'_>) -> Option<Vec<String>> {
     let member = match value {
         Expression::Identifier(id) => return Some(vec![id.name.to_string()]),
         Expression::StaticMemberExpression(member) => member,
@@ -374,6 +382,9 @@ enum Passed {
     Absent,
     /// A string other than the default.
     Other,
+    /// The default's own text, written on an element that is the whole
+    /// argument of Testing Library's `render`.
+    Rendered,
     /// Anything else.
     Unknown,
     /// Whatever a module does that the test loads while it runs.
@@ -408,6 +419,10 @@ pub(super) struct Reading<'a> {
     pub(super) nullish: bool,
     pub(super) default: &'a str,
     pub(super) runs_at_once: bool,
+    /// See [`ReadCall::settled`].
+    pub(super) settled: bool,
+    /// `render` is Testing Library's in this file.
+    pub(super) renders: bool,
 }
 
 /// What records the call.
@@ -427,6 +442,8 @@ pub(super) struct OwnerUses {
     pub(super) clears: Vec<Clear>,
     /// Every call that a use leads to ends with it.
     run_at_once: bool,
+    /// A component left mounted calls again only with another value.
+    settled: bool,
     /// The test around each spy on the method.
     pub(super) spies: Vec<Option<Lines>>,
     /// Where the file spells the default.
@@ -441,6 +458,7 @@ impl OwnerUses {
         reading: &Reading<'_>,
     ) -> Option<Self> {
         let (nullish, runs_at_once) = (reading.nullish, reading.runs_at_once);
+        let (settled, renders) = (reading.settled, reading.renders);
         let (input, default) = (reading.input.clone(), reading.default.to_string());
         parse_on_worker(file, source, move |file, source, allocator| {
             let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -456,6 +474,8 @@ impl OwnerUses {
                 test: None,
                 functions: 0,
                 rendered: false,
+                renders,
+                whole: None,
                 props: Vec::new(),
                 found: Self::default(),
             };
@@ -467,6 +487,7 @@ impl OwnerUses {
                     .extend(props.map(|(test, line)| (Passed::Unknown, test, line)));
             }
             scan.found.run_at_once = runs_at_once;
+            scan.found.settled = settled;
             Some(scan.found)
         })
         .ok()?
@@ -498,13 +519,18 @@ impl OwnerUses {
             .any(|(passed, lines, _)| *passed == Passed::Absent && here(lines));
         let unknown = |among: &dyn Fn(&Option<Lines>) -> bool| {
             self.uses.iter().any(|(passed, lines, _)| {
-                matches!(passed, Passed::Unknown | Passed::Unseen | Passed::Later) && among(lines)
+                !matches!(passed, Passed::Absent | Passed::Other) && among(lines)
             })
         };
         let starts_later = || {
             self.uses.iter().any(|(passed, lines, _)| {
-                (*passed == Passed::Later || (*passed == Passed::Unknown && !self.run_at_once))
-                    && !here(lines)
+                let later = match passed {
+                    Passed::Later => true,
+                    Passed::Unknown => !self.run_at_once,
+                    Passed::Rendered => !self.run_at_once && !self.settled,
+                    Passed::Absent | Passed::Other | Passed::Unseen => false,
+                };
+                later && !here(lines)
             })
         };
         // Calls from before this test: a file mock holds them, and so does a
@@ -568,6 +594,10 @@ struct UseScan<'s> {
     functions: usize,
     /// Whether the file renders the owner as an element.
     rendered: bool,
+    /// See [`Reading::renders`].
+    renders: bool,
+    /// Where the element starts that is the whole argument of `render`.
+    whole: Option<u32>,
     /// Objects that hold the member the owner reads, with a value nobody can
     /// read. A wrapper can give them to the element as its props.
     props: Vec<(Option<Lines>, usize)>,
@@ -605,7 +635,7 @@ impl UseScan<'_> {
 
     fn record(&mut self, passed: Passed, at: u32) {
         let passed = match passed {
-            Passed::Unknown if self.functions > 1 => Passed::Later,
+            Passed::Unknown | Passed::Rendered if self.functions > 1 => Passed::Later,
             passed => passed,
         };
         let line = self.line(at);
@@ -713,6 +743,28 @@ impl UseScan<'_> {
         passed
     }
 
+    /// Whether the element gives the member the default's own text, and
+    /// nothing else can.
+    fn spells_the_default(&self, element: &JSXOpeningElement<'_>) -> bool {
+        let Input::Member(0, member) = self.input else {
+            return false;
+        };
+        let mut values = Vec::new();
+        for item in &element.attributes {
+            let JSXAttributeItem::Attribute(attribute) = item else {
+                return false;
+            };
+            if matches!(&attribute.name, JSXAttributeName::Identifier(name) if name.name == member.as_str())
+            {
+                values.push(&attribute.value);
+            }
+        }
+        matches!(
+            values.as_slice(),
+            [Some(JSXAttributeValue::StringLiteral(text))] if text.value == self.default
+        )
+    }
+
     /// `(await import('../src/open')).open` loads the owner; it does not use it.
     fn loaded_module<'e, 'a>(&self, value: &'e Expression<'a>) -> Option<&'e Expression<'a>> {
         let Expression::StaticMemberExpression(member) = value.get_inner_expression() else {
@@ -764,6 +816,12 @@ impl<'a> Visit<'a> for UseScan<'_> {
             }
             return;
         }
+        if self.renders
+            && matches!(&call.callee, Expression::Identifier(id) if id.name == "render")
+            && let [Argument::JSXElement(element)] = call.arguments.as_slice()
+        {
+            self.whole = Some(element.opening_element.span.start);
+        }
         let is_test = matches!(&call.callee, Expression::Identifier(id) if id.name == "it" || id.name == "test");
         if is_test && self.test.is_none() {
             self.test = Some(self.line(call.span.start)..=self.line(call.span.end));
@@ -786,7 +844,12 @@ impl<'a> Visit<'a> for UseScan<'_> {
         };
         if used {
             self.rendered = true;
-            let passed = self.attributes(element);
+            let whole = self.whole == Some(element.span.start) && self.test.is_some();
+            let passed = if whole && self.spells_the_default(element) {
+                Passed::Rendered
+            } else {
+                self.attributes(element)
+            };
             self.record(passed, element.span.start);
             for attribute in &element.attributes {
                 self.visit_jsx_attribute_item(attribute);

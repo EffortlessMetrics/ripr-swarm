@@ -159,8 +159,21 @@ Inputs that merely satisfy the changed predicate pass under both spellings.
 - A seam whose whole expression is one `&&` or `||`, optionally inside outer
   parentheses, names the split, for
   example `exactly one of `in_stock` and `paid` is true (where `||` and `&&`
-  differ)`. A chain such as `a && b && c` keeps the plain description, because
-  which connective changed cannot be recovered from its text.
+  differ)`.
+- A longer chain (`a || b || c`, `a || b && c`) does not say which part
+  changed (#22540). The label asks for inputs where only the changed part
+  decides: `only the changed part of the `||` condition decides: every other
+  part is false (a true one hides the change)`, and `true`/`false` the other
+  way round for an outermost `&&`. A chain with a `let` part keeps the plain
+  description. `--write` recognizes a stub an earlier ripr wrote with the whole
+  chain in this place.
+- An input that only a condition beside the changed one reads must keep that
+  condition from deciding (#22540). For `a || b || c` with `a || b` changed the
+  label is `choose `c` so that `c` is false (otherwise it hides the change)`;
+  beside `&&` it asks for a true one. A `let` condition asks for nothing.
+  `--write` recognizes a stub an earlier ripr wrote without this ask.
+- Quoted code leaves its comments out, so a `//` comment from a condition
+  written over several lines does not read as code (#22540).
 - A relational boundary that reads receiver state (`self.len > MAX`) names that
   state on the receiver binding with the same receiver note a match-arm stub
   uses: `; for this case, set it so `subject.len == MAX``. The note goes on the
@@ -203,6 +216,9 @@ These change the emitted stub text only. Classifier credit rules are unchanged.
 - `crates/ripr/src/cli/commands/agent_before_phase_stdout_tests.rs::human_stdout_names_the_focused_test_command_when_known`
 - `crates/ripr/tests/cli_smoke/agent_output_budget.rs::agent_repair_start_prints_one_next_command_inside_a_line_budget`
 - `crates/ripr/src/analysis/test_stub/tests.rs::logical_connective_names_the_inputs_that_split_and_from_or`
+- `crates/ripr/src/analysis/test_stub/tests.rs::a_written_stub_that_names_the_whole_chain_is_kept`
+- `crates/ripr/src/analysis/test_stub/tests.rs::quoted_code_leaves_its_comments_out`
+- `crates/ripr/src/analysis/syntax/fn_signature/tests.rs::logical_chain_op_reads_the_outermost_connective_of_a_chain`
 - `crates/ripr/src/analysis/test_stub/tests.rs::relational_boundary_over_receiver_state_names_the_receiver_state`
 - `crates/ripr/src/analysis/syntax/fn_signature/tests.rs::single_logical_accepts_one_connective_and_refuses_chains`
 - `crates/ripr/tests/agent_stub_at_disclosure.rs::off_line_predicate_note_precedes_the_grip_class_warning`
