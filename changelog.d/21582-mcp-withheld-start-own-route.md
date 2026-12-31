@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- MCP `ripr_prepare_repair` no longer adds the `ripr pilot` hint to a withheld durable start command whose reason has its own way out. A dirty tree says to restore the file and prepare again, or commit it and refresh; a moved `HEAD` or base says to refresh and prepare again. The missing build directory reason now says the before phase checks the default `target/` under the root, wherever `CARGO_TARGET_DIR` or `RIPR_CACHE_DIR` point. (#21582)
