@@ -8,6 +8,7 @@ mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
+pub(super) mod entry_differential;
 #[cfg(test)]
 mod field_read_tests;
 mod owner_mentions;
@@ -12512,6 +12513,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    /// Added and removed lines of the changed file, for the differential
+    /// reading of a same-module caller's reach.
+    pub(crate) changed_line_runs: Option<std::rc::Rc<entry_differential::ChangedLineRuns>>,
     /// A `{` or `}`-only changed line in the owner body (#22006).
     pub(crate) owner_brace_structure_changed: bool,
     pub(crate) old_owner: OldOwner,
@@ -12676,6 +12680,7 @@ pub(crate) fn owner_line_context<'a>(
         result_reading: std::sync::OnceLock::new(),
         deleted_line: None,
         single_owner_replacement: false,
+        changed_line_runs: None,
         owner_brace_structure_changed: false,
         old_owner: OldOwner::Unknown,
         math_patched_elsewhere: false,
@@ -16113,6 +16118,35 @@ fn classify_resolved_owner_once(
             owner.name, change.reason
         )];
     }
+    // #20723: reach only through same-module callers is decided when the
+    // module evaluates on a test's literal inputs and the assertion tells the
+    // changed line from its absence.
+    let entry_differential = if static_limit.is_none()
+        && ladder_entry_unknown
+        && verdict.class == ExposureClass::StaticUnknown
+        && !reach_through_closure_entry
+        && !reach_only_through_cross_module_entry
+        && !reach_through_mixed_module_entries
+    {
+        entry_differential::entry_differential_witness(
+            owner,
+            line,
+            line_text,
+            &probe_shape.family,
+            related_candidates,
+            context.changed_line_runs.as_deref(),
+            workspace_root,
+        )
+    } else {
+        None
+    };
+    let ladder_entry_unknown = ladder_entry_unknown && entry_differential.is_none();
+    if let Some(witness) = &entry_differential {
+        verdict.class = ExposureClass::Exposed;
+        verdict.observe_state = StageState::Yes;
+        verdict.discriminate_state = StageState::Yes;
+        verdict.missing = vec![witness.clone()];
+    }
     // #21212: a function with several changed lines, whose whole result a test
     // compares. The ladder could not tie this one line to that assertion, which
     // is no evidence of a gap.
@@ -16677,7 +16711,9 @@ fn classify_resolved_owner_once(
             .filter(|candidate| candidate_observes_owner_call(candidate))
             .map(|candidate| candidate.test),
     );
-    let discriminate_summary = if let Some(witness) = &loop_count_credit {
+    let discriminate_summary = if let Some(witness) = &entry_differential {
+        witness.clone()
+    } else if let Some(witness) = &loop_count_credit {
         format!(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
             witness.test_name, witness.before, witness.after, witness.input
