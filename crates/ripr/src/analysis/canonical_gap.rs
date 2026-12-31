@@ -7,7 +7,7 @@
 
 use super::ClassifiedSeam;
 use super::language::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
-use super::seams::{RequiredDiscriminator, SeamId, SeamKind};
+use super::seams::{ExpectedSink, RequiredDiscriminator, SeamId, SeamKind};
 use std::collections::BTreeMap;
 
 pub(crate) const CANONICAL_GAP_REASON: &str =
@@ -348,6 +348,48 @@ pub(crate) fn check_gap_id_for_seam(
         return None;
     }
     rust_gap_id_for_seam_shape(file, owner, SeamKind::from_str(kind)?, expression)
+}
+
+/// The canonical id a gap would have with `other_owner` in place of its own
+/// owner, from the facts a review card carries (#20369).
+///
+/// A card does not say which sink the id was minted with. The facts count only
+/// when they reproduce the gap's own `id`, which also settles the sink.
+pub(crate) fn gap_id_under_owner(
+    id: &str,
+    owner: &str,
+    missing_discriminator: &str,
+    other_owner: &str,
+) -> Option<String> {
+    const KINDS: [SeamKind; 7] = [
+        SeamKind::PredicateBoundary,
+        SeamKind::ErrorVariant,
+        SeamKind::ReturnValue,
+        SeamKind::FieldConstruction,
+        SeamKind::SideEffect,
+        SeamKind::MatchArm,
+        SeamKind::CallPresence,
+    ];
+    const SINKS: [ExpectedSink; 4] = [
+        ExpectedSink::ReturnValue,
+        ExpectedSink::OutputField,
+        ExpectedSink::ErrorChannel,
+        ExpectedSink::SideEffect,
+    ];
+    KINDS.iter().find_map(|kind| {
+        SINKS.iter().find_map(|sink| {
+            let minted = |owner| {
+                compute_canonical_gap_id([
+                    owner,
+                    kind.as_str(),
+                    sink.as_str(),
+                    missing_discriminator,
+                    assertion_shape_kind_for(*kind),
+                ])
+            };
+            (minted(owner) == id).then(|| minted(other_owner))
+        })
+    })
 }
 
 fn missing_discriminator_key(entry: &ClassifiedSeam) -> String {
