@@ -12026,7 +12026,12 @@ Success payload (200-level result object, no `protocol_version`,
 - `budget_identity` — the snapshot profile budget identity string.
 - `complete_evidence_identity` — the complete-evidence identity string.
 - `continuation_or_inspect_route` — the route string for continuing or
-  inspecting the selection.
+  inspecting the selection: `ripr/listActionableItems` for a client that sent
+  a valid `experimental.riprAgent` block, otherwise
+  `ripr check --format human-full` (#1928), a separate full run rather than a
+  continuation. The same value rides the workspace-status
+  `diagnostic_budget`, the push omission log message, and the omission
+  diagnostic's `data.retrieval_route`.
 - `allowed_edit_surface` — always `"read_only"`.
 - `must_not_change` — always
   `["source_edits", "workspace_edit", "autonomous_repair"]`.

@@ -83,12 +83,14 @@ pub(super) fn initialize_result() -> InitializeResult {
     initialize_result_for_client(
         PullDiagnosticAdvertisement::DocumentAndWorkspace,
         PositionEncodingKind::UTF16,
+        true,
     )
 }
 
 pub(super) fn initialize_result_for_client(
     pull_diagnostics: PullDiagnosticAdvertisement,
     position_encoding: PositionEncodingKind,
+    client_sent_ripr_agent: bool,
 ) -> InitializeResult {
     InitializeResult {
         capabilities: ServerCapabilities {
@@ -155,7 +157,7 @@ pub(super) fn initialize_result_for_client(
                 ],
                 ..ExecuteCommandOptions::default()
             }),
-            experimental: Some(server_capability()),
+            experimental: Some(server_capability(client_sent_ripr_agent)),
             workspace: Some(WorkspaceServerCapabilities {
                 workspace_folders: Some(WorkspaceFoldersServerCapabilities {
                     supported: Some(true),

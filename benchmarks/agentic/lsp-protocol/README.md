@@ -5,7 +5,8 @@ Drives the real `ripr lsp --stdio` binary over JSON-RPC with
 
 - `initialize` advertises the `riprAgent` experimental block
   (`protocol_version` 0.1, `schema_version` 0.2) and the
-  `executeCommandProvider` collect surface;
+  `executeCommandProvider` collect surface, for a client that sends a
+  `riprAgent` block;
 - `ripr/listActionableItems` is the one live `riprAgent` request;
   reserved requests stay rejected;
 - lifecycle codes: pre-init `-32002`, duplicate `initialize` `-32600`,

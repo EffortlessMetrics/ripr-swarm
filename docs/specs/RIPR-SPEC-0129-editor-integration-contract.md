@@ -180,8 +180,10 @@ Does NOT consume:
 - Client-command actions (no clipboard, no editor UI)
 - `experimental.riprEditor` negotiation
 
-Status: **reserved** — `supported_requests: []` until #1602/#1603 land
-real handlers. The capability is advertised as `capability_only`.
+Status: **private** — `ripr/listActionableItems` is the one implemented
+request (#1603). It is advertised only to a client that sends a valid
+`experimental.riprAgent` block (#1928); every other client sees
+`supported_requests: []` and `capability_only`.
 
 ## Support matrix
 
@@ -211,7 +213,7 @@ fixtures alone.
 | Framed JSON-RPC harness over a tokio duplex through the real tower-lsp-server 0.23.0 (`framed_lsp_protocol_smoke_exercises_tower_server` and the framed refresh/config/root-switch/degradation tests) | Wire-level initialize/request/shutdown framing | protocol fixture passes |
 | VS Code extension 0.10.0 (`editors/vscode`) | `client.ts` capability advertisement parsed as text by the parity tests; NOT run end-to-end against a live editor | advertisement parity only; real proof #1579 pending |
 | Off-the-shelf standard client (Neovim/Helix/Eglot) | none yet | unclaimed — #1630 |
-| Private `riprAgent` consumer (experimental, not public) | `supported_requests: []` fail-closed | reserved — #1602/#1603 |
+| Private `riprAgent` consumer (experimental, not public) | `ripr/listActionableItems` only, for a client that sends `riprAgent` (#1928) | private compatibility |
 
 Unsupported or unexercised clients remain unclaimed. The extension's
 advertised `RIPR_CLIENT_COMMANDS` list is verified by parsing
@@ -281,9 +283,15 @@ This presentation must preserve the snapshot's diagnostics and result IDs.
   omit-vs-disabled difference (#1776/#1892) lives between profiles, not
   between transports. A divergence is a transport defect, not a profile
   difference.
-- A private `riprAgent` consumer sees `experimental.riprAgent` advertised with
-  `supported_requests: []` and `implementation_state: "capability_only"`
-  until #1602/#1603 land real handlers.
+- A private `riprAgent` consumer that sends a valid `experimental.riprAgent`
+  block sees `ripr/listActionableItems` in `supported_requests` and
+  `implementation_state: "implemented"`. A client without one, or with a
+  rejected one, sees `supported_requests: []` and `capability_only`, and the
+  private request name appears in no `initialize` result, delivery log message,
+  pull disclosure, workspace status, or diagnostic `data` sent to it (#1928);
+  those give `ripr check --format human-full`, a separate full run rather than
+  a continuation of the delivery. The handler stays registered and answers a
+  direct call from either client.
 - A resolve-capable client that sends `codeAction/resolve` for an action
   whose snapshot has moved on receives the same action back inert (#1751):
   command and edit stripped, kind retained, `disabled_reason:
@@ -470,8 +478,10 @@ client supports:
 - Pull diagnostics are advertised only if the client supports
   `textDocument/diagnostic` (detected from `window.workDoneProgress` +
   the pull capability in client capabilities).
-- `experimental.riprAgent` is always advertised (fail-closed,
-  `supported_requests: []`) so a Layer 3 client can detect the server.
+- `experimental.riprAgent` is always advertised so a Layer 3 client can detect
+  the server and its protocol version. It lists and names
+  `ripr/listActionableItems` only when the client sent a valid
+  `experimental.riprAgent` block (#1928).
 - `experimental.riprEditor` negotiation (#1628, delivered in #1776) filters
   client-command code actions to clients that advertise support.
 - Code action kinds are advertised as exactly the emitted set:

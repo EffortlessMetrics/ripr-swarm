@@ -1161,6 +1161,23 @@ impl Backend {
             .unwrap_or_else(|_| ClientFeatureProfile::unsupported())
     }
 
+    /// The delivery selection carrying the retrieval route this client may be
+    /// told (#1928): the private `ripr/listActionableItems` name only for a
+    /// client that sent a valid `riprAgent` block, otherwise the terminal
+    /// command. Every disclosure reads the route from the selection.
+    fn selection_for_client(
+        &self,
+        mut selection: Arc<crate::lsp::diagnostic_budget::DiagnosticDeliverySelection>,
+    ) -> Arc<crate::lsp::diagnostic_budget::DiagnosticDeliverySelection> {
+        if self.client_feature_profile().ripr_agent.is_none()
+            && let DiagnosticDeliveryOutcome::Applied { result, .. } =
+                &mut Arc::make_mut(&mut selection).outcome
+        {
+            result.continuation_or_inspect_route = TERMINAL_INSPECT_ROUTE.to_string();
+        }
+        selection
+    }
+
     /// Strip unsupported related locations only from the outgoing notification.
     /// Retained evidence and budget selection use the producer's diagnostics.
     async fn publish_diagnostics(
@@ -6355,6 +6372,7 @@ impl LanguageServer for Backend {
                 profile.ripr_editor.is_some(),
             ),
             position_encoding,
+            profile.ripr_agent.is_some(),
         ))
     }
 
@@ -8421,6 +8439,19 @@ fn overflow_reason_name(
     }
 }
 
+/// What a client that was not told the private request is pointed to (#1928).
+/// A separate full run, not a page-by-page continuation of the delivery.
+const TERMINAL_INSPECT_ROUTE: &str = "ripr check --format human-full";
+
+/// The pull disclosure's next step for `route`.
+fn pull_retrieval_step(route: &str, what: &str) -> String {
+    if route == TERMINAL_INSPECT_ROUTE {
+        format!("to read every finding, run `{route}` in a terminal")
+    } else {
+        format!("retrieve the {what} evidence via {route}")
+    }
+}
+
 /// Bound on omitted canonical identities embedded in the push-delivery
 /// omission disclosure. The full omission list stays available through the
 /// continuation route and the workspace-status budget projection.
@@ -8463,8 +8494,9 @@ fn pull_delivery_disclosure(snapshot: &AnalysisSnapshot) -> Option<String> {
             let route = result.continuation_or_inspect_route.as_str();
             if result.selected.is_empty() && result.total_canonical_items > 0 {
                 return Some(format!(
-                    "ripr pull diagnostic delivery served zero of {} items: every item was omitted by the delivery budget (profile filtering or delivery limits); retrieve the complete evidence via {route}",
-                    result.total_canonical_items
+                    "ripr pull diagnostic delivery served zero of {} items: every item was omitted by the delivery budget (profile filtering or delivery limits); {}",
+                    result.total_canonical_items,
+                    pull_retrieval_step(route, "complete")
                 ));
             }
             if result.overflowed {
@@ -8475,9 +8507,10 @@ fn pull_delivery_disclosure(snapshot: &AnalysisSnapshot) -> Option<String> {
                     .collect::<Vec<_>>()
                     .join(",");
                 return Some(format!(
-                    "ripr pull diagnostic delivery is partial: {} of {} items omitted by the delivery budget (overflow: {overflow_reasons}); retrieve the omitted evidence via {route}",
+                    "ripr pull diagnostic delivery is partial: {} of {} items omitted by the delivery budget (overflow: {overflow_reasons}); {}",
                     result.omitted.len(),
-                    result.total_canonical_items
+                    result.total_canonical_items,
+                    pull_retrieval_step(route, "omitted")
                 ));
             }
             None
