@@ -228,8 +228,7 @@ fn link_carries_no_rust(link: &Path) -> bool {
     })
 }
 
-/// Every `.rs` file under `member_dir`, skipping the `target/` beside its
-/// manifest.
+/// Every `.rs` file under `member_dir`, skipping the member's own `target/`.
 /// `None` for a symlink that may carry Rust, an unlistable directory, a `.rs` entry that is not a
 /// regular file, or past [`MEMBER_FILES`].
 fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
