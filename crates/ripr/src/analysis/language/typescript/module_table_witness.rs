@@ -9,8 +9,8 @@
 
 use super::*;
 use oxc_ast::ast::{
-    BindingPattern, Declaration, ObjectPropertyKind, TSTypeQueryExprName, VariableDeclaration,
-    VariableDeclarationKind,
+    BindingPattern, Declaration, LogicalOperator, ObjectPropertyKind, TSTypeQueryExprName,
+    VariableDeclaration, VariableDeclarationKind,
 };
 
 /// The name the read row stands under in the returned expression.
@@ -30,6 +30,8 @@ pub(super) struct RowRead {
     /// The expression with [`ROW`] in place of the read.
     pub(super) expression: String,
     key: Key,
+    /// The operator that hands over to a fallback the expression no longer has.
+    fallback: Option<LogicalOperator>,
 }
 
 enum Key {
@@ -75,7 +77,26 @@ impl TableEdit {
             }
         };
         let find = |rows: &'_ Rows| rows.iter().position(|(name, _)| *name == key);
-        Some([&self.old[find(&self.old)?].1, &self.new[find(&self.new)?].1])
+        let row = [
+            self.old[find(&self.old)?].1.as_str(),
+            self.new[find(&self.new)?].1.as_str(),
+        ];
+        row.iter()
+            .all(|literal| keeps_fallback_out(read.fallback, literal))
+            .then_some(row)
+    }
+}
+
+/// Whether `<literal> ?? other` or `<literal> || other` is the literal.
+fn keeps_fallback_out(operator: Option<LogicalOperator>, literal: &str) -> bool {
+    match operator {
+        None => true,
+        Some(LogicalOperator::Coalesce) => literal != "null",
+        Some(_) => {
+            !matches!(literal, "null" | "false" | "''" | "\"\"")
+                && numeric_literal_value(literal)
+                    .is_none_or(|number| number.parse::<f64>().is_ok_and(|number| number != 0.0))
+        }
     }
 }
 
@@ -167,7 +188,8 @@ fn rows(file: &Path, source: &str, name: &str) -> Option<Rows> {
 }
 
 /// The one read of `table` in a returned expression, when it is the only
-/// mention: `T[param]`, `T['key']`, `T[1]` or `T.key`.
+/// mention: `T[param]`, `T['key']`, `T[1]` or `T.key`, with a fallback after
+/// `??` or `||` or without one.
 pub(super) fn row_read(file: &Path, returned: &str, table: &str) -> Option<RowRead> {
     let source = format!("({returned})");
     let table = table.to_string();
@@ -182,12 +204,20 @@ pub(super) fn row_read(file: &Path, returned: &str, table: &str) -> Option<RowRe
             mentions: 0,
             type_mentions: 0,
             reads: Vec::new(),
+            fallbacks: Vec::new(),
         };
         oxc_ast_visit::Visit::visit_program(&mut reader, &parsed.program);
         if reader.mentions != reader.type_mentions + 1 || source.contains(ROW) {
             return None;
         }
-        let (span, key) = reader.reads.pop()?;
+        let (read, key) = reader.reads.pop()?;
+        let (span, fallback) = reader
+            .fallbacks
+            .iter()
+            .find(|(left, ..)| *left == read)
+            .map_or((read, None), |(_, whole, operator)| {
+                (*whole, Some(*operator))
+            });
         Some(RowRead {
             expression: format!(
                 "{}{ROW}{}",
@@ -195,6 +225,7 @@ pub(super) fn row_read(file: &Path, returned: &str, table: &str) -> Option<RowRe
                 source.get(span.end as usize..source.len() - 1)?
             ),
             key,
+            fallback,
         })
     })
     .ok()
@@ -207,6 +238,8 @@ struct RowReader<'t> {
     mentions: usize,
     type_mentions: usize,
     reads: Vec<(oxc_span::Span, Key)>,
+    /// The left side, the whole and the operator of each `a ?? b` and `a || b`.
+    fallbacks: Vec<(oxc_span::Span, oxc_span::Span, LogicalOperator)>,
 }
 
 impl RowReader<'_> {
@@ -226,6 +259,10 @@ impl<'a> oxc_ast_visit::Visit<'a> for RowReader<'_> {
                     if id.name == self.table) =>
             {
                 self.type_mentions += 1;
+            }
+            AstKind::LogicalExpression(logical) if logical.operator != LogicalOperator::And => {
+                self.fallbacks
+                    .push((uncast(&logical.left).span(), logical.span, logical.operator));
             }
             AstKind::StaticMemberExpression(member) if self.is_table(&member.object) => {
                 self.reads

@@ -492,7 +492,8 @@ non-literal argument or expected value, or a shadowed import keeps
 A lookup table of literal rows, `const NAME = { a: 'x', b: 'y' }` or `['x',
 'y']`, is read the same way (#23504) when the returned expression reads it once,
 as `NAME[param]`, `NAME['key']` or `NAME.key`. The row the literal argument picks
-stands in the place of the read, with its old and its new literal. A spread or
+stands in the place of the read, with its old and its new literal, and of a
+fallback after `??` or `||` that this literal keeps out. A spread or
 computed row, a row value that is no literal, a key that one version lacks, a
 second read, or a test that names the table itself keeps `static_unknown`.
 

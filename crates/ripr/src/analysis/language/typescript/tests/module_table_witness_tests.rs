@@ -71,6 +71,15 @@ fn a_pin_of_the_changed_row_is_exposed() -> Result<(), String> {
             "expect(f('b')).toBe('z');",
         ),
         (
+            "or-fallback",
+            (
+                "const NAMES = { a: 'x', b: 'z' };\nexport function f(n: string) { return (NAMES[n] || 'none') + '!'; }\n",
+                1,
+                "const NAMES = { a: 'x', b: 'y' };",
+            ),
+            "expect(f('b')).toBe('z!');",
+        ),
+        (
             "number-key",
             (
                 "const NAMES = { 1: 'x', 20: 'z' };\nexport function f(n: number) { return NAMES[n]; }\n",
@@ -171,6 +180,20 @@ fn a_table_the_reading_cannot_follow_stays_unknown() -> Result<(), String> {
             "const NAMES = { a: one(), b: 'y' };",
             plain,
             "expect(f('b')).toBe('z');",
+        ),
+        (
+            "falsy-row",
+            "const NAMES = { a: 'x', b: '' };",
+            old,
+            "export function f(n: string) { return NAMES[n] || 'y'; }",
+            "expect(f('b')).toBe('y');",
+        ),
+        (
+            "null-row",
+            "const NAMES = { a: 'x', b: null };",
+            old,
+            "export function f(n: string) { return NAMES[n] ?? 'y'; }",
+            "expect(f('b')).toBe('y');",
         ),
         (
             "stale",
