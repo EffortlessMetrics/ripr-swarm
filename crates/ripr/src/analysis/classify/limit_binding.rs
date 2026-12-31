@@ -118,7 +118,7 @@ pub(in crate::analysis) fn without_value_link(
     let parse = parse_clean_source_file_memoized(body)?;
     let taken = link_text(&value_link(parse.tree().syntax(), at)?)?;
     let mut without = body.to_string();
-    without.replace_range(usize::from(taken.start())..usize::from(taken.end()), "");
+    without.replace_range(std::ops::Range::<usize>::from(taken), "");
     Some(without)
 }
 
