@@ -20,13 +20,13 @@
 use crate::analysis::language::python::PythonOwner;
 use crate::analysis::language::python::admission::nested_blocks;
 use crate::analysis::language::python::expr_full_name;
+use crate::analysis::language::python::rustpython_substrate::{Mode, StringKind, Tok, lexer::lex};
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{
     SourceText, line_for_range_end, line_for_range_start, text_for_range,
 };
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
-use rustpython_parser::{Mode, StringKind, Tok, lexer::lex};
 use std::collections::BTreeSet;
 use std::path::Path;
 

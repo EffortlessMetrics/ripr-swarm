@@ -19,6 +19,8 @@ const CASES: &[(&str, &str)] = &[
     ("typescript_effect_unrelated_state_assertion", "audit"),
     ("typescript_guard_skipped_beside_test_constants", "total"),
     ("typescript_replace_all_one_match", "slug"),
+    ("typescript_returned_field_same_length", "make"),
+    ("typescript_push_escaped_nondiscriminator", "nhi"),
     ("javascript_commonjs_untaken_branch", "price"),
     ("javascript_catch_json_parse_valid_input", "safeParse"),
     ("python_truthiness_swap_no_exposed_credit", "pick"),
@@ -131,6 +133,16 @@ fn differences((fixture, name): &(&str, &str), letters: &[&str]) -> Result<Vec<S
     Ok(wrong)
 }
 
+/// Whether this build reads the language of `fixture`: the Rust-only build
+/// leaves the preview languages out (#20634).
+fn is_read((fixture, _): &&(&str, &str)) -> bool {
+    match fixture.split('_').next() {
+        Some("typescript" | "javascript") => cfg!(feature = "lang-typescript"),
+        Some("python") => cfg!(feature = "lang-python"),
+        _ => true,
+    }
+}
+
 #[test]
 fn a_non_ascii_letter_in_a_name_keeps_the_verdict() -> Result<(), String> {
     keep_their_verdicts(CASES, LETTERS)
@@ -143,11 +155,12 @@ fn a_letter_of_one_spelling_keeps_the_verdict_where_names_are_compared() -> Resu
 
 fn keep_their_verdicts(cases: &[(&str, &str)], letters: &[&str]) -> Result<(), String> {
     let mut wrong = Vec::new();
+    let cases: Vec<_> = cases.iter().filter(is_read).collect();
     for cases in cases.chunks(4) {
         let results = std::thread::scope(|scope| {
             let runs: Vec<_> = cases
                 .iter()
-                .map(|case| scope.spawn(|| differences(case, letters)))
+                .map(|&case| scope.spawn(move || differences(case, letters)))
                 .collect();
             runs.into_iter()
                 .map(|run| {

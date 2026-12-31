@@ -420,7 +420,8 @@ pub(crate) struct TypeScriptTest {
     /// Locals the test body declares as `const name = <module>.get(X)` (or
     /// `await <module>.resolve(X)`) from a NestJS testing module the same
     /// body compiles, each paired with `X` (#18085 body form; read by
-    /// `nest_testing_module::body_receivers`). Each name is bound once in
+    /// `nest_testing_module::body_receivers`), or takes from a function of the
+    /// file that builds an `X` (`class_helpers`, #22417). Each name is bound once in
     /// the callback and written only at its declaration.
     #[serde(default)]
     pub(crate) testing_module_receivers: Vec<(String, String)>,

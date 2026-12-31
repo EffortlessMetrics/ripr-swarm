@@ -1,0 +1,7 @@
+# RIPR-SPEC-0051: a preview-only change at a Cargo root reads check output (#21573).
+[[extend]]
+id = "RIPR-SPEC-0051"
+tests = [
+  "crates/ripr/tests/first_pr_run_chain.rs::a_python_only_change_beside_a_cargo_package_runs_the_check_output_route",
+  "crates/ripr/tests/first_pr_run_chain.rs::a_change_the_rust_report_covers_keeps_the_rust_route",
+]

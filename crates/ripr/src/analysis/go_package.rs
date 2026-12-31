@@ -18,6 +18,7 @@ use std::ops::Range;
 use sha2::{Digest, Sha256};
 
 mod manifest;
+pub(crate) mod selection;
 pub use manifest::{ModuleDeclaration, ModuleLimitation};
 
 /// An entry in the selected repository snapshot.

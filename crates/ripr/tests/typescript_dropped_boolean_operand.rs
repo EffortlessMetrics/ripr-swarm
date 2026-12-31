@@ -396,3 +396,124 @@ fn a_cast_on_the_kept_operand_keeps_credit_with_a_deciding_literal_input() -> Re
     }
     Ok(())
 }
+
+/// #20455: `if (!freezeShallow(obj) || !deep) return obj` must name the dropped
+/// `!deep` disjunct instead of a falsy `!freezeShallow(obj)` fallback; a shallow
+/// `Object.isFrozen` test stays `weakly_exposed` until a witness proves body
+/// behavior.
+#[test]
+fn immer_freeze_deep_disjunct_reads_the_operand_not_a_negated_call() -> Result<(), String> {
+    let owner = "export function freezeShallow(obj) {\n\tif (Object.isFrozen(obj) || typeof obj !== 'object') return false\n\tObject.freeze(obj)\n\treturn true\n}\nexport function freeze(obj, deep = false) {\n\tif (!freezeShallow(obj)) return obj\n\tObject.values(obj).forEach(v => freeze(v, true))\n\treturn obj\n}\n";
+    let old = (7, "\tif (!freezeShallow(obj) || !deep) return obj");
+    let limitation = "only adds or drops the `||` disjunct `!deep`";
+    let weak_only = r#"import { expect, test } from 'vitest';
+import { freeze } from '../src/lib';
+test('deep only', () => {
+  const x = { a: { b: 1 } };
+  freeze(x, true);
+  expect(Object.isFrozen(x.a)).toBe(true);
+});
+"#;
+    let weak = owner_finding("freeze-weak", owner, old, "freeze", weak_only)?;
+    if weak.class != "weakly_exposed" {
+        return Err(format!(
+            "freeze-weak: expected weakly_exposed without a shallow call, got {}",
+            weak.class
+        ));
+    }
+    if !weak.text.contains(limitation) {
+        return Err("freeze-weak: expected the !deep disjunct limitation".to_string());
+    }
+    if weak.text.contains("missing or falsy") {
+        return Err("freeze-weak: must not read the disjunct as a value fallback".to_string());
+    }
+    let killing = r#"import { expect, test } from 'vitest';
+import { freeze } from '../src/lib';
+test('deep', () => {
+  const x = { a: { b: 1 } };
+  freeze(x, true);
+  expect(Object.isFrozen(x.a)).toBe(true);
+});
+test('shallow default', () => {
+  const x = { a: { b: 1 } };
+  freeze(x);
+  expect(Object.isFrozen(x.a)).toBe(false);
+});
+"#;
+    let found = owner_finding("freeze-killing", owner, old, "freeze", killing)?;
+    if found.class != "weakly_exposed" {
+        return Err(format!(
+            "freeze-killing: shallow isFrozen test must stay weakly_exposed until body witness, got {}",
+            found.class
+        ));
+    }
+    if !found.text.contains(limitation) {
+        return Err("freeze-killing: expected the !deep disjunct limitation".to_string());
+    }
+    let unrelated = r#"import { expect, test } from 'vitest';
+import { freeze } from '../src/lib';
+test('only deep', () => {
+  const x = { a: { b: 1 } };
+  freeze(x, true);
+  expect(Object.isFrozen(x.a)).toBe(true);
+});
+"#;
+    let still_weak = owner_finding("freeze-unrelated", owner, old, "freeze", unrelated)?;
+    if still_weak.class != "weakly_exposed" {
+        return Err(format!(
+            "freeze-unrelated: deep-only test must stay weakly_exposed, got {}",
+            still_weak.class
+        ));
+    }
+    let mistargeted = r#"import { expect, test } from 'vitest';
+import { freeze } from '../src/lib';
+test('unrelated root', () => {
+  const x = { a: { b: 1 } };
+  const other = { a: { b: 1 } };
+  freeze(other);
+  expect(Object.isFrozen(x.a)).toBe(false);
+});
+"#;
+    let no_credit = owner_finding("freeze-mistarget", owner, old, "freeze", mistargeted)?;
+    if no_credit.class == "exposed" {
+        return Err(
+            "freeze-mistarget: must not credit isFrozen on an argument not passed to freeze"
+                .to_string(),
+        );
+    }
+    let pre_frozen = r#"import { expect, test } from 'vitest';
+import { freeze } from '../src/lib';
+test('pre frozen', () => {
+  const x = Object.freeze({ a: { b: 1 } });
+  freeze(x);
+  expect(Object.isFrozen(x.a)).toBe(false);
+});
+"#;
+    let frozen = owner_finding("freeze-pre-frozen-root", owner, old, "freeze", pre_frozen)?;
+    if frozen.class == "exposed" {
+        return Err("freeze-pre-frozen-root: already-frozen root must not credit".to_string());
+    }
+    let shadow_import = r#"import { expect, test } from 'vitest';
+import { freeze as real } from '../src/lib';
+import { freeze } from '../src/other';
+test('shadow import', () => {
+  const x = { a: { b: 1 } };
+  real(x, true);
+  freeze(x);
+  expect(Object.isFrozen(x.a)).toBe(false);
+});
+"#;
+    let import_shadow = owner_finding(
+        "freeze-unrelated-import",
+        owner,
+        old,
+        "freeze",
+        shadow_import,
+    )?;
+    if import_shadow.class == "exposed" {
+        return Err(
+            "freeze-unrelated-import: unrelated bare freeze import must not credit".to_string(),
+        );
+    }
+    Ok(())
+}
