@@ -15173,7 +15173,10 @@ fn classify_resolved_owner_once(
         } else if let Some(old) = old_line_text
             && let Some(dropped) = ts_dropped_boolean_operand(old, line_text)
         {
-            dropped.limitation(&owner.name)
+            match &condition_part {
+                Some(part) => part.limitation(&owner.name),
+                None => dropped.limitation(&owner.name),
+            }
         } else if !boundary_witnessed
             && let Some(guard) = predicate_guard
             && guard.example.is_some()
@@ -15205,17 +15208,9 @@ fn classify_resolved_owner_once(
         } else {
             let limitation = match &boundary_on_local {
                 Some(comparison) => comparison.limitation(&owner.name),
-                None => condition_part
-                    .as_ref()
-                    .filter(|_| typescript_boundary_discriminator(boundary_text).is_none())
-                    .map(|part| part.limitation(&owner.name))
-                    .unwrap_or_else(|| {
-                        ts_predicate_boundary_limitation(
-                            &boundary_shape,
-                            boundary_text,
-                            &owner.name,
-                        )
-                    }),
+                None => {
+                    ts_predicate_boundary_limitation(&boundary_shape, boundary_text, &owner.name)
+                }
             };
             // Only the two readings that name no comparable boundary; one
             // that names the boundary input a test lacks is a concrete gap.

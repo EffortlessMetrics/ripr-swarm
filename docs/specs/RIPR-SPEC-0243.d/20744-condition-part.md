@@ -10,8 +10,10 @@ the same result on both versions. ripr does not say that the input is missing:
 the condition may read a value that the function works out itself, and a test
 may already pass it.
 
-A changed comparison with a number keeps the message that names its boundary. The
-class, the credit and the repair packet do not change.
+In these places it replaces the shorter "only adds or drops the operand" message
+(#20455), which says that no test passes such an input. A changed comparison
+without an added or dropped operand keeps the message that names its boundary.
+The class, the credit and the repair packet do not change.
 
 ## Implementation Mapping
 
