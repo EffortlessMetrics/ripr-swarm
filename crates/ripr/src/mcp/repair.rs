@@ -1315,9 +1315,9 @@ fn ready_cli_start(
     seam_id: &str,
 ) -> Result<Value, String> {
     const LIST_IDS: &str = "run `ripr pilot --root .` from the repository root to list repair IDs with their exact commands";
-    // Only for reasons the caller cannot act on from here. A hold that names
-    // its own way out (a refresh, a restore) carries no pilot hint: the listed
-    // commands would be refused for the same reason (#21582 item 8).
+    // A hold that names its own way out (a commit, a refresh) carries no
+    // pilot hint: the listed commands would be refused for the same reason
+    // (#21582 item 8).
     let withheld = |reason: &str| format!("({reason}); {LIST_IDS}");
     let gap_id = item.canonical_id.as_str();
     if !gap_id.starts_with("gap:rust:") {
@@ -1373,7 +1373,7 @@ fn ready_cli_start(
         }
         Some(SeamStartHold::Uncommitted(files)) => {
             return Err(format!(
-                "(the before phase refuses to start over uncommitted {}); restore it and call ripr_prepare_repair again, or commit it and run ripr_refresh",
+                "(the before phase refuses to start over uncommitted {}); commit or stash the change, then run ripr_refresh and call ripr_prepare_repair again",
                 named_files(&files)
             ));
         }
@@ -1394,7 +1394,7 @@ fn ready_cli_start(
         }
         Some(SeamStartHold::BuildOutputMissing(output)) => {
             return Err(format!(
-                "(the before phase checks the ignore rule of Cargo's default build directory `{output}/` under the root, wherever CARGO_TARGET_DIR or RIPR_CACHE_DIR point, and that directory does not exist yet); add `/{output}/` to .gitignore if it is missing there, build the project once or create the directory, then call ripr_prepare_repair again"
+                "(the before phase checks the ignore rule of Cargo's default build directory `{output}/` under the root, wherever CARGO_TARGET_DIR points, and this read cannot check the rule while that directory does not exist); add `/{output}/` to .gitignore if it is missing there, create the directory `{output}/` under the root, then call ripr_prepare_repair again"
             ));
         }
     }

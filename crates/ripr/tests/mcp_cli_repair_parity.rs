@@ -1677,7 +1677,7 @@ fn replayed_prepare_reads_the_durable_command_again() -> Result<(), String> {
     assert_withheld_with_own_route(
         &dirty,
         "uncommitted README.md",
-        "restore it and call ripr_prepare_repair again, or commit it and run ripr_refresh",
+        "commit or stash the change, then run ripr_refresh and call ripr_prepare_repair again",
     );
     fixture.write_all(&[("README.md", "fixture\n".to_string())])?;
     let (_, restored) = refresh_and_prepare(&mut mcp, committed.clone())?;
@@ -1688,6 +1688,18 @@ fn replayed_prepare_reads_the_durable_command_again() -> Result<(), String> {
     fixture.write_all(&[("README.md", "edited again\n".to_string())])?;
     assert_withheld(&prepare(&mut mcp)?, "uncommitted README.md");
     fixture.write_all(&[("README.md", "fixture\n".to_string())])?;
+    assert_offered(&prepare(&mut mcp)?);
+
+    // The default build directory is gone: the reason names the directory to
+    // create under the root, and creating it brings the command back.
+    let target = fixture.0.join("target");
+    std::fs::remove_dir_all(&target).map_err(|e| format!("remove target: {e}"))?;
+    assert_withheld_with_own_route(
+        &prepare(&mut mcp)?,
+        "default build directory `target/` under the root, wherever CARGO_TARGET_DIR points",
+        "create the directory `target/` under the root, then call ripr_prepare_repair again",
+    );
+    std::fs::create_dir(&target).map_err(|e| format!("create target: {e}"))?;
     assert_offered(&prepare(&mut mcp)?);
 
     fixture.git(&["commit", "-qm", "empty", "--allow-empty"])?;
