@@ -26,9 +26,10 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // "25" adds object property entries (#18333).
     // "27" records whether a callback passes through a factory-built export.
     // "28" adds the callback-product decorator and its symbol key source.
-    // "29" widens which tests are read as unfocused and records `vitest`
+    // "29" collects the assertions of an awaited `waitFor` callback (#21732).
+    // "30" widens which tests are read as unfocused and records `vitest`
     // object mocks (#23031): an older envelope keeps their assertions.
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "29");
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "30");
     // Use the previous generation's field layout with a valid digest, the
     // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;

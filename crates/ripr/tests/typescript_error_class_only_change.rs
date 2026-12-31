@@ -372,3 +372,101 @@ fn one_line_export_with_two_throws_on_the_line_stays_weak_for_pinned_old() -> Re
     assert_eq!(case.read_classification()?, "weakly_exposed");
     Ok(())
 }
+
+/// #22005: a class matcher also accepts instances of its subclasses. A new
+/// message can distinguish them only if the constructor passes it through
+/// and the old message does not already contain it.
+#[test]
+fn bare_throw_packets_distinguish_the_previous_error() -> Result<(), String> {
+    let classes = r#"export class P extends Error {}
+export class Q extends P {}
+export class R extends Q {}
+export class Generic<T> extends P {}
+function tag(e: Error) { e.message = "bad " + e.message; return true; }
+export class Tagged extends Error { #tagged = tag(this); }
+export class Wrapped extends Error { constructor(text: string) { super("bad " + text); } }
+"#;
+    for (asynchronous, matcher) in [
+        (false, "expect(() => check(-1)).toThrow"),
+        (true, "await expect(check(-1)).rejects.toThrow"),
+    ] {
+        for (old, new, pin) in [
+            ("new Q('bad')", "new P('bad')", None),
+            (
+                "new Q(\n      'bad'\n    )",
+                "new P(\n      'bad'\n    )",
+                None,
+            ),
+            ("(new Q('bad'))", "new P('bad')", None),
+            ("new Generic<number>('bad')", "new P('bad')", None),
+            (
+                "new TypeError( 'worse' )",
+                "new TypeError('bad')",
+                Some("'bad'"),
+            ),
+            ("new R('bad')", "new P('bad')", None),
+            ("new Q('worse')", "new Q('bad')", Some("'bad'")),
+            ("new Q('worse')", "new P('bad')", Some("'bad'")),
+            ("new Q('bad input here')", "new Q('bad input')", None),
+            ("new Wrapped('worse')", "new Wrapped('bad')", None),
+            ("new Tagged('worse')", "new Tagged('bad')", None),
+            (
+                "new TypeError('worse')",
+                "new TypeError('bad')",
+                Some("'bad'"),
+            ),
+            (
+                "new RangeError('bad')",
+                "new TypeError('bad')",
+                Some("TypeError"),
+            ),
+        ] {
+            let case = Case {
+                old_throw: &format!("    throw {old};"),
+                new_throw: &format!("    throw {new};"),
+                asynchronous,
+                body: &format!("{matcher}();"),
+            };
+            // Only the constructor line changes, including when its argument
+            // is on the next line. A diff must leave that continuation alone.
+            let (before, old_tail) = case
+                .old_throw
+                .split_once('\n')
+                .unwrap_or((case.old_throw, ""));
+            let (after, new_tail) = case
+                .new_throw
+                .split_once('\n')
+                .unwrap_or((case.new_throw, ""));
+            assert_eq!(old_tail, new_tail);
+            let diff = format!(
+                "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -3 +3 @@\n-{before}\n+{after}\n"
+            );
+            let report = case.report(&format!("{}{classes}", case.owner()), &diff)?;
+            let finding = &report["findings"][0];
+            let context = format!("{old} -> {new}, {matcher}");
+            assert_eq!(report["summary"]["findings"], 1, "{context}");
+            assert_eq!(finding["probe"]["family"], "error_path", "{context}");
+            assert_eq!(finding["classification"], "weakly_exposed", "{context}");
+            assert_eq!(
+                finding["related_tests"][0]["oracle_kind"], "broad_error",
+                "{context}"
+            );
+            assert_eq!(
+                finding["typescript_repair_packet"]["assertion_shape"].as_str(),
+                pin.map(|arg| format!("{matcher}({arg})")).as_deref(),
+                "{context}"
+            );
+            assert_eq!(
+                finding["typescript_repair_packet"].is_null(),
+                pin.is_none(),
+                "{context}"
+            );
+            assert_eq!(
+                finding["preview_actionability"]["repair_packet_ready"],
+                pin.is_some(),
+                "{context}"
+            );
+        }
+    }
+    Ok(())
+}

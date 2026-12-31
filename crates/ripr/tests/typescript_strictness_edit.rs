@@ -692,3 +692,523 @@ fn the_repair_never_repeats_a_call_both_versions_answer_alike() -> Result<(), St
     );
     Ok(())
 }
+
+/// #22229: an assigned or returned value holds the same boundary as an `if`.
+#[test]
+fn an_assigned_or_returned_equality_needs_the_same_input() -> Result<(), String> {
+    let both_agree = &[
+        "expect(isBlank(null)).toBe(1);",
+        "expect(isBlank(3)).toBe(2);",
+    ];
+    let told_apart = &["expect(isBlank(undefined)).toBe(2);"];
+    let told_apart_text = &["expect(isBlank(undefined)).toBe('b');"];
+    let head = "export function isBlank(d: any): any {\n  let r: any;\n  const o: any = {};\n";
+    for (before, line, after) in [
+        ("", "  r = d == null ? 1 : 2;\n", "  return r;\n}\n"),
+        ("", "  r = d == null;\n", "  return r ? 1 : 2;\n}\n"),
+        ("", "  o.k = d == null ? 1 : 2;\n", "  return o.k;\n}\n"),
+        ("  r =\n", "    d == null ? 1 : 2;\n", "  return r;\n}\n"),
+        (
+            "  if (d !== 3) {\n",
+            "    r = d == null ? 1 : 2;\n",
+            "  } else r = 2;\n  return r;\n}\n",
+        ),
+        ("", "  return (r = d == null ? 1 : 2);\n", "}\n"),
+        ("", "  return Number(d == null ? 1 : 2);\n", "}\n"),
+        ("", "  return Number(`${d == null ? 1 : 2}`);\n", "}\n"),
+        ("", "  r = 0; r = d == null ? 1 : 2; return r;\n", "}\n"),
+        ("  return {\n", "    k: d == null ? 1 : 2,\n", "  }.k;\n}\n"),
+        (
+            "",
+            "  return Number(`${{ k: d == null ? 1 : 2 }.k}`);\n",
+            "}\n",
+        ),
+        (
+            "",
+            "  return Number((d == null ? 'a' : 'bc')?.length);\n",
+            "}\n",
+        ),
+        // A function that ends above the comparison does not hold it.
+        (
+            "",
+            "  return { a: [1].map((x) => x + 1), k: d == null ? 1 : 2 }.k;\n",
+            "}\n",
+        ),
+        // The left side of `??` always runs.
+        (
+            "",
+            "  return { a: o.x || 0, k: (d == null ? null : 2) ?? 3 }.k;\n",
+            "}\n",
+        ),
+        // The `||` decides about something else.
+        (
+            "",
+            "  return { a: o.x || 0, k: d == null ? 1 : 2 }.k;\n",
+            "}\n",
+        ),
+        (
+            "",
+            "  o.k = [o.x || 0, d == null ? 1 : 2];\n",
+            "  return o.k[1];\n}\n",
+        ),
+    ] {
+        let before = format!("{head}{before}");
+        let edited = line.replace("==", "===");
+        let reading = read_edit(&before, line, &edited, after, both_agree)?;
+        assert_eq!(reading, weak(Some("d == undefined")), "{line}");
+        let reading = read_edit(&before, line, &edited, after, told_apart)?;
+        assert!(reading.exposed, "{line}: {reading:?}");
+    }
+    // The other way round, and with `!=`.
+    for (old, new, check, missing) in [
+        (
+            "  r = d === null ? 1 : 2;\n",
+            "  r = d == null ? 1 : 2;\n",
+            "expect(isBlank(null)).toBe(1);",
+            "d == undefined",
+        ),
+        (
+            "  r = d != 0 ? 1 : 2;\n",
+            "  r = d !== 0 ? 1 : 2;\n",
+            "expect(isBlank(0)).toBe(2);",
+            "d == \"0\"",
+        ),
+    ] {
+        let reading = read_edit(head, old, new, "  return r;\n}\n", &[check])?;
+        assert_eq!(reading, weak(Some(missing)), "{new}");
+    }
+    // A template that spells the comparison is no second one.
+    let spelled = read_edit(
+        "export function isBlank(d: any): any {\n",
+        "  if (d == null) return `is d === null`;\n",
+        "  if (d === null) return `is d === null`;\n",
+        "  return 'b';\n}\n",
+        told_apart_text,
+    )?;
+    assert!(spelled.exposed, "{spelled:?}");
+    // No constant to name an input for: the returned value is read as before.
+    let two_values = read_edit(
+        "export function isBlank(a: any, b: any): any {\n",
+        "  return a === b;\n",
+        "  return a == b;\n",
+        "}\n",
+        &["expect(isBlank(1, '1')).toBe(false);"],
+    )?;
+    assert!(two_values.exposed, "{two_values:?}");
+    let expression_body = read_edit(
+        "",
+        "export const isBlank = (d: any) => d == null;\n",
+        "export const isBlank = (d: any) => d === null;\n",
+        "",
+        &["expect(isBlank(undefined)).toBe(false);"],
+    )?;
+    assert!(expression_body.exposed, "{expression_body:?}");
+    // The arrow function ends before the `;` of its last line.
+    let below = |body: &str, check: &str| {
+        read_edit(
+            "export const isBlank = (d?: any, e?: any) =>\n",
+            &format!("  {body};\n"),
+            &format!("  {};\n", body.replace("d == null", "d === null")),
+            "",
+            &[check],
+        )
+    };
+    let reading = below("d == null", "expect(isBlank(undefined)).toBe(false);")?;
+    assert!(reading.exposed, "{reading:?}");
+    let reading = below("d == null", "expect(isBlank(null)).toBe(true);")?;
+    assert_eq!(reading, weak(Some("d == undefined")));
+    let reading = below(
+        "d == null || d === ''",
+        "expect(isBlank(undefined)).toBe(false);",
+    )?;
+    assert!(reading.exposed, "{reading:?}");
+    // The function's text starts a line below its declaration.
+    for (before, line, after, check) in [
+        (
+            "export const isBlank =\n",
+            "  (d: any) => d == null;\n",
+            "",
+            "expect(isBlank(undefined)).toBe(false);",
+        ),
+        (
+            "export const isBlank =\n  (d: any) => {\n",
+            "    if (d == null) return 1;\n",
+            "    return 2;\n  };\n",
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+    ] {
+        let edited = line.replace("==", "===");
+        let reading = read_edit(before, line, &edited, after, &[check])?;
+        assert!(reading.exposed, "{line}: {reading:?}");
+    }
+    let grouped = read_edit(
+        "export function isBlank(d: any): any {\n  return (\n",
+        "    d == null || d === ''\n",
+        "    d === null || d === ''\n",
+        "  );\n}\n",
+        &["expect(isBlank(undefined)).toBe(false);"],
+    )?;
+    assert!(grouped.exposed, "{grouped:?}");
+    let reading = below(
+        "e || d == null",
+        "expect(isBlank(undefined, true)).toBe(true);",
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
+    Ok(())
+}
+
+#[test]
+fn an_assigned_equality_the_input_may_not_reach_earns_nothing() -> Result<(), String> {
+    let head = "export function isBlank(d?: any, e?: any): any {\n  let r: any = 0;\n";
+    let edit = "  r = d == null ? 1 : 2;\n";
+    let tail = "  return r;\n}\n";
+    // Both versions pass each of these.
+    for (above, line, after, check) in [
+        (
+            "  d = 5;\n",
+            edit,
+            tail,
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "  (d as any) = 5;\n",
+            edit,
+            tail,
+            "expect(isBlank(undefined)).toBe(2);",
+        ),
+        (
+            "",
+            "  r = e || d == null ? 1 : 2;\n",
+            tail,
+            "expect(isBlank(undefined, 1)).toBe(1);",
+        ),
+        (
+            "",
+            "  r = e ? d == null : 3;\n",
+            tail,
+            "expect(isBlank(undefined, 0)).toBe(3);",
+        ),
+        // An arrow in a comment does not make the rest a condition.
+        (
+            "",
+            "  r = e && d == null; // => flag\n",
+            tail,
+            "expect(isBlank(undefined, false)).toBe(false);",
+        ),
+        (
+            "  r = e ? 5 : 0;\n  r ||=\n",
+            "    d == null ? 1 : 2;\n",
+            tail,
+            "expect(isBlank(undefined, true)).toBe(5);",
+        ),
+        (
+            "  r = e && Boolean(\n",
+            "    d == null\n",
+            "  );\n  return r;\n}\n",
+            "expect(isBlank(undefined, false)).toBe(false);",
+        ),
+        (
+            "  return e && Boolean(\n",
+            "    d == null\n",
+            "  );\n}\n",
+            "expect(isBlank(undefined, false)).toBe(false);",
+        ),
+        // The `if` is not the condition that the comparison stands in.
+        (
+            "",
+            "  if (e) return e || d == null;\n",
+            tail,
+            "expect(isBlank(undefined, true)).toBe(true);",
+        ),
+        (
+            "",
+            "  return String(e?.f(d == null));\n",
+            "}\n",
+            "expect(isBlank(undefined)).toBe('undefined');",
+        ),
+        (
+            "",
+            "  [r = d == null] = [7];\n",
+            tail,
+            "expect(isBlank(undefined)).toBe(7);",
+        ),
+        (
+            "",
+            "  ({ r = d == null } = e);\n",
+            tail,
+            "expect(isBlank(undefined, { r: 7 })).toBe(7);",
+        ),
+        // `write` is declared below the template.
+        (
+            "  write();\n",
+            "  return `${e.k == null}`;\n",
+            "  function write() { e.k = 5; }\n}\n",
+            "expect(isBlank(1, {})).toBe('false');",
+        ),
+        (
+            "",
+            "  return class K { p = d == null }.name;\n",
+            "}\n",
+            "expect(isBlank(undefined)).toBe('K');",
+        ),
+        // Nothing calls the inner function.
+        (
+            "  const o = {\n    get k() {\n",
+            "      return d == null;\n",
+            "    },\n  };\n  return o ? 1 : 2;\n}\n",
+            "expect(isBlank(undefined)).toBe(1);",
+        ),
+        (
+            "  const o = {\n    f() {\n",
+            "      if (d == null) return 0;\n",
+            "      return 1;\n    },\n  };\n  return o ? 1 : 2;\n}\n",
+            "expect(isBlank(undefined)).toBe(1);",
+        ),
+        // The inner function's default is replaced by its call.
+        (
+            "",
+            "  const g = (x = d == null ? 1 : 2) => x;\n",
+            "  return g(7);\n}\n",
+            "expect(isBlank(undefined)).toBe(7);",
+        ),
+        (
+            "",
+            "  return ((x = d == null ? 1 : 2) => x)(7);\n",
+            "}\n",
+            "expect(isBlank(undefined)).toBe(7);",
+        ),
+        // Two equalities changed, so no single input is named.
+        (
+            "",
+            "  r = d == null ? 1 : e == null ? 2 : 3;\n",
+            tail,
+            "expect(isBlank(null, 3)).toBe(1);",
+        ),
+    ] {
+        let edited = line.replace("==", "===");
+        let reading = read_edit(&format!("{head}{above}"), line, &edited, after, &[check])?;
+        assert!(!reading.exposed, "{above}{line}: {reading:?}");
+        assert_eq!(reading.repair, None, "{above}{line}");
+    }
+    // A function on one line that writes the value first.
+    let line =
+        "export function isBlank(d?: any): any { d = 5; if (d == null) return 1; return 2; }\n";
+    let reading = read_edit(
+        "",
+        line,
+        &line.replace("==", "==="),
+        "",
+        &["expect(isBlank(undefined)).toBe(2);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
+    Ok(())
+}
+
+/// The rule is for an edit of the operator alone.
+#[test]
+fn another_edit_of_an_assigned_value_keeps_its_reading() -> Result<(), String> {
+    let head = "export function isBlank(d?: any): any {\n  let r: any = 0;\n";
+    for (old, new, check) in [
+        (
+            "  r = d == null ? 1 : 2;\n",
+            "  r = d === null ? 3 : 2;\n",
+            "expect(isBlank(null)).toBe(3);",
+        ),
+        // `typeof` gives a string: both versions answer alike.
+        (
+            "  r = typeof d == 'string' ? 1 : 2;\n",
+            "  r = typeof d === 'string' ? 1 : 2;\n",
+            "expect(isBlank('a')).toBe(1);",
+        ),
+        (
+            "  r = \"a == b\";\n",
+            "  r = \"a === b\";\n",
+            "expect(isBlank(1)).toBe('a === b');",
+        ),
+        (
+            "  r = d > 3 ? 1 : 2;\n",
+            "  r = d >= 3 ? 1 : 2;\n",
+            "expect(isBlank(3)).toBe(1);",
+        ),
+    ] {
+        let reading = read_edit(head, old, new, "  return r;\n}\n", &[check])?;
+        assert!(reading.exposed, "{new}: {reading:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_may_read_the_property_the_value_is_returned_in() -> Result<(), String> {
+    let head = "export function isBlank(d?: any, e?: any): any {\n";
+    let read = |before: &str, after: &str, checks: &[&str]| {
+        read_edit(
+            &format!("{head}{before}"),
+            "    kind: d == null,\n",
+            "    kind: d === null,\n",
+            after,
+            checks,
+        )
+    };
+    let (literal, end) = ("  return {\n    other: 7,\n", "  };\n}\n");
+    let (local, local_end) = (
+        "  let r: any = {\n    other: 7,\n",
+        "  };\n  return r;\n}\n",
+    );
+    for (before, after, checks) in [
+        (
+            literal,
+            end,
+            &["expect(isBlank(undefined).kind).toBe(false);"][..],
+        ),
+        (
+            literal,
+            end,
+            &["expect(isBlank(undefined)?.kind).toBe(false);"],
+        ),
+        (
+            literal,
+            end,
+            &[
+                "const got = isBlank(undefined);",
+                "expect(got.kind).toBe(false);",
+            ],
+        ),
+        (
+            local,
+            local_end,
+            &["expect(isBlank(undefined).kind).toBe(false);"],
+        ),
+        (
+            local,
+            local_end,
+            &["expect(isBlank(undefined)).toEqual({ other: 7, kind: false });"],
+        ),
+        (
+            "  return { kind: 7, a: {\n",
+            "  } };\n}\n",
+            &["expect(isBlank(undefined).a.kind).toBe(false);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  return { kind: 7, r };\n}\n",
+            &["expect(isBlank(undefined).r.kind).toBe(false);"],
+        ),
+        (
+            literal,
+            end,
+            &["expect(isBlank(undefined)['kind']).toBe(false);"],
+        ),
+        (
+            "  return [7, {\n",
+            "  }];\n}\n",
+            &["expect(isBlank(undefined)[1].kind).toBe(false);"],
+        ),
+        (
+            "  return { kind: {\n",
+            "  } };\n}\n",
+            &["expect(isBlank(undefined).kind.kind).toBe(false);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  if (e) return null;\n  return r;\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(false);"],
+        ),
+    ] {
+        let reading = read(before, after, checks)?;
+        assert!(reading.exposed, "{before}{checks:?}: {reading:?}");
+    }
+    for (before, after, checks) in [
+        (
+            literal,
+            end,
+            &["expect(isBlank(null).kind).toBe(true);"][..],
+        ),
+        // The input and the changed property are never in one assertion.
+        (
+            literal,
+            end,
+            &[
+                "expect(isBlank(undefined).other).toBe(7);",
+                "expect(isBlank(null).kind).toBe(true);",
+            ],
+        ),
+        (
+            literal,
+            end,
+            &[
+                "const got = isBlank(undefined);",
+                "expect(got.other).toBe(7);",
+                "expect(isBlank(null).kind).toBe(true);",
+            ],
+        ),
+        (
+            literal,
+            end,
+            &["expect(isBlank(null, isBlank(undefined)).kind).toBe(true);"],
+        ),
+        (
+            "  return { kind: 7, a: {\n",
+            "  } };\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  return { kind: 7, r };\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  if (!e) return { kind: 7, r };\n  return r;\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  if (!e) return { kind: 7 };\n  return r;\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
+        (
+            "  const r = {\n",
+            "  };\n  const get = () => r;\n  return { kind: 7, get };\n}\n",
+            &["expect(isBlank(undefined).kind).toBe(7);"],
+        ),
+    ] {
+        let reading = read(before, after, checks)?;
+        assert!(!reading.exposed, "{before}{checks:?}: {reading:?}");
+    }
+    // A `let` written again below its comparison.
+    let reading = read_edit(
+        &format!("{head}  let r =\n"),
+        "    d == null ? 1 : 2;\n",
+        "    d === null ? 1 : 2;\n",
+        "  r = 7;\n  return r;\n}\n",
+        &["expect(isBlank(undefined)).toBe(7);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
+    let member = |line: &str, check: &str| {
+        read_edit(
+            &format!("{head}  const r: any = {{ other: 7 }};\n"),
+            line,
+            &line.replace("==", "==="),
+            "  return r;\n}\n",
+            &[check],
+        )
+    };
+    let line = "  r.kind = d == null;\n";
+    let reading = member(line, "expect(isBlank(undefined).kind).toBe(false);")?;
+    assert!(reading.exposed, "{reading:?}");
+    let reading = member(line, "expect(isBlank(undefined).other).toBe(7);")?;
+    assert!(!reading.exposed, "{reading:?}");
+    let line = "  r[1] = d == null;\n";
+    let reading = member(line, "expect(isBlank(undefined)[1]).toBe(false);")?;
+    assert!(reading.exposed, "{reading:?}");
+    // Text has a length of its own.
+    let reading = read_edit(
+        &format!("{head}  const r: any = {{}};\n"),
+        "  r.length = d == null ? 1 : 2;\n",
+        "  r.length = d === null ? 1 : 2;\n",
+        "  if (!e) return 'abc';\n  return r;\n}\n",
+        &["expect(isBlank(undefined).length).toBe(3);"],
+    )?;
+    assert!(!reading.exposed, "{reading:?}");
+    Ok(())
+}

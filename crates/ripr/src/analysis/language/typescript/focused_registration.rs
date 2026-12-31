@@ -8,8 +8,10 @@
 //! whether a plain test beside a focused one runs (Vitest runs it, Jest and
 //! mocha skip it), so every test under a focused suite keeps its reading.
 
-use super::tests_extract::TEST_RUNNER_MODULES;
+mod file_names;
+
 use super::*;
+use file_names::FileNames;
 use oxc_ast::ast::{BindingIdentifier, BindingPattern, IdentifierReference, ObjectPropertyKind};
 use oxc_ast_visit::{Visit, walk};
 use std::collections::HashSet;
@@ -43,23 +45,40 @@ fn member<'e, 'a>(expression: &'e Expression<'a>) -> Option<(&'e Expression<'a>,
     }
 }
 
-/// The name a member and call chain starts from, and whether the chain reads
-/// `only` on the way.
-fn chain<'e>(mut current: &'e Expression<'_>) -> Option<(&'e str, bool)> {
+/// The objects a runner global can also be read off.
+const GLOBAL_OBJECTS: [&str; 4] = ["globalThis", "global", "window", "self"];
+
+/// The name a member and call chain starts from, where it is written, and
+/// whether the chain reads `only` on the way. `globalThis.test` starts at
+/// `test`.
+fn chain<'e>(mut current: &'e Expression<'_>) -> Option<(&'e str, u32, bool)> {
     let mut only = false;
+    let mut last = None;
     loop {
         current = current.get_inner_expression();
         match current {
             Expression::CallExpression(inner) => current = &inner.callee,
             Expression::TaggedTemplateExpression(tagged) => current = &tagged.tag,
             Expression::SequenceExpression(sequence) => current = sequence.expressions.last()?,
-            Expression::Identifier(root) => return Some((root.name.as_str(), only)),
+            Expression::Identifier(root) => {
+                let at = root.span.start;
+                return match last {
+                    Some(name)
+                        if GLOBAL_OBJECTS.contains(&root.name.as_str()) && ROOTS.contains(&name) =>
+                    {
+                        Some((name, at, only))
+                    }
+                    _ => Some((root.name.as_str(), at, only)),
+                };
+            }
             Expression::ComputedMemberExpression(computed) => {
-                only |= member(current).is_some_and(|(_, name)| name == "only");
+                last = member(current).map(|(_, name)| name);
+                only |= last == Some("only");
                 current = &computed.object;
             }
             _ => {
                 let (object, name) = member(current)?;
+                last = Some(name);
                 only |= name == "only";
                 current = object;
             }
@@ -67,11 +86,24 @@ fn chain<'e>(mut current: &'e Expression<'_>) -> Option<(&'e str, bool)> {
     }
 }
 
-/// Whether `object` has an `only` key: written `true` when `literal`, else
-/// with any value but `false`. A spread of a local in `focusing` counts too.
+/// How much an `only` value has to say before it counts.
+#[derive(Clone, Copy, PartialEq)]
+enum Reading {
+    /// The registration surely runs: `only: true` and nothing that could
+    /// override it from a spread or a condition.
+    Surely,
+    /// A runner registration: any value but `false`.
+    Runner,
+    /// A call that may or may not be a registration: a value that can be a
+    /// flag, so not an array, object, string or number.
+    Flag,
+}
+
+/// Whether `object` has an `only` key. A spread of a literal or of a local in
+/// `focusing` counts too, except when the reading has to be sure.
 fn focusing_options(
     object: &oxc_ast::ast::ObjectExpression<'_>,
-    literal: bool,
+    reading: Reading,
     focusing: &HashSet<String>,
 ) -> bool {
     object.properties.iter().any(|property| match property {
@@ -79,37 +111,56 @@ fn focusing_options(
             property.key.static_name().is_some_and(|key| key == "only")
                 && match property.value.get_inner_expression() {
                     Expression::BooleanLiteral(value) => value.value,
-                    _ => !literal,
+                    Expression::ArrayExpression(_)
+                    | Expression::ObjectExpression(_)
+                    | Expression::StringLiteral(_)
+                    | Expression::NumericLiteral(_)
+                    | Expression::NullLiteral(_) => reading == Reading::Runner,
+                    _ => reading != Reading::Surely,
                 }
         }
         ObjectPropertyKind::SpreadProperty(spread) => {
-            !literal
-                && matches!(&spread.argument, Expression::Identifier(id)
-                    if focusing.contains(id.name.as_str()))
+            reading != Reading::Surely && focusing_value(&spread.argument, reading, focusing)
         }
     })
+}
+
+/// Options written inline, held in a local of `focusing`, or chosen between
+/// two such by a condition.
+fn focusing_value(
+    value: &Expression<'_>,
+    reading: Reading,
+    focusing: &HashSet<String>,
+) -> bool {
+    match value.get_inner_expression() {
+        Expression::ObjectExpression(object) => focusing_options(object, reading, focusing),
+        Expression::Identifier(id) => focusing.contains(id.name.as_str()),
+        Expression::ConditionalExpression(choice) => {
+            focusing_value(&choice.consequent, reading, focusing)
+                || focusing_value(&choice.alternate, reading, focusing)
+        }
+        _ => false,
+    }
 }
 
 /// Whether this registration is itself focused, so its own runner runs it:
 /// an `only` member, `fit` / `fdescribe`, or a literal `{ only: true }`
 /// option.
 pub(crate) fn call_is_focused(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
-    let Some((root, only)) = chain(&call.callee) else {
+    let Some((root, _, only)) = chain(&call.callee) else {
         return false;
     };
     only || FOCUS_GLOBALS.contains(&root)
         || call.arguments.iter().any(|argument| {
             matches!(argument, Argument::ObjectExpression(object)
-                if focusing_options(object, true, &HashSet::new()))
+                if focusing_options(object, Reading::Surely, &HashSet::new()))
         })
 }
 
 /// What a file says about focus. Over-reading only withholds credit from the
 /// file's unfocused tests.
-#[derive(Default)]
-struct Focus {
-    /// Names bound to a runner's test or suite functions.
-    runners: HashSet<String>,
+struct Focus<'f> {
+    names: &'f FileNames,
     /// Locals holding options with an `only` key.
     options: HashSet<String>,
     /// `fit` / `fdescribe` the file declares or imports as something else.
@@ -117,40 +168,116 @@ struct Focus {
     /// References to `fit` / `fdescribe`.
     globals: HashSet<String>,
     focused: bool,
+    /// Something this reading does not follow may carry a focus to a
+    /// registration.
+    may_hide: bool,
 }
 
-impl Focus {
-    fn is_runner(&self, name: &str) -> bool {
-        ROOTS.contains(&name) || self.runners.contains(name)
+impl<'f> Focus<'f> {
+    fn of(names: &'f FileNames) -> Self {
+        Self {
+            names,
+            options: HashSet::new(),
+            own: HashSet::new(),
+            globals: HashSet::new(),
+            focused: false,
+            may_hide: names.runner_is_passed_around(),
+        }
+    }
+
+    /// `object.only` or `object.fit`, read or called.
+    fn member_read(&mut self, object: &Expression<'_>, name: &str) {
+        if let Some((root, at, _)) = chain(object) {
+            let runner = self.names.is_runner(root, at);
+            self.focused |= runner && name == "only";
+            // Kept or called under a name this reading does not know.
+            self.may_hide |= !runner
+                && (name == "only" || FOCUS_GLOBALS.contains(&name))
+                && !self.names.is_own(root, at);
+        }
+        self.focused |= FOCUS_GLOBALS.contains(&name)
+            && matches!(object.get_inner_expression(), Expression::Identifier(id)
+                if GLOBAL_OBJECTS.contains(&id.name.as_str()));
+    }
+
+    fn registration(&mut self, call: &oxc_ast::ast::CallExpression<'_>) {
+        let Some((root, at, only)) = chain(&call.callee) else {
+            return;
+        };
+        // A local object or function the file builds itself is not a runner.
+        if self.names.is_own(root, at) {
+            return;
+        }
+        let runner = self.names.is_runner(root, at);
+        // A test or suite registration: a title and a callback.
+        let registers = matches!(
+            call.arguments.first(),
+            Some(Argument::StringLiteral(_) | Argument::TemplateLiteral(_))
+        ) && call.arguments.iter().any(|argument| {
+            matches!(
+                argument,
+                Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+            )
+        });
+        // `myTest.only("..", fn)` on an imported or extended test.
+        self.focused |= only && registers;
+        let reading = if runner {
+            Reading::Runner
+        } else {
+            Reading::Flag
+        };
+        let calls_back = call.arguments.iter().any(|argument| {
+            matches!(
+                argument,
+                Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+            )
+        });
+        if (registers || runner) && call.arguments.len() > 1 {
+            for argument in call.arguments.iter().filter_map(Argument::as_expression) {
+                self.focused |= focusing_value(argument, reading, &self.options);
+            }
+        }
+        // A title is never an option; anything else unread may be one.
+        if (runner || calls_back) && call.arguments.len() > 1 {
+            self.may_hide |= call.arguments.iter().skip(1).any(|argument| {
+                argument
+                    .as_expression()
+                    .is_none_or(|argument| !self.names.is_inert(argument))
+            });
+        }
+        // Options handed to a helper another module may register through.
+        if !runner && !matches!(root, "expect" | "assert") {
+            self.may_hide |= call
+                .arguments
+                .iter()
+                .filter_map(Argument::as_expression)
+                .any(|argument| focusing_value(argument, Reading::Flag, &self.options));
+        }
     }
 }
 
-impl<'a> Visit<'a> for Focus {
+impl<'a> Visit<'a> for Focus<'_> {
     fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
         if let Some(init) = &declarator.init {
-            let from_runner = chain(init).is_some_and(|(root, _)| self.is_runner(root));
+            let from_runner =
+                chain(init).is_some_and(|(root, at, _)| self.names.is_runner(root, at));
             match &declarator.id {
                 BindingPattern::BindingIdentifier(local) => {
-                    if from_runner {
-                        self.runners.insert(local.name.to_string());
-                    }
                     if let Expression::ObjectExpression(object) = init.get_inner_expression()
-                        && focusing_options(object, false, &self.options)
+                        && focusing_options(object, Reading::Runner, &self.options)
                     {
                         self.options.insert(local.name.to_string());
                     }
                 }
-                BindingPattern::ObjectPattern(pattern) if from_runner => {
+                BindingPattern::ObjectPattern(pattern) => {
+                    let global = matches!(init.get_inner_expression(), Expression::Identifier(id)
+                        if GLOBAL_OBJECTS.contains(&id.name.as_str()));
                     for property in &pattern.properties {
                         let Some(key) = property.key.static_name() else {
                             continue;
                         };
-                        self.focused |= key == "only";
-                        if ROOTS.contains(&key.as_ref()) {
-                            for local in property.value.get_binding_identifiers() {
-                                self.runners.insert(local.name.to_string());
-                            }
-                        }
+                        self.focused |= from_runner && key == "only";
+                        self.focused |= global && FOCUS_GLOBALS.contains(&key.as_ref());
                     }
                 }
                 _ => {}
@@ -180,10 +307,7 @@ impl<'a> Visit<'a> for Focus {
             }
             oxc_ast::ast::MemberExpression::PrivateFieldExpression(member) => (&member.object, ""),
         };
-        self.focused |=
-            name == "only" && chain(object).is_some_and(|(root, _)| self.is_runner(root));
-        self.focused |= FOCUS_GLOBALS.contains(&name)
-            && matches!(object, Expression::Identifier(id) if id.name == "globalThis");
+        self.member_read(object, name);
         walk::walk_member_expression(self, expression);
     }
 
@@ -199,29 +323,7 @@ impl<'a> Visit<'a> for Focus {
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-        if let Some((root, only)) = chain(&call.callee) {
-            // A test or suite registration: a title and a callback.
-            let registers = matches!(
-                call.arguments.first(),
-                Some(Argument::StringLiteral(_) | Argument::TemplateLiteral(_))
-            ) && call.arguments.iter().any(|argument| {
-                matches!(
-                    argument,
-                    Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
-                )
-            });
-            // `myTest.only("..", fn)` on an imported or extended test.
-            self.focused |= only && registers;
-            if (registers || self.is_runner(root)) && call.arguments.len() > 1 {
-                self.focused |= call.arguments.iter().any(|argument| match argument {
-                    Argument::ObjectExpression(object) => {
-                        focusing_options(object, false, &self.options)
-                    }
-                    Argument::Identifier(id) => self.options.contains(id.name.as_str()),
-                    _ => false,
-                });
-            }
-        }
+        self.registration(call);
         walk::walk_call_expression(self, call);
     }
 
@@ -236,6 +338,21 @@ impl<'a> Visit<'a> for Focus {
             self.own.insert(identifier.name.to_string());
         }
     }
+
+    // A type names nothing that runs.
+    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+
+    fn visit_ts_type_annotation(&mut self, _: &oxc_ast::ast::TSTypeAnnotation<'a>) {}
+}
+
+/// Whether a focus may reach a registration of this file in a form
+/// [`file_has_focused_registration`] does not read: a runner passed around as
+/// a value, or a registration or helper given options it cannot see into.
+pub(crate) fn focus_may_be_hidden(program: &oxc_ast::ast::Program<'_>) -> bool {
+    let names = FileNames::of_program(program);
+    let mut focus = Focus::of(&names);
+    focus.visit_program(program);
+    focus.may_hide
 }
 
 /// Whether the file holds a focused registration that its runner honours
@@ -250,18 +367,8 @@ pub(crate) fn file_has_focused_registration(
     {
         return false;
     }
-    let mut focus = Focus::default();
-    for import in imports {
-        if TEST_RUNNER_MODULES.contains(&import.source.as_str())
-            && (import.namespace
-                || import
-                    .imported
-                    .as_deref()
-                    .is_some_and(|name| ROOTS.contains(&name)))
-        {
-            focus.runners.insert(import.local.clone());
-        }
-    }
+    let names = FileNames::of_program(program);
+    let mut focus = Focus::of(&names);
     focus.visit_program(program);
     // Jest exports its focus globals too.
     for import in imports {

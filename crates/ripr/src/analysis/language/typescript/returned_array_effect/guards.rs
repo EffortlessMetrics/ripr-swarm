@@ -381,7 +381,12 @@ impl TestFile {
             if !parsed.errors.is_empty() {
                 return None;
             }
-            let mut runner = Runner::default();
+            let mut runner = Runner {
+                focus_may_hide: super::super::focused_registration::focus_may_be_hidden(
+                    &parsed.program,
+                ),
+                ..Runner::default()
+            };
             runner.visit_program(&parsed.program);
             if runner.refused {
                 return None;
@@ -490,6 +495,9 @@ struct Runner {
     /// Offsets of the bindings an import or `require` makes.
     loaded: Vec<u32>,
     bindings: Bindings,
+    /// A focus may reach a registration in a form the test index does not
+    /// read, so a focus name anywhere refuses the file.
+    focus_may_hide: bool,
     refused: bool,
 }
 
@@ -499,9 +507,10 @@ impl Runner {
     }
 
     /// A focus name anywhere but a plain registration, whose focus the test
-    /// index reads.
+    /// index reads. It matters only where a focus may hide from that reading.
     fn focus(&mut self, name: &str, at: u32) {
-        self.refused |= FOCUS_NAMES.contains(&name) && !self.allowed.contains(&at);
+        self.refused |=
+            self.focus_may_hide && FOCUS_NAMES.contains(&name) && !self.allowed.contains(&at);
     }
 
     fn bind(&mut self, name: &str, from: Option<&str>) {
@@ -726,7 +735,7 @@ impl<'a> Visit<'a> for Runner {
         };
         if let Some(key) = key {
             self.name(key);
-            self.refused |= FOCUS_NAMES.contains(&key);
+            self.refused |= self.focus_may_hide && FOCUS_NAMES.contains(&key);
         }
         self.refused |= matches!(member.object, Expression::ThisExpression(_));
         walk::walk_computed_member_expression(self, member);

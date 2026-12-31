@@ -5,13 +5,18 @@ use super::ChangedFile;
 /// candidate-side syntax to classify a removed subject.
 pub(crate) fn reconstruct_old_source(new_source: &str, changed: &ChangedFile) -> Option<String> {
     let lines = reconstruct_old_lines_with_origins(new_source, changed)?;
-    Some(
-        lines
-            .into_iter()
-            .map(|(_, text)| text)
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    let blank_end = lines.last().is_some_and(|(_, text)| text.is_empty());
+    let mut source = lines
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    // An empty last line is a line only when a newline ends it. Without one,
+    // a deleted blank line at the end of the file is on no line (#22410).
+    if blank_end {
+        source.push('\n');
+    }
+    Some(source)
 }
 
 /// [`reconstruct_old_source`] line by line, each old line tagged with the

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr cache clear --force` now treats cache layers and entries that disappear during a concurrent clear as already removed instead of exiting with `No such file or directory` or `inspection is partial` (#20771).
