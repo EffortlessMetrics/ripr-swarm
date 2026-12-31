@@ -404,6 +404,28 @@ pins the value.** On a Predicate or ReturnValue seam, `assert.ok(f(1))`,
   `null` literal;
 - the test does not declare its own owner name.
 
+The same holds when the negated call is compared with a written `true` or
+`false` (#21991): `expect(!f(1)).toBe(false)`, `assert.strictEqual(!!f(1), true)`.
+RIPR-SPEC-0243 rule 9b reads that comparison as smoke because `!` folds a
+value of unknown type, but `!` loses nothing of a `boolean`. The negated call
+may also be held in one local that nothing but the check reads
+(`const bad = !f(1); expect(bad).toBe(false)`), and so may the call itself
+(`const r = f(1); expect(!r).toBe(false)`).
+
+Each such check is judged as the plain check it is equal to:
+`assert.ok(!f(1))` as `f(1)` compared with `false`. It earns credit where the
+plain check does and loses it where the plain check does. In particular the
+rules of RIPR-SPEC-0243 that withdraw credit apply, so `assert.ok(f(2, 2))`
+for `n > 1 && m > 1` becoming `n > 1 || m > 1` passes on both versions and
+earns nothing. The evidence lines name the plain check that was judged
+(`typescript_oracle_observed: f(1)`, `typescript_oracle_expected: false`); the
+related test keeps the assertion as written. `not` turns the answer around:
+`expect(f(1)).not.toBeTruthy()` is `f(1)` compared with `false`.
+
+The forms read are the ones above. A negated call in parentheses (`!(f(1))`),
+with a type suffix (`!f(1) as boolean`), with a comment between `!` and the
+call, or held in a local with a type annotation or a second mention stays weak.
+
 Anything else stays `smoke_only` / weak: a non-literal argument, a wrapper
 (`Boolean(f(1))`, `f(1) && x`, `f(1).valueOf()`), an unannotated or
 wider return type, or a method owner. The pin is per call; whether the
@@ -665,8 +687,11 @@ changed call's when all of these hold:
   the owner. So no other code gets the instance;
 - the mock stands for the method on that class. Either the test file replaces
   the class's module once and binds the mock there (`this.method = mock` or
-  `method: mock`, for a file-level `const mock = vi.fn(..)` or `jest.fn(..)`),
-  or the test declares it as `vi.spyOn(Class.prototype, 'method')` and the
+  `method: mock`, for a file-level `const mock = vi.fn(..)` or `jest.fn(..)`,
+  for `const mock = vi.hoisted(() => vi.fn())`, or for `const { mock } =
+  vi.hoisted(() => ({ mock: vi.fn() }))` when that hoisted object carries no
+  second `vi.fn` and the test does not take the mock from a shared hoisted
+  binding), or the test declares it as `vi.spyOn(Class.prototype, 'method')` and the
   class extends nothing, has no decorator, keeps `this` to itself, and its file
   names the method once. The test uses the mock otherwise only through its
   `.mock..` members;

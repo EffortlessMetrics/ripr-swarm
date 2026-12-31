@@ -641,44 +641,130 @@ pub(crate) fn expand_pattern(raw: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// The globs one Jest `testMatch` entry stands for (#18845). Jest tests the
-/// absolute filename, so a `<rootDir>/` entry keeps every expansion, and any
-/// other entry keeps only the expansions that are `**` or whose leading
-/// globstar (after at most two `*/` segments) reaches past the directories
-/// above the config. A leading
-/// `./` is dropped first, as Jest's matcher does. An expansion that still
-/// holds `//` or `/./` matches no absolute path. `None` when
-/// [`expand_pattern`] refuses the entry.
-fn jest_patterns(raw: &str) -> Option<Vec<String>> {
-    /// Leading `*/` segments that any absolute checkout path satisfies.
-    const MAX_LEADING_STAR_SEGMENTS: usize = 2;
+/// The globs one Jest `testMatch` entry stands for (#18845, #21992). Jest
+/// tests the absolute filename, so a `<rootDir>/` entry keeps every
+/// expansion, and any other entry keeps only expansions that can match one:
+/// a leading `./` is dropped first, as Jest's matcher does. Leading `*/`
+/// segments are stripped only when the entry itself starts with `*/`; otherwise
+/// each expansion is kept relative to the config (or unread when anchoring
+/// cannot apply). An expansion that still holds `//` or `/./` matches no
+/// absolute path. `None` when [`expand_pattern`] refuses the entry.
+pub(crate) fn jest_patterns(raw: &str) -> Option<Vec<String>> {
+    if jest_testmatch_unreadable(raw) {
+        return Some(Vec::new());
+    }
     let validated = expand_pattern(raw)?;
     if raw.starts_with("<rootDir>/") {
         return Some(validated);
     }
+    let entry = raw.strip_prefix("./").unwrap_or(raw);
     let mut written = Vec::new();
-    expand_into(raw.strip_prefix("./").unwrap_or(raw), &mut written)?;
+    expand_into(entry, &mut written)?;
     Some(
         written
-            .iter()
-            .filter(|pattern| !pattern.contains("//") && !pattern.contains("/./"))
+            .into_iter()
             .filter_map(|pattern| {
-                // Each leading `*/` asks for one more directory above the
-                // file. Two hold for any checkout below `/` (the empty part
-                // before the leading slash, then the directory holding the
-                // checkout); a longer run depends on where the checkout
-                // lives, which is unknown here, so it stays unread.
-                let mut tail = pattern.as_str();
-                let mut leading = 0;
-                while let Some(rest) = tail.strip_prefix("*/") {
-                    tail = rest;
-                    leading += 1;
+                if !entry.contains("//") && pattern.contains("//**") {
+                    join_normalized("", &pattern)
+                } else {
+                    Some(pattern)
                 }
-                (leading <= MAX_LEADING_STAR_SEGMENTS && (tail == "**" || tail.starts_with("**/")))
-                    .then(|| tail.to_string())
             })
+            .filter(|pattern| !pattern.contains("//") && !pattern.contains("/./"))
+            .filter_map(|pattern| jest_testmatch_glob(entry, &pattern))
             .collect(),
     )
+}
+
+/// Whether a Jest `testMatch` entry must not be read (#21992).
+fn jest_testmatch_unreadable(raw: &str) -> bool {
+    if raw.contains("[*]") || raw.contains("}**") {
+        return true;
+    }
+    let mut search_from = 0;
+    while let Some(rel) = raw[search_from..].find("@(") {
+        let at = search_from + rel;
+        let Some(body) = jest_at_extglob_body(raw, at) else {
+            return true;
+        };
+        if body.contains("**") {
+            return true;
+        }
+        search_from = at + 2 + body.len() + 1;
+    }
+    false
+}
+
+/// Body of `@(...)` starting at the `@` byte index of `raw`.
+fn jest_at_extglob_body(raw: &str, at: usize) -> Option<&str> {
+    let bytes = raw.as_bytes();
+    let mut depth = 1usize;
+    let mut index = at + 2;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return raw.get(at + 2..index);
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Whether a `**` path segment is reached with only `*`/`?` segments before it.
+fn jest_wildcard_only_before_globstar(tail: &str) -> bool {
+    for segment in tail.split('/') {
+        if segment == "**" {
+            return true;
+        }
+        if segment.is_empty() {
+            continue;
+        }
+        if !segment
+            .chars()
+            .all(|character| character == '*' || character == '?')
+        {
+            return false;
+        }
+    }
+    false
+}
+
+/// One expanded Jest `testMatch` glob relative to the config directory.
+fn jest_testmatch_glob(entry: &str, pattern: &str) -> Option<String> {
+    /// Leading `*/` segments that any absolute checkout path satisfies.
+    const MAX_LEADING_STAR_SEGMENTS: usize = 2;
+    let mut leading = 0usize;
+    let mut tail = pattern;
+    while let Some(rest) = tail.strip_prefix("*/") {
+        tail = rest;
+        leading += 1;
+    }
+    let reaches_globstar = tail == "**" || tail.starts_with("**/");
+    if reaches_globstar {
+        if entry.starts_with("*/") {
+            if leading <= MAX_LEADING_STAR_SEGMENTS {
+                return Some(tail.to_string());
+            }
+            return Some(pattern.to_string());
+        }
+        if leading == 0 {
+            return Some(tail.to_string());
+        }
+        if leading > MAX_LEADING_STAR_SEGMENTS {
+            return Some(pattern.to_string());
+        }
+        return None;
+    }
+    if entry.starts_with("*/") && jest_wildcard_only_before_globstar(tail) {
+        return Some(pattern.to_string());
+    }
+    None
 }
 
 /// Expand the first alternation group of `pattern` and recurse.

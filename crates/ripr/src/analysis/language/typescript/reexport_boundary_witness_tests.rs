@@ -102,6 +102,7 @@ fn evaluate_owner(
             only_new_returns: None,
             returns_expected: None,
             strictness: None,
+            changed_line: owner.start_line + 1,
         };
         ts_predicate_boundary_row_activation(&context, candidate)
     };

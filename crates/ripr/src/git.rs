@@ -43,7 +43,10 @@ const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 /// ends. A timed-out or terminated child still uses [`POST_KILL_DRAIN_GRACE`]; a
 /// child that exited on its own uses whatever remains of the call's overall
 /// deadline so a pipe-inheriting helper cannot block past `RIPR_GIT_TIMEOUT`
-/// (#22079).
+/// (#22079, #21635). ripr neutralizes repository hooks, filter drivers,
+/// lazy-fetch transports, signature helpers, and pipes stdout (no pager), but
+/// user-scoped `credential.helper` / `core.askPass` programs and any child git
+/// exits before reaping can still hold inherited pipes.
 fn pipe_drain_deadline(timed_out: bool, call_deadline: Option<Instant>) -> Option<Instant> {
     if timed_out {
         Some(Instant::now() + POST_KILL_DRAIN_GRACE)
@@ -67,7 +70,6 @@ fn map_post_exit_drain_error(
     }
     CoreError::message(err)
 }
-
 /// Public Display / LSP kind token; semantic consumers use CoreError.
 pub(crate) const GIT_INVOCATION_TIMEOUT_PREFIX: &str =
     crate::core_error::GIT_INVOCATION_TIMEOUT_KIND;
@@ -1038,16 +1040,30 @@ pub(crate) fn inherited_repository_selector() -> Option<&'static str> {
 /// [`probe_work_tree_root`]. `None` when Git finds no work tree, refuses the
 /// directory, or cannot run.
 pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Option<PathBuf> {
-    let args = ["rev-parse", "--show-toplevel"];
-    let (mut command, timeout) = git_command_within(dir, &args, Some(timeout));
-    let timeout = timeout.unwrap_or(Duration::ZERO);
-    clear_repository_selectors(&mut command);
-    let describe = format!("git top-level probe in {}", dir.display());
-    let output = collect_output_with_deadline_and_limit(command, timeout, 64 * 1024, &describe)
+    let output = run_git_discovery_probe(dir, &["rev-parse", "--show-toplevel"], timeout)
         .ok()
         .filter(|output| output.status.success())?;
     let top = String::from_utf8(output.stdout).ok()?;
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+}
+
+/// Ask Git what it discovers from `dir` itself, with the inherited repository
+/// selectors removed. `GIT_CEILING_DIRECTORIES` still bounds the walk, as for
+/// any Git command. `Err` means Git did not run to completion.
+pub(crate) fn run_git_discovery_probe(
+    dir: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<Output, CoreError> {
+    let (mut command, timeout) = git_command_within(dir, args, Some(timeout));
+    clear_repository_selectors(&mut command);
+    let describe = format!("git discovery probe in {}", dir.display());
+    collect_output_with_deadline_and_limit(
+        command,
+        timeout.unwrap_or(Duration::ZERO),
+        64 * 1024,
+        &describe,
+    )
 }
 
 /// `rev-parse --verify` of `revision`, answered by the repository `dir` itself
@@ -1263,7 +1279,8 @@ impl OutsideRootChanges {
             .paths
             .iter()
             .take(3)
-            .map(|path| format!("`{path}`"))
+            // Each name stays on the sentence's one line.
+            .map(|path| format!("`{}`", crate::terminal_text::prose_path_text(path)))
             .collect::<Vec<_>>()
             .join(", ");
         let more = self.paths.len().saturating_sub(3);
@@ -2716,24 +2733,41 @@ fn terminate_then_classify(
 type PipeReader = (
     std::thread::JoinHandle<()>,
     mpsc::Receiver<Result<Vec<u8>, String>>,
+    Arc<AtomicBool>,
 );
 
 /// Read one piped child stream to EOF on a helper thread so the poll loop
 /// never deadlocks against a full OS pipe buffer.
 fn spawn_pipe_reader(mut pipe: impl std::io::Read + Send + 'static) -> PipeReader {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_worker = Arc::clone(&stop);
     let (sender, receiver) = mpsc::channel();
     let handle = std::thread::spawn(move || {
         let mut buffer = Vec::new();
+        let mut chunk = [0_u8; 8192];
+        loop {
+            if stop_worker.load(Ordering::Acquire) {
+                return;
+            }
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => {
+                    let _ = sender.send(Err(err.to_string()));
+                    return;
+                }
+            }
+        }
+        if stop_worker.load(Ordering::Acquire) {
+            return;
+        }
         // A read error after a valid prefix is not EOF (the bounded reader
         // at spawn_bounded_pipe_reader keeps the same contract): forward it
         // so the drain cannot present truncated output as complete.
-        let result = pipe
-            .read_to_end(&mut buffer)
-            .map(|_| buffer)
-            .map_err(|error| error.to_string());
-        let _ = sender.send(result);
+        let _ = sender.send(Ok(buffer));
     });
-    (handle, receiver)
+    (handle, receiver, stop)
 }
 
 fn drain_pipe_reader(
@@ -2743,7 +2777,7 @@ fn drain_pipe_reader(
     stream_name: &str,
     describe: &str,
 ) -> Result<Vec<u8>, String> {
-    let Some((handle, receiver)) = reader else {
+    let Some((handle, receiver, stop)) = reader else {
         return Ok(Vec::new());
     };
     let received = match deadline {
@@ -2764,15 +2798,22 @@ fn drain_pipe_reader(
         Err(mpsc::RecvTimeoutError::Timeout) if timed_out => {
             // The process was already terminated and reaped. Dropping the
             // handle detaches a reader whose pipe write-end escaped with a
-            // descendant; the timeout path must not wait for that OS handle.
+            // descendant; tell the reader to stop retaining bytes.
+            stop.store(true, Ordering::Release);
             Ok(Vec::new())
         }
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-            "{stream_name} pipe did not drain after {describe} completed"
-        )),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!(
-            "{stream_name} pipe reader failed while collecting {describe}"
-        )),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            stop.store(true, Ordering::Release);
+            Err(format!(
+                "{stream_name} pipe did not drain after {describe} completed"
+            ))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            stop.store(true, Ordering::Release);
+            Err(format!(
+                "{stream_name} pipe reader failed while collecting {describe}"
+            ))
+        }
     }
 }
 

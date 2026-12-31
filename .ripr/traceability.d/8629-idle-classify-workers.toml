@@ -1,0 +1,6 @@
+# Changed lines are classified one task each, so no worker holds a block (#8629).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/language/rust/probe_tasks/tests.rs::an_idle_worker_takes_the_item_after_a_slow_one",
+]

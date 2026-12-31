@@ -158,3 +158,49 @@ return Err(format!("{path} schema uses non-local ref {reference}"));
     }
     Ok(())
 }
+
+#[test]
+fn result_error_payload_numeric_literals_read_assertion_text() -> Result<(), String> {
+    let payloads = error_result_payload_numeric_literals("assert_eq!(next(7), Err(404));");
+    if payloads != vec!["404".to_string()] {
+        return Err(format!("unexpected numeric payloads: {payloads:?}"));
+    }
+    let suffixed = error_result_payload_numeric_literals("assert_eq!(step(3), Err(9u8));");
+    if suffixed != vec!["9u8".to_string()] {
+        return Err(format!("unexpected suffixed payloads: {suffixed:?}"));
+    }
+    let variants = error_result_payload_numeric_literals("assert_eq!(check(30), Err(E::Heavy));");
+    if !variants.is_empty() {
+        return Err(format!(
+            "enum variants must not read as numeric: {variants:?}"
+        ));
+    }
+    if !numeric_err_literals_equal("404", "404u16") {
+        return Err("suffix spelling must not change the compared value".to_string());
+    }
+    if !numeric_err_literals_equal("0x194", "404") {
+        return Err("hex and decimal must compare equal when values match".to_string());
+    }
+    if !numeric_err_literals_equal("0b110010100", "404") {
+        return Err("binary and decimal must compare equal when values match".to_string());
+    }
+    if numeric_err_literals_equal("404", "405") {
+        return Err("different values must not compare equal".to_string());
+    }
+    if numeric_err_literals_differ("404", "0b110010100") {
+        return Err("equal radix spellings must not count as different".to_string());
+    }
+    if !numeric_err_literals_differ("404", "405") {
+        return Err("provably different values must differ".to_string());
+    }
+    if numeric_err_literals_differ("404", "b'A'") {
+        return Err("unparsed byte literals must fail closed on inequality".to_string());
+    }
+    if numeric_err_literals_equal("0x1f32", "0x1") {
+        return Err("a hexadecimal number has no float suffix".to_string());
+    }
+    if numeric_err_literals_differ("-0", "0") {
+        return Err("minus zero is zero".to_string());
+    }
+    Ok(())
+}
