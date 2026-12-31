@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
-  "crates/ripr/tests/rust_standard_macro_by_path.rs",
+  "crates/ripr/tests/rust_path_to_standard_macro.rs",
 ]
 code = [
   "crates/ripr/src/analysis/syntax/owner_pin.rs",

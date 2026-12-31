@@ -148,12 +148,12 @@ mod rust_named_scope_literal_mount;
 mod rust_only_pipeline_outcome;
 #[path = "rust_owner_named_like_its_method.rs"]
 mod rust_owner_named_like_its_method;
+#[path = "rust_path_to_standard_macro.rs"]
+mod rust_path_to_standard_macro;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_second_crate_type.rs"]
 mod rust_second_crate_type;
-#[path = "rust_standard_macro_by_path.rs"]
-mod rust_standard_macro_by_path;
 #[path = "rust_trait_default_override_receivers.rs"]
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]
