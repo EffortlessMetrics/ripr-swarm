@@ -15844,6 +15844,16 @@ fn classify_resolved_owner_once(
                 shape: "default_applied",
                 summary: "Every related test call ripr read omits the changed default parameter, so the new default applies on those calls.".to_string(),
             });
+        } else if weak
+            && unmodeled_shape
+                .as_ref()
+                .is_some_and(|shape| shape.shape == "default_parameter")
+            && let Some(field) = ts_filled_field_default(&post_ladder_context)
+        {
+            // #23496: a one-line arrow reads weak before the ladder's end, so
+            // the call to add is named here.
+            verdict.discriminate_state = StageState::Weak;
+            verdict.missing = vec![ts_omitted_field_missing(&owner.name, &field)];
         } else if let Some(shape) = unmodeled_shape
             && (weak || (exposed && shape.behavior_neutral))
             && !line_unreached
@@ -15855,10 +15865,6 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
-            // Every related call passes the field, and the verdict says so.
-            && !(shape.shape == "default_parameter"
-                && weak
-                && ts_filled_field_default(&post_ladder_context).is_some())
             // What the tested inputs show is known: both versions were run.
             && (shape.behavior_neutral || !inputs_hide_change)
         {
