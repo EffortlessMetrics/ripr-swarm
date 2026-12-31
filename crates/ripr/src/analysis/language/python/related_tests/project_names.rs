@@ -91,6 +91,15 @@ fn project_relative_module_names(file: &Path, root: &Path) -> Vec<String> {
     names
 }
 
+/// The dotted name `file` has below its source folder `folder`
+/// ([`ProjectNameIndex::source_folder`]).
+fn source_folder_module_name(file: &Path, folder: &Path) -> Option<String> {
+    owner_module_paths(file.strip_prefix(folder).ok()?)
+        .into_iter()
+        .next()
+        .filter(|name| !name.is_empty())
+}
+
 /// Records each owner's project-relative module names (`svc/b/core.py` in the
 /// project `svc/b` imports as `core`) so a test inside that project resolves
 /// `from core import limit`. A project-relative name identifies the owner only
@@ -115,6 +124,8 @@ pub(in crate::analysis::language::python) struct ProjectNameIndex {
     marker_cache: BTreeMap<PathBuf, bool>,
     /// The same for [`RUN_DIRECTORY_MARKERS`] and `conftest.py`.
     run_directory_cache: BTreeMap<PathBuf, bool>,
+    /// Whether a directory is a package, for [`Self::source_folder`].
+    package_cache: BTreeMap<PathBuf, bool>,
     files_by_module: BTreeMap<String, Vec<(PathBuf, PathBuf)>>,
     /// Package initializers by their repository-relative module path, to find
     /// the file behind each recorded re-exporting package.
@@ -149,6 +160,7 @@ impl ProjectNameIndex {
         let mut index = Self {
             marker_cache: BTreeMap::new(),
             run_directory_cache: BTreeMap::new(),
+            package_cache: BTreeMap::new(),
             files_by_module: BTreeMap::new(),
             init_files: BTreeMap::new(),
             names_by_file: BTreeMap::new(),
@@ -205,7 +217,7 @@ impl ProjectNameIndex {
             {
                 index.installable_roots.insert(root.clone());
             }
-            let names = project_relative_module_names(file, &root);
+            let names = index.module_names_in(file, &root, &mut is_present);
             for module in &names {
                 index
                     .files_by_module
@@ -324,6 +336,81 @@ impl ProjectNameIndex {
                 })
             })
         })
+        .or_else(|| {
+            // A file of the project at the repository root needs names of its
+            // own only below a source folder.
+            let root = PathBuf::new();
+            self.source_folder(file, &root, is_present)?;
+            let cache = &mut self.marker_cache;
+            cache
+                .entry(root.clone())
+                .or_insert_with(|| {
+                    PYTHON_PROJECT_MARKERS
+                        .iter()
+                        .any(|marker| is_present(Path::new(marker)))
+                })
+                .then_some(root)
+        })
+    }
+
+    /// The folder below the project `root` that holds the outermost package of
+    /// `file` (#23645): `python` for `python/pkg/m.py` when `python/` has no
+    /// `__init__.py`. Build tools install the package from there (maturin's
+    /// `python-source`, setuptools' `package-dir`), so its tests import
+    /// `pkg.m`. `None` for a file outside every package, and for the layouts
+    /// [`owner_module_paths`] names itself (`src`, and `lib` at the root).
+    fn source_folder(
+        &mut self,
+        file: &Path,
+        root: &Path,
+        is_present: &mut impl FnMut(&Path) -> bool,
+    ) -> Option<PathBuf> {
+        let mut is_package = |dir: &Path| {
+            *self
+                .package_cache
+                .entry(dir.to_path_buf())
+                .or_insert_with(|| is_present(&dir.join("__init__.py")))
+        };
+        let mut folder = file.parent().filter(|dir| is_package(dir))?;
+        while is_package(folder) {
+            folder = folder.parent()?;
+        }
+        let known =
+            folder.file_name().is_some_and(|name| name == "src") || folder == Path::new("lib");
+        (folder != root && folder.starts_with(root) && !known).then(|| folder.to_path_buf())
+    }
+
+    /// Every name `file` has in its project `root`: the project-relative ones,
+    /// and the one below its source folder.
+    fn module_names_in(
+        &mut self,
+        file: &Path,
+        root: &Path,
+        is_present: &mut impl FnMut(&Path) -> bool,
+    ) -> Vec<String> {
+        let mut names = project_relative_module_names(file, root);
+        if let Some(folder) = self.source_folder(file, root, is_present)
+            && let Some(name) = source_folder_module_name(file, &folder)
+            && !names.contains(&name)
+        {
+            names.push(name);
+        }
+        names
+    }
+
+    /// Whether `module` is the name of `file` below its source folder, and
+    /// another file has it from the project or repository root (`pkg/m.py`
+    /// beside `python/pkg/m.py`). Which one an import loads then depends on
+    /// `sys.path`.
+    fn is_shadowed_source_folder_name(&self, file: &Path, module: &str, root: &Path) -> bool {
+        !project_relative_module_names(file, root)
+            .iter()
+            .any(|name| name == module)
+            && self.files_by_repo_name.get(module).is_some_and(|files| {
+                files
+                    .iter()
+                    .any(|other| normalized_path(other) != normalized_path(file))
+            })
     }
 
     /// Whether `file` is the `__init__.py` of the package `name`, and nothing
@@ -406,8 +493,9 @@ pub(in crate::analysis::language::python) fn apply_project_module_names_with(
         };
         let owner_file = normalized_path(&owner.file);
         let known = owner_module_paths(&owner.file);
-        for module in project_relative_module_names(&owner.file, &owner_root) {
+        for module in index.module_names_in(&owner.file, &owner_root, &mut is_present) {
             if known.contains(&module)
+                || index.is_shadowed_source_folder_name(&owner.file, &module, &owner_root)
                 || owner
                     .ambiguous_src_modules
                     .iter()
@@ -477,8 +565,9 @@ fn record_project_reexport_names(
             continue;
         };
         let known = owner_module_paths(&init);
-        for module in project_relative_module_names(&init, &init_root) {
+        for module in index.module_names_in(&init, &init_root, is_present) {
             if known.contains(&module)
+                || index.is_shadowed_source_folder_name(&init, &module, &init_root)
                 || modules_of(owner).contains(&module)
                 || owner
                     .ambiguous_src_modules

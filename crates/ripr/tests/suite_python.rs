@@ -120,6 +120,8 @@ mod python_result_other_member_credit;
 mod python_runpy_module_entry;
 #[path = "python_service_folder.rs"]
 mod python_service_folder;
+#[path = "python_source_folder_names.rs"]
+mod python_source_folder_names;
 #[path = "python_src_layout_verify_confidence.rs"]
 mod python_src_layout_verify_confidence;
 #[path = "python_stale_raised_type_closure.rs"]

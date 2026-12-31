@@ -1,0 +1,9 @@
+# A package in a source folder other than src keeps its import name (#23645), RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_source_folder_names.rs",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/related_tests/project_names.rs",
+]

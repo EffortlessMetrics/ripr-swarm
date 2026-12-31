@@ -518,6 +518,7 @@ test = [
   { name = "python_result_other_member_credit", path = "tests/python_result_other_member_credit.rs", test = false },
   { name = "python_runpy_module_entry", path = "tests/python_runpy_module_entry.rs", test = false },
   { name = "python_service_folder", path = "tests/python_service_folder.rs", test = false },
+  { name = "python_source_folder_names", path = "tests/python_source_folder_names.rs", test = false },
   { name = "python_src_layout_verify_confidence", path = "tests/python_src_layout_verify_confidence.rs", test = false },
   { name = "python_stale_raised_type_closure", path = "tests/python_stale_raised_type_closure.rs", test = false },
   { name = "python_unread_boundary_input", path = "tests/python_unread_boundary_input.rs", test = false },
