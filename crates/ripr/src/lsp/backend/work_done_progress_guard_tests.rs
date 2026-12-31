@@ -242,6 +242,7 @@ fn dropped_refresh_guard_marks_retained_lenses_stale() -> Result<(), String> {
         .build()
         .map_err(|err| format!("failed to start test runtime: {err}"))?;
     runtime.block_on(async {
+        use crate::lsp::lens::lens_view_identity;
         use crate::lsp::state::{AnalysisSnapshot, HarnessFactsOnSnapshot, RefreshMetadata};
         use std::collections::BTreeMap;
         use std::path::PathBuf;
@@ -250,6 +251,10 @@ fn dropped_refresh_guard_marks_retained_lenses_stale() -> Result<(), String> {
         let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
         let backend = service.inner();
         backend.initialize_test_workspace_root();
+        *backend
+            .code_lens_refresh_support
+            .lock()
+            .map_err(|error| format!("refresh support lock poisoned: {error}"))? = true;
         let snapshot_id = "snapshot:cancelled-guard-stale".to_string();
         let snapshot = AnalysisSnapshot {
             root: PathBuf::from("/workspace"),
@@ -285,11 +290,12 @@ fn dropped_refresh_guard_marks_retained_lenses_stale() -> Result<(), String> {
             rust_diagnostic_origins: Default::default(),
             start_here: None,
         };
+        let retained = Arc::new(snapshot);
         *backend
             .latest_analysis
             .lock()
             .map_err(|error| format!("latest analysis lock poisoned: {error}"))? =
-            Some(Arc::new(snapshot));
+            Some(Arc::clone(&retained));
         let decision = backend.refresh.scheduler.request(
             PathBuf::from("/workspace"),
             LspAnalysisConfig::default(),
@@ -312,6 +318,13 @@ fn dropped_refresh_guard_marks_retained_lenses_stale() -> Result<(), String> {
             return Err(format!(
                 "cancelled refresh must mark retained lenses stale: expected {snapshot_id:?}, got {marked:?}"
             ));
+        }
+        let current = lens_view_identity(&retained);
+        if backend.last_requested_lens_view_identity() != Some(current.clone().into_stale()) {
+            return Err("the stale lens view must be the last one noted".to_string());
+        }
+        if !backend.note_lens_view_for_refresh(current) {
+            return Err("a current view after the stale one must count as a change".to_string());
         }
         Ok(())
     })

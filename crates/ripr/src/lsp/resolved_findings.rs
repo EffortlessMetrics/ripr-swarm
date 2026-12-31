@@ -144,11 +144,6 @@ fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
         .then(|| selected.name.clone())
 }
 
-/// A test name without the trailing ` (line N)` a doctest name carries
-/// (`src/lib.rs - price (line 12)`). That line moves when text is added
-/// above the example, which must not make the doctest read as a new test.
-/// Two examples on one item then share a name, so a second example added to
-/// an item that already had one is not named.
 /// Whether this related-test row alone could credit `exposed` (#22081): the
 /// new-test note must not name a weak oracle that cannot notice the change.
 fn new_test_row_alone_would_read_exposed(test: &RelatedTest) -> bool {
@@ -167,6 +162,11 @@ fn new_test_row_alone_would_read_exposed(test: &RelatedTest) -> bool {
     )
 }
 
+/// A test name without the trailing ` (line N)` a doctest name carries
+/// (`src/lib.rs - price (line 12)`). That line moves when text is added
+/// above the example, which must not make the doctest read as a new test.
+/// Two examples on one item then share a name, so a second example added to
+/// an item that already had one is not named.
 fn line_free_name(name: &str) -> &str {
     name.strip_suffix(')')
         .and_then(|rest| rest.rsplit_once(" (line "))

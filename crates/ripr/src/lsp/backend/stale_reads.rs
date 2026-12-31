@@ -107,8 +107,8 @@ impl Backend {
     }
 
     /// Best-effort `workspace/codeLens/refresh` after a terminal refresh end
-    /// when the handler cannot await (`Drop`). Coalescing is skipped: a
-    /// duplicate refresh is cheaper than leaving stale lenses on screen.
+    /// when the handler cannot await (`Drop`). The caller asks
+    /// `note_lens_view_for_refresh` first whether the view changed.
     pub(super) fn spawn_code_lens_refresh_if_armed(&self) {
         use std::sync::atomic::Ordering;
         if !self.code_lens_refresh_support_enabled()
