@@ -188,7 +188,8 @@ When the repository's default branch is not `main` or `master` (for example
 `"source": "committed"` to keep committed input on a dirty tree): it is
 the only way to choose a base from inside MCP, since `ripr mcp` has no `--base`
 flag. Each refresh states its own base, so omitting `base` returns to the
-default branch. The additions are explicit-base-only so a base-less caller
+default branch. A `base` that is empty, longer than 256 bytes or holds a NUL
+byte is refused as `invalid_argument` before an attempt starts. The additions are explicit-base-only so a base-less caller
 sees the unchanged v1 shapes: `ripr_refresh` adds `requested_base` and
 `ripr_workspace_status` reports `session.current_desired_input.base:
 explicit` with `base_revision` only after a refresh named a base, and the
