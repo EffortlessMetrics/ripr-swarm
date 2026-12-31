@@ -586,6 +586,7 @@ mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;
 mod forwarding_decorator;
+mod getattr_builtin_gate;
 mod helper_assertions;
 mod literal_patch;
 mod module_callees;

@@ -897,14 +897,13 @@ fn extract_source_facts_with(
         owner.class_facts.ancestors = class_ancestors.get(class).cloned().flatten();
     }
     // #18358: a name dispatch is read only where `getattr` is the builtin.
-    // A module that writes some namespace dynamically (`setattr(self, key,
-    // value)`, `self.__dict__.update(..)`) still leaves the builtin alone
-    // unless it spells `getattr` as data (#21643).
+    // A write on a method's own object (`setattr(self, key, value)`,
+    // `self.__dict__.update(..)`) leaves the builtin alone (#21643).
     if snapshot
         .owners
         .iter()
         .any(|owner| !owner.same_class_dispatch.is_empty())
-        && !getattr_is_the_builtin(source, &module.body)
+        && !super::getattr_builtin_gate::getattr_is_the_builtin(source, &module.body)
     {
         for owner in &mut snapshot.owners {
             owner.same_class_dispatch.clear();
@@ -2586,12 +2585,4 @@ fn declares_renamed_or_any_fixture(statements: &[Stmt]) -> bool {
             .iter()
             .any(|name| name.ends_with("fixture"))
     })
-}
-
-/// Whether `getattr` in this module is the builtin: nothing binds, rebinds or
-/// assigns the name, no star import can bring another one in, and no dynamic
-/// namespace write can name it (it is spelled nowhere as data).
-fn getattr_is_the_builtin(source: &str, statements: &[rustpython_parser::ast::Stmt]) -> bool {
-    let facts = super::module_constants::ModuleBindingFacts::of(source, statements);
-    facts.unbound("getattr") || facts.never_replaces(source, "getattr")
 }

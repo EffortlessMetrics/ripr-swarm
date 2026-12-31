@@ -1,0 +1,182 @@
+//! Whether `getattr` in a module is the builtin, for the same-class name
+//! dispatch reading (#18358, #21643).
+//!
+//! The module-binding reading treats any dynamic namespace writer in the file
+//! as able to replace any name. A write on a method's own object
+//! (`setattr(self, key, value)`, `self.__dict__.update(..)`) reaches that
+//! object's namespace, not the module's or the builtins', so those forms are
+//! set aside before the reading runs. Every other writer still switches the
+//! dispatch reading off for the file.
+
+use super::module_constants::{
+    ModuleBindingFacts, scope_binding_count, visit_exprs_in_statements, visit_statement_exprs,
+    visit_statements, visit_statements_while, walk_expr,
+};
+use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
+
+/// The writer names a receiver form may spell.
+const RECEIVER_WRITERS: [&str; 4] = ["setattr", "delattr", "vars", "locals"];
+
+pub(super) fn getattr_is_the_builtin(source: &str, statements: &[Stmt]) -> bool {
+    if ModuleBindingFacts::of(source, statements).unbound("getattr") {
+        return true;
+    }
+    let spans = receiver_write_spans(statements);
+    if spans.is_empty() {
+        return false;
+    }
+    let mut masked = source.as_bytes().to_vec();
+    for (start, end) in spans {
+        let Some(span) = masked.get_mut(start..end) else {
+            return false;
+        };
+        if !span
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        {
+            return false;
+        }
+        span.fill(b'_');
+    }
+    let Ok(masked) = String::from_utf8(masked) else {
+        return false;
+    };
+    // The set-aside calls must be the builtins themselves.
+    let original = ModuleBindingFacts::of(source, statements);
+    let facts = ModuleBindingFacts::of(&masked, statements);
+    facts.unbound("getattr")
+        && RECEIVER_WRITERS
+            .iter()
+            .all(|writer| !original.binds_or_rebinds(writer))
+}
+
+/// Byte spans of the writer names in receiver forms: inside a method written
+/// directly in a class body, on that method's first parameter.
+fn receiver_write_spans(statements: &[Stmt]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    visit_statements(statements, &mut |stmt| {
+        let Stmt::ClassDef(class) = stmt else {
+            return;
+        };
+        for member in &class.body {
+            let (args, body, decorators) = match member {
+                Stmt::FunctionDef(function) => {
+                    (&function.args, &function.body, &function.decorator_list)
+                }
+                Stmt::AsyncFunctionDef(function) => {
+                    (&function.args, &function.body, &function.decorator_list)
+                }
+                _ => continue,
+            };
+            // A decorator can change what the first parameter receives
+            // (`staticmethod`), so only an undecorated method is read.
+            if !decorators.is_empty() {
+                continue;
+            }
+            let Some(receiver) = args.posonlyargs.iter().chain(&args.args).next() else {
+                continue;
+            };
+            let receiver = receiver.def.arg.as_str();
+            if receiver_stays_the_parameter(args, body, receiver) {
+                collect_receiver_writes(body, receiver, &mut spans);
+            }
+        }
+    });
+    spans
+}
+
+/// Whether `receiver` names the method's first parameter everywhere in its
+/// own scope: no other parameter, binding, walrus, comprehension target or
+/// lambda parameter of that name anywhere in the method.
+fn receiver_stays_the_parameter(args: &ast::Arguments, body: &[Stmt], receiver: &str) -> bool {
+    let named = |arg: &ast::Arg| arg.arg.as_str() == receiver;
+    let parameters = args
+        .posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .filter(|arg| named(&arg.def))
+        .count()
+        + usize::from(args.vararg.as_deref().is_some_and(named))
+        + usize::from(args.kwarg.as_deref().is_some_and(named));
+    if parameters != 1 || scope_binding_count(body, receiver) != Some(0) {
+        return false;
+    }
+    let shadowed = std::cell::Cell::new(false);
+    let see_target = |target: &Expr| {
+        walk_expr(target, &mut |inner| {
+            if matches!(inner, Expr::Name(name) if name.id.as_str() == receiver) {
+                shadowed.set(true);
+            }
+        });
+    };
+    visit_exprs_in_statements(body, &mut |expr| {
+        walk_expr(expr, &mut |inner| match inner {
+            Expr::NamedExpr(named) => see_target(&named.target),
+            Expr::ListComp(comp) => comp.generators.iter().for_each(|g| see_target(&g.target)),
+            Expr::SetComp(comp) => comp.generators.iter().for_each(|g| see_target(&g.target)),
+            Expr::DictComp(comp) => comp.generators.iter().for_each(|g| see_target(&g.target)),
+            Expr::GeneratorExp(comp) => {
+                comp.generators.iter().for_each(|g| see_target(&g.target));
+            }
+            Expr::Lambda(lambda) => {
+                let args = &lambda.args;
+                if args
+                    .posonlyargs
+                    .iter()
+                    .chain(&args.args)
+                    .chain(&args.kwonlyargs)
+                    .map(|arg| &arg.def)
+                    .chain(args.vararg.as_deref())
+                    .chain(args.kwarg.as_deref())
+                    .any(named)
+                {
+                    shadowed.set(true);
+                }
+            }
+            _ => {}
+        });
+    });
+    !shadowed.get()
+}
+
+/// The receiver forms in the method's own statements; a nested function or
+/// class is another scope and is not read.
+fn collect_receiver_writes(body: &[Stmt], receiver: &str, spans: &mut Vec<(usize, usize)>) {
+    let is_receiver =
+        |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == receiver);
+    visit_statements_while(body, &mut |stmt| {
+        if matches!(
+            stmt,
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+        ) {
+            return false;
+        }
+        visit_statement_exprs(stmt, &mut |expr| {
+            walk_expr(expr, &mut |inner| match inner {
+                Expr::Call(call) if call.keywords.is_empty() => {
+                    let Expr::Name(func) = call.func.as_ref() else {
+                        return;
+                    };
+                    let reads = match func.id.as_str() {
+                        "setattr" | "delattr" => call.args.first().is_some_and(is_receiver),
+                        "vars" => matches!(call.args.as_slice(), [only] if is_receiver(only)),
+                        "locals" => call.args.is_empty(),
+                        _ => false,
+                    };
+                    if reads {
+                        spans.push((func.range.start().into(), func.range.end().into()));
+                    }
+                }
+                Expr::Attribute(attribute)
+                    if attribute.attr.as_str() == "__dict__" && is_receiver(&attribute.value) =>
+                {
+                    let end: usize = attribute.range().end().into();
+                    spans.push((end.saturating_sub("__dict__".len()), end));
+                }
+                _ => {}
+            });
+        });
+        true
+    });
+}

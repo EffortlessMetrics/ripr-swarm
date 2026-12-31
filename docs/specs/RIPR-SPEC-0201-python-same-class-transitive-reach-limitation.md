@@ -322,12 +322,18 @@ every method of its class that the name can spell. All of these hold:
   whose default is not the literal `None`), and not at all when another kind of operand is present.
   Any other binding of the local, anywhere in the method, keeps the lookup
   unread;
-- `getattr` is the builtin: the module does not bind or assign the name, has
-  no star import, and the method has no parameter or local of that name. A
-  module that writes a namespace dynamically (`setattr(self, key, value)`,
-  `self.__dict__.update(..)`, `vars`, `locals`, `globals`, `delattr`,
-  `sys.modules`) still reads, unless it spells `getattr` as data: in a
-  string, or as a keyword or assignment target (#21643);
+- `getattr` is the builtin: the module does not bind or assign the name and
+  writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
+  of the module-binding reading), and the method has no parameter or local of
+  that name. A write on a method's own object is set aside before that
+  reading (#21643): `setattr(self, ..)`, `delattr(self, ..)`,
+  `self.__dict__`, `vars(self)` and `locals()`, written in the own
+  statements of an undecorated method of a class, where `self` is its first
+  parameter and nothing in the method binds that name again, and the module
+  does not bind `setattr`, `delattr`, `vars` or `locals`. Any other dynamic
+  write in the file (on another object, in a module function, a nested
+  function or a decorated method, `globals()`, `sys.modules`) keeps every
+  dispatch in the file unread;
 - no `__getattribute__` is defined in the owner's file.
 
 A method name fits when it starts with the prefix, ends with the suffix, is
