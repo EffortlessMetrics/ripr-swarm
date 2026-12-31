@@ -3012,10 +3012,15 @@ pub(super) fn heuristic_only_relation_limit(
             .join(" "),
         });
     }
+    // A test that may not run (`skipif`, `xfail`) says nothing about how the
+    // tests that do run reach the dunder (#21980).
+    let mut running = related_candidates
+        .iter()
+        .filter(|candidate| super::test_activation::activation_control(candidate.test).is_none())
+        .peekable();
     if let Some(class) = dunder_method_class(owner)
-        && related_candidates
-            .iter()
-            .all(|candidate| candidate.relation == PythonRelationKind::DunderProtocol)
+        && running.peek().is_some()
+        && running.all(|candidate| candidate.relation == PythonRelationKind::DunderProtocol)
     {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::DynamicDispatch,

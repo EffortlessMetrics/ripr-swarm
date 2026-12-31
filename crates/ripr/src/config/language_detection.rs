@@ -171,6 +171,10 @@ fn nested_python_packages_if_unclaimed(
 /// Python runtime probes.
 /// Spend only the entries remaining after root detection. Keep its original
 /// scope separate so that a listing cutoff cannot alter a core check.
+///
+/// The entries that remain are those of a fresh allowance (#21979): both walks
+/// read the same tree, so one count for the two would call a tree partly read
+/// at half its size.
 pub(crate) fn doctor_language_inventory(
     root: &Path,
     detection: &LanguageDetectionOutcome,
@@ -187,7 +191,6 @@ pub(crate) fn doctor_language_inventory(
         return detection.clone();
     }
     let mut budget = WalkBudget::new(detection.entry_budget);
-    budget.visited = detection.entries_visited;
     let nested_python =
         !super::python::nested_python_package_roots_bounded(root, &mut || budget.step()).is_empty();
     let languages = LanguageId::ALL
@@ -197,7 +200,8 @@ pub(crate) fn doctor_language_inventory(
     LanguageDetectionOutcome {
         languages,
         partial: budget.partial,
-        entries_visited: budget.visited,
+        // Both walks read the same tree.
+        entries_visited: budget.visited.max(detection.entries_visited),
         entry_budget: detection.entry_budget,
     }
 }

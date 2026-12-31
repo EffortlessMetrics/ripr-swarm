@@ -76,6 +76,7 @@ mod after_guards;
 mod guarded_rebinding;
 mod later_rebinding;
 mod length_boundary;
+mod list_run;
 mod observer;
 mod one_sided_raise;
 
@@ -470,6 +471,19 @@ pub(super) fn python_boundary_evidence(
     {
         evidence = placed;
     }
+    // Running the owner with the old condition needs a condition that replaces
+    // one, and no other edit to what it measures.
+    if evidence.activation != BoundaryActivation::Observed
+        && added.arm.is_none()
+        && added.wrapped.is_none()
+        && !added.all_new
+        && added.previous_length.is_none()
+        && let (Some(old), Some(source)) = (old_line_text, owner_source)
+        && let Some(observed) =
+            list_run_evidence((old, line_text), source, owner, related_candidates, focus)
+    {
+        return Some(observed);
+    }
     // "No test call sits on the boundary" covers the test calls only. An
     // owner that runs again inside one of them (recursion, a function of its
     // file calling it back) can meet the boundary with an argument no test
@@ -517,6 +531,105 @@ fn passes_table_rows(
         .rows
         .iter()
         .any(|row| row.expansion.is_some_and(|case| case.whole_argument_list))
+}
+
+/// The strong calls that pass a written list on which the owner gives different
+/// results before and after the edit (#21980).
+fn list_run_evidence(
+    (old_line_text, line_text): (&str, &str),
+    source: &str,
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonBoundaryEvidence> {
+    let constants = unrebound_constants(owner, related_candidates);
+    let (rows, _) = strong_owner_call_rows_as_written(owner, &constants, related_candidates, focus);
+    // Without a list there is nothing to run, and the owner's file need not be
+    // parsed for it.
+    if rows.iter().all(|row| row.lengths.is_empty()) {
+        return None;
+    }
+    let run = list_run::ListRun::read(line_text, old_line_text, owner, source)?;
+    let mut observed_calls = ObservedCalls::default();
+    let mut observed_values = Vec::new();
+    let method = owner.owner_kind == Some(OwnerKind::Method);
+    let statement_of = |row: &CallRow| {
+        row.expansion
+            .and_then(|case| row.text.get(..case.statement_len))
+            .unwrap_or(&row.text)
+            .to_string()
+    };
+    // The test must pass on one version to fail on the other, so no other
+    // assertion of it may fail on that version.
+    let passes_on = |old: bool, test: &PythonTest, callees: &[String]| {
+        !rows
+            .iter()
+            .filter(|other| {
+                test_of_row(other, related_candidates).is_some_and(|of| std::ptr::eq(of, test))
+            })
+            .any(|other| run.fails_on(other, &statement_of(other), callees, old))
+    };
+    for row in rows.iter().filter(|row| {
+        !row.lengths.is_empty()
+            && !discarded_call::result_is_discarded(row, related_candidates)
+            && run.difference(row).is_some_and(|difference| {
+                test_of_row(row, related_candidates).is_some_and(|test| {
+                    let callees = owner_call_names(owner, test, method);
+                    [true, false].into_iter().any(|old| {
+                        run.is_seen(&difference, &statement_of(row), test, &callees, old)
+                            && passes_on(old, test, &callees)
+                    })
+                })
+            })
+    }) {
+        let alone = rows
+            .iter()
+            .filter(|other| (&other.file, other.line) == (&row.file, row.line))
+            .filter(|other| other.expansion.is_none_or(|case| case.first))
+            .count()
+            == 1;
+        let statement = alone.then(|| {
+            row.expansion
+                .and_then(|case| row.text.get(..case.statement_len))
+                .unwrap_or(&row.text)
+        });
+        observed_calls.record(&row.file, row.line, statement);
+        observed_values.extend(row.elements.iter().map(|(parameter, items)| ValueFact {
+            file: Some(row.file.clone()),
+            line: row.line,
+            text: row.text.clone(),
+            value: format!("{parameter} = [{}]", items.join(", ")),
+            context: ValueContext::FunctionArgument,
+        }));
+    }
+    if observed_values.is_empty() {
+        return None;
+    }
+    crate::analysis::classify::sort_value_facts(&mut observed_values);
+    Some(PythonBoundaryEvidence {
+        activation: BoundaryActivation::Observed,
+        observed_calls,
+        discriminator: None,
+        observed_values,
+        reason: format!(
+            "A strong related test call passes a list on which `{}` gives different results with the old and the new condition",
+            owner.name
+        ),
+    })
+}
+
+/// The related test whose body holds the call of `row`.
+fn test_of_row<'a>(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'a>],
+) -> Option<&'a PythonTest> {
+    related_candidates
+        .iter()
+        .map(|candidate| candidate.test)
+        .find(|test| {
+            test.file == row.file
+                && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
+        })
 }
 
 fn boundary_evidence_from_test_calls(
