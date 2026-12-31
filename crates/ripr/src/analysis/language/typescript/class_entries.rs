@@ -17,7 +17,8 @@
 //! owner. The graph is syntax-only and fail-closed:
 //!
 //! - an edge is a `this.name(` call (plain, `?.` or `!.`) in a method,
-//!   getter or constructor body, to an ordinary sibling method;
+//!   getter or constructor body, to an ordinary sibling method, or a read of
+//!   `this.name`, also as `const { name } = this`, to a sibling getter;
 //! - a method body that declares a nested `function` or `class`, or an object
 //!   or class method shorthand (`name(...) {`), records no edges, because
 //!   `this` may be rebound there; keywords inside strings, templates and
@@ -37,10 +38,11 @@
 //!   iterator, so it is neither a caller nor a callee;
 //! - a name an instance field of the class defines (`helper = () => 2`)
 //!   replaces the prototype method on every instance and is not a callee;
-//! - a name that appears twice in the file's class (overloads, getter and
-//!   setter pairs) is not a node, and a name some method assigns on `this`
-//!   (`this.name = ...`) or defines on `this` is shadowed on the instance and
-//!   is not a callee;
+//! - a name that appears twice in the file's class (overloads) is not a node;
+//!   a getter with a setter of its name is one, the setter is not;
+//! - a name some method assigns on `this` (`this.name = ...`, unless a setter
+//!   takes it) or defines on `this` is shadowed on the instance and is not a
+//!   callee;
 //! - static methods are out of scope.
 //!
 //! Reach through an entry is weaker than a direct owner call, exactly like a
@@ -100,9 +102,17 @@ fn class_entries_for(
 ) -> Vec<(usize, Vec<TypeScriptModuleEntry>)> {
     // A name that occurs twice in the class is ambiguous, so it is no node.
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    // A getter and its setter are one property: a read runs the getter alone.
     for member in members {
-        *counts.entry(member.name.as_str()).or_default() += 1;
+        if member.method_kind != TypeScriptMethodKind::Setter {
+            *counts.entry(member.name.as_str()).or_default() += 1;
+        }
     }
+    let settable: BTreeSet<&str> = members
+        .iter()
+        .filter(|member| member.method_kind == TypeScriptMethodKind::Setter)
+        .map(|member| member.name.as_str())
+        .collect();
     let nodes: Vec<(usize, &TypeScriptOwner)> = indices
         .iter()
         .copied()
@@ -131,16 +141,27 @@ fn class_entries_for(
     let callable: BTreeSet<&str> = nodes
         .iter()
         .map(|(_, node)| *node)
-        .filter(|node| node.method_kind == TypeScriptMethodKind::Ordinary)
+        .filter(|node| is_reached_kind(node.method_kind))
         .map(|node| node.name.as_str())
         .filter(|name| is_safe_javascript_identifier(name))
         // An unknown field key could replace any callee.
         .filter(|_| instance_fields.is_none_or(|fields| !fields.contains("*")))
         .filter(|name| {
-            !class_sources
-                .iter()
-                .any(|source| rebinds_this_member(source, name))
+            // `this.name = value` runs the setter and replaces nothing.
+            !class_sources.iter().any(|source| {
+                if settable.contains(name) {
+                    redefines_this(source)
+                } else {
+                    rebinds_this_member(source, name)
+                }
+            })
         })
+        .collect();
+
+    let getters: BTreeSet<&str> = nodes
+        .iter()
+        .filter(|(_, node)| node.method_kind == TypeScriptMethodKind::Getter)
+        .map(|(_, node)| node.name.as_str())
         .collect();
 
     // Reverse edges: callee name -> names of the nodes that call it.
@@ -153,10 +174,13 @@ fn class_entries_for(
             continue;
         };
         for &callee in &callable {
-            if callee != node.name
-                && (contains_member_call_name(&executed, "this", callee)
-                    || runs_this_method_reference(&executed, callee))
-            {
+            let runs = if getters.contains(callee) {
+                reads_this_member(&executed, callee)
+            } else {
+                contains_member_call_name(&executed, "this", callee)
+                    || runs_this_method_reference(&executed, callee)
+            };
+            if callee != node.name && runs {
                 callers
                     .entry(callee)
                     .or_default()
@@ -170,7 +194,7 @@ fn class_entries_for(
         .collect();
     let mut out = Vec::new();
     for (index, node) in &nodes {
-        if node.method_kind != TypeScriptMethodKind::Ordinary {
+        if !is_reached_kind(node.method_kind) {
             continue;
         }
         let target = node.name.as_str();
@@ -213,6 +237,51 @@ fn class_entries_for(
         }
     }
     out
+}
+
+/// The members another one of the class can run through `this`.
+fn is_reached_kind(kind: TypeScriptMethodKind) -> bool {
+    matches!(
+        kind,
+        TypeScriptMethodKind::Ordinary | TypeScriptMethodKind::Getter
+    )
+}
+
+/// `true` when `executed` reads `this.name`, or takes it out of `this` with
+/// `const { name } = this`, which runs a getter of that name.
+fn reads_this_member(executed: &str, name: &str) -> bool {
+    let dotted = [format!("this.{name}"), format!("this?.{name}")];
+    let read = dotted.iter().any(|needle| {
+        executed.match_indices(needle.as_str()).any(|(at, _)| {
+            let before = executed[..at].chars().next_back();
+            let after = &executed[at + needle.len()..];
+            let next = after.trim_start();
+            let is_written =
+                next.starts_with('=') && !next.starts_with("==") && !next.starts_with("=>");
+            before.is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
+                && !after.starts_with(is_javascript_identifier_char)
+                && !is_written
+        })
+    });
+    read || executed.match_indices('}').any(|(close, _)| {
+        let of_this = executed[close + 1..]
+            .trim_start()
+            .strip_prefix('=')
+            .and_then(|rest| rest.trim_start().strip_prefix("this"))
+            .is_some_and(|rest| {
+                !rest
+                    .trim_start()
+                    .starts_with(['.', '[', '?', '!', '(', '_', '$'])
+                    && !rest.starts_with(is_javascript_identifier_char)
+            });
+        of_this
+            && executed[..close].rfind('{').is_some_and(|open| {
+                executed[open + 1..close].split(',').any(|part| {
+                    let key = part.split([':', '=']).next().unwrap_or_default();
+                    key.trim() == name
+                })
+            })
+    })
 }
 
 /// The method source with comments, strings and templates masked, the body of
@@ -922,9 +991,17 @@ pub(crate) fn rebinds_this_member(source: &str, name: &str) -> bool {
         let compound = COMPOUND.iter().any(|op| rest.starts_with(op));
         let deleted = source[..idx].trim_end().ends_with("delete");
         assigned || compound || deleted
-    }) || source.contains("defineProperty(this")
-        || source.contains("defineProperties(this")
-        || source.contains("setPrototypeOf(this")
+    }) || redefines_this(source)
+}
+
+fn redefines_this(source: &str) -> bool {
+    [
+        "defineProperty(this",
+        "defineProperties(this",
+        "setPrototypeOf(this",
+    ]
+    .iter()
+    .any(|call| source.contains(call))
 }
 
 /// `true` when `text` assigns, deletes from a prototype, or defines a member

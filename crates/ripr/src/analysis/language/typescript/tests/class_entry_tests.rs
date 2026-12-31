@@ -859,3 +859,95 @@ fn setup_replacements_withhold_indirect_reach_but_call_through_spies_keep_it() -
     }
     Ok(())
 }
+
+// #22976: a getter runs when a member of its class reads it.
+fn with_getter(members: &str) -> String {
+    format!(
+        "export class Account {{\n  constructor(private cents: number) {{}}\n  get euros(): number {{\n    return this.cents / 100;\n  }}\n{members}\n}}\n"
+    )
+}
+
+#[test]
+fn a_read_of_a_getter_records_an_edge() {
+    for members in [
+        "  label(p: string): string {\n    return p + this.euros;\n  }",
+        "  label(p: string): string {\n    return `${p}${this.euros}`;\n  }",
+        "  label(): string {\n    return this.euros.toFixed(2);\n  }",
+        "  label(): number {\n    const { euros } = this;\n    return euros;\n  }",
+        "  label(): number {\n    const { cents, euros: e = 1 } = this;\n    return e;\n  }",
+        "  label(): number[] {\n    return [1].map((x) => x + this.euros);\n  }",
+        "  get label(): number {\n    return this.euros + 1;\n  }",
+        // The pair is one property, and `+=` reads it first.
+        "  set euros(v: number) {\n    this.cents = v;\n  }\n  label(): number {\n    return this.euros;\n  }",
+        "  set euros(v: number) {\n    this.cents = v;\n  }\n  label(): void {\n    this.euros += 3;\n  }",
+    ] {
+        assert_eq!(
+            entry_names(&with_getter(members), "euros"),
+            ["label"],
+            "{members}"
+        );
+    }
+}
+
+#[test]
+fn what_does_not_read_the_getter_records_no_edge() {
+    for members in [
+        "  euros2 = 1;\n  label(): number {\n    return this.euros2;\n  }",
+        "  label(o: { euros: number }): number {\n    return o.euros;\n  }",
+        "  o = { euros: 1 };\n  label(): number {\n    const { euros } = this.o;\n    return euros;\n  }",
+        "  label(): string {\n    return \"this.euros\"; // this.euros\n  }",
+        "  label(): void {\n    setTimeout(() => this.euros, 1);\n  }",
+        "  set euros(v: number) {\n    this.cents = v;\n  }\n  label(): void {\n    this.euros = 3;\n  }",
+        "  label(): number {\n    Object.defineProperty(this, 'euros', { value: 1 });\n    return this.euros;\n  }",
+    ] {
+        assert_eq!(
+            entry_names(&with_getter(members), "euros"),
+            Vec::<String>::new(),
+            "{members}"
+        );
+    }
+}
+
+fn getter_finding(label: &str, body: &str) -> Result<Finding, String> {
+    let source = with_getter("  label(p: string): string {\n    return p + this.euros;\n  }");
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/account.ts"), &source)?;
+    ts_write_file(
+        &root.join("tests/account.test.ts"),
+        &format!(
+            "import {{ expect, it, vi }} from 'vitest';\nimport {{ Account }} from '../src/account';\n\nit('labels', () => {{\n  const a = new Account(500);\n{body}\n}});\n"
+        ),
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines(
+            "src/account.ts",
+            &[(4, "    return this.cents / 100;")],
+        )],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    result
+        .findings
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("{label}: expected a finding"))
+}
+
+#[test]
+fn a_getter_that_a_tested_method_reads_has_a_test_path() -> Result<(), String> {
+    let finding = getter_finding("getter-read", "  expect(a.label('EUR ')).toBe('EUR 5');")?;
+    assert!(relates_through_entry(&finding));
+    // As for a method, the reach alone is never credit.
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+
+    let own = getter_finding("getter-direct", "  expect(a.euros).toBe(5);")?;
+    assert!(!relates_through_entry(&own));
+
+    let replaced = getter_finding(
+        "getter-replaced",
+        "  vi.spyOn(a, 'euros', 'get').mockReturnValue(5);\n  expect(a.label('EUR ')).toBe('EUR 5');",
+    )?;
+    assert!(!relates_through_entry(&replaced));
+    Ok(())
+}
