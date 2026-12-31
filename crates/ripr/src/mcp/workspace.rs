@@ -3435,8 +3435,16 @@ pub(crate) fn run_check_cancellable(
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
         snapshot.preview_sources = preview_sources;
         if output.findings.iter().any(|finding| {
-            finding.language == Some(crate::domain::LanguageId::Python)
-                && finding.canonical_gap.is_some()
+            (finding.language == Some(crate::domain::LanguageId::Python)
+                && finding.canonical_gap.is_some())
+                || (matches!(
+                    finding.language,
+                    Some(
+                        crate::domain::LanguageId::TypeScript
+                            | crate::domain::LanguageId::JavaScript
+                    )
+                ) && crate::app::gap_bound_repair::startable_typescript_gap_record(finding)
+                    .is_some())
         }) {
             snapshot.gap_repair_output = Some(output);
         }

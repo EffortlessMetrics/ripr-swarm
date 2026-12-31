@@ -759,6 +759,27 @@ finding first gained 2 of 78 changes on the held-out half and turned 35 of 83
 Rust first screens from "a test gap" into "ripr cannot tell". Putting weak before unrevealed gained nothing. Python and
 JavaScript showed no reliable gain, so preview languages keep their order.
 
+Possible gaps (`weakly_exposed`, `reachable_unrevealed`, `no_static_path`) that tie
+on every key before file path are ordered by the kind of change (#21212): a changed
+condition (`predicate`) comes first, then a changed field value (`field_construction`),
+then every other kind. A line that holds one fixed text (`title: "New",`) gains
+nothing, unless the old line is known and held another value: a new label is rarely the
+first test to write. It is the last key before path and
+line in `Start here` and the editor's shared lead, so it never changes the exposure class
+or the repair start that leads. The `Hidden` list and the findings kept under the JSON byte budget keep
+their order, and no finding is hidden by it.
+The rule picks the line: when that line holds several tied findings, the first of them
+leads as before, with its test stub and next step.
+
+This rule is measured too. On 33 merged pull requests with a known real gap,
+`Start here` named a real gap in 12 instead of 9: three Python pull requests gained and none
+lost. Changed fields first, without the condition, also reached 12 and with other
+pull requests, but in a small change it named a new label before a moved boundary. The
+effect is small, and the field step was picked from about 50 orders by a
+single property, so part of the gain can be luck. Putting removed calls and
+side effects last was measured too and dropped: it won one more pull request and lost
+one whose first finding was right.
+
 The selected finding's `Next step` is never truncated, because the guidance
 ends with its remedy (#4323). Text within the digest line budget stays on one
 line; longer guidance wraps onto four-space continuation lines.
@@ -1404,6 +1425,13 @@ completeness, with the shared repair-packet validator as the only authority:
   `ripr agent repair` and `ripr first-pr` will not route it, and names the
   manual step before rerunning `ripr check`. It never asks the operator to
   complete fields they cannot supply.
+- Every preview action line that says no repair starts gives its instruction
+  first (#20589): what to do, `then rerun ripr check`, then `No repair is
+  started for this finding`, the reason, and the commands that will not route
+  it. When a Python `no_static_path` finding's `Next step` is the producer's
+  "no statically linked test calls" instruction, the action line carries its
+  owner and assertion kind and the digest does not print that `Next step`
+  again. JSON, SARIF, `human-full` and the gap ledger keep their text.
 - When the action line already says that `ripr first-pr` will not route the
   finding and gives the reason, the `Next:` block prints `no repair start
   offered: see the Safe next action above for why and what to do` instead of
@@ -2033,6 +2061,29 @@ for the changed line's kind, on the same conditions. A TypeScript/JavaScript
 record prints its `Missing check` text as `advice=`, unless ripr could not
 follow the related tests: that text says what they miss. Neither line changes
 the class or the terminal.
+
+When every remaining finding of a `check --format agent` run is limited, the
+selected finding is a static limit, and
+some but not all of them carry one unresolved-edge guidance, the terminal
+`stop=` states the guidance the largest group shares, prefixed with how many
+carry it (`stop=<n> of <m> remaining findings share one analyzer limit: ...`), then counts
+the findings that name another untraced helper path and the others, which it
+says only do not share the cause, and points at `--format json` for the list
+(#20723). Only findings that carry unresolved-edge guidance are grouped; a
+finding limited another way is counted among the others. A small group still
+prints with its count, because the generic co-located-test line would
+contradict a finding whose own step says tests through the public API cannot
+close the limit. Under that counted line the members of that group print
+ahead of the other limit rows, after any preview gap record (those that carry
+a missing discriminator first), so the rows and the `next=` drill-in show the
+cause the line states unless such a record leads. When all
+carry the same guidance the line states it without a count. A computed-arm
+limit joins no group and a selected one keeps its own line. The generic
+"ripr cannot tell from reading the code" line prints when no limited finding
+names an edge. The line never says a test reaches the change; it says which
+path ripr could not trace and that the limit does not establish a missing
+test. A selected finding ripr did not report as a gap, because it could not
+follow an existing check, keeps its own step instead of the counted line.
 
 A `check --format agent` explain drill-in retains `--format agent` for a
 selected gap, a reach-limited open finding, or a stopped limited finding. It

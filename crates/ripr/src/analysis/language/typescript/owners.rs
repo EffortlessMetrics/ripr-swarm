@@ -3,6 +3,9 @@
 mod assigned_names;
 mod default_object;
 mod gate_exempt;
+mod inner_names;
+mod sentence_ranges;
+mod whole_export_value;
 
 use super::*;
 use oxc_ast::ast::{
@@ -915,9 +918,12 @@ fn mark_default_exported_bindings<'a>(body: &'a [Statement<'a>], owners: &mut [T
         return;
     }
     for owner in owners.iter_mut() {
+        // A value is the default export only while no later write replaces it,
+        // so a `let` keeps its named reading (#22713).
         if owner.class_name.is_none()
-            && owner.owner_kind != OwnerKind::ModuleFunction
             && default_locals.contains(owner.name.as_str())
+            && (owner.owner_kind != OwnerKind::ModuleFunction
+                || whole_export_value::is_module_const(body, &owner.name))
         {
             owner.exported_as_default = true;
         }
@@ -1096,7 +1102,11 @@ fn mark_commonjs_default_binding(
     // text with those references blanked (#20506). The masks returned for
     // the later passes keep them.
     let exempt = gate_exempt::gate_exempt_ranges(program);
-    let gated = |text: &str| super::tests_extract::blank_ranges(text, &exempt);
+    let sentences = sentence_ranges::sentence_ranges(program);
+    let gated = |text: &str| {
+        let text = super::tests_extract::blank_ranges(text, &exempt);
+        super::tests_extract::blank_ranges(&text, &sentences)
+    };
     let both = super::tests_extract::byte_preserving_code_mask(source)
         .filter(|code| commonjs_default_gate(&gated(code), module_writes))
         .zip(
@@ -1136,9 +1146,17 @@ fn mark_commonjs_default_binding(
     {
         return;
     }
+    if let Some(name) = target {
+        whole_export_value::mark_commonjs_value(&program.body, name, owners);
+    }
     let Some(name) = declared else {
         return;
     };
+    // In a body that declares the name itself, the name is another variable:
+    // no write there reaches the export (#22675).
+    let inner = inner_names::inner_name_ranges(program, name);
+    let code = super::tests_extract::blank_ranges(&code, &inner);
+    let division_code = super::tests_extract::blank_ranges(&division_code, &inner);
     // Annex B: a block-level `function name` re-binds the top-level function.
     let spellings = |text: &str| {
         super::tests_extract::function_declaration_names(text)

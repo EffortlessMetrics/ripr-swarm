@@ -5039,6 +5039,10 @@ pub(crate) fn module_initializer_observer_relation(
         if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
             return false;
         }
+        if binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+                && expect_actual_references_identifier(&test.body_text, &import.local);
+        }
         if import.namespace {
             return import_of_owner_name_reaches_declaration(&owner.name, owner)
                 && expect_actual_references_member(&test.body_text, &import.local, &owner.name);
@@ -5048,6 +5052,16 @@ pub(crate) fn module_initializer_observer_relation(
             && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && expect_actual_references_identifier(&test.body_text, &import.local)
     })
+}
+
+/// Whether the import binds the whole export of the owner's module, and that is
+/// the constant `owner` (#22713): `import codes from`, or `const codes =
+/// require(...)` of a file that ends with `module.exports = codes`.
+fn binds_whole_value(import: &TypeScriptImport, owner: &TypeScriptOwner) -> bool {
+    owner.owner_kind == OwnerKind::ModuleFunction
+        && owner.exported_as_default
+        && import.imported.as_deref() == Some("default")
+        && (!import.namespace || owner.commonjs_default_export)
 }
 
 /// Heuristic reach for a module-level value (`export const stop =
@@ -5083,6 +5097,10 @@ fn module_value_use_relation(
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
         if (!direct && !import.namespace) || enclosing_scope_shadows(test, &import.local) {
             return false;
+        }
+        if direct && binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(body, &import.local)
+                && contains_identifier_reference(body, &import.local);
         }
         if import.namespace {
             if !import_of_owner_name_reaches_declaration(&owner.name, owner) {
@@ -9505,12 +9523,9 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// balance and then confirmed by the TypeScript parser as the type arguments
 /// of a call whose callee is the bare identifier `name`, the same standard
 /// `generic_owner_argument_list` applies to an observed expression. A list
-/// the scan cannot balance within the bound is no call (fail-closed). A
-/// list spread over several lines is no call either: it was added when the
-/// local-binding reader read one initializer line, so its arguments would
-/// stay unread and a pinned boundary would read as a missing one (#18650
-/// review). That reader now reads a wrapped initializer whole (#19354); the
-/// one-line rule stays as this arm's own fail-closed bound.
+/// the scan cannot balance within the bound is no call (fail-closed), and
+/// neither is one with a line break before its `(`. The argument list may
+/// wrap (#23023): every reader of a call takes its arguments whole.
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -9531,13 +9546,12 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
             return false;
         };
         let end = idx + name.len() + open + close;
-        // The whole call, name through the argument list's `)`, must sit on
-        // one line (#18650 review; see the doc comment above).
+        // The callee and its type arguments must sit on one line; the
+        // argument list may wrap (see the doc comment above).
         let rest = &body_text[end..];
         let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-        if body_text[idx..end].contains('\n')
+        if body_text[idx..end].contains(['\r', '\n', '\u{2028}', '\u{2029}'])
             || !rest[gap..].starts_with('(')
-            || !argument_list_closes_on_line(&rest[gap..])
         {
             return false;
         }
@@ -9552,28 +9566,6 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
         call.type_arguments.is_some()
             && matches!(&call.callee, Expression::Identifier(id) if id.name == name)
     })
-}
-
-/// Whether the argument list opening `text` closes before the line ends.
-fn argument_list_closes_on_line(text: &str) -> bool {
-    let mut depth = 0usize;
-    for ch in text.chars() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => {
-                let Some(next) = depth.checked_sub(1) else {
-                    return false;
-                };
-                depth = next;
-                if depth == 0 {
-                    return true;
-                }
-            }
-            '\n' => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Byte length of the leading `<...>` list in `text` (through its closing

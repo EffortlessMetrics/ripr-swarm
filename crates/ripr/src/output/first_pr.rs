@@ -159,7 +159,7 @@ use ledger_commands::check_output_gap_ledger_command;
 #[cfg(test)]
 use ledger_commands::rerun_check_output_gap_ledger_command;
 use ledger_commands::{
-    available_repo_exposure, regenerate_check_output_gap_ledger_command,
+    available_repo_exposure, changed_preview_code, regenerate_check_output_gap_ledger_command,
     regenerate_gap_ledger_command, regenerate_repo_exposure_command,
     regenerate_repo_exposure_gap_ledger_command, uses_check_output_gap_ledger,
 };
@@ -172,6 +172,7 @@ use ledger_selection::{
 use ledger_selection::{
     latency_report_schema_is_readable, missing_repo_exposure_selection, unbound_no_action_limit,
 };
+use options::PreviewChange;
 pub(crate) use options::{FIRST_PR_HELP, FirstPrOptions};
 #[cfg(test)]
 use packet::render_start_here_packet_with_selection;
@@ -222,9 +223,16 @@ pub(crate) fn first_pr_with_options(mut options: FirstPrOptions) -> Result<(), S
             options.root
         ));
     }
+    let resolution = omitted_base_resolution(&repo, &options);
+    let base = match &resolution {
+        Some(base) => base.as_deref().ok(),
+        None => Some(options.base.as_str()),
+    };
+    options.preview_change = base.map_or(PreviewChange::None, |base| {
+        changed_preview_code(&resolve_path(&repo, &options.root), base, &options.head)
+    });
     print_side_effect_disclosure(&repo, &options);
 
-    let resolution = omitted_base_resolution(&repo, &options);
     // A missing packet is answered before a base failure (#4285): `--check`
     // never diffs, so a repository where no default base resolves still gets
     // the recovery, and that recovery demands the `--base` its write needs.
@@ -358,9 +366,10 @@ fn print_side_effect_disclosure(repo: &Path, options: &FirstPrOptions) {
 /// The `--run-chain` disclosure (#11720). Unlike the default, this
 /// invocation runs analysis, so it says so and names what it writes.
 fn print_run_chain_disclosure(root: &Path, options: &FirstPrOptions) {
-    // Python and TypeScript roots without a Cargo manifest build the ledger
-    // from one `ripr check` run, not from a repo-exposure scan or review cards.
-    let (steps, first_artifact) = if uses_check_output_gap_ledger(root) {
+    // Python and TypeScript roots without a Cargo manifest, and pull requests
+    // that change only such code, build the ledger from one `ripr check` run,
+    // not from a repo-exposure scan or review cards.
+    let (steps, first_artifact) = if uses_check_output_gap_ledger(root, options) {
         (
             "check run, gap ledger, review cards",
             options

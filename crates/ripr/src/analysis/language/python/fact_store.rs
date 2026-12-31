@@ -221,9 +221,10 @@ struct StoredFacts {
     owner_module_constants: Interned<Vec<PythonModuleConstant>>,
 }
 
-/// [`PythonTestRebinding`]'s module-level lists, as one interned value.
+/// The module-level lists shared by a test and its rebinding facts.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RebindingModuleLists {
+    module_classes: Arc<Vec<super::local_receivers::TestModuleClass>>,
     module_names: Arc<Vec<String>>,
     module_bound: Arc<Vec<String>>,
     noncallable_literals: Arc<Vec<String>>,
@@ -341,6 +342,7 @@ impl StoredFacts {
         let rebinding_modules = Interned::intern(facts.tests.iter_mut().map(|test| {
             let rebinding = &mut test.constant_rebinding;
             RebindingModuleLists {
+                module_classes: std::mem::take(&mut test.module_classes),
                 module_names: std::mem::take(&mut rebinding.module_names),
                 module_bound: std::mem::take(&mut rebinding.module_bound),
                 noncallable_literals: std::mem::take(&mut rebinding.noncallable_literals),
@@ -473,6 +475,7 @@ impl StoredFacts {
             .zip(test_value_helpers)
         {
             let RebindingModuleLists {
+                module_classes,
                 module_names,
                 module_bound,
                 noncallable_literals,
@@ -489,6 +492,7 @@ impl StoredFacts {
                 import_parts,
                 rewritten_names,
             } = lists;
+            test.module_classes = module_classes;
             rebinding.module_names = module_names;
             rebinding.module_bound = module_bound;
             rebinding.noncallable_literals = noncallable_literals;

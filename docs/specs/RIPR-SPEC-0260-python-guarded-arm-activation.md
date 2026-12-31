@@ -576,8 +576,10 @@ stand in another project file that imports the owner by one exact
 `from core import big`. Its parameters may have names of their own, but not
 the name of another owner parameter. It may pass one by keyword when the owner's
 parameter has the same name (`big(x=x)`), hold the result in a local (`out = big(x)`, `return out`) and
-have a docstring. Both functions are the one definition of their name in their
-file, and nothing in that file rebinds it.
+have a docstring. It may add a number, a bool, `None` or a plain string of its
+own after them or by keyword (`big(x, 3)`, `big(x, limit=3)`): that literal is
+an input of the parameter it goes to (#22645). Both functions are the one
+definition of their name in their file, and nothing in that file rebinds it.
 
 A test supplies its inputs only when all of these hold:
 

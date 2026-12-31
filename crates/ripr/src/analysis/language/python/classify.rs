@@ -38,8 +38,11 @@ use super::guard_activation;
 use super::handler_entry;
 use super::imported_call_operator::imported_call_credits;
 use super::loop_entry;
+use super::message_call::{only_emits_a_message, watches_messages};
 use super::message_pin;
-use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
+use super::module_value::{
+    ModuleConstantEvidence, ModuleEdit, ModuleValueCredit, module_constant_evidence,
+};
 use super::no_behavior::{
     BracketLine, bare_string_statement_text, changed_default_overridden_params,
     format_param_name_list, is_annotation_only_def_change, is_annotation_only_var_change,
@@ -53,7 +56,7 @@ use super::probe_shape::{
 };
 use super::raised_response::raised_literal_credits;
 use super::related_tests::{
-    PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
+    PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo, class_no_related_test_names,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
     prefer_candidates_passing_changed_parameters, python_method_owner_has_no_bound_test,
     python_repair_placement_for_owner, related_test_candidates, related_tests_for_candidates,
@@ -69,8 +72,9 @@ use super::sink_alignment::{
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
-    contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
-    heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
+    caller_reach_limit, contains_lambda_keyword, cross_module_reach_limit,
+    example_rows_leave_generated_inputs_open, heuristic_only_relation_limit,
+    implicit_dunder_dispatch_limit, integer_literal_swap,
     module_helper_dunder_caller_dispatch_limit, module_object_rebind_limit,
     opaque_decorated_caller_limit, reached_through_caller_limit, removed_decorator_limit,
     static_limit_for_focused_change, unpinned_equality_dunder_limit,
@@ -78,7 +82,7 @@ use super::static_limits::{
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
-use super::transitive_reach::apply_python_no_static_path_limit;
+use super::transitive_reach::{apply_python_no_static_path_limit, has_named_reach_witness};
 use super::type_guard::removed_type_guard_credit;
 use super::{
     PythonOracleShape, PythonOwner, PythonTest, fingerprint_probe_id, normalize_python_expression,
@@ -282,6 +286,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// The changed line is a deleted decorator of the function owner it is
     /// classified for (`deleted_lines::decorated_owner`, #18097).
     pub(super) removed_decorator: bool,
+    /// The test comparison that holds only while the changed `return` or
+    /// `raise` line, or a message set right above one, supplies its fixed text (`distinct_text.rs`, #21345).
+    pub(super) distinct_text: Option<&'a super::distinct_text::DistinctTextUse>,
 }
 
 impl PythonNoBehaviorContext<'_> {
@@ -629,9 +636,13 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
     mut value_origins: Option<&mut crate::value_origins::ValueOrigins>,
     mut related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
-    // Beside an added or moved loop, a strong oracle still observes the line,
+    // Beside an added or moved loop, or in a new function with one, a strong oracle still observes the line,
     // but the changed iteration leaves a gap undecided (#21212).
-    if no_behavior.loop_edit == super::range_activation::LoopEdit::AddedOrMoved {
+    if matches!(
+        no_behavior.loop_edit,
+        super::range_activation::LoopEdit::AddedOrMoved
+            | super::range_activation::LoopEdit::NewOwner
+    ) {
         let mut recorded = crate::value_origins::ValueOrigins::default();
         let ordinary = classify_change_for_owner_with_value_origins(
             site.clone(),
@@ -980,7 +991,23 @@ fn classify_change_for_owner_inner<'a>(
             Some(memo) => memo.caller_chain_cut(owner, owners),
             None => helper_caller_chain_cut(owner, owners),
         };
+    // #21456: likewise, whether code that ripr does not follow leads from a test
+    // to the owner. A witness the bounded routes name keeps its own limitation.
+    let caller_reach = (related_candidates.is_empty() && helper_callers.is_empty())
+        .then(|| {
+            related
+                .as_deref_mut()
+                .and_then(|memo| memo.caller_reach(owner))
+        })
+        .flatten()
+        .filter(|_| !has_named_reach_witness(owner, owners, all_tests));
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
+    // A warning or log message is no part of a result, and none of these tests
+    // looks at one. A number such as `stacklevel=2` has its own rule (#9226).
+    let only_a_message = !old_line_text.is_some_and(|old| integer_literal_swap(old, line_text))
+        && owner_source.is_some_and(|source| only_emits_a_message(source, line, old_line_text))
+        && !related_candidates.iter().any(watches_messages);
+    let focus = focus.for_message_call(only_a_message);
     // #16975: an edit inside a module-level data table is reached through the
     // same-file functions that read the table, as reach only.
     if let Some(source) = owner_source.filter(|_| owner.is_module_owner()) {
@@ -1079,7 +1106,7 @@ fn classify_change_for_owner_inner<'a>(
     // assertion is the credited oracle.
     let mut imported_call = false;
     let mut module_constant = ModuleConstantEvidence::default();
-    let module_value = if owner.is_module_owner() && no_behavior.sole_line_replacement {
+    let mut module_value = if owner.is_module_owner() && no_behavior.sole_line_replacement {
         module_constant = owner_source
             .map(|source| {
                 module_constant_evidence(
@@ -1148,6 +1175,30 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         Vec::new()
     };
+    let mut distinct_text = false;
+    if module_value.is_empty()
+        && let Some(used) = no_behavior.distinct_text
+        // The text says where the value came from. A related test of the same
+        // file, or an import of the package, says that these tests run this
+        // project at all.
+        && (used.imports_package
+            || related_candidates
+                .iter()
+                .any(|candidate| candidate.test.file == used.test_file))
+        && let Some((test, assertion)) = all_tests
+            .iter()
+            .find_map(|test| Some((test, used.assertion(test)?)))
+    {
+        distinct_text = true;
+        module_value.push(ModuleValueCredit {
+            test,
+            assertion,
+            constant: owner.name.clone(),
+            old: used.old.clone(),
+            new: used.new.clone(),
+            reader: None,
+        });
+    }
     let bool_credit = if no_behavior.sole_line_replacement {
         owner_source.and_then(|source| {
             let module_owner = owners
@@ -1305,7 +1356,7 @@ fn classify_change_for_owner_inner<'a>(
     }
     for credit in module_value
         .iter()
-        .filter(|credit| module_constant.string_pin(credit.assertion).is_some())
+        .filter(|credit| distinct_text || module_constant.string_pin(credit.assertion).is_some())
     {
         if let Some(row) = related.iter_mut().find(|row| {
             row.file == credit.test.file
@@ -1526,7 +1577,7 @@ fn classify_change_for_owner_inner<'a>(
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
                 text: credit.assertion.text.clone(),
-                kind: if module_constant.string_pin(credit.assertion).is_some() {
+                kind: if distinct_text || module_constant.string_pin(credit.assertion).is_some() {
                     credit.assertion.oracle_kind.clone()
                 } else {
                     OracleKind::ExactValue
@@ -1732,6 +1783,12 @@ fn classify_change_for_owner_inner<'a>(
             caller_chain_cut_limit(owner, &related_candidates, caller_chain_cut, method_caller)
         })
         .or_else(|| {
+            caller_reach
+                .as_ref()
+                .filter(|_| related_candidates.is_empty())
+                .map(|reach| caller_reach_limit(owner, reach))
+        })
+        .or_else(|| {
             module_object_rebind_limit(
                 line_text,
                 old_line_text,
@@ -1837,8 +1894,10 @@ fn classify_change_for_owner_inner<'a>(
     // module-value credit, which lifts only the limit its own reading answers.
     .filter(|limit| {
         module_value.is_empty()
+            // No replacement holds the text, so none can have supplied it.
             || (limit.evidence != LAMBDA_LIMIT_EVIDENCE
-                && !(imported_call && limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
+                && !(distinct_text && limit.kind == StaticLimitKind::MockedModule)
+                && !((imported_call || distinct_text) && limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
                 && !owner.decorators.iter().any(|decorator| {
                     limit.evidence == format!("static_limit decorator_indirection: `{decorator}`")
                 }))
@@ -1853,7 +1912,9 @@ fn classify_change_for_owner_inner<'a>(
                 missing: "Static limit `missing_import_graph`: the module string changed, but the preview adapter cannot resolve a reached reader and a deciding assertion under its binding, activation and value limits. The consumer path is unknown.".to_string(),
             })
     })
-    .or_else(&fallback_limits);
+    // Every one of these limits says how the test reaches the line is not
+    // known; a text only that line supplies answers it.
+    .or_else(|| (!distinct_text).then(&fallback_limits).flatten());
     // #15490: a plain `@property` getter that membership-tests `self.<attr>`
     // is an indirection only until the membership rule names an altered
     // member no constructed instance carries; that gap is the finding.
@@ -2002,9 +2063,9 @@ fn classify_change_for_owner_inner<'a>(
         )
     });
     // The credited assertion can read a stand-in its own test assigned over
-    // the owner (#17969).
+    // the owner (#17969). No stand-in holds a text that only the line holds.
     let static_limit = static_limit.or_else(|| {
-        if strongest_strength < OracleStrength::Strong.rank() {
+        if distinct_text || strongest_strength < OracleStrength::Strong.rank() {
             return None;
         }
         if alignment.observes() {
@@ -2242,6 +2303,14 @@ fn classify_change_for_owner_inner<'a>(
             source,
             &related_candidates,
             &focus,
+            || {
+                super::constant_arithmetic::owner_paths_enumerated(
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    (owners, all_tests),
+                )
+            },
         )
     });
     let property_member_gap = property_member_gap.or(identity_gap);
@@ -2887,6 +2956,19 @@ fn classify_change_for_owner_inner<'a>(
                     line,
                     &related_candidates,
                     &focus,
+                )
+            })
+            .or_else(|| {
+                // #21907: an argument that only sets an attribute of the
+                // error, which no assertion reads.
+                message_pin::silent_argument::python_silent_argument_gap(
+                    (line_text, old_line_text),
+                    owner,
+                    owner_source,
+                    line,
+                    &related_candidates,
+                    &focus,
+                    (owners, all_tests),
                 )
             })
         })
@@ -4407,14 +4489,46 @@ fn classify_change_for_owner_inner<'a>(
     // collection, so it may already catch a return-value edit. Same handling
     // as the boundary case: the verdict stays, the repair is withheld and the
     // assertion is disclosed.
-    let uncredited_membership_assertion = (uncredited_boundary_assertion.is_none()
+    // A test whose calls all skip the changed line checks nothing there, so
+    // the input that reaches the line is what is missing (#21981).
+    let mut uncredited_membership_assertion = None;
+    let mut membership_arm_gap = None;
+    if uncredited_boundary_assertion.is_none()
         && static_limit.is_none()
         && matches!(class, ExposureClass::WeaklyExposed)
-        && matches!(family, ProbeFamily::ReturnValue))
-    .then(|| {
-        super::uncredited_membership::uncredited_membership_assertion(owner, &related_candidates)
-    })
-    .flatten();
+        && matches!(family, ProbeFamily::ReturnValue)
+    {
+        for (candidate, assertion) in super::uncredited_membership::uncredited_membership_assertions(
+            owner,
+            &related_candidates,
+        ) {
+            let gap = owner_source.and_then(|source| {
+                guard_activation::one_test_guarded_arm_gap(owner, source, line, candidate, &focus)
+            });
+            if gap.is_none() {
+                uncredited_membership_assertion = Some((candidate.test.name.clone(), assertion));
+                membership_arm_gap = None;
+                break;
+            }
+            membership_arm_gap = membership_arm_gap.or(gap);
+        }
+    }
+    if let Some(gap) = &membership_arm_gap {
+        missing.clear();
+        // No input is named where none runs the line (#20142).
+        let advice = if gap.no_input_runs {
+            String::new()
+        } else {
+            format!(
+                " Add a test input that satisfies `{}` and assert the exact result.",
+                gap.discriminator
+            )
+        };
+        missing.push(format!(
+            "No related test call runs the changed line in `{}`: {}.{advice}",
+            owner.name, gap.reason
+        ));
+    }
     let repair_withheld_by_existing_assertion =
         uncredited_boundary_assertion.is_some() || uncredited_membership_assertion.is_some();
     if let Some((test_name, assertion)) = &uncredited_membership_assertion {
@@ -4472,6 +4586,18 @@ fn classify_change_for_owner_inner<'a>(
                 ));
             }
             facts
+        } else if let Some(gap) = &membership_arm_gap {
+            Some(gap)
+                .filter(|gap| !gap.no_input_runs)
+                .map(|gap| {
+                    MissingDiscriminatorFact::equality_spelled(
+                        gap.discriminator.clone(),
+                        gap.reason.clone(),
+                        flow_sink.clone(),
+                    )
+                })
+                .into_iter()
+                .collect()
         } else if let Some(reading) = module_read {
             vec![MissingDiscriminatorFact {
                 value: format!("{} == {}", reading.call, reading.new),
@@ -5221,15 +5347,33 @@ fn classify_change_for_owner_inner<'a>(
     if missing.first() == Some(&output_not_observed_missing(owner))
         && let Some(row) = unconfirmed_strong_row(&related, &related_candidates)
     {
-        missing[0] = format!(
-            "A strong Python oracle reaches `{}`, but {}. Break the changed line and run `{}` ({}:{}); if it still passes, check that a test runs `{}`, and add an assertion that fails when the line is wrong.",
-            owner.name,
-            crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
-            row.name,
-            super::normalized_path(&row.file),
-            row.line,
-            owner.name
-        );
+        missing[0] = match class_no_related_test_names(owner, &related_candidates, all_tests) {
+            // #22984: `x.process(...)` relates a test of any class with a
+            // `process`. Running one of those tests would answer nothing.
+            Some((class, Some(file))) => format!(
+                "The related tests call a method named `{}`, but none of their files imports `{class}`, so they may run another class. `{file}` imports `{class}`, but {}. Break the changed line and run the tests in `{file}`; if they still pass, add an assertion there that fails when the line is wrong.",
+                owner.name,
+                crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
+            ),
+            Some((class, None)) => format!(
+                "`{}` ({}:{}) calls a method named `{}`, but ripr found no test file that imports `{class}`, so it may run another class, and {}. Break the changed line and run the tests; if none fails, add a test that calls `{}` on a `{class}`.",
+                row.name,
+                super::normalized_path(&row.file),
+                row.line,
+                owner.name,
+                crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
+                owner.name,
+            ),
+            None => format!(
+                "A strong Python oracle reaches `{}`, but {}. Break the changed line and run `{}` ({}:{}); if it still passes, check that a test runs `{}`, and add an assertion that fails when the line is wrong.",
+                owner.name,
+                crate::domain::PYTHON_UNCONFIRMED_ORACLE_MARKER,
+                row.name,
+                super::normalized_path(&row.file),
+                row.line,
+                owner.name
+            ),
+        };
     }
     evidence.extend(
         stale_raised_type_pins
@@ -5300,19 +5444,27 @@ fn classify_change_for_owner_inner<'a>(
             } else {
                 "fails"
             };
-            evidence.push(format!(
-                "{prefix}: `{}` {} -> {}{} {outcome} `{}` ({})",
-                credit.constant,
-                credit.old,
-                credit.new,
-                credit
-                    .reader
-                    .as_ref()
-                    .map(|reader| format!(" through `{reader}`"))
-                    .unwrap_or_default(),
-                credit.assertion.text,
-                test.name
-            ));
+            evidence.push(if distinct_text {
+                format!(
+                    "distinct_text: the project writes the compared text only on this line; \
+                     `{}` holds only while the line supplies it ({})",
+                    credit.assertion.text, test.name
+                )
+            } else {
+                format!(
+                    "{prefix}: `{}` {} -> {}{} {outcome} `{}` ({})",
+                    credit.constant,
+                    credit.old,
+                    credit.new,
+                    credit
+                        .reader
+                        .as_ref()
+                        .map(|reader| format!(" through `{reader}`"))
+                        .unwrap_or_default(),
+                    credit.assertion.text,
+                    test.name
+                )
+            });
         }
         if let Some(reading) = module_constant
             .weak_reads
@@ -5421,7 +5573,7 @@ fn classify_change_for_owner_inner<'a>(
             ));
         } else if let Some(credit) = module_value.iter().find(|credit| {
             std::ptr::eq(credit.test, test)
-                && module_constant.string_pin(credit.assertion).is_some()
+                && (distinct_text || module_constant.string_pin(credit.assertion).is_some())
         }) {
             evidence.push(format!(
                 "test_oracle: {} strong ({})",
