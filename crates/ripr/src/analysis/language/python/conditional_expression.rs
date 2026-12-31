@@ -26,6 +26,7 @@ use super::guard_activation::{GuardedArmGap, condition_holds, name_may_be_reboun
 use super::module_constants::PythonModuleConstant;
 use super::related_tests::PythonRelatedCandidate;
 use super::term_activation::strong_assertion_observes;
+use super::version_run::compares_whole_results;
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact;
 
@@ -156,8 +157,8 @@ pub(super) fn python_conditional_expression_gap(
 
 /// Whether the edit changes one arm of a conditional expression and the strong
 /// related calls show which arm they take: all of them take the other one, or
-/// one in a test of `unread`, whose result a strong assertion compares, takes
-/// the changed one. The tests outside `unread` were run on both versions and do
+/// one in a test of `unread`, whose whole result a strong assertion compares,
+/// takes the changed one. The tests outside `unread` were run on both versions and do
 /// not notice the edit. The condition did not move, so no input on its limit is
 /// missing, and the readers of the arm judge the edit.
 pub(super) fn edits_an_arm_the_calls_settle(
@@ -190,8 +191,13 @@ pub(super) fn edits_an_arm_the_calls_settle(
         if !rows.is_empty() && !gaps && rows.iter().all(|row| truth(row) == Some(!runs_when)) {
             return Some(true);
         }
-        Some(calls(unread).0.into_iter().any(|row| {
-            truth(&row) == Some(runs_when) && strong_assertion_observes(owner, unread, focus, row)
+        let whole: Vec<_> = unread
+            .iter()
+            .filter(|candidate| compares_whole_results(owner, candidate.test))
+            .copied()
+            .collect();
+        Some(calls(&whole).0.into_iter().any(|row| {
+            truth(&row) == Some(runs_when) && strong_assertion_observes(owner, &whole, focus, row)
         }))
     };
     read().unwrap_or(false)

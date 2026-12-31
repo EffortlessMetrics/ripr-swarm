@@ -182,7 +182,15 @@ fn a_changed_arm_is_no_moved_limit() -> Result<(), String> {
             "assert cap(5) % 6 == 3\n    assert cap(2) == 0",
             ExposureClass::Exposed,
         ),
-        // A loop is not run, so the comparison decides.
+        // A loop is run item by item.
+        (
+            "for n, wanted in [(5, 3), (2, -1)]:\n        assert cap(n) > wanted",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert sorted([cap(5), 0])[0] == 0\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
         (
             "for n, wanted in [(5, 15), (2, 0)]:\n        assert cap(n) == wanted",
             ExposureClass::Exposed,

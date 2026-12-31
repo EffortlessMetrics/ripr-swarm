@@ -165,12 +165,13 @@ bind:
   predicate boundary rule and a conditional expression keeps its own
   unreached-arm reading (#9184); the guard walk applies when neither names a
   gap. An edit of one arm of a conditional expression moves no limit (#23493).
-  Related tests that hold only assignments, calls and assertions are run on
+  Related tests that hold only assignments, calls, assertions and loops are run on
   both versions: the predicate boundary rule does not apply when an assertion
   holds on the new version and fails on the old one, whatever the condition,
   and a test whose assertions all hold on both gives no credit. For the tests
-  that cannot be run, the rule does not apply when a strong call whose result a
-  strong assertion compares takes the changed arm. It does not apply either
+  that cannot be run, the rule does not apply when a strong call whose whole
+  result (not `sorted(f(9))` or `f(9)[0]`) a strong assertion compares takes the
+  changed arm. It does not apply either
   when all strong calls are read and take the other arm. There the condition is
   read as a parameter, `not` before one, a comparison, or such tests joined by
   `and`; a comment at the end of the line is left out. A `raise` in the arm is read the same way: a message assertion on
