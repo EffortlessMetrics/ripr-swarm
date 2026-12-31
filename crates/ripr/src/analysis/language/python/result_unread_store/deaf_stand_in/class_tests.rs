@@ -72,6 +72,10 @@ fn a_stub_class_that_may_read_the_argument_keeps_the_credit() -> Result<(), Stri
             inline,
         ),
         (
+            "import sys\n\n\nclass Stub:\n    def get(self, x):\n        return sys._getframe().f_locals[\"x\"]",
+            inline,
+        ),
+        (
             "class Stub:\n    def get(*args):\n        return args[1]",
             inline,
         ),
@@ -120,7 +124,14 @@ fn a_method_that_may_be_replaced_keeps_the_credit() -> Result<(), String> {
             DEAF,
             "c = Stub()\nc.get = lambda x: x\nassert load(c, 1) == 1",
         ),
-        (DEAF, "c = Stub()\nprepare(c)\nassert load(c, 1) == 1"),
+        (
+            "class Stub:\n    def get(self, x):\n        return 5\n\n\ndef prepare(c):\n    setattr(c, \"get\", lambda x: x)",
+            "c = Stub()\nprepare(c)\nassert load(c, 1) == 1",
+        ),
+        (
+            "class Stub:\n    def get(self, x):\n        return 5\n\n\nexec(\"Stub.get = lambda self, x: x\")",
+            inline,
+        ),
         (
             "class Real:\n    def get(self, x):\n        return x\n\n\nclass Stub:\n    def get(self, x):\n        return 5",
             "Stub = Real\nassert load(Stub(), 1) == 1",

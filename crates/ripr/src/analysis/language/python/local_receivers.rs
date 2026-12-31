@@ -115,6 +115,12 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
             .map(|statement| (statement.range(), member_writes(statement)))
             .collect()
     };
+    // `exec("Stub.get = ..")` writes what no statement shows.
+    let mut runs_text = false;
+    visit_exprs_in_statements(statements, &mut |expr| {
+        runs_text |= matches!(expr, Expr::Name(name)
+            if matches!(name.id.as_str(), "exec" | "eval"));
+    });
     let mut classes = Vec::new();
     for class in plain {
         let Some(members) = binding_counts(&class.body) else {
@@ -176,9 +182,10 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
             methods,
             intercepted: intercepted_attributes(&class.body),
             deaf: deaf_methods(class, &members, &builtin_decorators, |method| {
-                writes
-                    .iter()
-                    .any(|(_, written)| written.may_replace(method))
+                runs_text
+                    || writes
+                        .iter()
+                        .any(|(_, written)| written.may_replace(method))
             }),
         });
     }
@@ -243,6 +250,8 @@ fn deaf_methods(
             };
             let mut parameters = argument_names(args);
             parameters.retain(|parameter| Some(parameter.as_str()) != instance);
+            // `sys._getframe()` and `inspect.currentframe()` show the arguments.
+            parameters.extend(["sys".to_string(), "inspect".to_string()]);
             members.get(name.as_str()) == Some(&1)
                 && names_none_of(&parameters, |visit| {
                     visit_exprs_in_statements(body, &mut |expr| visit(expr));
