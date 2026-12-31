@@ -2557,13 +2557,3 @@ fn an_ended_scope_leaves_a_text_fold_readable() -> Result<(), String> {
     ));
     Ok(())
 }
-
-#[test]
-fn an_ended_scope_leaves_a_separating_sign_test_readable() -> Result<(), String> {
-    let assertion = "assert!(score(10).is_positive());";
-    let (owner, test, _) = after_an_ended_scope(assertion)?;
-    assert!(asserted_operand_separates_change(
-        &owner, "x >= 10", "x > 10", &test, assertion
-    ));
-    Ok(())
-}

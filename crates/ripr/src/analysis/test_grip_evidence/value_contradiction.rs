@@ -1969,7 +1969,10 @@ pub(in crate::analysis) fn asserted_operand_separates_change(
     if before == after || current.matches(after).count() != 1 {
         return false;
     }
-    if crate::analysis::extract::test_binds_an_asserted_or_every_call(test, &owner.name)
+    if test
+        .let_bindings
+        .iter()
+        .any(|binding| binding.name == owner.name)
         || body_declares_same_name_fn(test, &owner.name)
         || body_imports_same_name(test, &owner.name)
     {
