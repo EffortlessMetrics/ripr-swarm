@@ -52,6 +52,9 @@ pub struct RiprConfig {
     pub source_text: Option<String>,
     /// Presence of the typed language selection, even if its value equals the default.
     pub(crate) languages_enabled_explicit: bool,
+    /// Presence of an authored `suppressions.path` (or empty `[suppressions]` with
+    /// no path does not set this).
+    pub(crate) suppressions_path_explicit: bool,
     /// Advice about an accepted file, separate from effective policy: migration
     /// for legacy spellings, and settings that have no effect (#17526).
     pub(crate) load_warnings: Vec<String>,
@@ -124,6 +127,10 @@ impl RiprConfig {
 
     pub(crate) fn source_path(&self) -> Option<&Path> {
         self.source_path.as_deref()
+    }
+
+    pub(crate) fn suppressions_path_explicit(&self) -> bool {
+        self.suppressions_path_explicit
     }
 }
 
@@ -983,6 +990,7 @@ impl RiprConfig {
             source_path: _,
             source_text: _,
             languages_enabled_explicit: _,
+            suppressions_path_explicit: _,
             load_warnings: _,
             verification_contract_decision: _,
         } = self;
@@ -1364,6 +1372,12 @@ impl RiprConfig {
                 role: ConfigIdentityRole::Excluded,
                 value: None,
                 note: "selects language edit advice; effective languages are captured separately",
+            },
+            ConfigIdentityField {
+                name: "suppressions_path_explicit",
+                role: ConfigIdentityRole::Excluded,
+                value: None,
+                note: "whether suppressions.path was authored in ripr.toml",
             },
             ConfigIdentityField {
                 name: "load_warnings",

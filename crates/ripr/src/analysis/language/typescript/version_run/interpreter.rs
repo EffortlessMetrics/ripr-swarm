@@ -2,7 +2,7 @@
 //! over literal values.
 //!
 //! The reader has no notion of a failure it can describe: whatever it does
-//! not model (an import, a class that changes its objects, a write to module
+//! not model (a package, a class that changes its objects, a write to module
 //! state) is `None`, and the caller keeps its verdict.
 
 use super::budget;
@@ -11,6 +11,7 @@ use super::collections;
 use super::pattern::Pattern;
 use super::values::{BARE, Func, Role, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, prototype_of, text};
 use oxc_ast::ast::*;
+use oxc_span::GetSpan;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -24,7 +25,9 @@ pub(super) enum Binding<'a> {
     Pending(&'a Expression<'a>),
     /// A function declaration.
     Function(&'a Function<'a>),
-    /// A name the reader does not follow: an import, a parameter of the test
+    /// A named import: the frame of the module and the name it exports.
+    Import(usize, &'a str),
+    /// A name the reader does not follow: a package, a parameter of the test
     /// callback, a `let` something assigns.
     Unread,
 }
@@ -34,6 +37,17 @@ struct Frame<'a> {
     parent: Option<usize>,
     /// Module or test-scope state, or a finished call's: never written.
     lasting: bool,
+    exports: Vec<Export<'a>>,
+}
+
+/// What a module hands out.
+pub(super) enum Export<'a> {
+    /// The exported name and the module's own name for it.
+    Own(&'a str, &'a str),
+    /// `export { a as b } from "./c"`: the name, the frame, its name there.
+    From(&'a str, usize, &'a str),
+    /// `export * from "./c"`.
+    Star(usize),
 }
 
 /// How a statement ended.
@@ -63,6 +77,9 @@ pub(super) struct Run<'a> {
     /// An `async` function threw it: the promise is rejected, and only an
     /// `await` throws it on.
     rejected: bool,
+    /// The changed statement, and whether it ran.
+    pub(super) changed: Option<oxc_span::Span>,
+    pub(super) changed_ran: bool,
     /// Whether a loop statement ran. The credit reading leaves loops out.
     pub(super) looped: bool,
     /// Built-in globals the run read.
@@ -94,6 +111,8 @@ impl<'a> Run<'a> {
             owner_calls: Vec::new(),
             thrown: None,
             rejected: false,
+            changed: None,
+            changed_ran: false,
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
             shared_holds_more: false,
@@ -113,8 +132,57 @@ impl<'a> Run<'a> {
             names,
             parent,
             lasting,
+            exports: Vec::new(),
         });
         self.frames.len() - 1
+    }
+
+    /// Adds what another module supplies to the module in `frame`.
+    pub(super) fn link_module(
+        &mut self,
+        frame: usize,
+        names: Vec<(&'a str, Binding<'a>)>,
+        exports: Vec<Export<'a>>,
+    ) -> Option<()> {
+        let frame = self.frames.get_mut(frame)?;
+        frame.names.extend(names);
+        frame.exports = exports;
+        Some(())
+    }
+
+    /// The names the scope in `frame` holds.
+    pub(super) fn names_of(&self, frame: usize) -> Vec<(&'a str, Binding<'a>)> {
+        self.frames
+            .get(frame)
+            .map(|scope| scope.names.clone())
+            .unwrap_or_default()
+    }
+
+    /// The value the module in `frame` exports as `name`.
+    fn exported(&mut self, frame: usize, name: &str, depth: usize) -> Option<Value<'a>> {
+        budget::spend(1)?;
+        if depth > 8 {
+            return None;
+        }
+        let mut own = None;
+        let mut elsewhere = Vec::new();
+        for export in &self.frames.get(frame)?.exports {
+            match export {
+                Export::Own(exported, local) if *exported == name => own = Some(*local),
+                Export::From(exported, from, there) if *exported == name => {
+                    let (from, there) = (*from, *there);
+                    return self.exported(from, there, depth + 1);
+                }
+                Export::Star(from) if name != "default" => elsewhere.push(*from),
+                _ => {}
+            }
+        }
+        if let Some(local) = own {
+            return self.read(local, frame);
+        }
+        elsewhere
+            .into_iter()
+            .find_map(|from| self.exported(from, name, depth + 1))
     }
 
     /// Reads the owner `name` of the module in `frame` and starts recording
@@ -208,6 +276,7 @@ impl<'a> Run<'a> {
         let value = match scope.names.get(slot)?.1.clone() {
             Binding::Value(value) => value,
             Binding::Unread => return None,
+            Binding::Import(module, exported) => return self.exported(module, exported, 0),
             Binding::Function(function) => self.function(function, at)?,
             Binding::Pending(initializer) => {
                 // An initializer that reads itself finds no value.
@@ -424,6 +493,7 @@ impl<'a> Run<'a> {
 
     fn statement(&mut self, statement: &'a Statement<'a>, frame: usize) -> Option<Flow<'a>> {
         budget::spend(1)?;
+        self.changed_ran |= self.changed == Some(statement.span());
         match statement {
             Statement::ExpressionStatement(expression) => {
                 self.value(&expression.expression, frame)?;
@@ -468,6 +538,10 @@ impl<'a> Run<'a> {
                 let ForStatementLeft::VariableDeclaration(left) = &each.left else {
                     return None;
                 };
+                // A `var` lives on after the loop, and may be a parameter.
+                if left.kind.is_var() {
+                    return None;
+                }
                 let [declarator] = left.declarations.as_slice() else {
                     return None;
                 };

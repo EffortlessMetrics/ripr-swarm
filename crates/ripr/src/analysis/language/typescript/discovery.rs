@@ -643,7 +643,7 @@ fn path_parts(path: &Path) -> Vec<String> {
 /// Resolve the relative specifier `value` lexically from the directory of the
 /// root-relative `file`, returning its root-relative components, or `None`
 /// when it is not relative or leaves the root.
-fn resolve_relative_specifier(file: &Path, value: &str) -> Option<Vec<String>> {
+pub(super) fn resolve_relative_specifier(file: &Path, value: &str) -> Option<Vec<String>> {
     if !(value == "." || value == ".." || value.starts_with("./") || value.starts_with("../")) {
         return None;
     }
@@ -677,7 +677,9 @@ fn names_alias_component(haystack: &str, needle: &str) -> bool {
         haystack[start + needle.len()..]
             .chars()
             .next()
-            .is_none_or(|next| !(next.is_alphanumeric() || matches!(next, '_' | '-' | '$' | '@')))
+            .is_none_or(|next| {
+                !(crate::analysis::is_name_letter(next) || matches!(next, '_' | '-' | '$' | '@'))
+            })
     })
 }
 

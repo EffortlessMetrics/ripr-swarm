@@ -113,6 +113,7 @@ fn a_place_without_a_value_or_an_array_two_names_hold_is_not_read() {
         "((m) => { m.forEach((v, k) => m.set(2, v)); return m.size; })(new Map([[1, 5], [2, 6]]))",
         "((m) => { for (const k of m.keys()) { m.set(k + 1, 0); } return 1; })(new Map([[1, 5]]))",
         "Object.create(null).toString()",
+        "((a) => { for (var a of [1]) {} return a; })(2)",
         "1n + 1",
         "+1n",
         "Math.floor(1n)",
@@ -482,6 +483,16 @@ fn a_pattern_finds_what_javascript_finds() {
 
 /// The reading of one edit: `@@` in `source` stands for `old`, then `new`.
 fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> Option<Unseen> {
+    versions((source, old, new), test, observed, |_, _| None)
+}
+
+/// [`unseen`] with a way to load the files `m.ts` and its test import.
+fn versions(
+    (source, old, new): (&str, &str, &str),
+    test: &str,
+    observed: &[&str],
+    load: impl Fn(&Path, &str) -> Option<(PathBuf, String)> + Send + 'static,
+) -> Option<Unseen> {
     let line = source.lines().position(|line| line.contains("@@"))?;
     let start: usize = source.split_inclusive('\n').take(line).map(str::len).sum();
     let text = source.lines().nth(line)?;
@@ -497,6 +508,9 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
                 .find(&format!("expect({text}"))
                 .and_then(|at| u32::try_from(at + "expect(".len()).ok()),
             by_content: true,
+            throws: text.starts_with("() =>"),
+            expected: None,
+            computed: None,
         });
     }
     change_is_unseen(
@@ -504,9 +518,11 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
             file: PathBuf::from("m.ts"),
             name: "f".to_string(),
             old_source: source.replace("@@", old),
+            before_edit: None,
             new_source: source.replace("@@", new),
             old_line: span(old)?,
             new_line: span(new)?,
+            load: Box::new(load),
         },
         vec![ObservingFile {
             path: PathBuf::from("m.test.ts"),
@@ -679,6 +695,52 @@ fn a_pattern_captures_what_javascript_captures() {
 }
 
 #[test]
+fn a_table_driven_test_is_read_one_row_at_a_time() {
+    let source = "export function f(n: number) {\n  return @@;\n}\n";
+    let read = |test: &str, observed: &str| {
+        let test = format!("import {{ f }} from \"./m\";\n{test}\n");
+        unseen(source, "n * 2", "n * 3", &test, &[observed]).is_some()
+    };
+    for (rows, value) in [("[0, 0]", true), ("[0, 5]", false)] {
+        for test in [
+            format!("for (const n of {rows}) {{ it(\"t\", () => {{ expect(f(n)).toBe(0); }}); }}"),
+            format!("{rows}.forEach((n) => {{ it(\"t\", () => {{ expect(f(n)).toBe(0); }}); }});"),
+            format!(
+                "const rows = {rows};\nit.each(rows)(\"%i\", (n) => {{ expect(f(n)).toBe(0); }});"
+            ),
+        ] {
+            assert_eq!(read(&test, "f(n)"), value, "{test}");
+        }
+    }
+    let names = "for (const n in { 0: 1 }) { it(\"t\", () => { expect(f(Number(n))).toBe(0); }); }";
+    assert!(read(names, "f(Number(n))"));
+    // The test changes the row before the assertion reads it.
+    for change in ["row.push(1);", "row[0] = 1;"] {
+        assert!(!read(
+            &format!(
+                "for (const row of [[0]]) {{ it(\"t\", () => {{ {change} expect(f(row.length)).toBe(0); }}); }}"
+            ),
+            "f(row.length)"
+        ));
+        assert!(!read(
+            &format!(
+                "for (const row of [[0]]) {{ it(\"t\", () => {{ {change} expect(f(row[0])).toBe(0); }}); }}"
+            ),
+            "f(row[0])"
+        ));
+    }
+    assert!(!read(
+        "for (let n of [0]) { it(\"t\", () => { n = 5; expect(f(n)).toBe(0); }); }",
+        "f(n)"
+    ));
+    // A table the reader cannot run gives no answer.
+    assert!(!read(
+        "for (const n of load()) { it(\"t\", () => { expect(f(n)).toBe(0); }); }",
+        "f(n)"
+    ));
+}
+
+#[test]
 fn a_table_row_reads_only_the_imported_owner() {
     let source = "export function f(n: number) {\n  return @@;\n}\n";
     let row = "import { f } from \"./m\";\nit.each([[0, 0]])(\"%i\", (n, want) => { expect(f(n)).toBe(want); });\n";
@@ -716,6 +778,79 @@ fn an_edit_that_changes_nothing_is_not_called_unseen() {
     let source = "export function f(n: number) {\n  return @@;\n}\n";
     let test = "import { f } from \"./m\";\nit(\"c\", () => { expect(f(3)).toBe(6); });\n";
     assert!(unseen(source, "n + n", "n * 2", test, &["f(3)"]).is_none());
+}
+
+/// Runs the reading with `src/h.ts` beside the owner's file.
+fn unseen_beside(helper: &str, test: &str, observed: &str) -> bool {
+    let helper = helper.to_string();
+    let source = "export function f(a: number, b: number) {\n  return a @@ b;\n}\n";
+    let test = format!("import {{ f }} from \"./m\";\n{test}");
+    versions((source, "+", "-"), &test, &[observed], move |_, name| {
+        (name == "./h").then(|| (PathBuf::from("h.ts"), helper.clone()))
+    })
+    .is_some()
+}
+
+#[test]
+fn an_assertion_that_never_runs_sees_nothing() {
+    let read = |body: &str| {
+        let test = format!("it(\"t\", () => {{\n  const r = f(1, 2);\n{body}\n}});\n");
+        unseen_beside("", &test, "r")
+    };
+    assert!(read("  if (r === 99) expect(r).toBe(3);"));
+    assert!(read("  if (r) return;\n  expect(r).toBe(3);"));
+    assert!(read("  if (r) {\n    return;\n  }\n  expect(r).toBe(3);"));
+    assert!(read("  if (r) {} else { expect(r).toBe(3); }"));
+    // It runs on one version, on both, or nobody can say.
+    assert!(!read("  if (r === 3) expect(r).toBe(3);"));
+    assert!(!read("  if (r === -1) return;\n  expect(r).toBe(3);"));
+    assert!(!read("  if (!r) return;\n  expect(r).toBe(3);"));
+    assert!(!read("  if (process.env.CI) expect(r).toBe(3);"));
+}
+
+#[test]
+fn a_helper_of_the_test_runs_with_the_version_under_test() {
+    let read = |helper: &str, observed: &str| {
+        let test = format!(
+            "import {{ h }} from \"./h\";\nit(\"t\", () => {{ expect({observed}).toBe(3); }});\n"
+        );
+        unseen_beside(helper, &test, observed)
+    };
+    let second = "export const h = (_: number, b: number) => b;\n";
+    assert!(read(second, "h(f(1, 2), 3)"));
+    assert!(!read(second, "h(3, f(1, 2))"));
+    let kind = "export const h = (g: unknown) => (typeof g === \"function\" ? 3 : 0);\n";
+    assert!(!read(kind, "h(() => f(1, 2))"));
+    assert!(!read(
+        "export const h = (g: () => number) => g();\n",
+        "h(() => f(1, 2))"
+    ));
+    // A helper file that this reader cannot follow gives no answer.
+    assert!(!read(
+        "import { x } from \"p\";\nexport const h = x;\n",
+        "h(f(1, 2), 3)"
+    ));
+}
+
+#[test]
+fn a_line_reads_only_the_names_it_takes_from_around_it() {
+    let read = |line: &str| {
+        let file =
+            "import { tidy } from \"./tidy\";\nexport function f(x: any) {\n  return tidy(x);\n}\n";
+        names_from_around(Path::new("m.ts"), file, line).map(|names| names.join(" "))
+    };
+    for (line, names) in [
+        ("return xs.filter((v: any) => v > 1);", Some("xs")),
+        ("return { size: xs.size, n };", Some("xs n")),
+        (
+            "const top = Math.max(...tidy(xs)); f(top as Top);",
+            Some("xs"),
+        ),
+        ("result.push(undefined, gone);", Some("result gone")),
+        ("if (gone) {", None),
+    ] {
+        assert_eq!(read(line).as_deref(), names, "{line}");
+    }
 }
 
 #[test]
@@ -805,6 +940,26 @@ fn state_that_a_returned_closure_keeps_ends_the_reading() {
     let source = "export function f(n: number) {\n  let i = n;\n  return { get: () => (@@ ? 9 : i++), at: () => i };\n}\n";
     let test = "import { f } from \"./m\";\nconst k = f(1);\nit(\"a\", () => { expect(k.get()).toBe(1); });\nit(\"b\", () => { expect(k.get()).toBe(2); });\n";
     assert!(unseen(source, "i > 2", "i > 1", test, &["k.get()"]).is_none());
+}
+
+#[test]
+fn a_second_name_of_a_constant_is_followed_only_while_it_is_read() {
+    let read = |line: &str| {
+        let test = format!(
+            "import {{ f }} from \"./m\";\nconst rows = [1, 2];\nit(\"t\", () => {{\n  const again = rows;\n  {line}\n  expect(f(rows)).toEqual(again);\n}});\n"
+        );
+        unseen(
+            "export function f(items: number[]) {\n  return items.slice(@@);\n}\n",
+            "0, 3",
+            "0, 4",
+            &test,
+            &["f(rows)"],
+        )
+        .is_some()
+    };
+    assert!(read(""));
+    assert!(!read("again.push(3);"));
+    assert!(!read("change(again);"));
 }
 
 /// Loops that never end, or whose values grow without end, over the tested
@@ -967,9 +1122,11 @@ fn two_returned_functions_are_not_read_as_a_difference() {
                 file: PathBuf::from("m.ts"),
                 name: "f".to_string(),
                 old_source: old.to_string(),
+                before_edit: None,
                 new_source: new.to_string(),
                 old_line: 0..old.len() as u32,
                 new_line: 0..new.len() as u32,
+                load: Box::new(|_, _| None),
             },
             &["11".to_string()],
         )
@@ -1117,6 +1274,25 @@ fn a_default_no_test_replaces_can_hide_an_edit() {
     assert!(!reads("f(1, 3)", "a / b"));
     // No default value tells `a * b` from `b * a`.
     assert!(!reads("f(3)", "b * a"));
+}
+
+/// `await expect(Promise.resolve(f(5))).resolves.toBe(true)` compares what the
+/// promise holds, not which promise it is.
+#[test]
+fn a_promise_is_compared_by_what_it_holds() {
+    let observed = Observed {
+        text: "Promise.resolve(f(5))".to_string(),
+        start: None,
+        by_content: false,
+        expected: Some("true".to_string()),
+        computed: None,
+        throws: false,
+    };
+    budget::start();
+    let promise = |flag| [Value::Promise(std::rc::Rc::new(Value::Bool(flag)))];
+    assert!(observed.agree(&promise(true), &promise(true)));
+    assert!(!observed.agree(&promise(false), &promise(true)));
+    assert!(observed.very_one(&promise(false), &promise(true)).is_none());
 }
 
 #[test]

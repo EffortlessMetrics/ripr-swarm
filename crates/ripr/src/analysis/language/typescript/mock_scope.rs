@@ -102,6 +102,7 @@ fn with_candidates<'a>(
         named_limitations_from_spy: context.named_limitations_from_spy.clone(),
         added_guard: context.added_guard.clone(),
         single_line_replacement: context.single_line_replacement,
+        edit_removes_lines: context.edit_removes_lines,
         versions: context.versions.clone(),
         result_reading: std::sync::OnceLock::new(),
         deleted_line: context.deleted_line,

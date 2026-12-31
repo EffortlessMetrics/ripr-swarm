@@ -648,7 +648,9 @@ conditions decide which name is a known non-empty literal under Rule 21.
 The literal says what runs only while the file leaves it as written. One pass
 over the file records how each name is used, and every use is unsafe unless
 listed (an allowlist). For the first-level reading of Rule 13 (the table is not
-empty) the container must be untouched: no member write, `delete`, mutating or
+empty) the container must be untouched: no member write at any depth
+(`rows[0][0] = 3` and `rows[0][1]++` change the table as written as much as
+`rows[0] = [3]` does, #22733), `delete`, mutating or
 unrecognized method call, rebinding, alias, or use as an argument; reads of
 `.length`, index reads, `includes`/`indexOf`/`join`, `slice`/`concat`/`flat`/
 `at`, `push`/`unshift` (which only add), a spread (`[...rows]`), and
@@ -1339,6 +1341,8 @@ way, or the test of an `if` around the throw read a member of the value or
 asked for it. ripr does not follow `switch`, loops and statements before the
 throw (`if (!user) return`), so a guard they made needless still counts
 (amended 2026-12-28, #22004).
+When a caller of the owner is tested, a payload that lists no moved field
+reads `static_unknown` instead ("Tested callers").
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
@@ -1388,6 +1392,44 @@ re-reads the same one-hop local; a literal-vs-literal self-comparison
 stays strong at extraction and the observation guard refuses it credit.
 Whitespace inside a string literal is significant, so
 `expect("ab").toBe("a b")` is not self-comparing.
+
+**Rule 9d. Both sides of an assertion are read through their bindings
+(#20322, #20323).** A strong exact assertion reads `relational_check` / weak
+when the test file binds its two sides so that it passes on both versions:
+
+- *Same owner call.* After every name is replaced by the one value it is
+  bound to, the actual and the expected side are the same expression and
+  contain a call of the owner. `const first = fee(1); const second = fee(1);
+  expect(second).toBe(first)` compares a call with itself. Names are followed
+  through locals, module constants, a `let` with one write in a hook, a
+  one-line helper of the test file, `[..].map((x) => fee(x))`, and the rows
+  of `it.each(cases)` when `cases` is such a list. The owner must read
+  nothing except its arguments on both versions: two calls of an owner that
+  keeps a cache, a counter or a clock can differ, and comparing them is a
+  real check.
+- *A nearer written value.* The asserted name is declared more than once in
+  the test, and the declaration the assertion reads holds a value the test
+  wrote with literals (`const v = fee(10); for (const v of [2]) {
+  expect(v).toBe(2) }`).
+
+A name that is written twice, changed in place, bound by an import, or handed
+to another call while it holds anything but a primitive is not followed, and
+the assertion keeps its reading. So
+does an expected side written with literals, a comparison between two
+different calls (`expect(fee(2)).toBe(fee(1) + 1)`), and a nearest
+declaration that holds the owner's result. The finding names the assertion
+and the reason. Owner: `typescript/asserted_binding_guard.rs`.
+
+The credit goes only when no other use of the owner in the tests may notice
+the edit. Each use must be observed by an assertion ripr judges, dropped, or
+held by a name whose own uses are all of these kinds. A helper that asserts, a
+hook or condition that reads the result, a caller, and a test file ripr does
+not judge keep the credit. So does a call that ripr cannot run to its end on
+both versions (`x.a?.b` to `x.a.b` fails on the new one), and, for `toBe` and
+`strictEqual`, a call that returns an array, an object or `NaN` on either
+version. This rule only takes credit away. The older reading of tests in which
+every assertion compares one call with another is a separate rule and does not
+look at these other uses.
 
 **Rule 9a. Partial-value equality is not exact (#11522).** A `toBe`,
 `toEqual` or `toStrictEqual` reads `relational_check` / weak, not
@@ -1910,6 +1952,30 @@ object's same-named property are not hook-binding writes. Per-call identity is
 shared with Mocha setup-body admission. Existing duplicate-hook/race summaries,
 receiver rebinding and scope resolution retain their independent limits; filtering
 an ineligible hook cannot erase those summaries or add oracle credit.
+
+A receiver built in a setup hook keeps its identity while the test file only reads
+it (#22386). Handing it to a call (`start(users)`), a member read in any spelling
+(`users['repo']`, `(users as any).repo`), a word in a string and an object key of
+that name are reads; a key inside a call named `extend` may be a fixture and is a
+declaration. The receiver is withheld when the syntax tree shows another
+declaration or parameter of the name, a write to it that is not the recorded hook
+write, a write to one of its members by a key that is not written out
+(`users[key] = fake`), a write through its class or prototype, or a listed call that
+may put methods on it: a call named like a mutating call of `Object`, `Reflect` or
+lodash (`assign`, `set`, `merge`), whatever object it is called on, any call on the
+lodash, Sinon or testdouble object, ts-mockito's `spy(users)`,
+`spyOnAllFunctions(users)`, and `spyOn(users, name)`. A write to one named member, or
+a spy on one, withholds only the tests of that member, also when the any-name marker
+hides the file's names. So does a call or `new` of any other function whose first
+argument is the receiver and whose second is the member's name as a plain string
+(`s(users, 'save')`) or an object literal that gives the member a value other than a
+literal (`patch(users, { save: fake })`), unless it is one that only reads, such as
+`expect`, `get`, `hasOwn` or `toHaveBeenCalledWith`. These withhold only the tests
+whose text has the receiver's name, in a comment or string as well. A bracket write whose object has no name
+(`vi.mocked(users)['save'] = fake`) counts for every receiver that the test mentions.
+A written member is not reached through another method of the class either.
+A function that replaces methods on an object it is handed in any other form is not
+read, the same as for a receiver built in the test body.
 
 Candidates come from the first non-empty tier:
 
@@ -2736,7 +2802,11 @@ key, may write every member of `x`. The target must be rooted at an
 identifier, so `Object.assign({}, defaults, options)` records nothing. A
 write to the loader (`Module.prototype.require = ...`) anywhere in the file
 can hand a later `require` a substitute module, so it replaces every member
-of every object. A write to the CommonJS module table
+of every object. So does a write to `Module._load` or
+`Module._resolveFilename`, or a stub that names one of them (#22594). Two
+writes replace nothing: the saved loader put back, and a function that answers
+only requests equal to bare package names (`request === 'vscode'`) and returns
+the saved loader's call for all others. A write to the CommonJS module table
 (`require.cache[key] = ...`) does so for an owner whose module `key` may name
 (#21706). The table is keyed by absolute resolved file names, so a key is
 ruled out only when it is read as a relative or bare string whose last
@@ -5153,27 +5223,48 @@ tells the versions apart, with both results.
 
 The reading covers literals (`bigint` too), operators, templates, arrays,
 objects, destructuring, defaults, `const` and `let` locals, `if`, `switch`,
-`for`, `for..of`, `while`, `try` with `catch` and `finally`, callbacks,
-`arguments`, other functions and constants of the same file, common string,
-array, `Math`, `Number`, `Object`, `JSON.stringify` and `Symbol.for`
-functions, `Map` and `Set`, `instanceof` for the built-in classes, `match`,
-and regular expressions without look-behind, named groups or back-references,
-over ASCII text. An array or an object is written to only while no other name
-holds it. A `Map` or a `Set` is written to only by the call that made it, so
-no assertion depends on what an earlier one did. The time in `new Date()` is a
-number the reading does not know.
+`for`, `for..of`, `while`, `try` with `catch` and `finally`, `throw`,
+callbacks, `arguments`, other functions and constants of the same file and of
+the files it imports by a relative path, common string, array, `Math`,
+`Number`, `Object`, `JSON.stringify` and `Symbol.for` functions, `Map` and
+`Set`, `instanceof` and `Object.prototype.toString` for the built-in classes,
+`match`, and regular expressions without look-behind, named groups or
+back-references, over ASCII text. An array or an object is written to only
+while no other name holds it. A `Map` or a `Set` is written to only by the
+call that made it, so no assertion depends on what an earlier one did. The
+time in `new Date()` is a number the reading does not know.
 
-In the test it follows locals, module constants and table rows. A call of
-`Boolean(...)` is read like `!!(...)` (#21991). A file that writes, declares,
-renames or patches a built-in, or imports a local module for its effect
-alone, is not read. Where the reading grants credit for one written call
-(#22276, #22299), it uses no named built-in but `Boolean`. Everything
-else ends the reading and the class stays as it was: an import the function
-uses, `this`, `new` of a class of the project, an uncaught `throw`, a clock or random number, module state that is
+An assertion on a thrown error compares the class and what its constructor
+was given. `toBe` on an array or an object asks whether it is the very one the
+test names, and the answer must be the same on both versions.
+
+In the test it follows locals, module constants and tables. A `let` that the
+test assigns more than once holds what the last assignment above the
+assertion gave it. The tables are `for..of`,
+`for..in`, `forEach` and `it.each`: they run the assertion once for each row,
+and every row must give the same value on both versions. The expected value
+may be a name the row binds, and a cell may be a list or an object
+(#21502, #21538). A helper that the test
+imports by a relative path runs with the version under test. An assertion
+under an `if`, or below `if (..) return`, counts as run unless the condition
+can be read and keeps it from running on that version. A call of
+`Boolean(...)` is read like `!!(...)` (#21991). A file that writes, renames or
+patches a built-in, or imports a local module for its effect alone, is not
+read. Where the reading grants credit for one written call (#22276, #22299),
+it uses no named built-in but `Boolean`, no loop and no import. Everything
+else ends the reading and the class stays as it was: an import from a
+package or from another file of the change, an imported binding that its
+module writes to, a row that the test
+writes to, `this`, `new` of a class of the project, a clock or random number, module state that is
 written or exported, state that a returned function keeps between calls, a
 test file that mocks the module, rebinds the function
-or replaces a built-in the reading used, an expected side that is not
-written down, and an identity matcher on an array or object. One reading has
+or replaces a built-in the reading used, an expected side that ripr
+holds no text for. An expected side that is code (`toEqual(array)`) is run on
+both versions together with the observed value, and the pair must be the same.
+A built-in class that a test names in text (`"Date"`) or hands to the code it
+asserts on (`expect(isType(x, Date))`) is not replaced by that, unless the file
+also uses a way to replace globals, such as `globalThis`, `stubGlobal`,
+`spyOn` or `Object.defineProperty`. One reading has
 one work budget for both versions and all assertions, and one for the nearby
 inputs. A step, an
 item copied, sixteen characters built or compared, and a step of a regular
@@ -5186,6 +5277,31 @@ budget, ends the reading and leaves the class as it was. The rule only withdraws
 A test file reads the same as its plain ASCII form when it has other letters
 in a comment, a title or a string no check reads, non-ASCII spaces in its
 code, or Windows line ends (#22251).
+
+**A returned helper call that no tested input needs (#21242).** A larger edit can
+add `return uniqWith(result, comparator);` where no old line can stand in for
+it, because the old lines read names that are gone. The same question then
+compares the function with `return result;` in that place. When every assertion
+sees the same value and a nearby input separates the two, the finding reads
+`weakly_exposed` and names the call and an input that needs it. It reads only a
+`return` whose whole value is one call of a plain name with a first argument,
+written on one line. When every name of the old line is still in the function,
+the old line decides, so a test that tells the old line from the new one keeps
+its credit. The fixtures are `typescript_returned_helper_not_needed` and
+`typescript_returned_helper_needed_control`.
+
+**An added line of an edit that also takes lines out (#21242).** The owner
+without that line is then a version nobody ran, so the finding also needs the
+real old file: it reads `weakly_exposed` only when every related assertion gives
+the same result there too. Without a readable old file the credit stays. A
+replaced line of such an edit keeps the credit too when a tested result differs
+from the real old file and that call did not run the old line there, or does
+not run the new one now: the edit itself led the test to that line or away from
+it. When the call ran both, the line is judged alone, also when another changed
+line makes the test fail.
+
+When the changed line is a whole statement that no tested call runs, the finding
+needs no separating input.
 
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`
@@ -5840,6 +5956,25 @@ the masker.
     `delete` or `Reflect.deleteProperty` (including an owner-side
     `delete (Cached as any).prototype.value`), and rebinds spelled through
     `eval`.
+    Default and whole exports (2026-12-25, #20493): the factory may also be an
+    anonymous default export (`export default v => new Class(v)` or `export
+    default function (v) {...}`), or a CommonJS module's one whole export
+    (`module.exports = factory;`, `module.exports = v => new Class(v)`, or
+    TypeScript `export = factory;`). The whole export passes the file-level
+    `module.exports` gates of rule 19, sits in a file with no ES export
+    statement and no `__esModule` mention. A factory named by a whole export
+    must also have the only declaration or write of that name anywhere in the
+    file: one declaration spelling and no other write, on both source masks,
+    because a block-level `function factory` rebinds it in a sloppy script
+    (Annex B.3.3). A function expression named like the class it builds is no
+    factory, since its own name shadows the class. A test destructure such as
+    `const { factory } = require(...)` shadows a default, aliased or namespace
+    import of the same local. It is reached by a default import
+    or by a whole-module `require` local that the test file never writes,
+    binds to nothing else and does not shadow. A named `require` destructure,
+    `module.exports = { factory }` and a default export re-exported through
+    another module are not followed. A method called directly on the factory
+    call (`factory(x).method()`) is not covered by this rule.
     A leading pass-through also qualifies (2026-12-25, #20623): a top-level
     `if (p instanceof Class) return p;`, braced or not and with no `else`,
     ahead of the `new Class(...)` returns, where `p` is a plain parameter with
@@ -5920,6 +6055,18 @@ the masker.
     the setup calls, or by a global setup file; and a hook-built fixture or
     injector that the test body reads (`fixture.componentInstance.save()`),
     which stays unrelated.
+    A function of the test file that builds the class (#22417):
+    `const users = makeUsers()`, `const { users } = setup()` and `await setup()`
+    relate the methods of `Users` like `new Users(..)`, in a test, a hook or a
+    suite. The function is a top-level one whose name the file binds once; its
+    only `return` is its last statement and gives `new Users(..)`, a `const`
+    built that way, or an object literal with one under a plain key. A second
+    `return`, a parameter handed back, a cast literal, a call around the
+    instance, any use of that `const` in the function beyond reading a member
+    (`users.x`, `users.x(..)`) and returning it, a later spread, a pattern default, an unawaited `async` function
+    and any replacement of the method in the file refuse it. Not read: a member
+    of the object (`setup().users.save()`, `ctx.users.save()`), a call on the
+    result (`makeUsers().save()`), and a helper of another file.
 
 ### Push into the returned array (#20484)
 
@@ -7739,6 +7886,13 @@ keys); do not take the next number.
   optional-chain and static calls; the
   honesty corpus case `typescript_vitest_unused_method_default` rejects
   promotion independently.
+  A one-line arrow bound to a name (`export const wait = (s, ms = 500) =>
+  s + ms;`) is read the same way (#22131): its recorded source is the arrow
+  alone, so the text before and after it on the file line (`export const
+  wait = `, the `;`) must be the same on both versions and is cut from the old
+  line before the parameters are compared.
+  `a_one_line_arrow_default_every_call_fills_is_not_exposed` pins it with an
+  omitting control.
 - #14817: the converse of #15393. When the edit changes only one default
   parameter value of the owner and every call of every direct, imported, aliased
   or barrel-followed related test omits that argument (no argument reaches its
@@ -8134,6 +8288,9 @@ keys); do not take the next number.
 - #18085, #22401: `crates/ripr/src/analysis/language/typescript/nest_testing_module.rs`
   (`testing_modules`, `resolved_class`) and `angular_test_bed.rs` beside it
   (`injected_class`, `created_component`), asked by `tests_extract.rs`.
+- #22417: `crates/ripr/src/analysis/language/typescript/class_helpers.rs`,
+  asked by `tests_extract.rs` and `nest_testing_module.rs`; cases in
+  `tests/class_helper_tests.rs`.
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 

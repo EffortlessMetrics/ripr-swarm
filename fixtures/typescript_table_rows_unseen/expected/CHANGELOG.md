@@ -1,0 +1,14 @@
+# Golden Output Changes
+
+## Pending — typescript_table_rows_unseen (1)
+
+Reason:
+RIPR-SPEC-0243: a returned helper call no tested input needs (#21242)
+
+Command:
+`cargo xtask goldens bless typescript_table_rows_unseen --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

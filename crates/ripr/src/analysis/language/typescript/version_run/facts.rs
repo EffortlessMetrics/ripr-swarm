@@ -6,7 +6,7 @@ use oxc_ast_visit::{Visit, walk};
 use values::builtin;
 
 /// Methods that change their receiver.
-const WRITING_METHODS: [&str; 14] = [
+pub(super) const WRITING_METHODS: [&str; 14] = [
     "push",
     "pop",
     "shift",
@@ -42,6 +42,8 @@ pub(super) struct FileFacts {
     /// Names assigned, updated, deleted from, or changed through a method;
     /// the root object of a written member counts.
     pub(super) written: BTreeSet<String>,
+    /// The part of `written` that is more than `name = value`.
+    pub(super) mutated: BTreeSet<String>,
     /// `var` names, visible beyond their block.
     pub(super) hoisted: BTreeSet<String>,
     pub(super) exported: BTreeSet<String>,
@@ -52,11 +54,19 @@ pub(super) struct FileFacts {
     /// References, and the ones that can only read.
     references: BTreeMap<String, usize>,
     reads: BTreeMap<String, usize>,
+    /// `const b = a`: the second names by the first.
+    second_names: BTreeMap<String, Vec<String>>,
     /// Functions known not to change or keep an argument.
     readers: Vec<String>,
     in_target: usize,
     /// See [`FileFacts::keeps_builtins`].
     hands_on_a_builtin: bool,
+    /// The same for a prototype, but for one that is used up where it stands
+    /// (`Object.prototype.toString.call(x)`, `p === Array.prototype`) and one
+    /// that a `const` holds, whose names are kept here.
+    hands_on_a_prototype: bool,
+    prototypes: Vec<String>,
+    used_up: BTreeSet<(u32, u32)>,
 }
 
 impl FileFacts {
@@ -71,9 +81,20 @@ impl FileFacts {
 
     /// Whether the file only reads members or items of `name`.
     pub(super) fn only_reads(&self, name: &str) -> bool {
-        !self.written.contains(name)
+        self.only_reads_through(name, 0)
+    }
+
+    fn only_reads_through(&self, name: &str, depth: usize) -> bool {
+        depth < 4
+            && !self.mutated.contains(name)
             && self.references.get(name).copied().unwrap_or(0)
                 == self.reads.get(name).copied().unwrap_or(0)
+            && self
+                .second_names
+                .get(name)
+                .into_iter()
+                .flatten()
+                .all(|second| self.only_reads_through(second, depth + 1))
     }
 
     /// Whether `name` has one declaration in the whole file.
@@ -90,12 +111,14 @@ impl FileFacts {
     /// shows: it writes to none, keeps none under another name, reaches no
     /// prototype, and imports no local module for its effect alone
     /// (`import "./setup"`). See also [`FileFacts::own_builtins`].
-    pub(super) fn keeps_builtins(&self, source: &str) -> bool {
+    pub(super) fn keeps_builtins(&self) -> bool {
         !self.hands_on_a_builtin
             && !BUILTINS.iter().any(|name| self.written.contains(*name))
-            && !["prototype", "getPrototypeOf", "__proto__"]
+            && !self
+                .prototypes
                 .iter()
-                .any(|name| source.contains(name))
+                .any(|name| self.written.contains(name) || self.mutated.contains(name))
+            && !self.hands_on_a_prototype
     }
 
     /// The names of built-ins that the file declares again somewhere. Where a
@@ -113,9 +136,48 @@ impl FileFacts {
         self.references.keys().map(String::as_str)
     }
 
+    fn uses_up(&mut self, expression: &Expression<'_>) {
+        let span = unwrapped_any(expression).span();
+        self.used_up.insert((span.start, span.end));
+    }
+
+    /// `expression` reaches a prototype; `false` where it is used up.
+    fn hands_on(&self, span: oxc_span::Span) -> bool {
+        !self.used_up.contains(&(span.start, span.end))
+    }
+
     fn reads(&mut self, expression: &Expression<'_>) {
         if let Expression::Identifier(name) = unwrapped_any(expression) {
             *self.reads.entry(name.name.to_string()).or_default() += 1;
+        }
+    }
+
+    /// Reads the names a literal is built of (`[first, { second }]`), which
+    /// `holder` then holds as well.
+    fn reads_parts(&mut self, expression: &Expression<'_>, holder: Option<&str>) {
+        match unwrapped_any(expression) {
+            Expression::Identifier(name) => {
+                self.reads(expression);
+                if let Some(holder) = holder {
+                    let seconds = self.second_names.entry(name.name.to_string());
+                    seconds.or_default().push(holder.to_string());
+                }
+            }
+            Expression::ArrayExpression(list) => {
+                for element in &list.elements {
+                    if let Some(element) = element.as_expression() {
+                        self.reads_parts(element, holder);
+                    }
+                }
+            }
+            Expression::ObjectExpression(object) => {
+                for property in &object.properties {
+                    if let ObjectPropertyKind::ObjectProperty(property) = property {
+                        self.reads_parts(&property.value, holder);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -125,6 +187,7 @@ impl FileFacts {
             match expression {
                 Expression::Identifier(name) => {
                     self.written.insert(name.name.to_string());
+                    self.mutated.insert(name.name.to_string());
                     return;
                 }
                 other => match other.as_member_expression() {
@@ -159,6 +222,60 @@ fn dotted(expression: &Expression<'_>) -> Option<String> {
     }
 }
 
+/// How often `statements` give the variable `name` another value.
+pub(super) fn assignments(statements: &[Statement<'_>], name: &str) -> usize {
+    struct Assignments<'n> {
+        name: &'n str,
+        found: usize,
+        in_target: usize,
+    }
+    impl<'a> Visit<'a> for Assignments<'_> {
+        fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+            self.found += usize::from(self.in_target > 0 && name.name == self.name);
+        }
+        fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+            self.in_target += 1;
+            walk::walk_assignment_target(self, target);
+            self.in_target -= 1;
+        }
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            self.in_target += 1;
+            walk::walk_simple_assignment_target(self, target);
+            self.in_target -= 1;
+        }
+    }
+    let mut assignments = Assignments {
+        name,
+        found: 0,
+        in_target: 0,
+    };
+    for statement in statements {
+        assignments.visit_statement(statement);
+    }
+    assignments.found
+}
+
+/// Whether a statement of `program` takes up exactly `span`.
+pub(super) fn is_statement(program: &Program<'_>, span: oxc_span::Span) -> bool {
+    struct Statements {
+        span: oxc_span::Span,
+        found: bool,
+    }
+    impl<'a> Visit<'a> for Statements {
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            self.found |= statement.span() == self.span;
+            walk::walk_statement(self, statement);
+        }
+    }
+    let mut statements = Statements { span, found: false };
+    statements.visit_program(program);
+    statements.found
+}
+
+fn called_member<'c>(call: &'c CallExpression<'_>) -> Option<&'c str> {
+    call.callee.as_member_expression()?.static_property_name()
+}
+
 /// Whether `expression` ends a chain that starts with `expect(..)`.
 pub(super) fn is_matcher(mut expression: &Expression<'_>) -> bool {
     loop {
@@ -174,11 +291,29 @@ pub(super) fn is_matcher(mut expression: &Expression<'_>) -> bool {
     }
 }
 
+/// The names a line reads, and those it declares itself. A type is no value.
+#[derive(Default)]
+pub(super) struct LineNames {
+    pub(super) read: Vec<String>,
+    pub(super) own: Vec<String>,
+}
+
+impl<'a> Visit<'a> for LineNames {
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        self.read.push(name.name.to_string());
+    }
+    fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
+        self.own.push(name.name.to_string());
+    }
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+}
+
 impl<'a> Visit<'a> for FileFacts {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         *self.references.entry(name.name.to_string()).or_default() += 1;
         if self.in_target > 0 {
             self.written.insert(name.name.to_string());
+            self.mutated.insert(name.name.to_string());
         }
     }
 
@@ -198,10 +333,23 @@ impl<'a> Visit<'a> for FileFacts {
         {
             self.hands_on_a_builtin |= BUILTINS.contains(&name.name.as_str());
         }
+        if let Some(value) = &declared.init
+            && declared.kind.is_const()
+            && let BindingPattern::BindingIdentifier(name) = &declared.id
+            && let Expression::CallExpression(call) = unwrapped_any(value)
+            && called_member(call) == Some("getPrototypeOf")
+        {
+            self.uses_up(value);
+            self.prototypes.push(name.name.to_string());
+        }
         walk::walk_variable_declarator(self, declared);
     }
 
     fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(name) = target {
+            self.written.insert(name.name.to_string());
+            return;
+        }
         self.in_target += 1;
         walk::walk_assignment_target(self, target);
         self.in_target -= 1;
@@ -222,6 +370,13 @@ impl<'a> Visit<'a> for FileFacts {
 
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
         self.reads(member.object());
+        self.uses_up(member.object());
+        let span = member.span();
+        self.hands_on_a_prototype |= match member.static_property_name() {
+            Some("__proto__") => true,
+            Some("prototype") => self.hands_on(span),
+            _ => false,
+        };
         walk::walk_member_expression(self, member);
     }
 
@@ -244,6 +399,10 @@ impl<'a> Visit<'a> for FileFacts {
         if binary.operator == BinaryOperator::In {
             self.reads(&binary.right);
         }
+        if binary.operator.is_equality() {
+            self.uses_up(&binary.left);
+            self.uses_up(&binary.right);
+        }
         walk::walk_binary_expression(self, binary);
     }
 
@@ -251,14 +410,24 @@ impl<'a> Visit<'a> for FileFacts {
         if dotted(&new.callee).is_some_and(|class| self.readers.contains(&class)) {
             for argument in &new.arguments {
                 if let Some(argument) = argument.as_expression() {
-                    self.reads(argument);
+                    self.reads_parts(argument, None);
                 }
             }
         }
         walk::walk_new_expression(self, new);
     }
 
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        self.hands_on_a_prototype |= property.key.static_name().as_deref() == Some("__proto__");
+        walk::walk_object_property(self, property);
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        self.hands_on_a_prototype |= match called_member(call) {
+            Some("getPrototypeOf") => self.hands_on(call.span),
+            Some("setPrototypeOf") => true,
+            _ => false,
+        };
         if let Some(member) = call.callee.as_member_expression()
             && let Some(method) = member.static_property_name()
         {
@@ -289,13 +458,14 @@ impl<'a> Visit<'a> for FileFacts {
         if reader {
             for argument in &call.arguments {
                 if let Some(argument) = argument.as_expression() {
-                    self.reads(argument);
+                    self.reads_parts(argument, None);
                 }
             }
         } else if let Some(Argument::Identifier(changed)) = call.arguments.first()
             && dotted(&call.callee).as_deref() == Some("Object.assign")
         {
             self.written.insert(changed.name.to_string());
+            self.mutated.insert(changed.name.to_string());
         }
         walk::walk_call_expression(self, call);
     }
@@ -306,6 +476,15 @@ impl<'a> Visit<'a> for FileFacts {
                 for name in declarator.id.get_binding_identifiers() {
                     self.hoisted.insert(name.name.to_string());
                 }
+            }
+        }
+        for declarator in &declaration.declarations {
+            if let (true, BindingPattern::BindingIdentifier(second), Some(first)) = (
+                declaration.kind.is_const(),
+                &declarator.id,
+                &declarator.init,
+            ) {
+                self.reads_parts(first, Some(second.name.as_str()));
             }
         }
         walk::walk_variable_declaration(self, declaration);

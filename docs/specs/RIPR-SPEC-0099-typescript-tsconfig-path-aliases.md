@@ -375,6 +375,14 @@ unreadable or invalid manifest, a non-string, absolute, root-escaping or
 unresolvable `main`, a symlink, or a join that escaped the root keeps the
 lexical module (fail-closed). The alias branch is unchanged.
 
+Node's lookup order amendment (#22594): `.`, `..` and a specifier that ends in
+`/`, `/.` or `/..` name the directory also beside a file module of the same
+name, so they never relate a test to that file. A file named exactly like the
+extensionless specifier (`lib/parse` beside `lib/parse.js`) is what such a
+specifier loads, so it does not relate a test to `lib/parse.js` either, unless
+it names `/parse` itself (`require('./parse.js')`): it may then hand that file's
+exports on, and the relation stays.
+
 Own-package build entry (#15342): when a relative directory import names the
 importer's own package and its JavaScript `main` names unindexed build output,
 the adapter can attribute the import to the manifest's single `source` or a
@@ -645,6 +653,13 @@ an in-workspace package's `package.json` `name` resolves through that
 manifest to exactly one indexed workspace source, after `paths` and
 whether or not `resolve_tsconfig_paths` is on. A shared or unresolved
 name fails closed.
+
+Unrelated package amendment (#22910): the `typescript_path_alias_unresolved`
+disclosure names an import of a workspace package only when that package
+holds the changed file or depends on the package that does, directly or
+through other workspace packages, by any dependency field, also one that installs
+it under another name (`npm:@acme/ui@1`, `link:../ui`). A shared name or a
+file below no named package counts as related.
 
 Nested-template parent amendment (#18068): a `paths` template's own `..`
 segments are applied lexically after the template is joined onto its anchor

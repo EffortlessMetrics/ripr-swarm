@@ -7,18 +7,21 @@
 //! leave the built-ins the reading used alone.
 //! [`ts_call_tells_versions_apart`] asks the same of one written call.
 
+use super::super::{discovery::resolve_relative_specifier, paths::normalized_path};
 use super::{
-    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
-    TypeScriptRelatedCandidate, TypeScriptTest,
+    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
+    TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
         Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
         identifier_offsets, other_names_of_owner, owner_call_left_unread,
     },
+    projected_read::source_only_reads_global,
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
 use crate::analysis::language::typescript::runtime_skip::SKIPPED_IN_BODY;
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, ReturnsExpected, change_is_unseen, results_differ,
+    BeforeEdit, Load, MAX_ASSERTIONS, Observed, ObservingFile, OwnerVersions, ResultsAlike,
+    ReturnsExpected, change_is_unseen, names_from_around, results_alike, results_differ,
     versions_that_return,
 };
 use std::{collections::HashMap, ops::Range};
@@ -36,20 +39,111 @@ const CONTENT_MATCHERS: [&str; 8] = [
     "toMatchInlineSnapshot",
 ];
 
+pub(in super::super) fn compares_content(matcher: &str) -> bool {
+    CONTENT_MATCHERS.contains(&matcher)
+}
+
 /// How one test file names the owner, and the 1-based line of each of its
 /// observed expressions.
 #[derive(Default)]
 struct OwnerMentions<'a> {
     names: Vec<&'a str>,
-    expected: Vec<&'a str>,
+    expected: Vec<String>,
     lines: Vec<usize>,
 }
 
-/// One replaced line of the owner's file.
+/// One changed line of the owner's file; without `old_text` the change added
+/// it.
 pub(super) struct ReplacedLine<'a> {
     pub(super) number: usize,
     pub(super) text: &'a str,
     pub(super) old_text: Option<&'a str>,
+    /// The call `old_text` leaves out, when that text is not the old line.
+    pub(super) left_out: Option<(&'a str, &'a str)>,
+    /// The whole file before the edit, where the tested values count too.
+    pub(super) before_edit: Option<&'a str>,
+}
+
+/// Whether the old line could stand in the new owner: every name it reads from
+/// around it is still there. Then the old line decides, also when a test tells
+/// it from the new one. So does a line whose names are not read.
+pub(super) fn still_runs(
+    old_line: &str,
+    owner: &TypeScriptOwner,
+    sources: Option<&HashMap<PathBuf, String>>,
+) -> bool {
+    let (Some(text), Some(file)) = (
+        owner
+            .source_text
+            .as_deref()
+            .map(ts_mask_literals_and_comments),
+        sources.and_then(|sources| sources.get(&owner.file)),
+    ) else {
+        return true;
+    };
+    names_from_around(&owner.file, file, old_line).is_none_or(|names| {
+        names
+            .iter()
+            .all(|name| !identifier_offsets(&text, name).is_empty())
+    })
+}
+
+/// `return helper(result, same);` without its call, and the text of both:
+/// `("  return result;", "helper(result, same)", "result")`. A line of a
+/// larger edit has no old line to run, so the question is whether a tested
+/// input needs the call at all (#21242).
+pub(super) fn without_returned_call(line: &str) -> Option<(String, &str, &str)> {
+    let code = ts_mask_literals_and_comments(line);
+    if code.len() != line.len() {
+        return None;
+    }
+    let start = code.find(|c: char| !c.is_whitespace())?;
+    let rest = code.get(start..)?.strip_prefix("return ")?;
+    let call = rest.trim_end().strip_suffix(';')?.trim();
+    let at = start + "return ".len() + (rest.len() - rest.trim_start().len());
+    let open = call.find('(')?;
+    let callee = call.get(..open)?;
+    if callee.is_empty()
+        || !callee
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        || callee.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut first = None;
+    let mut close = None;
+    for (index, c) in call.char_indices().skip_while(|(index, _)| *index < open) {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    first.get_or_insert(index);
+                    close = Some(index);
+                    break;
+                }
+            }
+            ',' if depth == 1 => {
+                first.get_or_insert(index);
+            }
+            _ => {}
+        }
+    }
+    // Anything after the call reads its result (`helper(xs).length`).
+    if close? + 1 != call.len() {
+        return None;
+    }
+    let argument = line.get(at + open + 1..at + first?)?.trim();
+    if argument.is_empty() || argument.starts_with("...") {
+        return None;
+    }
+    Some((
+        format!("{}return {argument};", line.get(..start)?),
+        line.get(at..at + call.len())?,
+        argument,
+    ))
 }
 
 /// The sentence for a change that no related assertion can see.
@@ -60,6 +154,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     sources: Option<&HashMap<PathBuf, String>>,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    changed_paths: &[PathBuf],
 ) -> Option<String> {
     let root = workspace_root?;
     if !matches!(
@@ -68,7 +163,30 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     ) {
         return None;
     }
-    let versions = owner_versions(line.number, line.text, line.old_text?, owner, root)?;
+    let run_name = owner.name.as_str();
+    let mut versions = owner_versions(
+        line.number,
+        line.text,
+        line.old_text.unwrap_or_default(),
+        owner,
+        root,
+        changed_paths,
+    )?;
+    versions.before_edit = line.before_edit.and_then(|source| {
+        Some(BeforeEdit {
+            source: source.to_string(),
+            line: match line.old_text {
+                Some(old) => Some(sole_line(source, old)?),
+                None => None,
+            },
+        })
+    });
+    let asked = candidates.iter().filter(|one| one.relation.uses_oracle());
+    if asked.map(|one| one.test.assertions.len()).sum::<usize>() > MAX_ASSERTIONS {
+        return None;
+    }
+    // Each test file once: its path, its text and that text without literals.
+    let mut texts: Vec<(&Path, String, String)> = Vec::new();
     let mut files: Vec<ObservingFile> = Vec::new();
     let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
@@ -76,42 +194,72 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             continue;
         }
         let test = candidate.test;
+        if test.assertions.is_empty() {
+            continue;
+        }
+        if !texts.iter().any(|(path, ..)| *path == test.file) {
+            let source = analyzed_test_source(root, &test.file)?;
+            let code = ts_mask_literals_and_comments(&source);
+            texts.push((&test.file, source, code));
+        }
+        let (_, source, code) = texts.iter().find(|(path, ..)| *path == test.file)?;
         for assertion in &test.assertions {
-            // Any other strong kind (a mock call, an error) is not a returned
-            // value. A weaker assertion can still fail on one version alone,
-            // so it is read as well.
+            // Any other strong kind (a mock call, a rejection) is not a
+            // returned value or a callback's error. A weaker assertion can
+            // still fail on one version alone, so it is read as well.
             if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                 && !matches!(
                     assertion.oracle_kind,
                     OracleKind::ExactValue | OracleKind::WholeObjectEquality
                 )
+                && !(assertion.oracle_kind == OracleKind::ExactErrorVariant
+                    && assertion.matcher.starts_with("toThrow"))
             {
                 return None;
             }
-            // An expected side that is not written down can move with the
-            // edit.
+            // An expected side that names the owner can move with the edit.
             let moves = |text: &Option<String>| {
                 text.as_deref()
                     .map(ts_mask_literals_and_comments)
-                    .is_some_and(|text| !identifier_offsets(&text, &owner.name).is_empty())
+                    .is_some_and(|text| !identifier_offsets(&text, run_name).is_empty())
             };
+            // ripr records no expected side for a negated matcher, or for a
+            // name that a table around the test binds.
+            let unrecorded = unrecorded_expected(source, code, assertion);
             if assertion.has_dynamic_matcher_arg
+                && assertion.dynamic_expected_text.is_none()
+                && unrecorded.is_none()
                 || moves(&assertion.expected_value_or_variant)
                 || moves(&assertion.dynamic_expected_text)
+                || moves(&unrecorded)
             {
                 return None;
             }
+            let throws = assertion.matcher.starts_with("toThrow");
             let observed = Observed {
                 text: assertion.observed_expression.clone()?,
                 start: assertion.observed_start,
-                by_content: CONTENT_MATCHERS.contains(&assertion.matcher.as_str()),
+                by_content: compares_content(&assertion.matcher),
+                expected: (assertion.matcher == "toBe")
+                    .then(|| {
+                        let written = assertion.expected_value_or_variant.clone();
+                        written
+                            .or_else(|| assertion.dynamic_expected_text.clone())
+                            .or_else(|| unrecorded.clone())
+                    })
+                    .flatten(),
+                computed: assertion
+                    .dynamic_expected_text
+                    .clone()
+                    .or_else(|| unrecorded.clone()),
+                throws,
             };
             match files.iter_mut().find(|file| file.path == test.file) {
                 Some(file) => file.observed.push(observed),
                 None => {
                     files.push(ObservingFile {
                         path: test.file.clone(),
-                        source: analyzed_source(root, &test.file)?,
+                        source: source.clone(),
                         receivers: unshadowed_owner_namespace_receivers(
                             test,
                             owner,
@@ -125,6 +273,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             }
             let at = files.iter().position(|file| file.path == test.file)?;
             let named = mentions.get_mut(at)?;
+            named.names.push(run_name);
             named.names.extend(ts_owner_call_names(
                 candidate,
                 owner,
@@ -137,7 +286,9 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                     &assertion.dynamic_expected_text,
                 ]
                 .into_iter()
-                .filter_map(|text| text.as_deref()),
+                .filter_map(|text| text.as_deref())
+                .map(str::to_string)
+                .chain(unrecorded),
             );
             named.lines.push(assertion.line);
         }
@@ -145,12 +296,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     let other_names = other_names_of_owner(owner, &versions.new_source);
     for (file, named) in files.iter().zip(&mut mentions) {
         named.names.extend(other_names.iter().map(String::as_str));
+        let expected: Vec<&str> = named.expected.iter().map(String::as_str).collect();
         if owner_call_left_unread(
             &file.source,
             &owner.name,
             &named.names,
             &reads(&file.observed, &named.lines),
-        ) || expected_moves_with_owner(&file.source, &named.names, &named.expected)
+        ) || expected_moves_with_owner(&file.source, &named.names, &expected)
         {
             return None;
         }
@@ -181,58 +333,35 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     }) {
         return None;
     }
+    let without;
+    let (same, before, after) = if let Some((call, argument)) = line.left_out {
+        without = format!(
+            "the code returns the same value with `{argument}` in place of `{call}`, so it passes either way. Add an input that needs the call."
+        );
+        (without.as_str(), "without the call", "with it")
+    } else if line.old_text.is_some() {
+        (
+            "the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.",
+            "before the change",
+            "after it",
+        )
+    } else {
+        (
+            "the code returns the same value with and without the added line, so it passes either way. Add an input on which the line changes the result.",
+            "without the line",
+            "with it",
+        )
+    };
     let example = match unseen.example {
         Some(example) => format!(
-            " For example, `{}` gives `{}` before the change and `{}` after it.",
+            " For example, `{}` gives `{}` {before} and `{}` {after}.",
             example.call, example.before, example.after
         ),
         None => String::new(),
     };
     Some(format!(
-        "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
-        owner.name
+        "Every related assertion calls `{run_name}` with inputs on which {same}{example}",
     ))
-}
-
-/// Whether `text` leaves the built-in `name` alone: it calls it or reads its
-/// members, and never writes, rebinds or names it in a string.
-fn source_only_reads_global(text: &str, name: &str) -> bool {
-    if ['"', '\'', '`']
-        .iter()
-        .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
-    {
-        return false;
-    }
-    let masked = ts_mask_literals_and_comments(text);
-    identifier_offsets(&masked, name).into_iter().all(|start| {
-        let before = masked[..start].trim_end();
-        let rest = masked[start + name.len()..].trim_start();
-        if before.ends_with("function") {
-            return false;
-        }
-        if rest.starts_with('(') {
-            // A method head (`parseInt(s) { .. }`) binds no variable.
-            return true;
-        }
-        let Some(member) = rest.strip_prefix('.') else {
-            return false;
-        };
-        let after = member
-            .trim_start()
-            .trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
-            .trim_start();
-        // `Math.round(..)`, or `Math.PI` in an expression; never a write.
-        after.starts_with('(')
-            || after.starts_with("==")
-            || !(before.ends_with("++")
-                || before.ends_with("--")
-                || before.ends_with("delete")
-                || after.starts_with("++")
-                || after.starts_with("--")
-                || after
-                    .trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '?'])
-                    .starts_with('='))
-    })
 }
 
 /// Whether a call of `owner` with these written arguments returns another
@@ -244,6 +373,19 @@ pub(super) fn ts_call_tells_versions_apart(
     workspace_root: Option<&Path>,
 ) -> Option<bool> {
     results_differ(called_versions(line, owner, workspace_root)?, arguments)
+}
+
+/// When two calls of `owner` with these written arguments pass as equal on
+/// both versions. The changed line comes with its number and its old text.
+/// `None` when a call may fail, or is not read to the end.
+pub(in super::super) fn ts_results_alike(
+    (number, text, old): (usize, &str, &str),
+    owner: &TypeScriptOwner,
+    arguments: &[String],
+    workspace_root: Option<&Path>,
+) -> Option<ResultsAlike> {
+    let versions = owner_versions(number, text, old, owner, workspace_root?, &[])?;
+    results_alike(versions, arguments)
 }
 
 /// Which version returns the value `expected` writes for a call with these
@@ -280,6 +422,8 @@ fn called_versions(
         line.old_text?,
         owner,
         workspace_root?,
+        // This answer can grant credit, so it follows no import.
+        &[],
     )
 }
 
@@ -317,7 +461,9 @@ fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
         let (head, body) = text.split_at_checked(start.min()?)?;
         let (call, reason) = body.trim_start().split_once('(')?;
         let reason = reason.split_once(')')?.0.trim();
-        let is_plain = call.chars().all(|c| c.is_ascii_alphanumeric() || c == '.');
+        let is_plain = call
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '.');
         let is_skip = matches!(call.rsplit('.').next()?, "skip" | "todo" | "fixme");
         let receiver = call.split('.').next()?;
         // `(t) => {`, or `"title", t => {`.
@@ -344,6 +490,18 @@ fn skips_itself(test: &TypeScriptTest, source: &str) -> bool {
 pub(super) fn ts_another_use_may_notice(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    sources: &HashMap<PathBuf, String>,
+    alias_map: Option<&TsAliasMap>,
+) -> bool {
+    ts_use_beside_may_notice(owner, candidates, &[], sources, alias_map)
+}
+
+/// [`ts_another_use_may_notice`], beside the uses that a reading accounted
+/// for: each file with their text and place.
+pub(in super::super) fn ts_use_beside_may_notice(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    accounted: &[(PathBuf, Vec<(String, usize)>)],
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
 ) -> bool {
@@ -374,6 +532,16 @@ pub(super) fn ts_another_use_may_notice(
             });
         }
     }
+    for (path, uses) in accounted {
+        if let Some((_, all)) = judged.iter_mut().find(|(judged, _)| *judged == path) {
+            all.extend(uses.iter().map(|(text, start)| Read {
+                text,
+                start: Some(*start),
+                // Only read where the place is not known.
+                line: 1,
+            }));
+        }
+    }
     another_test_may_run_owner(owner, &judged, sources, alias_map)
 }
 
@@ -395,6 +563,51 @@ fn places<'a>(
         .collect()
 }
 
+/// The argument of `expect(..).not.toBe(..)`, or of `expect(..).toBe(want)`
+/// with no text recorded, as the test writes it.
+fn unrecorded_expected(
+    source: &str,
+    code: &str,
+    assertion: &TypeScriptAssertion,
+) -> Option<String> {
+    let start = usize::try_from(assertion.observed_start?).ok()?;
+    let observed = assertion.observed_expression.as_deref()?;
+    let end = start + observed.len();
+    if source.get(start..end)? != observed {
+        return None;
+    }
+    let after = code.get(end..)?;
+    let open = after.find('(')?;
+    let is_negated = after
+        .get(..open)?
+        .split('.')
+        .any(|word| word.trim() == "not");
+    let is_recorded =
+        !assertion.has_dynamic_matcher_arg || assertion.dynamic_expected_text.is_some();
+    if !is_negated && is_recorded {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut second = None;
+    let close = after.get(open..)?.char_indices().find_map(|(at, c)| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 1 => second = second.or(Some(at)),
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    })?;
+    let argument = source.get(end + open + 1..end + open + close)?.trim();
+    // `toBe(want,)` has one argument; `toBeCloseTo(want, 2)` is not read.
+    let rest = second.map(|at| after.get(open + at + 1..open + close));
+    if rest.is_some_and(|rest| rest.is_none_or(|rest| !rest.trim().is_empty())) {
+        return None;
+    }
+    let argument = argument.trim_end_matches(',').trim_end();
+    (!argument.is_empty()).then(|| argument.to_string())
+}
+
 /// The text the analysis read `file` as.
 fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
@@ -405,6 +618,35 @@ fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
         .map(super::super::normalize_crlf)
 }
 
+/// The text the analysis read the tests of `file` from: a small check helper
+/// stands as its assertions in each test that calls it (#9636, #21474).
+fn analyzed_test_source(root: &Path, file: &Path) -> Option<String> {
+    let source = analyzed_source(root, file)?;
+    let inlined = super::super::parse::parse_on_worker(file, &source, |file, text, allocator| {
+        let kind = super::super::source_type_for(file);
+        let parsed = oxc_parser::Parser::new(allocator, text, kind).parse();
+        if !parsed.errors.is_empty() {
+            return None;
+        }
+        super::super::helper_inline::inlined_source_without_helpers(&parsed.program.body, text)
+    });
+    Some(inlined.ok().flatten().unwrap_or(source))
+}
+
+/// The byte range of the one line of `source` that reads `text`.
+fn sole_line(source: &str, text: &str) -> Option<Range<u32>> {
+    let mut at = 0;
+    let mut found = None;
+    for line in source.split_inclusive('\n') {
+        if line.trim() == text.trim() && found.replace(at..at + line.len()).is_some() {
+            return None;
+        }
+        at += line.len();
+    }
+    let found = found?;
+    Some(u32::try_from(found.start).ok()?..u32::try_from(found.end).ok()?)
+}
+
 /// The owner's file with the changed line, and with the old line in its
 /// place.
 fn owner_versions(
@@ -413,6 +655,7 @@ fn owner_versions(
     old_line_text: &str,
     owner: &TypeScriptOwner,
     root: &Path,
+    changed_paths: &[PathBuf],
 ) -> Option<OwnerVersions> {
     let new_source = analyzed_source(root, &owner.file)?;
     let mut start = 0;
@@ -445,5 +688,64 @@ fn owner_versions(
         new_line: span(current.len())?,
         old_source,
         new_source,
+        before_edit: None,
+        load: imported_file(root.to_path_buf(), &owner.file, changed_paths),
     })
 }
+
+/// Finds the project file a relative import names, as the resolver of the
+/// workspace does: the written file, its TypeScript twin, or an index file.
+/// The old text of another file of the change is not known here, so an import
+/// of one is not followed.
+fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load {
+    let known = !changed_paths.is_empty();
+    let changed: Vec<String> = changed_paths
+        .iter()
+        .filter(|path| path.as_path() != owner)
+        .map(|path| normalized_path(path))
+        .collect();
+    Box::new(move |importer, specifier| {
+        let parts = resolve_relative_specifier(importer, specifier)?;
+        let named: PathBuf = parts.iter().collect();
+        let text = named.to_str()?;
+        let mut candidates = vec![named.clone()];
+        for (written, sources) in [
+            (".js", &[".ts", ".tsx"][..]),
+            (".jsx", &[".tsx"][..]),
+            (".mjs", &[".mts"][..]),
+            (".cjs", &[".cts"][..]),
+        ] {
+            if let Some(stem) = text.strip_suffix(written) {
+                // The TypeScript source stands before its build output.
+                candidates.splice(
+                    0..0,
+                    sources
+                        .iter()
+                        .map(|ending| PathBuf::from(format!("{stem}{ending}"))),
+                );
+            }
+        }
+        for ending in [".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"] {
+            candidates.push(PathBuf::from(format!("{text}{ending}")));
+        }
+        for ending in ["ts", "tsx", "js", "jsx"] {
+            candidates.push(named.join(format!("index.{ending}")));
+        }
+        candidates.into_iter().find_map(|file| {
+            if !matches!(
+                file.extension()?.to_str()?,
+                "ts" | "tsx" | "js" | "jsx" | "mts" | "mjs" | "cts" | "cjs"
+            ) {
+                return None;
+            }
+            if !known || changed.contains(&normalized_path(&file)) {
+                return None;
+            }
+            let source = analyzed_source(&root, &file)?;
+            Some((file, source))
+        })
+    })
+}
+
+#[cfg(test)]
+mod tests;

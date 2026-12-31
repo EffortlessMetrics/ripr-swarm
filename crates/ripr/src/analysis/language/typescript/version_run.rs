@@ -14,15 +14,16 @@
 //! assertion handed in must read, agree on both versions, and one of
 //! them must call the owner. The two versions must also differ on some input
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
-//! Anything the reader does not model ends the reading with no result: an
-//! import, `this`, module state, a clock, a name the test rebinds.
+//! Anything the reader does not model ends the reading with no result: a
+//! package, `this`, module state, a clock, a name the test rebinds.
 //!
 //! [`results_differ`] is the other answer for one written call: both versions
 //! read, and they return different values (#22276).
 
 use super::*;
-use interpreter::{Binding, Run, declared_names, unwrapped};
+use interpreter::{Binding, Export, Run, declared_names, unwrapped};
 use oxc_ast::ast::*;
+use oxc_ast_visit::Visit;
 use oxc_span::GetSpan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -33,6 +34,7 @@ mod builtins;
 mod collections;
 mod facts;
 mod interpreter;
+mod modules;
 mod pattern;
 mod test_scope;
 #[cfg(test)]
@@ -45,10 +47,73 @@ pub(super) struct OwnerVersions {
     pub(super) name: String,
     pub(super) old_source: String,
     pub(super) new_source: String,
+    /// The file before the whole edit, when the edit changed more than this
+    /// line.
+    pub(super) before_edit: Option<BeforeEdit>,
     /// The byte range of the changed line in each source.
     pub(super) old_line: Range<u32>,
     pub(super) new_line: Range<u32>,
+    pub(super) load: Load,
 }
+
+/// The file as it stood before an edit of several lines.
+pub(super) struct BeforeEdit {
+    pub(super) source: String,
+    /// The byte range of the old line there. An added line has none.
+    pub(super) line: Option<Range<u32>>,
+}
+
+impl BeforeEdit {
+    /// Whether this file leaves the answer to the one line: the tested values
+    /// are the same here, or the calls whose values differ ran the old line
+    /// here and the new one there, so the difference is not the edit leading
+    /// them to the line or away from it. `None` when this file or a result is
+    /// not read.
+    fn agrees(
+        &self,
+        owner: &OwnerVersions,
+        path: &Path,
+        files: &[ObservingFile],
+        allocator: &Allocator,
+    ) -> Option<bool> {
+        let mut same = true;
+        // The lines around an added one are not matched up: any will do.
+        let whole = 0..u32::try_from(self.source.len()).ok()?;
+        let line = self.line.as_ref().unwrap_or(&whole);
+        let (name, load) = (&owner.name, &owner.load);
+        let mut before = Version::read(path, &self.source, name, line, load, allocator)?;
+        let mut after = Version::read(
+            path,
+            &owner.new_source,
+            name,
+            &owner.new_line,
+            load,
+            allocator,
+        )?;
+        for file in files {
+            let test = test_scope::TestFile::read(file, name, allocator)?;
+            test.link(&mut before, load, allocator)?;
+            test.link(&mut after, load, allocator)?;
+            for observed in &file.observed {
+                before.run.changed_ran = false;
+                after.run.changed_ran = false;
+                let then = test.values(observed, &mut before, allocator)?;
+                let now = test.values(observed, &mut after, allocator)?;
+                if observed.agree(&then, &now) {
+                    continue;
+                }
+                same = false;
+                if before.skips_the_line() || after.skips_the_line() {
+                    return Some(false);
+                }
+            }
+        }
+        Some(same || self.line.is_some())
+    }
+}
+
+/// The file a relative import in another file names, with its text.
+pub(super) type Load = Box<dyn Fn(&Path, &str) -> Option<(PathBuf, String)> + Send>;
 
 /// One assertion: what it observes, where, and whether its matcher
 /// compares arrays and objects by content.
@@ -58,6 +123,57 @@ pub(super) struct Observed {
     /// stands nowhere in the file.
     pub(super) start: Option<u32>,
     pub(super) by_content: bool,
+    /// What `toBe` compares with. An array or an object is then alike on both
+    /// versions when it is this very one on both, or on neither.
+    pub(super) expected: Option<String>,
+    /// An expected side that is code (`toEqual(array)`), so it can move with
+    /// the edit, or be what the owner wrote to.
+    pub(super) computed: Option<String>,
+    /// The matcher runs the observed callback and looks at what it throws.
+    pub(super) throws: bool,
+}
+
+impl Observed {
+    /// Whether the matcher sees the same in what the two versions gave.
+    fn agree<'v>(&self, before: &[Value<'v>], after: &[Value<'v>]) -> bool {
+        before.len() == after.len()
+            && before.iter().zip(after).all(|(before, after)| {
+                // `.resolves` compares what the promise holds.
+                let (before, after) = (before.settled(), after.settled());
+                if self.by_content {
+                    before.same_content(after)
+                } else {
+                    before.same(after) && !before.has_identity()
+                }
+            })
+    }
+
+    /// The question `toBe` asks, for values that only have an identity.
+    fn very_one<'v>(&self, before: &[Value<'v>], after: &[Value<'v>]) -> Option<Self> {
+        let expected = self.expected.as_ref()?;
+        let known = before
+            .iter()
+            .chain(after)
+            .all(|value| value.has_identity() && !matches!(value, Value::Promise(_)));
+        known.then(|| Self {
+            text: format!("Object.is(({}), ({expected}))", self.text),
+            expected: None,
+            computed: None,
+            ..*self
+        })
+    }
+
+    /// The observed and the expected value together.
+    fn with_expected(&self) -> Option<Self> {
+        let expected = self.computed.as_ref()?;
+        Some(Self {
+            text: format!("[({}), ({expected})]", self.text),
+            by_content: true,
+            expected: None,
+            computed: None,
+            ..*self
+        })
+    }
 }
 
 /// The assertions of one test file.
@@ -86,7 +202,10 @@ pub(super) struct Example {
 }
 
 const MAX_SOURCE: usize = 200_000;
-const MAX_ASSERTIONS: usize = 200;
+pub(super) const MAX_ASSERTIONS: usize = 200;
+
+/// Rows one assertion may run under.
+const MAX_ROWS: usize = 400;
 
 /// `Some` when every observed expression has the same value on both versions
 /// and a nearby input separates them.
@@ -107,6 +226,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             &owner.old_source,
             &owner.name,
             &owner.old_line,
+            &owner.load,
             allocator,
         )?;
         let new = Version::read(
@@ -114,32 +234,56 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             &owner.new_source,
             &owner.name,
             &owner.new_line,
+            &owner.load,
             allocator,
         )?;
         let (mut old, mut new) = (old, new);
+        if let Some(before) = &owner.before_edit
+            && !before
+                .agrees(&owner, path, &files, allocator)
+                .unwrap_or(before.line.is_some())
+        {
+            return None;
+        }
         for file in &files {
             let test = test_scope::TestFile::read(file, &owner.name, allocator)?;
+            test.link(&mut old, &owner.load, allocator)?;
+            test.link(&mut new, &owner.load, allocator)?;
             let from = new.run.next_frame();
             for observed in &file.observed {
-                let before = test.value(observed, &mut old, allocator)?;
-                let after = test.value(observed, &mut new, allocator)?;
-                // `.resolves` compares what the promise holds.
-                let (before, after) = (before.settled(), after.settled());
-                let alike = if observed.by_content {
-                    before.same_content(after)
-                } else {
-                    before.same(after) && !before.has_identity()
-                };
+                let before = test.values(observed, &mut old, allocator)?;
+                let after = test.values(observed, &mut new, allocator)?;
+                let mut alike = observed.agree(&before, &after);
+                if let (false, Some(very)) = (alike, observed.very_one(&before, &after)) {
+                    let before = test.values(&very, &mut old, allocator)?;
+                    let after = test.values(&very, &mut new, allocator)?;
+                    alike = very.agree(&before, &after);
+                }
+                if let (true, Some(both)) = (alike, observed.with_expected()) {
+                    let before = test.values(&both, &mut old, allocator)?;
+                    let after = test.values(&both, &mut new, allocator)?;
+                    alike = both.agree(&before, &after);
+                }
                 if !alike {
                     return None;
                 }
             }
             test.leaves_alone(&new.run, from)?;
+            if !new.imported.is_empty() && !test.mocks_nothing() {
+                return None;
+            }
         }
         if new.run.owner_calls.is_empty() || !new.keeps_shared() || !old.keeps_shared() {
             return None;
         }
-        let example = separating_call(&mut old, &mut new)?;
+        // No nearby call that runs the line is needed to know that the tested
+        // ones do not.
+        let skipped = new.skips_the_line() && (old.skips_the_line() || old.line_is_empty);
+        let example = match separating_call(&mut old, &mut new) {
+            Some(example) => example,
+            None if skipped => None,
+            None => return None,
+        };
         if !budget::is_left() {
             return None;
         }
@@ -156,6 +300,35 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
 pub(super) fn results_differ(owner: OwnerVersions, arguments: &[String]) -> Option<bool> {
     judged_results(owner, arguments, None, |before, after, _| {
         (!before.holds_function() && !after.holds_function()).then(|| before.always_differs(after))
+    })
+}
+
+/// How two equal calls compare, on the old version and on the new one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResultsAlike {
+    /// `===` and `Object.is` find them equal.
+    Same,
+    /// Only a matcher that compares content does, or one that takes `NaN`.
+    ByContent,
+}
+
+/// `None` when a call with `arguments` fails or is not read to the end on
+/// either version, or returns something that holds a function.
+pub(super) fn results_alike(owner: OwnerVersions, arguments: &[String]) -> Option<ResultsAlike> {
+    judged_results(owner, arguments, None, |before, after, _| {
+        let results = [before, after];
+        if results.iter().any(|value| value.holds_function()) {
+            return None;
+        }
+        let is_same = |value: &&Value<'_>| match value {
+            Value::Num(number) => !number.is_nan(),
+            other => !other.has_identity(),
+        };
+        Some(if results.iter().all(is_same) {
+            ResultsAlike::Same
+        } else {
+            ResultsAlike::ByContent
+        })
     })
 }
 
@@ -323,7 +496,8 @@ fn judged_results<T: Send + 'static>(
             (&owner.old_source, &owner.old_line),
             (&owner.new_source, &owner.new_line),
         ] {
-            let mut version = Version::read(path, source, &owner.name, line, allocator)?;
+            let mut version =
+                Version::read(path, source, &owner.name, line, &owner.load, allocator)?;
             let nameless = version.run.frame(None, true, Vec::new());
             let mut input = Vec::new();
             for text in &written {
@@ -374,10 +548,18 @@ struct Version<'a> {
     owner: Value<'a>,
     name: &'a str,
     facts: facts::FileFacts,
-    /// The frame of the owner's file.
+    /// The owner's file: its path, its frame and its text.
+    path: PathBuf,
     module: usize,
+    program: &'a Program<'a>,
+    /// What the modules the file and the tests import do to their own names,
+    /// each with its frame.
+    imported: Vec<(usize, facts::FileFacts)>,
+    /// The names the test file at hand imports.
+    test_imports: Vec<(&'a str, Binding<'a>)>,
     /// Literals on the changed line, for the probe inputs.
     literals: facts::LineLiterals,
+    line_is_empty: bool,
 }
 
 impl<'a> Version<'a> {
@@ -386,12 +568,13 @@ impl<'a> Version<'a> {
         source: &str,
         name: &str,
         line: &Range<u32>,
+        load: &Load,
         allocator: &'a Allocator,
     ) -> Option<Self> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
         let facts = facts::FileFacts::read(program, &[]);
-        if !facts.keeps_builtins(source) {
+        if !facts.keeps_builtins() {
             return None;
         }
         let mut names = steady_names(&program.body, &facts);
@@ -411,15 +594,29 @@ impl<'a> Version<'a> {
         names.splice(0..0, facts.own_builtins());
         let mut run = Run::new();
         let module = run.frame(None, true, names);
+        let imported = modules::link(&mut run, module, path, program, load, allocator)?;
+        run.changed = statement_of(source, line)
+            .map(|(start, end)| oxc_span::Span::new(start, end))
+            .filter(|span| facts::is_statement(program, *span));
         let owner = run.follow_owner(name, module)?;
         Some(Self {
             run,
             owner,
             name,
             literals: facts::LineLiterals::read(program, line, span),
+            line_is_empty: statement_of(source, line).is_none(),
             facts,
+            path: path.to_path_buf(),
             module,
+            program,
+            imported,
+            test_imports: Vec::new(),
         })
+    }
+
+    /// Whether the changed line is a whole statement that no call ran.
+    fn skips_the_line(&self) -> bool {
+        self.run.changed.is_some() && !self.run.changed_ran
     }
 
     /// What the owner gives for `input`, or throws.
@@ -437,14 +634,27 @@ impl<'a> Version<'a> {
     /// Whether every array or object constant the run read is private to its
     /// file and only read there.
     fn keeps_shared(&self) -> bool {
-        let mut shared = (self.run.shared.iter()).filter(|(file, _)| *file == self.module);
-        shared.all(|(_, name)| self.facts.only_reads(name) && !self.facts.exported.contains(*name))
-            && self
-                .run
-                .globals
-                .iter()
-                .all(|name| !self.facts.written.contains(*name))
+        std::iter::once((self.module, &self.facts))
+            .chain(self.imported.iter().map(|(frame, facts)| (*frame, facts)))
+            .all(|(frame, facts)| {
+                let mut shared = self.run.shared.iter().filter(|(file, _)| *file == frame);
+                shared.all(|(_, name)| facts.only_reads(name) && !facts.exported.contains(*name))
+                    && self
+                        .run
+                        .globals
+                        .iter()
+                        .all(|name| !facts.written.contains(*name))
+            })
     }
+}
+
+/// The place of the text on `line`, without the space around it.
+fn statement_of(source: &str, line: &Range<u32>) -> Option<(u32, u32)> {
+    let text = source.get(usize::try_from(line.start).ok()?..usize::try_from(line.end).ok()?)?;
+    let start = text.len() - text.trim_start().len();
+    let end = text.trim_end().len();
+    let place = |at: usize| Some(line.start + u32::try_from(at).ok()?);
+    (start < end).then(|| Some((place(start)?, place(end)?)))?
 }
 
 fn parsed<'a>(path: &Path, source: &str, allocator: &'a Allocator) -> Option<&'a Program<'a>> {
@@ -454,6 +664,33 @@ fn parsed<'a>(path: &Path, source: &str, allocator: &'a Allocator) -> Option<&'a
         return None;
     }
     Some(allocator.alloc(parsed.program))
+}
+
+/// The names `line` of a function in `source` reads that neither the line, the
+/// file nor the language declares. `None` for a line that is no whole statement.
+pub(super) fn names_from_around(path: &Path, source: &str, line: &str) -> Option<Vec<String>> {
+    let line = line.to_string();
+    parse_on_worker(path, source, move |path, source, allocator| {
+        let around = declared_names(&parsed(path, source, allocator)?.body);
+        let alone = format!("async function* _() {{\n{line}\n}}");
+        let mut names = facts::LineNames::default();
+        names.visit_program(parsed(path, &alone, allocator)?);
+        let is_known = |name: &String| {
+            names.own.contains(name)
+                || around.iter().any(|(known, _)| known == name)
+                || values::is_global(name)
+        };
+        Some(
+            names
+                .read
+                .iter()
+                .filter(|name| !is_known(name))
+                .cloned()
+                .collect(),
+        )
+    })
+    .ok()
+    .flatten()
 }
 
 /// The names `statements` declare; one the file writes, or declares with

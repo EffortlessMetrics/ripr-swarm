@@ -732,9 +732,10 @@ class GateWorkflowControls(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/rust-gates.yml").read_text()
         for name, phase, command in (
             ("Agent skill contracts", "agent-skills", "run --locked -p repo-policy --message-format=json-render-diagnostics -- preflight"),
-            ("Repository policy preflight", "ci-policy", "run -p xtask --message-format=json-render-diagnostics -- ci-policy"),
+            ("Repository policy preflight", "ci-policy", "run -p xtask --message-format=json-render-diagnostics -- ci-policy --covered-by-in-test-shards"),
         ):
             script = self.script(self.step(workflow, name))
+            script = script.replace("${{ inputs.test-shards != 1 && '--covered-by-in-test-shards' || '' }}", "--covered-by-in-test-shards")
             for native_exit in (0, 23, 101, 143):
                 for unavailable in ("", "open", "write"):
                     with self.subTest(phase=phase, native_exit=native_exit, unavailable=unavailable), tempfile.TemporaryDirectory(prefix="gate-seed-exit-") as temporary:

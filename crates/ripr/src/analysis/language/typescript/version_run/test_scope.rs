@@ -11,8 +11,37 @@ pub(super) struct TestFile<'a> {
     modules: Vec<&'a str>,
 }
 
-/// One scope around the assertion, outermost first.
-type Scopes<'a> = Vec<Vec<(&'a str, Binding<'a>)>>;
+/// The scopes around the assertion, outermost first.
+type Scopes<'a> = Vec<Scope<'a>>;
+
+/// One scope around the assertion: the names it holds, a table that runs the
+/// code below it once for each row, or a condition.
+enum Scope<'a> {
+    Names(Vec<(&'a str, Binding<'a>)>),
+    Rows(Rows<'a>),
+    /// The code below runs when the value is truthy, or when it is not.
+    When(&'a Expression<'a>, bool),
+}
+
+struct Rows<'a> {
+    table: &'a Expression<'a>,
+    /// The names one row fills: one pattern takes the whole row, and an array
+    /// row of `it.each` fills the parameters in order.
+    names: Vec<&'a BindingPattern<'a>>,
+    kind: RowKind,
+    /// Whether the file writes to one of the names.
+    written: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    /// `for (const row of table)` and `table.forEach((row) => ..)`.
+    Item,
+    /// `for (const key in table)`.
+    Key,
+    /// `it.each(table)(name, (..row) => ..)`.
+    Spread,
+}
 
 impl<'a> TestFile<'a> {
     pub(super) fn read(
@@ -60,8 +89,9 @@ impl<'a> TestFile<'a> {
             .collect();
         let facts = facts::FileFacts::read(program, &readers);
         let replaced = sources.iter().any(|module| facts.mocked.contains(*module))
+            || owners.iter().any(|name| facts.mutated.contains(*name))
             || modules.iter().any(|module| !facts.only_reads(module))
-            || !facts.keeps_builtins(&file.source);
+            || !facts.keeps_builtins();
         (!replaced).then(|| Self {
             program,
             path: file.path.clone(),
@@ -71,13 +101,14 @@ impl<'a> TestFile<'a> {
         })
     }
 
-    /// The value the assertion observes when `version` is under test.
-    pub(super) fn value(
+    /// The values the assertion observes when `version` is under test: one,
+    /// or one for each row of the tables it runs under.
+    pub(super) fn values(
         &self,
         observed: &Observed,
         version: &mut Version<'a>,
         allocator: &'a Allocator,
-    ) -> Option<Value<'a>> {
+    ) -> Option<Vec<Value<'a>>> {
         let expression = parsed(
             &self.path,
             &format!("({});", observed.text.trim()),
@@ -98,41 +129,83 @@ impl<'a> TestFile<'a> {
                 if !names.referenced().all(known) {
                     return None;
                 }
-                scopes.push(Vec::new());
+                scopes.push(Scope::Names(Vec::new()));
             }
         }
         let [Statement::ExpressionStatement(expression)] = expression.body.as_slice() else {
             return None;
         };
-        let mut frame = None;
-        for (depth, mut names) in scopes.into_iter().enumerate() {
-            if depth == 0 {
-                names.splice(0..0, self.facts.own_builtins());
-                for owner in &self.owners {
-                    names.push((owner, Binding::Value(version.owner.clone())));
-                }
-                for module in &self.modules {
-                    let member = (version.name.to_string(), version.owner.clone());
-                    let whole = Value::object(vec![member])?;
-                    names.push((module, Binding::Value(whole)));
-                }
+        if let Some(Scope::Names(names)) = scopes.first_mut() {
+            names.splice(0..0, self.facts.own_builtins());
+            if observed.start.is_some() {
+                names.extend(version.test_imports.iter().cloned());
             }
-            frame = Some(version.run.frame(frame, true, names));
+            for owner in &self.owners {
+                names.push((owner, Binding::Value(version.owner.clone())));
+            }
+            for module in &self.modules {
+                let member = (version.name.to_string(), version.owner.clone());
+                let whole = Value::object(vec![member])?;
+                names.push((module, Binding::Value(whole)));
+            }
         }
-        version.run.value(&expression.expression, frame?)
+        let mut values = Vec::new();
+        run_scopes(&scopes, None, &expression.expression, version, &mut values)?;
+        if observed.throws {
+            // `expect(() => f(1)).toThrow()` runs the callback and looks at
+            // nothing it returns.
+            for value in &mut values {
+                if !matches!(value, Value::Func(callback) if callback.params.items.is_empty()) {
+                    return None;
+                }
+                *value = match version.run.outcome(value, Vec::new())? {
+                    thrown @ Value::Thrown(_) => thrown,
+                    _ => Value::Undefined,
+                };
+            }
+        }
+        Some(values)
+    }
+
+    /// Gives a version the project files this file imports. A name that
+    /// stands for the owner keeps that meaning.
+    pub(super) fn link(
+        &self,
+        version: &mut Version<'a>,
+        load: &Load,
+        allocator: &'a Allocator,
+    ) -> Option<()> {
+        modules::link_test(version, &self.path, self.program, load, allocator)
+    }
+
+    /// Whether the file leaves every module as it is.
+    pub(super) fn mocks_nothing(&self) -> bool {
+        self.facts.mocked.is_empty()
     }
 
     /// Whether the file only reads the arrays and objects a run took from it,
     /// in the frames that start at `from`.
     pub(super) fn leaves_alone(&self, run: &Run<'a>, from: usize) -> Option<()> {
-        let mut shared = run.shared.iter().filter(|(file, _)| *file >= from);
+        let here = |(file, _): &&(usize, &str)| *file >= from;
+        let mut shared = run.shared.iter().filter(here);
         shared
             .all(|(_, name)| self.facts.only_reads(name))
             .then_some(())
     }
 
-    fn names(&self, statements: &'a [Statement<'a>]) -> Vec<(&'a str, Binding<'a>)> {
-        steady_names(statements, &self.facts)
+    /// The names `statements` declare, as the code at `at` finds them.
+    fn names(&self, statements: &'a [Statement<'a>], at: u32) -> Vec<(&'a str, Binding<'a>)> {
+        let mut names = declared_names(statements);
+        for (name, binding) in &mut names {
+            if self.facts.mutated.contains(*name) || self.facts.hoisted.contains(*name) {
+                *binding = Binding::Unread;
+            } else if self.facts.written.contains(*name) && !is_const(statements, name) {
+                *binding = last_value(statements, name, at)
+                    .or_else(|| value_of_a_hook(statements, name))
+                    .map_or(Binding::Unread, Binding::Pending);
+            }
+        }
+        names
     }
 
     /// Follows the statement that holds `at`, adding each scope it opens.
@@ -143,9 +216,16 @@ impl<'a> TestFile<'a> {
         at: u32,
         scopes: &mut Scopes<'a>,
     ) -> Option<()> {
-        scopes.push(self.names(statements));
-        let statement = statements.iter().find(|item| holds(item.span(), at))?;
-        self.enter_statement(statement, at, scopes)
+        scopes.push(Scope::Names(self.names(statements, at)));
+        for statement in statements {
+            if holds(statement.span(), at) {
+                return self.enter_statement(statement, at, scopes);
+            }
+            if let Some(test) = leaves_when(statement) {
+                scopes.push(Scope::When(test, false));
+            }
+        }
+        None
     }
 
     fn enter_statement(
@@ -163,22 +243,20 @@ impl<'a> TestFile<'a> {
             }
             Statement::BlockStatement(block) => self.enter_statements(&block.body, at, scopes),
             Statement::IfStatement(branch) => {
-                let taken = [Some(&branch.consequent), branch.alternate.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .find(|taken| holds(taken.span(), at))?;
+                let (taken, wanted) = if holds(branch.consequent.span(), at) {
+                    (&branch.consequent, true)
+                } else {
+                    (branch.alternate.as_ref()?, false)
+                };
+                scopes.push(Scope::When(&branch.test, wanted));
                 self.enter_statement(taken, at, scopes)
             }
-            Statement::ForOfStatement(each) if holds(each.body.span(), at) => {
-                let ForStatementLeft::VariableDeclaration(left) = &each.left else {
-                    return None;
-                };
-                let names = left
-                    .declarations
-                    .iter()
-                    .flat_map(|declarator| unread(&declarator.id))
-                    .collect();
-                scopes.push(names);
+            Statement::ForOfStatement(each) if !each.r#await && holds(each.body.span(), at) => {
+                scopes.push(self.rows(&each.right, loop_pattern(&each.left)?, RowKind::Item));
+                self.enter_statement(&each.body, at, scopes)
+            }
+            Statement::ForInStatement(each) if holds(each.body.span(), at) => {
+                scopes.push(self.rows(&each.right, loop_pattern(&each.left)?, RowKind::Key));
                 self.enter_statement(&each.body, at, scopes)
             }
             Statement::VariableDeclaration(declaration) => {
@@ -190,19 +268,47 @@ impl<'a> TestFile<'a> {
                 self.enter_expression(init, at, scopes)
             }
             Statement::FunctionDeclaration(function) => {
-                self.enter_function(&function.params, function.body.as_ref()?, at, scopes)
+                self.enter_function(&function.params, function.body.as_ref()?, None, at, scopes)
             }
             _ => None,
         }
+    }
+
+    fn rows(
+        &self,
+        table: &'a Expression<'a>,
+        names: Vec<&'a BindingPattern<'a>>,
+        kind: RowKind,
+    ) -> Scope<'a> {
+        let written = names
+            .iter()
+            .flat_map(|name| name.get_binding_identifiers())
+            .any(|name| self.facts.written.contains(name.name.as_str()));
+        Scope::Rows(Rows {
+            table,
+            names,
+            kind,
+            written,
+        })
     }
 
     fn enter_function(
         &self,
         params: &'a FormalParameters<'a>,
         body: &'a FunctionBody<'a>,
+        table: Option<(&'a Expression<'a>, RowKind)>,
         at: u32,
         scopes: &mut Scopes<'a>,
     ) -> Option<()> {
+        if let Some((table, kind)) = table
+            && params.rest.is_none()
+            && !params.items.is_empty()
+            && params.items.iter().all(|item| item.initializer.is_none())
+        {
+            let names = params.items.iter().map(|item| &item.pattern).collect();
+            scopes.push(self.rows(table, names, kind));
+            return self.enter_statements(&body.statements, at, scopes);
+        }
         let mut names: Vec<(&'a str, Binding<'a>)> = params
             .items
             .iter()
@@ -211,7 +317,7 @@ impl<'a> TestFile<'a> {
         if let Some(rest) = &params.rest {
             names.extend(unread(&rest.rest.argument));
         }
-        scopes.push(names);
+        scopes.push(Scope::Names(names));
         self.enter_statements(&body.statements, at, scopes)
     }
 
@@ -235,10 +341,10 @@ impl<'a> TestFile<'a> {
                 self.enter_expression(&inner.argument, at, scopes)
             }
             Expression::ArrowFunctionExpression(arrow) => {
-                self.enter_function(&arrow.params, &arrow.body, at, scopes)
+                self.enter_function(&arrow.params, &arrow.body, None, at, scopes)
             }
             Expression::FunctionExpression(function) => {
-                self.enter_function(&function.params, function.body.as_ref()?, at, scopes)
+                self.enter_function(&function.params, function.body.as_ref()?, None, at, scopes)
             }
             Expression::CallExpression(call) => {
                 let argument = call
@@ -248,6 +354,15 @@ impl<'a> TestFile<'a> {
                     .find(|argument| holds(argument.span(), at));
                 match argument {
                     Some(argument) if argument.span().start == at => Some(()),
+                    Some(Expression::ArrowFunctionExpression(arrow)) => {
+                        let table = table_of(&call.callee);
+                        self.enter_function(&arrow.params, &arrow.body, table, at, scopes)
+                    }
+                    Some(Expression::FunctionExpression(function)) => {
+                        let table = table_of(&call.callee);
+                        let body = function.body.as_ref()?;
+                        self.enter_function(&function.params, body, table, at, scopes)
+                    }
                     Some(argument) => self.enter_expression(argument, at, scopes),
                     None => self.enter_expression(&call.callee, at, scopes),
                 }
@@ -257,6 +372,234 @@ impl<'a> TestFile<'a> {
                 self.enter_expression(object, at, scopes)
             }
         }
+    }
+}
+
+/// Opens `scopes` from the outside in and adds the value of `observed` at the
+/// innermost one, once for each row on the way.
+fn run_scopes<'a>(
+    scopes: &[Scope<'a>],
+    frame: Option<usize>,
+    observed: &'a Expression<'a>,
+    version: &mut Version<'a>,
+    values: &mut Vec<Value<'a>>,
+) -> Option<()> {
+    let Some((scope, inner)) = scopes.split_first() else {
+        values.push(version.run.value(observed, frame?)?);
+        return (values.len() <= MAX_ROWS).then_some(());
+    };
+    let rows = match scope {
+        Scope::Names(names) => {
+            let frame = version.run.frame(frame, true, names.clone());
+            return run_scopes(inner, Some(frame), observed, version, values);
+        }
+        Scope::When(test, wanted) => {
+            // A condition that cannot be read leaves the assertion running.
+            return match version.run.value(test, frame?) {
+                Some(value) if value.truthy() != *wanted => Some(()),
+                _ => run_scopes(inner, frame, observed, version, values),
+            };
+        }
+        Scope::Rows(rows) => rows,
+    };
+    let table = if rows.written {
+        None
+    } else {
+        version.run.value(rows.table, frame?)
+    };
+    let items: Vec<Value<'a>> = match (rows.kind, table) {
+        (RowKind::Key, Some(Value::Obj(members)))
+            if !members
+                .iter()
+                .any(|(name, _)| name.starts_with(values::SYMBOL_KEY)) =>
+        {
+            members
+                .iter()
+                .map(|(name, _)| text(name.clone()))
+                .collect::<Option<_>>()?
+        }
+        (RowKind::Item | RowKind::Spread, Some(Value::Arr(items)))
+            if !items.iter().any(|item| matches!(item, Value::Hole)) =>
+        {
+            items.to_vec()
+        }
+        // The assertion may not read the row at all.
+        _ => {
+            let names = rows.names.iter().flat_map(|name| unread(name)).collect();
+            let frame = version.run.frame(frame, true, names);
+            return run_scopes(inner, Some(frame), observed, version, values);
+        }
+    };
+    for (at, item) in items.into_iter().enumerate() {
+        let frame = version.run.frame(frame, true, Vec::new());
+        let parts = match (rows.kind, item) {
+            (RowKind::Spread, Value::Arr(parts)) => parts.to_vec(),
+            // `forEach` also hands over the place of the row.
+            (RowKind::Item, item) => vec![item, Value::Num(at as f64)],
+            (_, item) => vec![item],
+        };
+        for (at, name) in rows.names.iter().enumerate() {
+            let part = parts.get(at)?.clone();
+            version.run.bind(name, part, frame)?;
+        }
+        run_scopes(inner, Some(frame), observed, version, values)?;
+    }
+    Some(())
+}
+
+/// The condition under which `if (..) return;` ends the code after it.
+fn leaves_when<'a>(statement: &'a Statement<'a>) -> Option<&'a Expression<'a>> {
+    let Statement::IfStatement(branch) = statement else {
+        return None;
+    };
+    let last = match &branch.consequent {
+        Statement::BlockStatement(block) => block.body.last()?,
+        only => only,
+    };
+    (branch.alternate.is_none()
+        && matches!(
+            last,
+            Statement::ReturnStatement(_) | Statement::ThrowStatement(_)
+        ))
+    .then_some(&branch.test)
+}
+
+/// The one pattern a loop head declares.
+fn loop_pattern<'a>(left: &'a ForStatementLeft<'a>) -> Option<Vec<&'a BindingPattern<'a>>> {
+    let ForStatementLeft::VariableDeclaration(left) = left else {
+        return None;
+    };
+    let [declarator] = left.declarations.as_slice() else {
+        return None;
+    };
+    Some(vec![&declarator.id])
+}
+
+/// The table a call runs its callback over: `table.forEach(..)`, or
+/// `it.each(table)(..)` and `describe.each(table)(..)`.
+fn table_of<'a>(callee: &'a Expression<'a>) -> Option<(&'a Expression<'a>, RowKind)> {
+    match callee {
+        Expression::StaticMemberExpression(member) if member.property.name == "forEach" => {
+            Some((&member.object, RowKind::Item))
+        }
+        Expression::CallExpression(call) => {
+            let Expression::StaticMemberExpression(member) = &call.callee else {
+                return None;
+            };
+            let [table] = call.arguments.as_slice() else {
+                return None;
+            };
+            (member.property.name == "each").then_some((table.as_expression()?, RowKind::Spread))
+        }
+        _ => None,
+    }
+}
+
+/// Whether `statements` declare `name` with `const`.
+fn is_const(statements: &[Statement<'_>], name: &str) -> bool {
+    statements.iter().any(|statement| {
+        matches!(statement, Statement::VariableDeclaration(declaration)
+        if declaration.kind.is_const()
+            && declaration.declarations.iter().any(|declarator| {
+                let names = declarator.id.get_binding_identifiers();
+                names.iter().any(|known| known.name == name)
+            }))
+    })
+}
+
+/// What the `let` variable `name` holds at the assertion at `at`: its
+/// initializer, or the last `name = value;` before the assertion. `None` when
+/// anything else in `statements` writes to it, or when the code at `at` may
+/// run later than where it stands.
+fn last_value<'a>(
+    statements: &'a [Statement<'a>],
+    name: &str,
+    at: u32,
+) -> Option<&'a Expression<'a>> {
+    let place = statements.iter().position(|one| holds(one.span(), at))?;
+    let Statement::ExpressionStatement(assertion) = statements.get(place)? else {
+        return None;
+    };
+    let assertion = match &assertion.expression {
+        Expression::AwaitExpression(awaited) => &awaited.argument,
+        other => other,
+    };
+    let Expression::CallExpression(matcher) = assertion else {
+        return None;
+    };
+    if !facts::is_matcher(&matcher.callee) {
+        return None;
+    }
+    let mut value = None;
+    let mut read = 0;
+    for (index, statement) in statements.iter().enumerate() {
+        match statement {
+            Statement::VariableDeclaration(declaration) if index < place => {
+                for declarator in &declaration.declarations {
+                    if let BindingPattern::BindingIdentifier(known) = &declarator.id
+                        && known.name == name
+                    {
+                        value = declarator.init.as_ref();
+                    }
+                }
+            }
+            statement => {
+                if let Some(given) = assigned(statement, name) {
+                    read += 1;
+                    if index < place {
+                        value = Some(given);
+                    }
+                }
+            }
+        }
+    }
+    (read == facts::assignments(statements, name)).then_some(value?)
+}
+
+/// What a setup hook beside the declaration of `name` gives it:
+/// `beforeEach(() => { order = new Order(0); })`. `None` when anything else
+/// writes to it, or when the hook has names of its own.
+fn value_of_a_hook<'a>(statements: &'a [Statement<'a>], name: &str) -> Option<&'a Expression<'a>> {
+    if facts::assignments(statements, name) != 1 {
+        return None;
+    }
+    statements.iter().find_map(|statement| {
+        let Statement::ExpressionStatement(only) = statement else {
+            return None;
+        };
+        let Expression::CallExpression(call) = &only.expression else {
+            return None;
+        };
+        let hook = matches!(&call.callee, Expression::Identifier(hook)
+            if matches!(hook.name.as_str(), "beforeEach" | "beforeAll" | "before"));
+        let (true, Some(Argument::ArrowFunctionExpression(run))) = (hook, call.arguments.first())
+        else {
+            return None;
+        };
+        if !run.params.items.is_empty() || !declared_names(&run.body.statements).is_empty() {
+            return None;
+        }
+        run.body
+            .statements
+            .iter()
+            .find_map(|statement| assigned(statement, name))
+    })
+}
+
+/// The right side of the statement `name = value;`.
+fn assigned<'a>(statement: &'a Statement<'a>, name: &str) -> Option<&'a Expression<'a>> {
+    let Statement::ExpressionStatement(only) = statement else {
+        return None;
+    };
+    match &only.expression {
+        Expression::AssignmentExpression(assignment)
+            if assignment.operator == AssignmentOperator::Assign
+                && matches!(&assignment.left, AssignmentTarget::AssignmentTargetIdentifier(known)
+                    if known.name == name) =>
+        {
+            Some(&assignment.right)
+        }
+        _ => None,
     }
 }
 

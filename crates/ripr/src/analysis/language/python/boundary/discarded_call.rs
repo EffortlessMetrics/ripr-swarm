@@ -32,42 +32,54 @@ use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{
     BoolOp, CmpOp, Constant, Expr, ExprCall, ExprCompare, Mod, Ranged, Stmt, StmtAssert,
 };
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 
 pub(in crate::analysis::language::python) mod weak_read;
 pub(super) use weak_read::ReturnShape;
 
-/// Whether the result of the call in `row` is read by no strong assertion of
-/// the test that makes it.
+/// For each row, whether no strong assertion of the test that makes the call
+/// reads its result, or one reads it only in a way that says the same for
+/// everything the owner `returns` (#20311).
+///
+/// The tests are placed by line once for all rows: looking for each row's test
+/// among all of them took seconds for a file of 1,500 tests (#21963).
+pub(super) fn unread_results(
+    rows: &[CallRow],
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    returns: ReturnShape,
+) -> Vec<bool> {
+    let called: HashSet<(&Path, usize)> = rows.iter().map(place).collect();
+    let mut callers: HashMap<(&Path, usize), &PythonTest> = HashMap::new();
+    for test in related_candidates.iter().map(|candidate| candidate.test) {
+        for line in test.line..test.line + test.body_text.lines().count() {
+            let at = (test.file.as_path(), line);
+            if called.contains(&at) {
+                // Where two tests hold the line, the first one answers.
+                callers.entry(at).or_insert(test);
+            }
+        }
+    }
+    rows.iter()
+        .map(|row| {
+            callers.get(&place(row)).is_some_and(|test| {
+                discards(row, test, ReturnShape::default()) || discards(row, test, returns)
+            })
+        })
+        .collect()
+}
+
+fn place(row: &CallRow) -> (&Path, usize) {
+    (row.file.as_path(), row.line)
+}
+
+/// Whether the result of the one call in `row` is read by no strong assertion
+/// of the test that makes it. A caller with many rows asks [`unread_results`].
 pub(super) fn result_is_discarded(
     row: &CallRow,
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> bool {
-    discards(row, related_candidates, ReturnShape::default())
-}
-
-/// [`result_is_discarded`], or read only in a way that says the same for
-/// everything the owner `returns` (#20311).
-pub(super) fn result_is_unread(
-    row: &CallRow,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    returns: ReturnShape,
-) -> bool {
-    result_is_discarded(row, related_candidates) || discards(row, related_candidates, returns)
-}
-
-fn discards(
-    row: &CallRow,
-    related_candidates: &[PythonRelatedCandidate<'_>],
-    returns: ReturnShape,
-) -> bool {
-    let shown = row
-        .text
-        .split(PARAMETRIZE_ROW_MARKER)
-        .next()
-        .unwrap_or(row.text.as_str())
-        .trim();
     related_candidates
         .iter()
         .map(|candidate| candidate.test)
@@ -75,23 +87,31 @@ fn discards(
             test.file == row.file
                 && (test.line..test.line + test.body_text.lines().count()).contains(&row.line)
         })
-        .is_some_and(|test| {
-            if in_a_failure_message(test, row) {
-                return true;
-            }
-            if nested_in_a_block(test, row.line) {
-                return false;
-            }
-            // The row shows the whole line, or a window of a long one, so the
-            // call's own place says which of the statements makes it.
-            let own = joined_statement(test, row.line, row.call_start);
-            // The call of `assertRaises(E, owner, 20)` has no place in the body.
-            let joined = own.is_some()
-                || (row.call_start.is_none()
-                    && line_start(test, row.line)
-                        .is_some_and(|(_, text)| joined_statements(text).len() > 1));
-            statement_discards_result(test, row.line, own.unwrap_or(shown), joined, returns)
-        })
+        .is_some_and(|test| discards(row, test, ReturnShape::default()))
+}
+
+fn discards(row: &CallRow, test: &PythonTest, returns: ReturnShape) -> bool {
+    let shown = row
+        .text
+        .split(PARAMETRIZE_ROW_MARKER)
+        .next()
+        .unwrap_or(row.text.as_str())
+        .trim();
+    if in_a_failure_message(test, row) {
+        return true;
+    }
+    if nested_in_a_block(test, row.line) {
+        return false;
+    }
+    // The row shows the whole line, or a window of a long one, so the call's
+    // own place says which of the statements makes it.
+    let own = joined_statement(test, row.line, row.call_start);
+    // The call of `assertRaises(E, owner, 20)` has no place in the body.
+    let joined = own.is_some()
+        || (row.call_start.is_none()
+            && line_start(test, row.line)
+                .is_some_and(|(_, text)| joined_statements(text).len() > 1));
+    statement_discards_result(test, row.line, own.unwrap_or(shown), joined, returns)
 }
 
 /// The statement that makes the call at `start`, when `;` joins it to others

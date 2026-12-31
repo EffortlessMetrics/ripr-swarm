@@ -1147,7 +1147,7 @@ fn a_module_named_after_its_export_is_read_through_the_barrel() -> Result<(), St
         (
             "pin-named-module-renamed",
             "export { isScript } from './isScript.js'\nexport { isScript as check } from './isScript.js'\n",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let root = ts_unique_tempdir(label)?;

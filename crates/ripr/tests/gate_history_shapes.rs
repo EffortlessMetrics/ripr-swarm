@@ -510,3 +510,136 @@ fn an_unreadable_baseline_is_a_config_error_not_a_pass() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #21179: deleting or weakening the only assertions at a boundary changes no
+/// production code, so the gate has nothing to judge. It names the tests
+/// instead of reading `pass`; a test-only change that loses nothing still
+/// passes.
+#[test]
+fn a_change_that_only_weakens_tests_is_named_and_does_not_pass() -> Result<(), String> {
+    let fixture = base_repo("weakened-tests")?;
+    let root = fixture.0.as_path();
+    let pinned = format!("{FAR_TEST}{BOUNDARY_TEST}");
+    write(root, "tests/pricing.rs", &pinned)?;
+    commit_all(root, "pin the boundary")?;
+    fixture_git_ok(root, &["branch", "-f", "main"])?;
+    let one_deleted = pinned.replace("    assert_eq!(pricing::discount(100, 100), 0);\n", "");
+    let weakened = pinned
+        .replace(
+            "assert_eq!(pricing::discount(100, 100), 0)",
+            "assert!(pricing::discount(100, 100) < 99)",
+        )
+        .replace(
+            "assert_eq!(pricing::discount(101, 100), 10)",
+            "assert!(pricing::discount(101, 100) < 99)",
+        );
+    let boundary = "`at_the_boundary` in tests/pricing.rs";
+    for (label, tests, status, named) in [
+        (
+            "one assertion deleted",
+            one_deleted,
+            "advisory",
+            Some("(1 assertion)"),
+        ),
+        (
+            "the boundary test deleted",
+            FAR_TEST.to_string(),
+            "advisory",
+            Some("(2 assertions)"),
+        ),
+        (
+            "both assertions weakened",
+            weakened,
+            "advisory",
+            Some("(2 assertions)"),
+        ),
+        (
+            "control: the test renamed",
+            pinned.replace("at_the_boundary", "boundary_holds"),
+            "pass",
+            None,
+        ),
+    ] {
+        write(root, "tests/pricing.rs", &tests)?;
+        commit_all(root, label)?;
+        gate_outcome(root, label, &["--base", "main"], 0, status)?;
+        let warnings = decision(root)?["warnings"].to_string();
+        let expected = named.is_none_or(|count| warnings.contains(&format!("{boundary} {count}")));
+        if !expected || named.is_some() != warnings.contains("weakened_tests:") {
+            return Err(format!("{label}: {warnings}"));
+        }
+    }
+    Ok(())
+}
+
+/// Files to write, whether `tests/pricing.rs` goes, and the tests named.
+type Deletion<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
+
+/// The largest losses of the same kind (#21179): a test file or an inline test
+/// module that is gone as a whole, alone or beside another weakened test.
+#[test]
+fn deleting_all_tests_of_a_file_is_named_and_does_not_pass() -> Result<(), String> {
+    let inline = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn inside() {\n        assert_eq!(discount(500, 100), 10);\n    }\n}\n";
+    let fixture = base_repo("deleted-tests")?;
+    let root = fixture.0.as_path();
+    let source = std::fs::read_to_string(root.join("src/lib.rs")).map_err(|e| e.to_string())?;
+    write(root, "src/lib.rs", &format!("{source}{inline}"))?;
+    write(root, "tests/pricing.rs", FAR_TEST)?;
+    write(root, "tests/edge.rs", BOUNDARY_TEST)?;
+    commit_all(root, "three places with tests")?;
+    fixture_git_ok(root, &["branch", "-f", "main"])?;
+    let far = "`far_from_the_boundary` in tests/pricing.rs (2 assertions)";
+    let edge = "`at_the_boundary` in tests/edge.rs (1 assertion)";
+    let inside = "`inside` in src/lib.rs (1 assertion)";
+    let one_less = BOUNDARY_TEST.replace("    assert_eq!(pricing::discount(100, 100), 0);\n", "");
+    let both = format!("{BOUNDARY_TEST}{FAR_TEST}");
+    let cases: [Deletion<'_>; 5] = [
+        ("the file deleted", &[], true, &[far]),
+        (
+            "the file deleted beside a weakened test",
+            &[("tests/edge.rs", &one_less)],
+            true,
+            &[far, edge],
+        ),
+        (
+            "the inline module deleted",
+            &[("src/lib.rs", &source)],
+            false,
+            &[inside],
+        ),
+        (
+            "control: the test moved to another file",
+            &[("tests/edge.rs", &both)],
+            true,
+            &[],
+        ),
+        (
+            "control: production code deleted with its tests",
+            &[("src/lib.rs", "")],
+            true,
+            &[],
+        ),
+    ];
+    for (label, files, deleted, named) in cases {
+        fixture_git_ok(root, &["checkout", "-q", "-B", "topic", "main"])?;
+        for (path, text) in files {
+            write(root, path, text)?;
+        }
+        if deleted {
+            std::fs::remove_file(root.join("tests/pricing.rs")).map_err(|e| e.to_string())?;
+        }
+        commit_all(root, label)?;
+        if named.is_empty() {
+            gate_check(root, &["--base", "main"])?;
+        } else {
+            gate_outcome(root, label, &["--base", "main"], 0, "advisory")?;
+        }
+        let warnings = decision(root)?["warnings"].to_string();
+        if named.is_empty() == warnings.contains("weakened_tests:")
+            || !named.iter().all(|test| warnings.contains(test))
+        {
+            return Err(format!("{label}: {warnings}"));
+        }
+    }
+    Ok(())
+}
