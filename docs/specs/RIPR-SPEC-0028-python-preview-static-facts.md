@@ -4535,6 +4535,14 @@ outside a field, and a caller of the owner that the owner never reaches do not
 stop the rules. Such a caller is a helper, which the existing caller scans read
 through its own tests.
 
+A class in the owner's module and a test of another function in the same test
+file do not stop these rules by themselves (#23150). They do under the
+conditions given for a wrapped operand (#22099): the class or function leads
+back to the owner and a test names it, or a test of another file may reach the
+owner through it. A `raises` that is handed the function
+(`pytest.raises(TypeError, total, None)`) stops them, since its input is not
+among those read.
+
 Limit: a function of another module that the owner calls and that calls the
 owner back is not seen, nor is a call through a module fetched at run time
 (`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`),

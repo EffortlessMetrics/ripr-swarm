@@ -416,6 +416,21 @@ pub(super) fn owner_calls_all_read(
         )
 }
 
+/// Whether the rows of a reader of direct calls hold every input that reaches
+/// the owner. A class in the owner's module, or a test of another function in
+/// the test's file, is no way to the owner by itself. The callable form of
+/// `raises` is one such a reader does not see.
+pub(super) fn rows_show_every_call(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    run: RunOwnersAndTests<'_>,
+) -> bool {
+    owner_paths_enumerated(owner, owner_source, related_candidates, run)
+        || !owner.used_otherwise
+            && owner_calls_all_read(owner, owner_source, related_candidates, run)
+}
+
 fn paths_enumerated(
     owner: &PythonOwner,
     owner_source: Option<&str>,
