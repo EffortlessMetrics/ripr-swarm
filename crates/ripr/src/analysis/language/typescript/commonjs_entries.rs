@@ -306,7 +306,7 @@ fn is_module_exports(member: &oxc_ast::ast::StaticMemberExpression<'_>) -> bool 
 }
 
 /// `module.exports` followed by a plain `=` in the masked code.
-fn module_exports_writes_in_text(code: &str) -> usize {
+pub(super) fn module_exports_writes_in_text(code: &str) -> usize {
     let needle = "module.exports";
     code.match_indices(needle)
         .filter(|(at, _)| {

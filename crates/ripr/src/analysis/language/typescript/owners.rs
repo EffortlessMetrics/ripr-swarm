@@ -114,7 +114,7 @@ pub(crate) fn owners_from_program(
                 }),
         );
     }
-    mark_rebound_declarations(&program.body, &mut owners);
+    mark_rebound_declarations(&program.body, source.text(), &mut owners);
     let mut owners = without_reassigned_commonjs_exports(&program.body, owners);
     whole_export_value::push_commonjs_object(
         &program.body,
@@ -461,6 +461,7 @@ fn owners_from_commonjs_export(
 /// cannot share its name with another export.
 fn mark_rebound_declarations(
     body: &[Statement<'_>],
+    source: &str,
     owners: &mut [(TypeScriptOwner, Option<String>, (usize, usize))],
 ) {
     if !owners
@@ -473,9 +474,24 @@ fn mark_rebound_declarations(
     if rebound.slots.is_empty() {
         return;
     }
-    let slots_vec: Vec<String> = rebound.slots.iter().cloned().collect();
-    for (owner, _, (statement, _)) in owners.iter_mut() {
-        owner.rebound_export_slots.clone_from(&slots_vec);
+    let mut masked = None;
+    for (owner, own_slot, (statement, _)) in owners.iter_mut() {
+        // `exports.total = function ..` is the value of the slot `total`,
+        // unless the file can write the slot again.
+        let own = own_slot
+            .as_deref()
+            .filter(|slot| rebound.slots.contains(*slot))
+            .filter(|slot| {
+                let code = masked.get_or_insert_with(|| ts_mask_literals_and_comments(source));
+                super::rebound_export_names::slot_is_written_once(
+                    body, *statement, source, code, slot,
+                )
+            });
+        let others = rebound
+            .slots
+            .iter()
+            .filter(|slot| own != Some(slot.as_str()));
+        owner.rebound_export_slots = others.cloned().collect();
         let declaration = matches!(
             body.get(*statement),
             Some(Statement::FunctionDeclaration(_) | Statement::VariableDeclaration(_))

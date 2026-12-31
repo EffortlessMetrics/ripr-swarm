@@ -5114,7 +5114,13 @@ exported under another name (`export { price as raw, flat as price }`) is not
 marked `commonjs_whole_function`, but the rebound public names are still
 recorded on the owner so a test that imports `price`, reads it as a namespace
 member or takes it from a dynamic import does not credit `function price`,
-while `import { raw }` keeps the alias paths, through a barrel too (#19408).
+while `import { raw }` keeps the alias paths, through a barrel too (#19408). An inline
+export (`exports.N = function ..`) is the value of its own slot, so `N` reaches
+it whatever else the file declares (#23588). Not when the file may write the slot
+again: `.N =` stands twice, on any object, or `exports` or `module` stands where
+it can get another name (`const e = exports`, `f(exports)`, `exports[key]`,
+`app = exports = ..`), or a new whole export stands after it or leaves
+`exports` at the old object.
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**
