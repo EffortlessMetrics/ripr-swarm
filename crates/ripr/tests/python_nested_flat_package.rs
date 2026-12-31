@@ -3,7 +3,9 @@
 //! credit as those of a package at the repository root.
 #![cfg(feature = "lang-python")]
 
-use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace_with_config, render_check};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -45,7 +47,6 @@ fn classes(owner: &str, edit: (&str, &str), files: &[(&str, &str)]) -> Result<Ve
     let mut all = vec![
         ("libs/pkg0/pyproject.toml", manifest),
         ("libs/pkg1/pyproject.toml", manifest),
-        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
         ("change.diff", diff.as_str()),
     ];
     all.extend(files.iter().map(|(name, text)| {
@@ -58,13 +59,18 @@ fn classes(owner: &str, edit: (&str, &str), files: &[(&str, &str)]) -> Result<Ve
         std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         std::fs::write(path, text).map_err(|error| error.to_string())?;
     }
-    let report = check_workspace(CheckInput {
-        root: scratch.0.clone(),
-        diff_file: Some(scratch.0.join("change.diff")),
-        mode: Mode::Draft,
-        format: OutputFormat::Json,
-        ..CheckInput::default()
-    })?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(scratch.0.join("change.diff")),
+            mode: Mode::Draft,
+            format: OutputFormat::Json,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
     let text = render_check(&report, &OutputFormat::Json)?;
     let json: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     json["findings"]
