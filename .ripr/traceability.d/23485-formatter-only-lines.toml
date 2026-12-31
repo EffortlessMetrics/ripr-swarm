@@ -10,6 +10,8 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/restyled_lines/tests.rs::an_edit_beside_a_rewrite_keeps_its_own_line",
   "crates/ripr/tests/python_formatter_only_lines.rs::a_file_only_a_formatter_rewrote_gives_no_finding",
   "crates/ripr/tests/python_formatter_only_lines.rs::a_change_of_meaning_beside_a_rewrite_keeps_its_finding",
+  "crates/ripr/tests/python_formatter_only_lines.rs::a_real_change_whose_finding_sits_on_a_rewritten_line_stays",
   "crates/ripr/tests/typescript_rewritten_by_formatter.rs::a_file_only_a_formatter_rewrote_gives_no_finding",
   "crates/ripr/tests/typescript_rewritten_by_formatter.rs::a_change_of_meaning_beside_a_rewrite_keeps_its_finding",
+  "crates/ripr/tests/typescript_rewritten_by_formatter.rs::a_real_change_whose_finding_sits_on_a_rewritten_line_stays",
 ]

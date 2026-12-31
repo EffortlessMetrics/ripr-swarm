@@ -31,6 +31,7 @@ pub(super) fn python_restyled_lines(path: &Path, new: &str, old: &str) -> Restyl
     restyled_lines((&new_nodes, new), (&old_nodes, old))
 }
 
+#[derive(Clone)]
 struct Node {
     span: (usize, usize),
     /// The tree without its positions.

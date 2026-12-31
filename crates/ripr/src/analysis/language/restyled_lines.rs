@@ -11,12 +11,21 @@
 //! statement that differs, only the statement lists inside it (the body of a
 //! function, of an `if`) are compared further. The rest of its lines keep
 //! their findings.
+//!
+//! A statement with no partner on the other side can have its finding on a line
+//! that looks like it: the reader of removed calls takes another call of that
+//! name, and of two equal lines Git shows the first as the added one. `Unpaired`
+//! names those lines, and they keep their findings when nothing else speaks for
+//! the statement.
+
+mod unpaired;
 
 use crate::domain::Finding;
 use std::collections::BTreeSet;
+use unpaired::Unpaired;
 
 /// One statement, or one member of a class, of one version of a file.
-pub(super) trait Statement: Sized {
+pub(super) trait Statement: Clone {
     /// Whether both are the same tree, wherever they stand.
     fn same(&self, other: &Self) -> bool;
     /// The byte range of the source text it covers.
@@ -32,31 +41,42 @@ pub(super) trait Statement: Sized {
 pub(super) struct RestyledLines {
     pub(super) new: BTreeSet<usize>,
     pub(super) old: BTreeSet<usize>,
+    unpaired: Vec<Unpaired>,
 }
 
 pub(super) fn restyled_lines<S: Statement>(new: (&[S], &str), old: (&[S], &str)) -> RestyledLines {
-    let mut pairs = Pairs::default();
+    let mut pairs = Pairs {
+        new: Ranges::of(new.1),
+        old: Ranges::of(old.1),
+        unpaired: Vec::new(),
+    };
     pairs.compare(new.0, old.0);
+    pairs.name_look_alikes(vec![new.0.to_vec()], vec![old.0.to_vec()]);
     RestyledLines {
-        new: pairs.new.lines(new.1),
-        old: pairs.old.lines(old.1),
+        new: pairs.new.lines(),
+        old: pairs.old.lines(),
+        unpaired: pairs.unpaired,
     }
 }
 
 /// Byte ranges of one version.
-#[derive(Default)]
-struct Ranges {
+struct Ranges<'a> {
+    source: &'a str,
+    /// Where each line starts.
+    starts: Vec<usize>,
     same: Vec<(usize, usize)>,
     edited: Vec<(usize, usize)>,
+    /// The statements without a partner in the function being compared.
+    alone: Vec<(usize, usize)>,
 }
 
-#[derive(Default)]
-struct Pairs {
-    new: Ranges,
-    old: Ranges,
+struct Pairs<'a> {
+    new: Ranges<'a>,
+    old: Ranges<'a>,
+    unpaired: Vec<Unpaired>,
 }
 
-impl Pairs {
+impl Pairs<'_> {
     fn compare<S: Statement>(&mut self, new: &[S], old: &[S]) {
         let start = new.iter().zip(old).take_while(|(n, o)| n.same(o)).count();
         let end = new[start..]
@@ -98,8 +118,10 @@ impl Pairs {
                 self.compare_pair(new, old);
             }
         } else {
-            self.new.edited.extend(new.iter().map(S::span));
-            self.old.edited.extend(old.iter().map(S::span));
+            for (side, list) in [(&mut self.new, new), (&mut self.old, old)] {
+                side.edited.extend(list.iter().map(S::span));
+                side.alone.extend(list.iter().map(S::span));
+            }
         }
     }
 
@@ -117,8 +139,14 @@ impl Pairs {
         }
         self.new.outside(new.span(), &new_lists);
         self.old.outside(old.span(), &old_lists);
+        let definition = new.definition().is_some();
+        let around = definition.then(|| self.take_alone());
         for (new, old) in new_lists.iter().zip(&old_lists) {
             self.compare(new, old);
+        }
+        if let Some((new, old)) = around {
+            self.name_look_alikes(new_lists, old_lists);
+            (self.new.alone, self.old.alone) = (new, old);
         }
     }
 }
@@ -172,45 +200,61 @@ fn in_order<S: Statement>(new: &[S], old: &[S]) -> Vec<(usize, usize)> {
     pairs
 }
 
-impl Ranges {
-    /// The parts of `span` that no list covers belong to the edited statement.
-    fn outside<S: Statement>(&mut self, span: (usize, usize), lists: &[Vec<S>]) {
-        let mut from = span.0;
-        for list in lists {
-            if let (Some(first), Some(last)) = (list.first(), list.last()) {
-                self.edited.push((from, first.span().0));
-                from = last.span().1;
-            }
+impl<'a> Ranges<'a> {
+    fn of(source: &'a str) -> Self {
+        Self {
+            source,
+            starts: std::iter::once(0)
+                .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+                .collect(),
+            same: Vec::new(),
+            edited: Vec::new(),
+            alone: Vec::new(),
         }
-        self.edited.push((from, span.1));
     }
 
-    fn lines(&self, source: &str) -> BTreeSet<usize> {
-        let starts: Vec<usize> = std::iter::once(0)
-            .chain(source.match_indices('\n').map(|(at, _)| at + 1))
-            .collect();
-        // A line counts for a range that has more than blanks on it.
-        let lines = |ranges: &[(usize, usize)]| {
-            let mut lines = BTreeSet::new();
-            for &(from, to) in ranges {
-                let Some(text) = source.get(from..to) else {
-                    continue;
-                };
-                let mut at = from;
-                for part in text.split_inclusive('\n') {
-                    if !part.trim().is_empty() {
-                        lines.insert(starts.partition_point(|start| *start <= at));
-                    }
-                    at += part.len();
-                }
-            }
-            lines
-        };
-        let edited = lines(&self.edited);
-        let mut same = lines(&self.same);
+    /// The parts of `span` that no list covers belong to the edited statement.
+    fn outside<S: Statement>(&mut self, span: (usize, usize), lists: &[Vec<S>]) {
+        self.edited.extend(outside(span, lists));
+    }
+
+    fn lines(&self) -> BTreeSet<usize> {
+        let edited = self.lines_of(&self.edited);
+        let mut same = self.lines_of(&self.same);
         same.retain(|line| !edited.contains(line));
         same
     }
+
+    /// A line counts for a range that has more than blanks on it.
+    fn lines_of(&self, ranges: &[(usize, usize)]) -> BTreeSet<usize> {
+        let mut lines = BTreeSet::new();
+        for &(from, to) in ranges {
+            let Some(text) = self.source.get(from..to) else {
+                continue;
+            };
+            let mut at = from;
+            for part in text.split_inclusive('\n') {
+                if !part.trim().is_empty() {
+                    lines.insert(self.starts.partition_point(|start| *start <= at));
+                }
+                at += part.len();
+            }
+        }
+        lines
+    }
+}
+
+fn outside<S: Statement>(span: (usize, usize), lists: &[Vec<S>]) -> Vec<(usize, usize)> {
+    let mut parts = Vec::new();
+    let mut from = span.0;
+    for list in lists {
+        if let (Some(first), Some(last)) = (list.first(), list.last()) {
+            parts.push((from, first.span().0));
+            from = last.span().1;
+        }
+    }
+    parts.push((from, span.1));
+    parts
 }
 
 /// Drop the findings in `findings[first..]` that sit on restyled lines only.
@@ -221,19 +265,22 @@ pub(super) fn drop_restyled_line_findings(
     findings: &mut Vec<Finding>,
     first: usize,
 ) -> Option<Vec<usize>> {
+    let quiet: Vec<bool> = findings
+        .iter()
+        .enumerate()
+        .map(|(position, finding)| {
+            position >= first
+                && match finding.base_line {
+                    Some(line) => restyled.old.contains(&line),
+                    None => lines_of(finding).all(|line| restyled.new.contains(&line)),
+                }
+        })
+        .collect();
+    let speaking = unpaired::look_alikes_that_speak(&restyled.unpaired, findings, &quiet);
     let mut kept = Vec::with_capacity(findings.len());
     let mut position = 0;
-    findings.retain(|finding| {
-        let quiet = match finding.base_line {
-            Some(line) => restyled.old.contains(&line),
-            // One finding can stand for a whole wrapped statement (#21522).
-            None => {
-                let line = finding.probe.location.line;
-                let covered = finding.probe.expression.lines().count().max(1);
-                (line..line + covered).all(|line| restyled.new.contains(&line))
-            }
-        };
-        let keep = position < first || !quiet;
+    findings.retain(|_| {
+        let keep = !quiet[position] || speaking.contains(&position);
         if keep {
             kept.push(position);
         }
@@ -241,4 +288,11 @@ pub(super) fn drop_restyled_line_findings(
         keep
     });
     (kept.len() < position).then_some(kept)
+}
+
+/// The new-side lines of a finding: one can stand for a whole wrapped
+/// statement (#21522).
+fn lines_of(finding: &Finding) -> std::ops::Range<usize> {
+    let line = finding.probe.location.line;
+    line..line + finding.probe.expression.lines().count().max(1)
 }

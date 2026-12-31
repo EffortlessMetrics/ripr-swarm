@@ -363,6 +363,14 @@ differs, only the statement lists inside it are compared further, so an edit
 keeps its own lines and those of the headers around it (`if size > limit:`), and
 loses the others that were only rewritten.
 
+A statement with no partner can have its only finding on a rewritten line: the
+finding about a removed `out.append(x.id)` sits on the wrapped
+`out.append(x.name)`, and of two equal calls Git may show the rewritten one as
+added. When no other finding stands on such a statement, the findings on the
+rewritten lines of its function that call the same name, or are the same
+statement, stay. A statement without a partner that calls the same name on the
+other side and has a finding speaks for it, because the two are one edit.
+
 These keep their findings: a line that also holds a statement that differs, a
 rewrite whose meaning rests on a type or a method (`"%s" % a` and `f"{a}"`,
 `var` and `let`), a file whose directives (`"use strict"`) changed, and a file

@@ -133,3 +133,33 @@ fn a_change_of_meaning_beside_a_rewrite_keeps_its_finding() -> Result<(), String
     }
     Ok(())
 }
+
+/// The finding about a statement without a partner sits on a rewritten line
+/// that looks like it, so that finding stays.
+#[test]
+fn a_real_change_whose_finding_sits_on_a_rewritten_line_stays() -> Result<(), String> {
+    for (at, old, new) in [
+        (
+            "removed",
+            "def save(out, x):\n    out.append(x.id)\n    out.append(x.name)\n    return out\n",
+            "def save(out, x):\n    out.append(\n        x.name\n    )\n    return out\n",
+        ),
+        (
+            "repeated",
+            "def save(out, x):\n    out.append(x)\n    return out\n",
+            "def save(out, x):\n    out.append((x))\n    out.append(x)\n    return out\n",
+        ),
+    ] {
+        assert!(!lines_with_a_finding(at, old, new)?.is_empty(), "{at}");
+    }
+    // The control: without the removed call the wrapped one says nothing.
+    let (old, new) = (
+        "def save(out, x):\n    out.append(x.name)\n    return out\n",
+        "def save(out, x):\n    out.append(\n        x.name\n    )\n    return out\n",
+    );
+    assert_eq!(
+        lines_with_a_finding("control", old, new)?,
+        Vec::<usize>::new()
+    );
+    Ok(())
+}
