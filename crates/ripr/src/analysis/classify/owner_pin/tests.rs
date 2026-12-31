@@ -9914,6 +9914,7 @@ fn binding_refusal(kind: Option<MacroBindingKind>) -> AssertionRefusal {
                     scope_bytes: None,
                     crate_local: false,
                     module_local: false,
+                    call: None,
                 },
             )
         }),
