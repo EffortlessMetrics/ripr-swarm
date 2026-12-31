@@ -11,6 +11,7 @@ fn refusal_of(source: &str, defaults: Option<&[&str]>) -> Option<Option<Assertio
         TRUSTED_MACRO_NAMES,
         false,
         defaults.as_ref(),
+        None,
     );
     assert!(pins.parsed, "{source}");
     pins.functions

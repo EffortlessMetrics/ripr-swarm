@@ -36,6 +36,7 @@ use super::ra::{
     is_expect_test_comparison, slice_macro_call_text, slice_text,
     std_macro_explicit_root_unrebound, std_macro_root_is_unrebound, use_tree_binds_name,
 };
+use super::renamed_import::RootReexports;
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
 use crate::analysis::facts::cfg_predicates::{
@@ -5186,7 +5187,17 @@ pub(crate) fn debug_assert_eq_calls(source: &str) -> Vec<(usize, String)> {
 }
 
 pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, false, None, false)
+    owner_pin_assertions_with_matches(source, trusted, false, None, false, None)
+}
+
+/// [`owner_pin_assertions`] for a test file that may call a root function
+/// by a name the library re-exports it under (#20212).
+pub(crate) fn owner_pin_assertions_with_reexports(
+    source: &str,
+    trusted: &[&str],
+    reexports: Option<&RootReexports>,
+) -> OwnerPinAssertions {
+    owner_pin_assertions_with_matches(source, trusted, false, None, false, reexports)
 }
 
 /// [`owner_pin_assertions`] for a test file whose package enables
@@ -5199,15 +5210,31 @@ pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAs
 /// `assert!(matches!(..))`. A sole assertion can discriminate through an
 /// expected panic's inverted success condition. This establishes execution
 /// only, never a value pin.
+///
+/// `reexports` holds the root re-exports the fact pass read this file with
+/// (#20212), so both write the same calls.
 pub(crate) fn owner_pin_assertions_with_default_features(
     source: &str,
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    reexports: Option<&RootReexports>,
 ) -> OwnerPinAssertions {
     let read = || {
-        owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+        owner_pin_assertions_with_matches(
+            source,
+            trusted,
+            matches_context,
+            default_features,
+            true,
+            reexports,
+        )
     };
+    // #20212: a reading with root re-exports depends on more than the file's
+    // text, so the process memo, keyed by the text, does not keep it.
+    if reexports.is_some() {
+        return read();
+    }
     // #13754: a long-lived server reads each unchanged file once.
     process_readings::reading_through(
         process_readings::process_readings(),
@@ -5290,6 +5317,7 @@ fn owner_pin_assertions_with_matches(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
     whole_file: bool,
+    reexports: Option<&RootReexports>,
 ) -> OwnerPinAssertions {
     let mut result = OwnerPinAssertions::default();
     let Some(parse) = parse_clean_source_file(source) else {
@@ -5327,7 +5355,8 @@ fn owner_pin_assertions_with_matches(
     // `Ok`, so its guards are never twin candidates (#7130 review).
     let err_bound = file_binds_value_name(parse.tree().syntax(), "Err");
     let process_names = StdProcessNames::of_file(parse.tree().syntax());
-    let file_renames_imports = super::renamed_import::spells_a_renaming_import(source);
+    let file_renames_imports =
+        reexports.is_some() || super::renamed_import::spells_a_renaming_import(source);
     // One scope index per file, shared by every test function's alias read.
     let scope_index =
         file_renames_imports.then(|| super::name_scope::TreeScopeIndex::new(&parse.tree(), &lines));
@@ -5594,7 +5623,7 @@ fn owner_pin_assertions_with_matches(
         // #14558: the fact pass may write a renaming import's calls as the
         // path they stand for; the aliased form below answers for that text.
         let aliases = scope_index.as_ref().map_or_else(Vec::new, |index| {
-            super::renamed_import::aliases_of_fn(&function, &lines, index)
+            super::renamed_import::aliases_of_fn(&function, &lines, index, reexports)
         });
         let body_source = slice_text(
             source,

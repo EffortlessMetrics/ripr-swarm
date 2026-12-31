@@ -131,7 +131,8 @@ use crate::analysis::syntax::{
     drop_in_assertion_leaf, eager_doctest_let_macros, empty_macro_binding_ambiguities,
     err_return_guard_key, generated_test_pins, is_test_scoped_trusted_macro,
     local_empty_macro_names, macro_binding_scan, module_path_targets, owner_pin_assertions,
-    owner_pin_assertions_with_default_features, parse_clean_source_file, pattern_pins,
+    owner_pin_assertions_with_default_features, owner_pin_assertions_with_reexports,
+    parse_clean_source_file, pattern_pins,
     qualified_matches_paths, returns_leave_the_function, source_binds_value_name,
     source_declares_value_name, source_imported_claims_macros, trusted_macro_binding_site_sets,
     trusted_macro_binding_sites,
@@ -3094,6 +3095,7 @@ impl OwnerPinSyntax {
                 NON_RETURNING_MACROS,
                 false,
                 index.member_crates.default_test_features(file).as_ref(),
+                None,
             )
         })
     }
@@ -3297,6 +3299,7 @@ impl OwnerPinSyntax {
                         .member_crates
                         .default_test_features(&test.file)
                         .as_ref(),
+                    index.root_reexports_read_by(&test.file, &facts.source),
                 )
             })
             .refusal_trusting_comparison_macros(
@@ -3435,6 +3438,7 @@ impl OwnerPinSyntax {
                     .member_crates
                     .default_test_features(&test.file)
                     .as_ref(),
+                index.root_reexports_read_by(&test.file, &facts.source),
             )
         })
     }
@@ -5393,8 +5397,18 @@ impl AssertionRefusal {
             return None;
         }
         let facts = index.files().get(&test.file)?;
-        let pins =
-            local_assertion_pins(&expanded_assertion_view(&facts.source, facts.tests.iter()));
+        let view = expanded_assertion_view(&facts.source, facts.tests.iter());
+        // #20212: a file that may name a renamed root re-export is read with
+        // those re-exports, and that reading depends on more than the view's
+        // text, so it is not memoized.
+        let pins = match index.root_reexports_read_by(&test.file, &facts.source) {
+            Some(reexports) => std::rc::Rc::new(owner_pin_assertions_with_reexports(
+                &view,
+                &assertion_context_macros(),
+                Some(reexports),
+            )),
+            None => local_assertion_pins(&view),
+        };
         Some(
             test.assertions
                 .iter()

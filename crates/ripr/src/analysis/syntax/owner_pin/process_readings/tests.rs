@@ -16,7 +16,7 @@ fn fresh(
     matches_context: bool,
     features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, features, true)
+    owner_pin_assertions_with_matches(source, trusted, matches_context, features, true, None)
 }
 
 /// The memo's reading with a count of the fresh readings it paid for.

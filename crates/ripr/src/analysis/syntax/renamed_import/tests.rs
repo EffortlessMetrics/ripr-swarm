@@ -153,7 +153,7 @@ fn the_fact_and_pin_sides_read_the_same_aliases() -> Result<(), String> {
         .ok_or("fn")?;
     let lines = crate::analysis::syntax::ra::LineIndex::new(source);
     let index = crate::analysis::syntax::name_scope::TreeScopeIndex::new(&tree, &lines);
-    let pin_side: Vec<_> = aliases_of_fn(&function, &lines, &index)
+    let pin_side: Vec<_> = aliases_of_fn(&function, &lines, &index, None)
         .into_iter()
         .map(|alias| alias.path.join("::"))
         .collect();
