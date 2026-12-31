@@ -14,6 +14,8 @@ mod actix_async_test_attribute;
 mod added_field_read_owner;
 #[path = "added_module_owner.rs"]
 mod added_module_owner;
+#[path = "after_phase_check_reading.rs"]
+mod after_phase_check_reading;
 #[path = "agent_command_journey.rs"]
 mod agent_command_journey;
 #[path = "agent_compact_navigation.rs"]
