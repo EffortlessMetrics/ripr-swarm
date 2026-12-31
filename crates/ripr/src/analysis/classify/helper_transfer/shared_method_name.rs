@@ -28,7 +28,7 @@ pub(in crate::analysis::classify) fn typed_method_call_is_shadowed(
             || index
                 .package_scope
                 .as_deref()
-                .is_some_and(|scope| scope.may_declare_in_trait(&method.name))
+                .is_some_and(|scope| scope.may_declare_in_trait(&method.name, index))
             || test_call_is_shadowed_ignoring_uniqueness(
                 index,
                 test,

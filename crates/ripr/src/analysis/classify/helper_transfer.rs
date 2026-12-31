@@ -1687,8 +1687,8 @@ fn package_scope_settles(callee_name: &str, callee_type: Option<&str>, index: &R
         .peekable();
     let settles = named.peek().is_some()
         && named.all(|function| scope.holds_package_of(&function.file))
-        && !scope.may_declare(callee_name)
-        && !callee_type.is_some_and(|ty| scope.may_declare(ty));
+        && !scope.may_declare(callee_name, index)
+        && !callee_type.is_some_and(|ty| scope.may_declare(ty, index));
     if settles {
         LinkReading::note_added_link();
     }
@@ -3614,7 +3614,7 @@ fn test_call_is_shadowed_with(
         || index
             .package_scope
             .as_deref()
-            .is_some_and(|scope| scope.may_declare(callee))
+            .is_some_and(|scope| scope.may_declare(callee, index))
     {
         return true;
     }

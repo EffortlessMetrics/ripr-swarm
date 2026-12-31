@@ -209,7 +209,7 @@ struct TupleStruct {
 
 /// The tuple struct `name`, when it is declared exactly once in the
 /// workspace as `struct Name(<integer fields>);` at file top level and no
-/// other item, import or macro fragment can stand for the name.
+/// other item, import or name given to a macro can stand for the name.
 ///
 /// `typed_file` names the one file whose `use` of the name is not read as a
 /// second meaning (see [`receiver_cell_value_typed_in`]); a declaration of the
@@ -221,13 +221,15 @@ fn tuple_struct(
 ) -> Option<TupleStruct> {
     let mut declaration: Option<(String, usize)> = None;
     let mut declarations = 0usize;
+    let mut macro_takes_a_name = false;
     for (file, facts) in index.files().iter() {
         let masked = crate::analysis::language::mask_rust_comments_and_strings(&facts.source);
         let imported = typed_file.is_none_or(|typed| typed != file.as_path())
             && name_imported_in_file(&facts.source, name);
-        if masked.len() != facts.source.len() || masked.contains("struct $") || imported {
+        if masked.len() != facts.source.len() || imported {
             return None;
         }
+        macro_takes_a_name |= masked.contains("struct $");
         for (at, keyword) in declaration_offsets(&masked, name) {
             declarations += 1;
             let depth = masked[..at]
@@ -240,7 +242,10 @@ fn tuple_struct(
             }
         }
     }
-    if declarations != 1 {
+    // #23414: a macro declares a struct only under a name some call gives it.
+    if declarations != 1
+        || (macro_takes_a_name && crate::analysis::facts::is_given_to_a_macro(name, index))
+    {
         return None;
     }
     let (masked, after_name) = declaration?;
