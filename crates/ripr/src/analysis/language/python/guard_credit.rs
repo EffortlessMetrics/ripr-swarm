@@ -3,9 +3,9 @@
 
 use super::PythonOwner;
 use super::source_utils::SourceText;
+use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
 use rustpython_parser::ast::{self, ExprContext, Fold, Ranged};
 use rustpython_parser::text_size::TextRange;
-use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::path::Path;
 
 /// One module's native token stream, lexed once and replayed for every

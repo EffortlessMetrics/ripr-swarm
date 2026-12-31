@@ -465,3 +465,30 @@ fn a_literal_type_or_attribute_that_changes_the_run_is_heeded() -> Result<(), St
         ),
     ])
 }
+
+/// #21476: a loop over literal rows calls the owner once for each row.
+#[test]
+fn a_table_of_texts_is_read_row_by_row() -> Result<(), String> {
+    let owner = Owner {
+        prelude: "",
+        module: "",
+        signature: "(s: &str) -> String",
+        changed: "s.replace('-', \"\")",
+        baseline: "s.replace('-', \" \")",
+    };
+    let agreeing = "(\"b\", \"b\"), (\"ab\", \"ab\")";
+    let separating = "(\"b\", \"b\"), (\"a-b\", \"ab\")";
+    for (rows, class) in [(agreeing, "weakly_exposed"), (separating, "exposed")] {
+        for test in [
+            format!("for (a, want) in [{rows}] {{ assert_eq!(f(a), want); }}"),
+            format!("for (a, want) in vec![{rows}] {{ assert_eq!(f(a), want); }}"),
+            format!("for &(a, want) in &[{rows}] {{ assert_eq!(f(a), want); }}"),
+            format!(
+                "let rows = [{rows}];\n    for (a, want) in rows.iter() {{ assert_eq!(f(a), *want); }}"
+            ),
+        ] {
+            check_class(&owner, &test, class)?;
+        }
+    }
+    Ok(())
+}

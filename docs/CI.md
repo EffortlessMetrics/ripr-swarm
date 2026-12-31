@@ -230,7 +230,7 @@ additional. Logs and step summaries report the decision, reason, call count
 and measured API seconds.
 
 Four other ref checks run on this route. Two run in admission, one before
-goldens and one on shard 1 before Perl. These add at
+goldens and one in the PR evidence job before Perl. These add at
 most eight reads and 48 runner-seconds. A depth-one checkout has no parent
 to inspect, so its first admission check only reads the queue namespace.
 The docs route uses the two admission checks and a check before precommit.
@@ -1685,6 +1685,15 @@ behind an entry whose required result has already failed. Evidence that has
 started runs to its end: an entry ahead that fails later, or a gate failure in
 its own group, does not interrupt it.
 
+The same job then runs the Perl adapter library tests, `cargo test -p ripr --lib
+--locked --features lang-perl -- perl` (#17207), behind a queue check of its own.
+The feature needs a separate library test build in whatever job runs it. As the
+last step of shard 1 it took 9 to 15 minutes, and shard 1 was often the longest
+job of the run, while the evidence job ended about half an hour earlier (#20418).
+It runs on every event. A queue run skips it after failed evidence; PR and
+manual runs still execute it. A gate failure can wait for it as it waits for the
+evidence.
+
 `<artifact-name>` keeps its `target/` root (`ripr/reports/`, `ripr/receipts/`).
 The files of `target/ripr/pr/`, `target/ripr/review/`,
 `target/xtask/impacted-evidence/` and
@@ -1708,6 +1717,11 @@ and reports `full_proof_pending`. The packed job runs
 `target/debug/xtask ci-policy-native ripr` against its prepared workspace.
 Result requires both receipts for the same plan, tree and attempt before
 accepting coverage (#13705).
+Beside the hosted test shards, `ci-policy --covered-by-in-test-shards` leaves the
+test-valued `covered_by` selectors to the shard verifier, which checks them
+against the tests that ran (`--check-covered-by`,
+[RIPR-SPEC-0280](specs/RIPR-SPEC-0280-covered-by-instrument-failure-contract.md)
+Rule 12). A selector that names no test then fails that job instead of the gates.
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses `precommit` with the

@@ -180,3 +180,60 @@ fn a_package_the_file_names_rescans_when_its_answer_changes() -> Result<(), Stri
     assert_eq!((changed.0, changed.1), (expected.0, expected.1));
     Ok(())
 }
+
+#[test]
+fn each_index_of_one_check_keeps_its_own_answers() -> Result<(), String> {
+    // #11613: a check asks about one file with several indexes, whose answers
+    // differ. With one entry per file only the first index's answers were
+    // stored, so every later check parsed the file again for the others.
+    let dir = scratch("answer-sets")?;
+    let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
+    let answers = [(true, true), (false, true), (true, false)];
+    let first: Vec<_> = answers
+        .iter()
+        .map(|&(module, drop_in)| reused(&cache, module, drop_in))
+        .collect();
+    let repeat: Vec<_> = answers
+        .iter()
+        .map(|&(module, drop_in)| reused(&cache, module, drop_in))
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    for (&(module, drop_in), (cold, warm)) in answers.iter().zip(first.into_iter().zip(repeat)) {
+        let expected = fresh(module, drop_in);
+        assert!(cold.2 > 0, "each new set of answers scans the file");
+        assert_eq!((cold.0, cold.1), expected);
+        assert_eq!(warm.2, 0, "a repeated set of answers is served");
+        assert_eq!((warm.0, warm.1), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_keeps_a_bounded_number_of_answer_sets() -> Result<(), String> {
+    let dir = scratch("answer-set-limit")?;
+    let cache = RepoMacroSiteScanCache::at_dir(dir.clone());
+    let names = names();
+    // One module declaration per line, so each run answers differently.
+    let source = "#[macro_use]\nmod a;\n#[macro_use]\nmod b;\n#[macro_use]\nmod c;\n#[test]\nfn t() {\n    assert_eq!(1, 1);\n}\n";
+    let scan = |cache: Option<&RepoMacroSiteScanCache>, bits: usize| {
+        trusted_macro_binding_site_sets_reused(
+            cache,
+            source,
+            &BTreeSet::new(),
+            &names,
+            &names,
+            &|line, _| bits >> (line / 2) & 1 == 1,
+            &|_| true,
+        )
+    };
+    let served: Vec<_> = (0..8).map(|bits| scan(Some(&cache), bits)).collect();
+    let stored = std::fs::read_dir(cache.entry_dir().0)
+        .map(|entries| entries.count())
+        .unwrap_or(0);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(stored, STORED_ANSWER_SETS);
+    for (bits, served) in served.into_iter().enumerate() {
+        assert_eq!(served, scan(None, bits), "answers {bits:03b}");
+    }
+    Ok(())
+}

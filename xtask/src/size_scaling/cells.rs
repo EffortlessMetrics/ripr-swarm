@@ -3,6 +3,7 @@
 
 pub(crate) const DIFF: &str = "change.diff";
 pub(crate) const LANGUAGES: [&str; 3] = ["rust", "python", "typescript"];
+pub(crate) const CALLS: &str = "lines-calls";
 
 #[derive(Clone, Copy)]
 pub(crate) struct Cell {
@@ -42,7 +43,10 @@ impl Cell {
     /// `bytes` bytes.
     pub(crate) fn files(&self, bytes: usize) -> Vec<(String, Vec<u8>)> {
         let multi = self.shape.starts_with("lines");
-        let big = fill(bytes, |index| unit(self, multi, index));
+        let mut big = fill(bytes, |index| unit(self, multi, index));
+        if self.shape == CALLS {
+            big.insert_str(0, "from pkg.small import small\n\n");
+        }
         let mut files = match self.language {
             "rust" => rust_files(self.role, big),
             "python" => python_files(self.role, big),
@@ -73,6 +77,13 @@ pub(crate) fn cells(languages: &[String]) -> Vec<Cell> {
                 });
             }
         }
+        if language == "python" {
+            out.push(Cell {
+                language,
+                role: "test",
+                shape: CALLS,
+            });
+        }
     }
     out
 }
@@ -97,6 +108,13 @@ fn unit(cell: &Cell, multi: bool, index: usize) -> String {
             " ",
         ),
         ("python", "production") => (format!("a{index} = {index}"), ";"),
+        ("python", _) if cell.shape == CALLS => (
+            format!(
+                "def test_small_{index}():\n    assert small({index}) == {}",
+                index + 2
+            ),
+            "",
+        ),
         ("python", _) => (
             format!("def test_{index}():\n    assert {index} == {index}"),
             "",

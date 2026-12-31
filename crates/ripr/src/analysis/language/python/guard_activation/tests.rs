@@ -35,6 +35,30 @@ fn test_row(bindings: &[(&str, &str)]) -> CallRow {
     }
 }
 
+#[test]
+fn folding_letters_count_in_code_and_not_in_comments_or_strings() {
+    for (text, folds) in [
+        (
+            "def f():\n    return 1  # \u{2192} 5 \u{20ac}, \u{ff4b}\n",
+            false,
+        ),
+        (
+            "def f():\n    '''\u{2192} \u{ff4b}'''\n    return '\u{ff4b}'\n",
+            false,
+        ),
+        ("stra\u{df}e = 1\n", false),
+        ("\u{ff4b} = 1\n", true),
+        ("x = '#'; \u{ff4b} = 1\n", true),
+        ("x = f'{\u{ff4b}}'\n", true),
+        ("x = f'''{\n\u{ff4b}}'''\n", true),
+        ("x = '''a''' ; \u{ff4b} = 1\n", true),
+        // The quote inside the field cannot be paired for certain.
+        ("x = f'{d['a']}'\n\u{ff4b} = 1\n", true),
+    ] {
+        assert_eq!(super::folding_code_in(text), folds, "{text}");
+    }
+}
+
 /// #15292: parameters of a multi-line `def` header (`max_age: int | None =
 /// None,`) are not body rebindings, while a real rebinding in the body is.
 #[test]
@@ -919,26 +943,26 @@ fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
     Ok(())
 }
 
+/// #20731: a docstring's `depth : int` is text, not an annotated assignment.
 #[test]
-fn folding_letters_count_in_code_and_not_in_comments_or_strings() {
-    for (text, folds) in [
-        (
-            "def f():\n    return 1  # \u{2192} 5 \u{20ac}, \u{ff4b}\n",
-            false,
-        ),
-        (
-            "def f():\n    '''\u{2192} \u{ff4b}'''\n    return '\u{ff4b}'\n",
-            false,
-        ),
-        ("stra\u{df}e = 1\n", false),
-        ("\u{ff4b} = 1\n", true),
-        ("x = '#'; \u{ff4b} = 1\n", true),
-        ("x = f'{\u{ff4b}}'\n", true),
-        ("x = f'''{\n\u{ff4b}}'''\n", true),
-        ("x = '''a''' ; \u{ff4b} = 1\n", true),
-        // The quote inside the field cannot be paired for certain.
-        ("x = f'{d['a']}'\n\u{ff4b} = 1\n", true),
-    ] {
-        assert_eq!(super::folding_code_in(text), folds, "{text}");
-    }
+fn a_line_inside_a_string_binds_nothing() -> Result<(), String> {
+    let source = "def quote(depth=None):\n    \"\"\"Clip.\n\n    depth : int\n        Maximum depth.\n    \"\"\"\n    return depth\n";
+    let owner = quote_owner(source)?;
+    assert!(owner_binding_lines(source, &owner, "depth").is_empty());
+    assert!(!name_rebound_in_owner(source, &owner, "depth"));
+    // The same text as code, and code after the closing quotes, still bind.
+    let code = source.replace("    return depth", "    depth : int = 3\n    return depth");
+    let owner = quote_owner(&code)?;
+    assert_eq!(
+        owner_binding_lines(&code, &owner, "depth"),
+        vec![(6, "depth : int = 3")]
+    );
+    let closing = "def quote(depth=None):\n    note = \"\"\"\n    depth : int\n    \"\"\"; depth = 3\n    return depth\n";
+    let owner = quote_owner(closing)?;
+    let lines: Vec<usize> = owner_binding_lines(closing, &owner, "depth")
+        .into_iter()
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!lines.contains(&2), "{lines:?}");
+    Ok(())
 }

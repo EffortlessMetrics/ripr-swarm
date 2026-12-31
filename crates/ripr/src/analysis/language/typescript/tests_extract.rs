@@ -528,6 +528,7 @@ fn extract_tests_expanding_suite_factories(
             &scope,
             &mut tests,
         );
+        scope.sites.extend(scope.module_setups.helpers.own_names());
         // Comments, module specifiers and call-statement name literals are
         // the only text the rebinding check skips, each at its exact AST
         // span; every other string, template and regex stays visible, so no
@@ -722,14 +723,8 @@ fn extract_tests_expanding_suite_factories(
                 test.member_replacements_in_file = replacements.clone();
             }
         }
-        // Only a module-table write reads a key from a `const` (#21706).
-        let table_keys = if source.contains("require.cache[") {
-            super::function_replacement::sole_string_consts(&ret.program)
-        } else {
-            Default::default()
-        };
         let function_replacements =
-            super::function_replacement::replaced_function_member_names(source, &table_keys);
+            super::function_replacement::replaced_function_member_names(source, &ret.program);
         if !function_replacements.is_empty() {
             let function_replacements: Shared<_> = function_replacements.into();
             for test in &mut tests {
@@ -2533,7 +2528,7 @@ enum Phase {
 
 /// What one setup statement binds a name to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum ScopeValue {
+pub(super) enum ScopeValue {
     /// `let cart: Cart;`: declared here, assigned elsewhere or never.
     Declared,
     /// `new Cart()` / `new shop.Cart()`, by constructor text.
@@ -2669,17 +2664,25 @@ fn collect_scope_bindings(
                 if let BindingPattern::BindingIdentifier(identifier) = &declarator.id {
                     let value = match &declarator.init {
                         None => ScopeValue::Declared,
-                        Some(init) => constructed_value(init),
+                        Some(init) => match hooks.setups.helpers.instance(init) {
+                            Some(class) => ScopeValue::Constructed(class),
+                            None => constructed_value(init),
+                        },
                     };
                     sites.push(identifier.span.start as usize);
                     out.push((identifier.name.to_string(), value, Phase::Declaration));
                 } else {
+                    let instances = hooks.setups.helpers.destructured(declarator);
                     for identifier in declarator.id.get_binding_identifiers() {
-                        out.push((
-                            identifier.name.to_string(),
-                            ScopeValue::Other,
-                            Phase::Declaration,
-                        ));
+                        let at = identifier.span.start as usize;
+                        let value = match instances.iter().find(|(_, _, taken)| *taken == at) {
+                            Some((_, class, _)) => {
+                                sites.push(at);
+                                ScopeValue::Constructed(class.clone())
+                            }
+                            None => ScopeValue::Other,
+                        };
+                        out.push((identifier.name.to_string(), value, Phase::Declaration));
                     }
                 }
             }
@@ -3052,7 +3055,7 @@ fn may_return(stmt: &Statement<'_>, source: &str) -> bool {
     identifier_occurrences(text, "return").next().is_some()
 }
 
-fn constructed_value(expression: &Expression<'_>) -> ScopeValue {
+pub(super) fn constructed_value(expression: &Expression<'_>) -> ScopeValue {
     let Expression::NewExpression(new_expression) = expression.without_parentheses() else {
         return ScopeValue::Other;
     };
@@ -8802,7 +8805,7 @@ fn find_conditional_assertion_credit(
             // Conditions inside `stmt` are still walked; the tail is empty,
             // so this exit is not recorded twice from there.
             find_conditional_assertion_credit(std::slice::from_ref(stmt), source, raw, sample);
-            let line = source.line_for_offset(exit.span().start as usize);
+            let line = source.line_for_offset(exit.start as usize);
             if !sample
                 .sites
                 .iter()
@@ -8812,8 +8815,8 @@ fn find_conditional_assertion_credit(
                     line,
                     snippet_for_span(
                         raw,
-                        exit.test.span().start as usize,
-                        exit.test.span().end as usize,
+                        exit.condition.span().start as usize,
+                        exit.condition.span().end as usize,
                     ),
                     true,
                 );
@@ -9020,7 +9023,7 @@ fn find_conditional_assertion_credit(
                 ) {
                     sample.record_site(
                         source.line_for_offset(for_stmt.span().start as usize),
-                        "loop over an empty array literal".to_string(),
+                        super::environment_gate::EMPTY_LOOP.to_string(),
                         true,
                     );
                 }

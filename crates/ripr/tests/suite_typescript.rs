@@ -68,6 +68,8 @@ mod typescript_collapsed_observation;
 mod typescript_collapsed_ternary;
 #[path = "typescript_default_applied.rs"]
 mod typescript_default_applied;
+#[path = "typescript_default_export_factory.rs"]
+mod typescript_default_export_factory;
 #[path = "typescript_default_export_spy.rs"]
 mod typescript_default_export_spy;
 #[path = "typescript_default_spy_note.rs"]
@@ -112,6 +114,10 @@ mod typescript_inline_guard_throw;
 mod typescript_jest_script_config_verify;
 #[path = "typescript_jsx_owner_render.rs"]
 mod typescript_jsx_owner_render;
+#[path = "typescript_jsx_render_credit.rs"]
+mod typescript_jsx_render_credit;
+#[path = "typescript_jsx_unread_check.rs"]
+mod typescript_jsx_unread_check;
 #[path = "typescript_literal_inputs_agree.rs"]
 mod typescript_literal_inputs_agree;
 #[path = "typescript_loaded_module_prototype_write.rs"]
@@ -154,6 +160,8 @@ mod typescript_offpath_mocks;
 mod typescript_one_line_method;
 #[path = "typescript_operand_comparison_far_input.rs"]
 mod typescript_operand_comparison_far_input;
+#[path = "typescript_other_package_import.rs"]
+mod typescript_other_package_import;
 #[path = "typescript_owner_first_related_tests.rs"]
 mod typescript_owner_first_related_tests;
 #[path = "typescript_package_test_script.rs"]

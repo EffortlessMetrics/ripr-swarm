@@ -32,7 +32,7 @@
 //! out of sight (both outside the file); a direct `rules.f = fake` assignment
 //! is caught by the binding scan, not here.
 
-use rustpython_parser::{
+use crate::analysis::language::python::rustpython_substrate::{
     Mode, Tok,
     ast::{self, Expr, Stmt},
     lexer::lex,
