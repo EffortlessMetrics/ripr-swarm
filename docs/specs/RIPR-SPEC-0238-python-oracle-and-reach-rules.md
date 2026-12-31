@@ -1819,6 +1819,16 @@ stays too when the class reads a name that the file hands the changed class to:
 `REGISTRY["c"] = NoOption("q")`, `REGISTRY.append(NoOption)`, or a decorator,
 `__init_subclass__` or constructor that writes to `REGISTRY`. A module name bound
 to an empty table (`REGISTRY = {}`) counts as well, since another file may fill it.
+A parametrize table counts as literals only when every row can be read and holds
+literals: `[SHARED]` may be an object of the changed class. The credit stays,
+too, when running the other class's method may run code of another file of the
+project that may lead to the changed class. That is a name such a file supplies,
+used by the method, by what it calls in its class or file, by a dunder method or
+by a decorator or metaclass. An imported function is no such name when it, and
+all it calls through further imports, can be read and uses no name of the changed
+file, no method of the changed name and no empty table (`format_filename` of
+click's `utils.py`). It stays as well when the file writes the method as an
+attribute.
 
 A `pytest.mark.parametrize` table may build the object too: with rows such as
 `(click.IntRange(0, 5), "3", 3)` the parameter holds an object of another class

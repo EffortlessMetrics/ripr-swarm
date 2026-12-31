@@ -481,3 +481,220 @@ fn an_object_a_table_builds_from_another_class_is_no_evidence() -> Result<(), St
     assert_eq!(class_of(&list, &test)?, ExposureClass::Exposed);
     Ok(())
 }
+
+/// A table may fill a parameter with an object of the changed class, which the
+/// test never names.
+#[test]
+fn a_table_value_that_is_no_literal_keeps_its_credit() -> Result<(), String> {
+    for (rows, kept) in [
+        ("[SHARED]", true),
+        ("[data.SHARED]", true),
+        ("['q', SHARED]", true),
+        ("[[SHARED]]", true),
+        ("[BOX['a']]", true),
+        ("[SHARED if FLAG else 'q']", true),
+        ("[*SHARED]", true),
+        ("[pytest.param(SHARED)]", true),
+        ("SHARED", true),
+        ("['q', 'r']", false),
+        ("[['q', 1]]", false),
+        ("[pytest.param('q', id='one')]", false),
+    ] {
+        let test = format!(
+            "@pytest.mark.parametrize('inner', {rows})\ndef test_a(inner):\n    message = FileError(inner).format_message()\n    assert message == 'q'\n"
+        );
+        let import = "from data import BOX, FLAG, SHARED, data\nfrom m import FileError";
+        let expected = if kept {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(class_of(import, &test)?, expected, "{rows}");
+    }
+    Ok(())
+}
+
+/// `other.legacy()` stands in a file that is not read here, and may return what
+/// the changed method returned.
+#[test]
+fn a_method_that_runs_code_of_another_file_keeps_its_credit() -> Result<(), String> {
+    let reads = "        return f'{self.message}'";
+    let method = |text: &str| format!("    def format_message(self):\n{text}\n");
+    let returns = |value: &str| method(&format!("        return {value}"));
+    let own = method(reads);
+    for (top, class, rest, kept) in [
+        ("import other", returns("other.legacy()"), "", true),
+        (
+            "from . import other",
+            returns("str(other.make())"),
+            "",
+            true,
+        ),
+        (
+            "from other import legacy as old",
+            returns("old()"),
+            "",
+            true,
+        ),
+        ("from other import *", own.clone(), "", true),
+        (
+            "import importlib",
+            returns("importlib.import_module('o').legacy()"),
+            "",
+            true,
+        ),
+        (
+            "import sys",
+            returns("sys.modules['other'].legacy()"),
+            "",
+            true,
+        ),
+        ("HOOK = None", returns("HOOK()"), "", true),
+        (
+            "import other\n\n\ndef old(m):\n    return other.legacy()",
+            returns("old(self.message)"),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    @property\n    def old(self):\n        return other.legacy()\n\n{}",
+                returns("self.old")
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    def old(self):\n        return other.legacy()\n\n{}",
+                returns("getattr(self, 'o' + 'ld')()")
+            ),
+            "",
+            true,
+        ),
+        (
+            "",
+            format!(
+                "    def old(self):\n        from other import legacy\n        return legacy()\n\n{}",
+                returns("self.old()")
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    def __str__(self):\n        return other.legacy()\n\n{}",
+                returns("f'{self}'")
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!("    old = other\n\n{}", returns("self.old.legacy()")),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            format!(
+                "    def __init__(self, message):\n        self.format_message = other.legacy\n\n{own}"
+            ),
+            "",
+            true,
+        ),
+        (
+            "import other\n\n\ndef swap(run):\n    return lambda self: other.legacy()",
+            format!("    @swap\n{own}"),
+            "",
+            true,
+        ),
+        (
+            "import other",
+            own.clone(),
+            "Outer.format_message = lambda self: other.legacy()",
+            true,
+        ),
+        (
+            "import other",
+            own.clone(),
+            "setattr(Outer, 'format_message', other.legacy)",
+            true,
+        ),
+        ("import other", own.clone(), "other.patch(Outer)", true),
+        // The method runs nothing of the other file.
+        ("import other", own.clone(), "", false),
+        ("import other", own.clone(), "other.start()", false),
+        (
+            "from gettext import gettext as _",
+            returns("_('q {m}').format(m=self.message)"),
+            "",
+            false,
+        ),
+        (
+            "import os.path",
+            returns("os.path.basename(self.message)"),
+            "",
+            false,
+        ),
+        (
+            "from other import Context",
+            format!(
+                "    def __init__(self, message: Context, ctx: Context = None):\n        self.message: Context = message\n\n{own}"
+            ),
+            "",
+            false,
+        ),
+        (
+            "import other",
+            format!("    def show(self):\n        return other.legacy()\n\n{own}"),
+            "",
+            false,
+        ),
+        (
+            "def old(m):\n    return m",
+            returns("old(self.message)"),
+            "",
+            false,
+        ),
+    ] {
+        let source = format!("{top}\n\n\n{OWNER}\n\nclass Outer(UsageError):\n{class}\n\n{rest}\n");
+        let test = body(&[
+            "message = Outer('q').format_message()",
+            "assert message == 'q'",
+        ]);
+        let found = class_from(&source, "m.py", &[], "from m import Outer", &test)?;
+        let expected = if kept {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(found, expected, "{source}");
+    }
+    Ok(())
+}
+
+/// Only a method of the base that the call never runs leaves the file.
+#[test]
+fn a_base_whose_other_method_leaves_the_file_is_no_evidence() -> Result<(), String> {
+    for (method, expected) in [
+        ("show", ExposureClass::WeaklyExposed),
+        ("__str__", ExposureClass::Exposed),
+    ] {
+        let base = format!(
+            "class UsageError(Exception):\n    def {method}(self):\n        return other.legacy()\n\n"
+        );
+        let source = OWNER.replace("class UsageError(Exception):\n", &base);
+        let source = format!("import other\n\n\n{source}");
+        let test = body(&[
+            "message = FileError('q').format_message()",
+            "assert message == 'q'",
+        ]);
+        let found = class_from(&source, "m.py", &[], "from m import FileError", &test)?;
+        assert_eq!(found, expected, "{method}");
+    }
+    Ok(())
+}
