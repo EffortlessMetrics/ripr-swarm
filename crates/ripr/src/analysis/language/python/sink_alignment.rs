@@ -2263,6 +2263,11 @@ pub(super) fn sink_alignment_and_rows(
                 || (!owner.decorators.iter().any(|name| name == "async_def")
                     && !owner.term_facts.may_yield()))
     };
+    let given_deaf_stand_in = per_related_test(|unit: &AlignmentUnit<'_>| {
+        deaf_stand_in
+            .zip(unit.test)
+            .is_some_and(|(deaf, test)| deaf.is_all_of(test, owner))
+    });
     let edit_shape = EditShape {
         chosen_lists,
         ..EditShape::of(old_line_text, line_text)
@@ -2276,11 +2281,6 @@ pub(super) fn sink_alignment_and_rows(
         }
         names
     };
-    let given_deaf_stand_in = per_related_test(|unit: &AlignmentUnit<'_>| {
-        deaf_stand_in
-            .zip(unit.test)
-            .is_some_and(|(deaf, test)| deaf.is_all_of(test, owner))
-    });
     // Every gate but the changed-element one (#1290), which a whole response
     // body read replaces with its own stricter pin of each changed key
     // (#14149).

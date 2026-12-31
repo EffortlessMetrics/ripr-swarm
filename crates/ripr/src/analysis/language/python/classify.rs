@@ -3879,14 +3879,14 @@ fn classify_change_for_owner_inner<'a>(
                     "A strong Python oracle reaches `{}`, but the changed value is replaced before `{}` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
                     owner.name, owner.name
                 )
-            } else if let Some(store) = &unread_store {
-                store.missing_summary(&owner.name)
             } else if let Some(deaf) = deaf_stand_in.as_ref().filter(|deaf| {
                 related_candidates
                     .iter()
                     .any(|candidate| deaf.is_all_of(candidate.test, owner))
             }) {
                 deaf.missing_summary(&owner.name)
+            } else if let Some(store) = &unread_store {
+                store.missing_summary(&owner.name)
             } else {
                 output_not_observed_missing(owner)
             }],
