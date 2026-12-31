@@ -41,7 +41,10 @@ fn finding(owner: &str, old_line: &str, test_body: &str) -> Result<Finding, Stri
         Some(old_line),
         &owners,
         &tests,
-        PythonNoBehaviorContext::default(),
+        PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
         Some(owner),
     )
     .ok_or_else(|| "changed line should classify".to_string())
@@ -157,6 +160,33 @@ fn a_changed_arm_is_no_moved_limit() -> Result<(), String> {
             "assert isinstance(cap(5), int)\n    assert cap(2) == 0",
             ExposureClass::WeaklyExposed,
         ),
+        // The assertion compares something made of the answer, the same on
+        // both versions.
+        (
+            "assert cap(5) and cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert cap(5) % 5 == 0\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert len(str(cap(5))) == 2\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert bool(cap(5)) == True\n    assert cap(2) == 0",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert cap(5) % 6 == 3\n    assert cap(2) == 0",
+            ExposureClass::Exposed,
+        ),
+        // A loop is not run, so the comparison decides.
+        (
+            "for n, wanted in [(5, 15), (2, 0)]:\n        assert cap(n) == wanted",
+            ExposureClass::Exposed,
+        ),
         (
             "assert cap(2) == 0\n    assert cap(5) == 15",
             ExposureClass::Exposed,
@@ -177,6 +207,37 @@ fn a_changed_arm_is_no_moved_limit() -> Result<(), String> {
     )?;
     assert_eq!(moved.class, ExposureClass::WeaklyExposed);
     assert!(format!("{moved:?}").contains("n == 3"), "{moved:?}");
+    Ok(())
+}
+
+/// The parameter, a condition no text rule reads, an input that meets it and
+/// one that does not.
+const CONDITIONS: [(&str, &str, &str, &str); 5] = [
+    ("s", "len(s) > 3", "'abcd'", "'b'"),
+    ("n", "n > 3 and n < 9", "5", "10"),
+    ("n", "3 < n < 9", "5", "10"),
+    ("o", "o['a'] > 3", "{'a': 5}", "{'a': 1}"),
+    ("n", "n % 2 == 0", "4", "5"),
+];
+
+#[test]
+fn a_test_run_on_both_versions_settles_any_condition() -> Result<(), String> {
+    for (parameter, condition, meets, misses) in CONDITIONS {
+        let owner = format!("def cap({parameter}):\n    return 3 if {condition} else 2");
+        let old = format!("    return 1 if {condition} else 2");
+        for (body, exposed) in [
+            (format!("assert cap({meets}) == 3"), true),
+            (format!("got = cap({meets})\n    assert got == 3"), true),
+            (format!("assert cap({misses}) == 2"), false),
+            (
+                format!("cap({meets})\n    assert cap({misses}) == 2"),
+                false,
+            ),
+        ] {
+            let class = classify(&owner, &old, &format!("def test_cap():\n    {body}\n"))?;
+            assert_eq!(class == ExposureClass::Exposed, exposed, "{owner}: {body}");
+        }
+    }
     Ok(())
 }
 

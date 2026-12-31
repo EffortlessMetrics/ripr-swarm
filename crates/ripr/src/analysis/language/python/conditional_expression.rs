@@ -155,15 +155,17 @@ pub(super) fn python_conditional_expression_gap(
 }
 
 /// Whether the edit changes one arm of a conditional expression and the strong
-/// related calls show which arm they take: one whose result a strong assertion
-/// compares takes the changed arm, or all of them take the other one. The condition did not move, so no input
-/// on its limit is missing, and the readers of the arm judge the edit.
+/// related calls show which arm they take: all of them take the other one, or
+/// one in a test of `unread`, whose result a strong assertion compares, takes
+/// the changed one. The tests outside `unread` were run on both versions and do
+/// not notice the edit. The condition did not move, so no input on its limit is
+/// missing, and the readers of the arm judge the edit.
 pub(super) fn edits_an_arm_the_calls_settle(
     owner: &PythonOwner,
     owner_source: &str,
     changed_line: usize,
     (new_line, old_line): (&str, &str),
-    related_candidates: &[PythonRelatedCandidate<'_>],
+    (related_candidates, unread): (&[PythonRelatedCandidate<'_>], &[PythonRelatedCandidate<'_>]),
     focus: &PythonAssertionFocus,
 ) -> bool {
     let read = || {
@@ -171,26 +173,26 @@ pub(super) fn edits_an_arm_the_calls_settle(
         let runs_when = changed_arm(&new, &old)? == ChangedArm::WhenTrue;
         let line_index = changed_line.checked_sub(1)?;
         let constants = unrebound_constants(owner, related_candidates);
-        let (rows, gaps) =
-            strong_owner_call_rows_with_gaps(owner, &constants, related_candidates, focus);
-        let mut all_miss = !rows.is_empty() && !gaps;
-        for row in rows {
-            let truth = condition_truth(
+        let truth = |row: &CallRow| {
+            condition_truth(
                 &new.condition,
-                &row,
+                row,
                 &constants,
                 owner,
                 owner_source,
                 line_index,
-            );
-            all_miss &= truth == Some(!runs_when);
-            if truth == Some(runs_when)
-                && strong_assertion_observes(owner, related_candidates, focus, row)
-            {
-                return Some(true);
-            }
+            )
+        };
+        let calls = |of: &[PythonRelatedCandidate<'_>]| {
+            strong_owner_call_rows_with_gaps(owner, &constants, of, focus)
+        };
+        let (rows, gaps) = calls(related_candidates);
+        if !rows.is_empty() && !gaps && rows.iter().all(|row| truth(row) == Some(!runs_when)) {
+            return Some(true);
         }
-        Some(all_miss)
+        Some(calls(unread).0.into_iter().any(|row| {
+            truth(&row) == Some(runs_when) && strong_assertion_observes(owner, unread, focus, row)
+        }))
     };
     read().unwrap_or(false)
 }

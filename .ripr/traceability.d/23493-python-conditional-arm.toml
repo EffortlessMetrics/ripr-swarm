@@ -2,9 +2,12 @@
 id = "RIPR-SPEC-0260"
 tests = [
   "crates/ripr/src/analysis/language/python/conditional_expression_tests.rs::a_changed_arm_is_no_moved_limit",
+  "crates/ripr/src/analysis/language/python/conditional_expression_tests.rs::a_test_run_on_both_versions_settles_any_condition",
+  "crates/ripr/src/analysis/language/python/version_run/told_apart/tests.rs::only_an_edit_beside_the_conditions_is_read",
   "crates/ripr/src/analysis/language/python/conditional_expression_tests.rs::a_negated_or_joined_condition_is_read_part_by_part",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/conditional_expression.rs",
   "crates/ripr/src/analysis/language/python/classify.rs",
+  "crates/ripr/src/analysis/language/python/version_run/told_apart.rs",
 ]

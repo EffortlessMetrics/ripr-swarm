@@ -164,10 +164,14 @@ bind:
   starts from the opening line. A changed `if`/`elif` condition keeps the
   predicate boundary rule and a conditional expression keeps its own
   unreached-arm reading (#9184); the guard walk applies when neither names a
-  gap. An edit of one arm of a conditional expression moves no limit: when a
-  strong call whose result a strong assertion compares takes the changed arm,
-  or all of them are read and take the other
-  one, the predicate boundary rule does not apply (#23493). The condition is
+  gap. An edit of one arm of a conditional expression moves no limit (#23493).
+  Related tests that hold only assignments, calls and assertions are run on
+  both versions: the predicate boundary rule does not apply when an assertion
+  holds on the new version and fails on the old one, whatever the condition,
+  and a test whose assertions all hold on both gives no credit. For the tests
+  that cannot be run, the rule does not apply when a strong call whose result a
+  strong assertion compares takes the changed arm. It does not apply either
+  when all strong calls are read and take the other arm. There the condition is
   read as a parameter, `not` before one, a comparison, or such tests joined by
   `and`; a comment at the end of the line is left out. A `raise` in the arm is read the same way: a message assertion on
   another arm that happens to tell the edited messages apart never sees the
