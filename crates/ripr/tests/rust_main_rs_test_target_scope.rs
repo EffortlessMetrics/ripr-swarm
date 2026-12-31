@@ -87,11 +87,13 @@ fn a_directory_style_test_target_keeps_its_macros_to_itself() -> Result<(), Stri
 }
 
 #[test]
-fn a_main_rs_that_is_not_a_discovered_target_still_refuses() -> Result<(), String> {
+fn a_macro_call_of_another_crate_keeps_to_itself_whatever_target_holds_it() -> Result<(), String> {
     let files = [("b/tests/q/main.rs", CALL)];
     let undiscovered = DEPENDENT.replace("edition", "autotests = false\nedition");
-    assert_ne!(class(&undiscovered, &files)?, "exposed", "discovery off");
+    // `vec` in the call cannot become the `vec!` of crate `a`, even where the
+    // file is no test target (#23459).
+    assert_eq!(class(&undiscovered, &files)?, "exposed", "discovery off");
     let library = format!("{DEPENDENT}[lib]\npath = 'tests/q/main.rs'\n");
-    assert_ne!(class(&library, &files)?, "exposed", "used as a library");
+    assert_eq!(class(&library, &files)?, "exposed", "used as a library");
     Ok(())
 }
