@@ -24,7 +24,7 @@ mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
-mod program_entry;
+pub(crate) mod program_entry;
 mod program_tests;
 mod proof_harness;
 mod repo;

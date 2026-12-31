@@ -71,6 +71,13 @@ fn fits_still_needs_line(evidence: &str) -> bool {
 /// repair target: a test in the seam's own crate. Never a pilot rerun, which
 /// would only rank the same seam again.
 pub(super) fn no_repair_target_hand_step(entry: &ClassifiedSeam) -> String {
+    if unreached_program_entry(entry) {
+        return format!(
+            "if no test runs the program on it yet, add one under `tests/` that reaches {}:{} and checks the program's output or exit code, or move that code into a function and test it",
+            display_path(entry.seam.file()),
+            entry.seam.display_line()
+        );
+    }
     format!(
         "add a test for `{}` in the crate that owns {}",
         entry.seam.owner(),
@@ -265,11 +272,22 @@ pub(super) fn unreached_owner_name(entry: &ClassifiedSeam) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
+/// Whether the unreached code is the `main` of a binary (#23143): a test runs
+/// that program, it does not call its `main`, and pilot does not match such a
+/// test to the code. The words must hold whether or not one exists.
+pub(super) fn unreached_program_entry(entry: &ClassifiedSeam) -> bool {
+    unreached_owner_name(entry).is_some()
+        && crate::analysis::language::is_program_entry(entry.seam.owner(), entry.seam.file())
+}
+
 /// #15278: with no test reaching the code, the related-test oracle summary
 /// describes tests that never run it; say what is missing instead. Shared by
 /// the terminal and the Markdown/JSON "why" so an ungripped seam never reads
 /// "a related test checks this" in one of them (#17340).
 pub(super) fn unreached_why(entry: &ClassifiedSeam) -> Option<String> {
+    if unreached_program_entry(entry) {
+        return Some("a test runs this program, it does not call `main`, and pilot does not match such tests to the code in it".to_string());
+    }
     unreached_owner_name(entry).map(|name| {
         format!("no test is seen calling `{name}`, so no assertion can notice a change here")
     })

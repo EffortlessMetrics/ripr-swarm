@@ -1,0 +1,11 @@
+# Registers pilot's words for a change in the main of a binary (#23143) under
+# RIPR-SPEC-0237.
+[[extend]]
+id = "RIPR-SPEC-0237"
+tests = [
+  "crates/ripr/tests/binary_main_next_step.rs::pilot_asks_for_a_test_that_runs_the_program_when_main_changed",
+  "crates/ripr/tests/binary_main_next_step.rs::pilot_keeps_its_words_for_another_function_of_the_binary",
+]
+code = [
+  "crates/ripr/src/output/pilot/render/render_helpers.rs",
+]

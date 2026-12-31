@@ -1560,6 +1560,9 @@ fn render_pilot_terminal_unescaped(
         out.push_str(&format!("  why it matters: {}\n", terminal_why_line(entry)));
         if outline.is_not_applicable() {
             match unreached_owner_name(entry) {
+                Some(_) if super::render_helpers::unreached_program_entry(entry) => out.push_str(
+                    "  test to add: one under `tests/` that runs the program and checks its output or exit code, if none does yet; or move this code into a function and test that; ripr will not write it, because no test reaches this code to build on\n",
+                ),
                 // #15278: no test calls the function, so the first step is a
                 // test that does; "no test file to use" would misdirect.
                 Some(name) => out.push_str(&format!(

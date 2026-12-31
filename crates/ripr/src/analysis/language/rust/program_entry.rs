@@ -30,7 +30,7 @@ pub(super) fn name_the_program_step(finding: &mut Finding, path: &Path) {
 /// path: `src/main.rs`, `src/bin/<name>.rs` or `src/bin/<name>/main.rs`. A
 /// method or a function of a module named `main` has more owner segments, and
 /// a binary at another `[[bin]] path` keeps the ordinary words.
-fn is_program_entry(owner: &str, path: &Path) -> bool {
+pub(crate) fn is_program_entry(owner: &str, path: &Path) -> bool {
     let path = path.to_string_lossy().replace('\\', "/");
     let parts: Vec<&str> = path.split('/').collect();
     let cargo_binary = matches!(
