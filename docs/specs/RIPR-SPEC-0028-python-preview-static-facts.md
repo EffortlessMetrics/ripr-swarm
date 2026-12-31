@@ -4987,12 +4987,12 @@ by `global core` in a function, by a write such as `globals()["core"] = ..`,
 and by a star import of a workspace module that binds it. In
 `pkg/__init__.py` the same statements take the name from the submodule, since
 `from pkg import core` returns what the package holds. Bindings are followed
-through at most four files.
+through at most six files.
 
 A `try` that imports from a package the workspace does not hold, beside a
 handler or an earlier line that gives the changed module, leaves open which of
-the two runs, and so does such an `if`, or any `if` of the package with a branch
-that gives the changed module: the credit stays. The credit also stays
+the two runs, and so does any `if` whose condition is not a constant and that
+has a path on which the name holds the changed module: the credit stays. The credit also stays
 when the same module is bound again (`importlib.import_module("pkg.core")`,
 `pkg.core`, `global core` with `from pkg import core`), and when a second file
 could be the imported one (`core.py` and `tests/core.py`).

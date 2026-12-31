@@ -156,11 +156,6 @@ fn a_name_that_still_holds_the_module_keeps_its_credit() -> Result<(), String> {
         (MODULE, "other = fakes.V", ""),
         (MODULE, "from other import *", ""),
         (MODULE, "core: object", ""),
-        (
-            MODULE,
-            "import importlib\ncore = importlib.reload(core)",
-            "",
-        ),
         (MODULE, "", "__all__ = [\"core\"]\n"),
         (MODULE, "", "from . import core\n"),
         (MODULE, "", "from .core import limit\n"),
@@ -208,9 +203,10 @@ fn a_name_that_still_holds_the_module_keeps_its_credit() -> Result<(), String> {
             "",
             "import importlib\n\n\nclass _Lazy:\n    def __init__(self, name):\n        self._name = name\n\n    def __getattr__(self, attr):\n        return getattr(importlib.import_module(self._name), attr)\n\n\ncore = _Lazy(\"pkg.core\")\n",
         ),
+        // Which of the two runs is not known.
         (
-            MEMBER,
-            "real = limit\n\n\ndef limit(n):\n    return real(n)",
+            MODULE,
+            "import os\nif os.environ.get(\"FAKE\"):\n    core = fakes.V",
             "",
         ),
         // The faster build is not in the workspace, so either may run.

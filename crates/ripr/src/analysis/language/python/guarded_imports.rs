@@ -33,7 +33,7 @@ fn is_block(statement: &Stmt) -> bool {
 /// The statements to read in place of `statement`.
 fn opened(source: &str, statement: &Stmt) -> Option<Vec<Stmt>> {
     match statement {
-        Stmt::If(branch) if all_imports(&branch.body) => {
+        Stmt::If(branch) if all_imports(&branch.body) && !branch.body.iter().any(is_runner) => {
             if is_type_checking(&branch.test) {
                 return Some(branch.orelse.clone());
             }
@@ -79,6 +79,13 @@ fn is_import(statement: &Stmt) -> bool {
             .all(|alias| alias.asname.as_ref().is_none_or(|name| *name == alias.name)),
         _ => false,
     }
+}
+
+/// `unittest` or `pytest`: what a skip under an unknown condition means is
+/// decided where the skip is read.
+fn is_runner(statement: &Stmt) -> bool {
+    bound_names(statement)
+        .any(|(_, module)| matches!(module.split('.').next(), Some("unittest" | "pytest")))
 }
 
 fn all_imports(body: &[Stmt]) -> bool {

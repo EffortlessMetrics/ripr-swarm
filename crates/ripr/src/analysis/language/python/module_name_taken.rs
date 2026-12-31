@@ -24,13 +24,13 @@ use super::reexports::{
 };
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonTest};
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// How many files one name is followed through.
-const MAX_DEPTH: usize = 4;
+const MAX_DEPTH: usize = 6;
 
 /// Records on each test the changed files that no import of its file reaches
 /// any more.
@@ -261,10 +261,9 @@ impl Reader<'_> {
                     .into_iter()
                     .map(|block| self.after(block, before, file, name, changed, depth))
                     .collect();
-                // A package picks its own branch for the machine it runs on
+                // Which branch runs depends on the machine
                 // (`if sys.version_info < (3, 0): from ..`).
-                let picks = depth > 0
-                    && matches!(statement, Stmt::If(branch)
+                let picks = matches!(statement, Stmt::If(branch)
                         if !matches!(*branch.test, Expr::Constant(_)));
                 if picks && paths.contains(&Some(Held::Changed)) {
                     return Some(Held::Changed);
@@ -475,6 +474,8 @@ impl Reader<'_> {
         let mut paths = BTreeSet::new();
         let mut looks_up = false;
         let mut read = |expr: &Expr| match expr {
+            // `limit = ..` in a class body names nothing of the file.
+            Expr::Name(name) if name.ctx == ExprContext::Store => {}
             Expr::Name(name) => {
                 looks_up |= LOOKUPS.contains(&name.id.as_str());
                 paths.insert(name.id.to_string());
