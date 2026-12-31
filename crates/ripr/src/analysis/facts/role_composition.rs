@@ -604,7 +604,7 @@ fn macro_body_may_mount(tokens: &[MountToken], from: usize, first_group_only: bo
 /// One Rust token as the mount check needs it: comments and whitespace are
 /// dropped, and a string literal keeps its raw contents.
 #[derive(Debug, PartialEq)]
-enum MountToken {
+pub(super) enum MountToken {
     Ident(String),
     Str(String),
     Punct(char),
@@ -615,7 +615,7 @@ enum MountToken {
 /// with any `#` count), char and byte literals, lifetimes, numbers, nested
 /// block comments and line comments. An unterminated literal or comment runs
 /// to the end of the text.
-fn mount_tokens(source: &str) -> Vec<MountToken> {
+pub(super) fn mount_tokens(source: &str) -> Vec<MountToken> {
     let chars: Vec<char> = source.chars().collect();
     let len = chars.len();
     let at_is = |at: usize, mark: char| chars.get(at) == Some(&mark);

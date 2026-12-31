@@ -6110,8 +6110,12 @@ struct ScannedMacroSites {
     retained: Vec<(PathBuf, String, usize, MacroBindingSite)>,
 }
 
+/// A parser-refused file that Rust cannot be compiling: one outside the module
+/// tree (#14768), or a code template saved as `.rs` (#23142).
 fn is_uncompiled_lexical_source(facts: FileFactsView<'_>) -> bool {
-    facts.used_lexical_fallback && facts.role_provenance.outside_module_tree
+    facts.used_lexical_fallback
+        && (facts.role_provenance.outside_module_tree
+            || crate::analysis::facts::template_text::is_code_template(&facts.source))
 }
 
 /// The stored macro-site scans of `index`'s workspace (#11613); `None` for an

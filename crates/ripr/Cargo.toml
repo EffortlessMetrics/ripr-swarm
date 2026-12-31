@@ -644,6 +644,7 @@ test = [
   { name = "suppression_warning_pointer", path = "tests/suppression_warning_pointer.rs", test = false },
   { name = "tail_witness_cfg_twin", path = "tests/tail_witness_cfg_twin.rs", test = false },
   { name = "task_first_facade", path = "tests/task_first_facade.rs", test = false },
+  { name = "template_saved_as_rust", path = "tests/template_saved_as_rust.rs", test = false },
   { name = "terminal_guard_unfilled_expected", path = "tests/terminal_guard_unfilled_expected.rs", test = false },
   { name = "terminal_styling_inert", path = "tests/terminal_styling_inert.rs", test = false },
   { name = "test_file_macro_crate_path", path = "tests/test_file_macro_crate_path.rs", test = false },
