@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
-use super::owner_call_only_inside_opaque_wrapper;
+use super::owner_call_only_wrapped;
 
 fn names() -> Vec<String> {
     vec!["parse".to_string()]
@@ -38,7 +38,7 @@ fn opaque_wrapper_refuses_credit_only_when_every_call_is_wrapped() {
         ("assert unparse('1') == 2", false),
     ] {
         assert_eq!(
-            owner_call_only_inside_opaque_wrapper(text, &names()),
+            owner_call_only_wrapped(text, &names(), &[]),
             expected,
             "{text}"
         );

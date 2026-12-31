@@ -13,7 +13,10 @@
 //! such call sits inside a non-transparent wrapper. An assertion that does
 //! not call the owner by name keeps its existing verdict.
 
-use super::related_tests::{is_python_identifier_char, oracle_operand_depth};
+use super::PythonTest;
+use super::related_tests::{
+    is_python_identifier_char, oracle_operand_depth, test_rebinds_import_alias,
+};
 
 /// Callees whose result still depends on the argument's value, so a strong
 /// comparison on the result can notice a changed argument.
@@ -61,9 +64,20 @@ const TRANSPARENT_WRAPPERS: &[&str] = &[
     "dumps",
 ];
 
+/// [`owner_call_only_wrapped`] for one test, whose own `from asyncio import
+/// run` names a runner (#23508).
+pub(super) fn owner_call_only_wrapped_in(
+    text: &str,
+    names: &[String],
+    test: Option<&PythonTest>,
+) -> bool {
+    owner_call_only_wrapped(text, names, &test.map(imported_runners).unwrap_or_default())
+}
+
 /// True when the assertion `text` calls one of `names` and every such call is
-/// nested in a call that is not a known value-preserving wrapper.
-pub(super) fn owner_call_only_inside_opaque_wrapper(text: &str, names: &[String]) -> bool {
+/// nested in a call that is neither a known value-preserving wrapper nor one
+/// of the coroutine `runners` the test imports.
+fn owner_call_only_wrapped(text: &str, names: &[String], runners: &[String]) -> bool {
     let Some(operand_depth) = oracle_operand_depth(text) else {
         return false;
     };
@@ -94,10 +108,11 @@ pub(super) fn owner_call_only_inside_opaque_wrapper(text: &str, names: &[String]
                 stack.pop();
             }
             _ if is_call_of(text, idx, names) => {
-                let wrapped = stack
-                    .iter()
-                    .skip(operand_depth)
-                    .any(|callee| callee.is_some_and(|name| !is_transparent(name)));
+                let wrapped = stack.iter().skip(operand_depth).any(|callee| {
+                    callee.is_some_and(|name| {
+                        !is_transparent(name) && !runners.iter().any(|runner| runner == name)
+                    })
+                });
                 // `other.parse(...)` may be a foreign receiver the bare owner
                 // token cannot tell from the owner. Unwrapped, it neither
                 // counts as an owner call nor lifts the guard; wrapped, it
@@ -124,11 +139,52 @@ const COROUTINE_RUNNERS: &[&str] = &["asyncio.run", "anyio.run", "trio.run"];
 
 fn is_transparent(callee: &str) -> bool {
     let last = callee.rsplit('.').next().unwrap_or(callee);
-    TRANSPARENT_WRAPPERS.contains(&last)
-        || COROUTINE_RUNNERS.contains(&callee)
+    TRANSPARENT_WRAPPERS.contains(&last) || is_coroutine_runner(callee)
+}
+
+fn is_coroutine_runner(callee: &str) -> bool {
+    COROUTINE_RUNNERS.contains(&callee)
         || callee
             .strip_suffix(".run_until_complete")
             .is_some_and(is_event_loop_receiver)
+}
+
+/// The names `test` gives `asyncio.run` with `from asyncio import run`.
+fn imported_runners(test: &PythonTest) -> Vec<String> {
+    test.imports
+        .iter()
+        .filter(|import| {
+            import.source_module == "asyncio"
+                && import.imported == "run"
+                && !test_rebinds_import_alias(test, &import.alias)
+        })
+        .map(|import| import.alias.clone())
+        .collect()
+}
+
+/// End (exclusive) of the expression at `start` when it is one runner call
+/// whose coroutine is the whole call that `call_end` reads (#23508):
+/// `asyncio.run(load(1))`, with nothing beside it but `debug=..`.
+pub(super) fn coroutine_run_end(
+    body: &str,
+    start: usize,
+    test: &PythonTest,
+    call_end: &dyn Fn(usize) -> Option<usize>,
+) -> Option<usize> {
+    let line = body[start..].split('\n').next()?;
+    let open = line.match_indices('(').find_map(|(open, _)| {
+        let callee = callee_before(line, open).filter(|callee| line.starts_with(callee))?;
+        (callee.len() == line[..open].trim_end().len()
+            && (is_coroutine_runner(callee)
+                || imported_runners(test).iter().any(|name| name == callee)))
+        .then_some(start + open)
+    })?;
+    let close = super::no_behavior::matching_call_paren(body, open)?;
+    let argument = &body[open + 1..];
+    let coroutine = open + 1 + (argument.len() - argument.trim_start().len());
+    let rest = body.get(call_end(coroutine)?..close)?.trim();
+    let rest = rest.strip_prefix(',').map_or(rest, str::trim_start);
+    (rest.is_empty() || matches!(rest, "debug=True" | "debug=False")).then_some(close + 1)
 }
 
 /// Names an event loop: `loop`, `self.loop`, `event_loop`, `io_loop`,

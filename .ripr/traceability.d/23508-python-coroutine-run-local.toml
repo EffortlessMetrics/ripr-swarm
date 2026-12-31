@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = ["crates/ripr/src/analysis/language/python/everyday_shapes_tests.rs::a_local_bound_to_a_coroutine_run_holds_the_result"]
+code = ["crates/ripr/src/analysis/language/python/wrapped_call.rs"]

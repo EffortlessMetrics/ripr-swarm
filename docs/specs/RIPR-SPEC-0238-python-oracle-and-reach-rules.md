@@ -1647,6 +1647,9 @@ The credit branches are, in order: `direct` by owner identity token;
 module-qualified call or a result local that is an asserted operand
 (RIPR-SPEC-0028, #4567; for a coroutine owner the local may bind
 `await f(..)` or `await(f(..))`, which hands back the value its body returned.
+A runner that hands the whole call to an event loop binds that value too, #23508:
+`asyncio.run(f(..))`, a `run` the test imports from `asyncio`, or
+`loop.run_until_complete(f(..))`, with nothing beside the call but `debug=`.
 Balanced parentheses also preserve a synchronous result, as in
 `result = (f(..))`; tuple construction and boolean fallbacks do not, #14803 and #14846); `direct` through a method owner's result
 (`strong_oracle_observes_owner_method_result`, #17883): an exact equality
