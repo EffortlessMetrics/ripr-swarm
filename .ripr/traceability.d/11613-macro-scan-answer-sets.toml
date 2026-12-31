@@ -1,0 +1,10 @@
+# Each file set of one check keeps its own stored macro scan (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/persisted_macro_scan/tests.rs::each_index_of_one_check_keeps_its_own_answers",
+  "crates/ripr/src/analysis/classify/owner_pin/persisted_macro_scan/tests.rs::a_file_keeps_a_bounded_number_of_answer_sets",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/persisted_macro_scan.rs",
+]

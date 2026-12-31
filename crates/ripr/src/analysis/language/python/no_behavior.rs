@@ -649,6 +649,7 @@ pub(super) fn multi_line_string_line_ranges(
     // One running count of line breaks, so a file with many strings is read
     // once.
     let (mut line, mut scanned) = (1usize, 0usize);
+    crate::analysis::work_counts::record_python_text_read(source.len());
     let mut line_at = |offset: usize| {
         line += source
             .get(scanned..offset)
@@ -674,12 +675,69 @@ pub(super) fn multi_line_string_line_ranges(
 /// lines of a multiline string literal. Delimiter lines that also hold
 /// executable code stay false (#22316).
 pub(super) fn line_is_strict_multiline_string_interior(source: &str, line: usize) -> Option<bool> {
-    let ranges = multi_line_string_line_ranges(source)?;
+    let ranges = shared_multi_line_string_line_ranges(source);
+    let ranges = ranges.as_ref().as_ref()?;
     Some(ranges.iter().any(|span| {
         let start = *span.start();
         let end = *span.end();
         start < line && line < end
     }))
+}
+
+type StringLineRanges = Option<Vec<std::ops::RangeInclusive<usize>>>;
+
+/// The last sources [`shared_multi_line_string_line_ranges`] lexed on this
+/// thread, newest first, each with its answer.
+struct StringLineRangesMemo {
+    source: String,
+    ranges: std::rc::Rc<StringLineRanges>,
+}
+
+/// One changed line asks about its file's new text and its old text, so two
+/// sources are kept.
+const STRING_LINE_RANGES_KEPT: usize = 2;
+
+thread_local! {
+    static STRING_LINE_RANGES_MEMO: std::cell::RefCell<Vec<StringLineRangesMemo>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(test)]
+    static STRING_LINE_RANGE_LEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many whole-source lexes [`shared_multi_line_string_line_ranges`] has
+/// run on this thread.
+#[cfg(test)]
+pub(super) fn string_line_range_lexes() -> usize {
+    STRING_LINE_RANGE_LEXES.with(std::cell::Cell::get)
+}
+
+/// [`multi_line_string_line_ranges`] of `source`, lexed once for every line
+/// of the same text: the per-line readers below ask about each changed line
+/// of a file in turn, and a lex of the whole file per line made the cost the
+/// file's length times its changed lines (#20592). The key is the whole
+/// source text, so an answer is never given for another text.
+fn shared_multi_line_string_line_ranges(source: &str) -> std::rc::Rc<StringLineRanges> {
+    STRING_LINE_RANGES_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if let Some(at) = memo.iter().position(|kept| kept.source == source) {
+            let kept = memo.remove(at);
+            let ranges = kept.ranges.clone();
+            memo.insert(0, kept);
+            return ranges;
+        }
+        #[cfg(test)]
+        STRING_LINE_RANGE_LEXES.with(|lexes| lexes.set(lexes.get() + 1));
+        let ranges = std::rc::Rc::new(multi_line_string_line_ranges(source));
+        memo.truncate(STRING_LINE_RANGES_KEPT - 1);
+        memo.insert(
+            0,
+            StringLineRangesMemo {
+                source: source.to_string(),
+                ranges: ranges.clone(),
+            },
+        );
+        ranges
+    })
 }
 
 /// Boundary readers abstain on a diff line only when the new or paired old

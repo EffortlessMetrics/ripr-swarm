@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: an ordinary boundary comparison no longer stays `exposed` when the owner overwrites the compared parameter through parentheses, a cast, a non-null assertion, an update expression, or a destructuring assignment before the comparison, because the shared wrapped-write reader now serves the clause witness and the strict identifier scan (#22228).

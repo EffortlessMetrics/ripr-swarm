@@ -11,6 +11,8 @@ mod caller_loop_selector;
 mod changed_span;
 mod const_flow;
 mod constant_tail_change;
+#[cfg(test)]
+mod import_redirect_reach_tests;
 pub(in crate::analysis) use constant_tail_change::{
     ConstantTailChange, DeletedGuardAgreement, base_side_may_rebind_trusted_macros,
     constant_tail_change, deleted_guard_agreement, distinct_local_unit_variants,
@@ -104,6 +106,7 @@ mod owner_prelude;
 mod owner_shape;
 mod owner_value;
 mod owner_value_sink;
+mod panic_guard;
 mod panic_text_change;
 mod pinned_shape;
 mod poll_helper;
@@ -326,6 +329,7 @@ pub(in crate::analysis) use owner_value_sink::{
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
     owner_value_masked_by_wrapping_helper, same_file_super_glob, use_may_rebind_owner,
 };
+pub(in crate::analysis) use panic_guard::{paired_panic_guard, panic_guard_summary};
 pub(in crate::analysis) use panic_text_change::{
     PANIC_TEXT_NEXT_STEP, PanicTextChange, panic_text_change,
 };
@@ -409,8 +413,8 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use reveal::{LineReach, callee_for_function, line_reach};
 pub(in crate::analysis) use reveal::{
-    MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
-    owner_returns_record, predicate_initialized_field,
+    MovedExpectations, OwnerGuardChange, RecordFieldLine, ReturnOracleAdmission,
+    contains_as_whole_word, owner_returns_record, predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
     NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,
@@ -430,7 +434,9 @@ pub(in crate::analysis) use written_field_read::{WrittenField, assertion_misses_
 pub(in crate::analysis) use text::{
     changed_error_variant, enclosing_err_construction, enum_variant_values,
     error_constructor_call_paths, error_constructor_payloads, error_result_payload_literal_sets,
-    exact_error_variant, is_wildcard_discard_binding, one_line_call_text, rust_string_literals,
+    error_result_payload_numeric_literals, exact_error_variant, is_wildcard_discard_binding,
+    numeric_err_literal_parseable, numeric_err_literals_differ, numeric_err_literals_equal,
+    one_line_call_text, rust_string_literals,
 };
 // RIPR-SPEC-0114: bounded transitive-reach walk for Rust no_static_path findings.
 // RIPR-SPEC-0115: the walk now returns a witness so the limitation can name the
@@ -446,6 +452,7 @@ pub(in crate::analysis) use transitive_reach::{
 };
 
 pub(in crate::analysis) use arm_selection::test_shadows_owner;
+pub(in crate::analysis) use helper_transfer::namesake_delegation_chain;
 pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};

@@ -37,7 +37,9 @@ crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/python/transitive_reach/cross_module_dispatch_table.rs
 crates/ripr/src/analysis/language/python/unrelated_patch/tests.rs
 crates/ripr/src/analysis/language/rust/injected_classify_panic_tests.rs
+crates/ripr/src/analysis/language/typescript/constant_key_guard/tests.rs
 crates/ripr/src/analysis/language/typescript/decorated_entries_tests.rs
+crates/ripr/src/analysis/language/typescript/dropped_operand_guard/tests.rs
 crates/ripr/src/analysis/language/typescript/extend_plugin_reach/tests.rs
 crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
 crates/ripr/src/analysis/language/typescript/local_registration.rs
@@ -139,6 +141,8 @@ crates/ripr/src/cli/commands/check_write_artifact_stripped_name_tests.rs
 crates/ripr/src/cli/commands/ci_packet.rs
 crates/ripr/src/cli/commands/ci_packet/sarif_upload.rs
 crates/ripr/src/cli/commands/ci_packet/sarif_upload_tests.rs
+crates/ripr/src/cli/commands/ci_packet/suppression_policy.rs
+crates/ripr/src/cli/commands/ci_packet/suppression_policy_tests.rs
 crates/ripr/src/cli/commands/ci_packet_tests.rs
 crates/ripr/src/cli/commands/ci_summary.rs
 crates/ripr/src/cli/commands/ci_summary_tests.rs

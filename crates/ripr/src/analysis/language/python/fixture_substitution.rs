@@ -312,6 +312,7 @@ pub(super) fn collect_substitution_scope(
     let ctx = ReadContext {
         source,
         imports: module_imports,
+        module: statements,
         aliases: &aliases,
         is_conftest,
     };
@@ -518,6 +519,7 @@ fn named_outside_its_def(source: &str, name: &str) -> bool {
 struct ReadContext<'a> {
     source: &'a str,
     imports: &'a [PythonImport],
+    module: &'a [Stmt],
     aliases: &'a [String],
     is_conftest: bool,
 }
@@ -544,6 +546,7 @@ fn read_function(
     let ReadContext {
         source,
         imports: module_imports,
+        module,
         aliases,
         is_conftest,
     } = *ctx;
@@ -560,6 +563,7 @@ fn read_function(
         body,
         &parameter_names(args),
         module_imports,
+        module,
     );
     // A def's range starts at `def`; its decorators come first.
     let start = decorators

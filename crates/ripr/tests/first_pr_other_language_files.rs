@@ -20,6 +20,14 @@ const GO: (&str, &str) = (
 );
 const JAVASCRIPT: (&str, &str) = ("web/port.js", "export function port() {\n  return 80;\n}\n");
 
+/// The Rust-only build does not know JavaScript, so it has no reader to
+/// report as switched off (#20634).
+const OTHERS: &[(&str, &str)] = if cfg!(feature = "lang-typescript") {
+    &[GO, JAVASCRIPT]
+} else {
+    &[GO]
+};
+
 struct Repo(PathBuf);
 
 impl Drop for Repo {
@@ -130,7 +138,7 @@ impl Repo {
 
 #[test]
 fn an_unread_file_beside_a_rust_gap_does_not_block_the_repair_start() -> Result<(), String> {
-    for other in [GO, JAVASCRIPT] {
+    for &other in OTHERS {
         let text = Repo::create(OWNER, other)?.start_here()?;
         if !text.contains("State: top gap") || !text.contains("Start repair: `ripr repair ") {
             return Err(format!("{}: expected the repair start:\n{text}", other.0));
@@ -144,7 +152,7 @@ fn an_unread_file_beside_a_rust_gap_does_not_block_the_repair_start() -> Result<
 #[test]
 fn an_unread_file_is_never_covered_by_a_clean_rust_result() -> Result<(), String> {
     let tested = OWNER.replace("shipping(100), 0", "shipping(50), 0");
-    for other in [GO, JAVASCRIPT] {
+    for &other in OTHERS {
         let text = Repo::create(&tested, other)?.start_here()?;
         if text.contains("State: no actionable gap") || !text.contains("State: blocked artifact") {
             return Err(format!("{}: expected a blocked packet:\n{text}", other.0));

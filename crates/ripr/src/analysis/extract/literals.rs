@@ -60,7 +60,8 @@ fn char_literal_facts(body: &str, spans: &[(usize, usize)], start_line: usize) -
                 .checked_sub(1)
                 .is_some_and(|prefix| bytes[prefix] == b'b')
                 && quote.checked_sub(2).is_none_or(|before| {
-                    !(bytes[before].is_ascii_alphanumeric() || bytes[before] == b'_')
+                    !((bytes[before].is_ascii_alphanumeric() || !bytes[before].is_ascii())
+                        || bytes[before] == b'_')
                 });
             Some(LiteralFact {
                 line,
@@ -231,7 +232,7 @@ fn is_identifier_tail_before(line: &str, cursor: usize) -> bool {
     line[..cursor]
         .chars()
         .next_back()
-        .is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        .is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }
 
 #[cfg(test)]

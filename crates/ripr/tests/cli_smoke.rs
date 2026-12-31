@@ -210,6 +210,9 @@ mod pilot_wall_budget;
 #[path = "cli_smoke/portable_diff_paths.rs"]
 mod portable_diff_paths;
 #[cfg(feature = "lang-python")]
+#[path = "cli_smoke/python_changed_lines_work.rs"]
+mod python_changed_lines_work;
+#[cfg(feature = "lang-python")]
 #[path = "cli_smoke/python_related_miss.rs"]
 mod python_related_miss;
 #[cfg(feature = "lang-python")]
@@ -358,6 +361,7 @@ fn run_ripr(args: &[&str]) -> Output {
     Command::new(bin)
         .args(args)
         .env("RIPR_PROGRESS", "1")
+        .env_remove("RIPR_SUPPRESSION_POLICY")
         .output()
         .unwrap()
 }
@@ -422,6 +426,7 @@ fn spawn_command(
     if let Some(current_dir) = current_dir {
         command.current_dir(current_dir);
     }
+    command.env_remove("RIPR_SUPPRESSION_POLICY");
     for (name, value) in env {
         command.env(name, value);
     }
@@ -20281,8 +20286,11 @@ fn init_ci_github_dry_run_prints_config_and_workflow_without_writing() -> Result
         "# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md\n"
     ));
     assert!(stdout.contains(
-        "  # Repository variables: Settings > Secrets and variables > Actions > Variables.\n  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
+        "  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
+    assert!(
+        stdout.contains("  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(stdout.contains("continue-on-error: true"));
     assert!(stdout.contains("RIPR_UPLOAD_SARIF"));
     assert!(stdout.contains("actions/upload-artifact@v7"));
@@ -20360,8 +20368,11 @@ fn init_ci_github_writes_non_blocking_report_workflow() -> Result<(), String> {
         "the adopter has no local CI guide; the generated header must give its public URL"
     );
     assert!(workflow.contains(
-        "  # Repository variables: Settings > Secrets and variables > Actions > Variables.\n  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
+        "  RIPR_GATE_MODE: ${{ vars.RIPR_GATE_MODE || '' }} # empty (advisory), visible-only, acknowledgeable, baseline-check or calibrated-gate\n"
     ));
+    assert!(
+        workflow.contains("  RIPR_SUPPRESSION_POLICY: ${{ vars.RIPR_SUPPRESSION_POLICY || '' }}")
+    );
     assert!(!workspace.join("docs/CI.md").exists());
     assert!(workflow.contains("pull_request:"));
     assert!(workflow.contains("workflow_dispatch:"));
@@ -24695,7 +24706,7 @@ fn check_python_finding_without_repair_card_names_the_terminal_manual_step() -> 
     )?;
     assert_eq!(
         line,
-        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
+        "  Safe next action: inspect the related test inputs and run the focused test, then rerun `ripr check`. No repair is started for this finding (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target): `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it"
     );
     Ok(())
 }
@@ -32030,13 +32041,16 @@ fn check_ignored_build_output_is_not_unstaged_source() -> Result<(), String> {
         "build output must not turn off the last-commit run:\n{stdout}"
     );
 
-    // A root file whose name starts like an output directory is source.
-    write("dist-tools.py", "VALUE = 1\n")?;
-    let listed = ignored()?;
-    assert_eq!(listed, serde_json::json!(["dist-tools.py"]));
-    let bare = run_ripr(&["check", "--root", &root_str]);
-    let stdout = String::from_utf8_lossy(&bare.stdout);
-    assert!(!stdout.contains("base: HEAD~1"), "{stdout}");
+    // A root file whose name starts like an output directory is source, in a
+    // build that reads its language (#20634).
+    if cfg!(feature = "lang-python") {
+        write("dist-tools.py", "VALUE = 1\n")?;
+        let listed = ignored()?;
+        assert_eq!(listed, serde_json::json!(["dist-tools.py"]));
+        let bare = run_ripr(&["check", "--root", &root_str]);
+        let stdout = String::from_utf8_lossy(&bare.stdout);
+        assert!(!stdout.contains("base: HEAD~1"), "{stdout}");
+    }
 
     ignore_remove_dir_all(&root);
     Ok(())

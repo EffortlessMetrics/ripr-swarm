@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/typescript_jest_testmatch_excluded_test_name/input
 config: <cwd>/fixtures/typescript_jest_testmatch_excluded_test_name/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 partly noticed
 
 Changed file(s) by language: javascript = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+  Counts: 1 changed file, 2 changed lines
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -32,7 +32,14 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: !args.includes('--no-watch')
-  Missing check: changed value sinks to a non-escaping call effect; all strong assertions observe the owner return value, not this call effect; propagation unknown
+  Missing check: The change to `watchArgs` only adds or drops the `&&` conjunct
+    `!args.includes('--updateSnapshot')`, and no related test is shown to pass an input on which it
+    decides the result (where the other operands are true and it is false); an exact assertion on
+    any other input passes on both versions. Add a case whose input makes
+    `!args.includes('--updateSnapshot')` decide the result. The credit is only read from owner calls
+    with literal arguments on a returned expression the literal evaluator folds (literals,
+    parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers),
+    so other cases are not credited
   Related test: src/__tests__/script.test.js:3 does not watch with --updateSnapshot (asserts, but not on the changed value)
   Next step — JavaScript preview advisory: the related test's check is already strong, but ripr
     cannot tie it to the changed line; check by hand whether that test already notices this change,
@@ -47,10 +54,8 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_jest_testmatch_excluded_test_name/input --diff <cwd>/fixtures/typescript_jest_testmatch_excluded_test_name/diff.patch --mode fast probe:src_scripts_test.js:typescript_preview:4a2ef701
   ripr context --root <cwd>/fixtures/typescript_jest_testmatch_excluded_test_name/input --diff <cwd>/fixtures/typescript_jest_testmatch_excluded_test_name/diff.patch --mode fast --at probe:src_scripts_test.js:typescript_preview:4a2ef701
-  no repair start offered: ripr has no complete repair packet for this JavaScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: see the Safe next action above for why and what to do
 
-More:
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+More: rerun with --format human-full (full evidence) or --format json (machine data)
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

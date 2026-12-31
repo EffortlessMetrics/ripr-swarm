@@ -247,3 +247,32 @@ fn the_closest_test_file_is_named_before_a_better_related_one() -> Result<(), St
     );
     Ok(())
 }
+
+/// #23009: `f` has no parameter `depth`, so the finding says whose it is and
+/// keeps the class. The packet projection reads the evidence line.
+#[test]
+fn a_boundary_on_an_inner_parameter_names_it() -> Result<(), String> {
+    let finding = run(
+        "local-check-inner-parameter",
+        "export const f = (w: number) => (depth: number): string =>",
+        "void w;",
+        "test(\"inner\", () => {\n  expect(f(1)(2)).toBe(\"in\");\n});\n",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(
+        finding.missing.iter().any(|line| {
+            line.contains("reads `depth`, a parameter of a function inside `f`; ripr does not")
+        }),
+        "{:?}",
+        finding.missing
+    );
+    assert!(
+        finding
+            .evidence
+            .contains(&"typescript_boundary_inner_parameter: depth".to_string()),
+        "{:?}",
+        finding.evidence
+    );
+    assert_eq!(checks(&finding), None);
+    Ok(())
+}

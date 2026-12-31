@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- CI: the Perl adapter library tests run at the end of the `PR evidence` job instead of at the end of test shard 1. They need their own library build wherever they run, and shard 1 was often the longest job of a merge-queue run while the evidence job had ended about half an hour earlier. The command is unchanged and a failure still fails the required result (#20418).

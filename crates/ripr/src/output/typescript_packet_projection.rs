@@ -292,6 +292,7 @@ fn refuse_boundary_on_local(
     callable: Option<&str>,
 ) -> TargetAssertionShape {
     let Some(local) = evidence_value(finding, "typescript_boundary_local: ")
+        .or_else(|| evidence_value(finding, "typescript_boundary_inner_parameter: "))
         .or_else(|| evidence_value(finding, "typescript_boundary_unconfirmed: "))
     else {
         return shape;
@@ -1293,12 +1294,12 @@ fn typescript_related_check_reads_structure(
     callable: Option<&str>,
     observed: &str,
 ) -> bool {
-    let changed_return = ["return [", "return {"]
-        .iter()
-        .any(|built| finding.probe.expression.trim_start().starts_with(built))
-        && (is_plain_identifier(observed)
-            || parse_static_call_expression(observed.trim_start_matches("await "))
-                .is_some_and(|call| call_callee_is_owner(&call.callee, callable)));
+    let changed_return = assertion_style::changed_return_reads_structure(
+        &finding.probe.expression,
+        &finding.probe.family,
+    ) && (is_plain_identifier(observed)
+        || parse_static_call_expression(observed.trim_start_matches("await "))
+            .is_some_and(|call| call_callee_is_owner(&call.callee, callable)));
     if changed_return {
         return true;
     }

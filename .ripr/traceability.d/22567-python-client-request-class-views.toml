@@ -1,0 +1,9 @@
+# Registers the tests that keep a Django test client request from counting as a
+# call of every class view's method (#22567) under the Python preview
+# static-facts spec.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::a_request_is_no_call_of_every_view_method_of_its_verb",
+  "crates/ripr/src/analysis/language/python/django_routes_tests.rs::a_request_that_may_run_the_method_keeps_the_name_match",
+]
