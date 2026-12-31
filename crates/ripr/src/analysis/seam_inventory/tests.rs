@@ -12674,3 +12674,57 @@ fn a_skipped_reading_unlike_the_keyed_one_is_not_stored() -> Result<(), String> 
     }
     Ok(())
 }
+
+/// #12256: the complete-scope reuse stores, in process and on disk, only a
+/// result whose skipped reading is the keyed one.
+#[test]
+fn a_scoped_skipped_reading_unlike_the_keyed_one_is_not_reused() -> Result<(), String> {
+    const GENERATED: &str =
+        "pub struct G;\nimpl G { pub fn all(&self, o: &mut Vec<u32>) { o.push(257); } }\n";
+    let file = Path::new("src/lib.rs");
+    for change in ["none", "edit"] {
+        let root = make_tempdir("scoped-skipped-race")?;
+        write_file(
+            &root.join("Cargo.toml"),
+            "[package]\nname = \"skipped-race\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )?;
+        write_file(
+            &root.join(file),
+            "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
+             pub fn low() -> u32 { read_word(0) }\n\
+             mod generated;\npub use generated::*;\n\
+             #[cfg(test)]\nmod tests {\n    use super::*;\n\
+             #[test] fn pins() { let mut o = vec![]; G.all(&mut o); assert_eq!(o, [257]); }\n}\n",
+        )?;
+        let generated = root.join("src/generated.rs");
+        write_file(&generated, GENERATED)?;
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        {
+            let (ran, generated) = (ran.clone(), generated.clone());
+            between_passes::install_before_evidence(&root, move || {
+                ran.set(change == "none" || std::fs::write(&generated, "pub struct G;\n").is_ok());
+            });
+        }
+        let config = RiprConfig::default();
+        let inventory = super::inventory_file_guidance_at_with_config(&root, &config, file)?;
+        assert!(ran.get(), "{change}: the hook ran");
+        // Restore the keyed bytes: what a later run would replay.
+        write_file(&generated, GENERATED)?;
+        let identity = super::file_guidance_reuse_identity(file);
+        let key = &inventory.workspace_cache_key;
+        let stored = change == "none";
+        assert_eq!(
+            super::bound_inventory_reuse::lookup(key, &identity).is_some(),
+            stored,
+            "{change}: in process"
+        );
+        let cache = crate::analysis::seam_cache::RepoScopedInventoryCache::at(&root);
+        assert_eq!(
+            super::persisted_bound_inventory::lookup(&cache, key, &identity).is_some(),
+            stored,
+            "{change}: persisted"
+        );
+        std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}

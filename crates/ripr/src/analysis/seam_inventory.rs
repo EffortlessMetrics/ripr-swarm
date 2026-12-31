@@ -3860,6 +3860,8 @@ fn inventory_diff_scoped_classified_seams_inner<'a>(
             (prepared, DiffScopedCacheStatsAttribution::Preparation, None)
         }
     };
+    #[cfg(test)]
+    between_passes::run_before_evidence(root);
     let mut inventory = evaluate_diff_scoped_classified_seams_from_prepared(
         &prepared,
         PreparedDiffScopedEvaluationInput {

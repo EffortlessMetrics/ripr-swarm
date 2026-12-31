@@ -84,9 +84,11 @@ pub(in crate::analysis) use value_contradiction::{
 };
 
 pub(crate) use related_tests::CompactGripContext;
+#[cfg(test)]
+use related_tests::find_related_tests_ranked;
 use related_tests::{
     CompactTest, PoolDirectCalls, assertion_target_tokens, call_text_contains_named_call,
-    find_related_tests_ranked, find_related_tests_with_context, relates_to_pool_test,
+    find_related_tests_ranked_with_oracles, find_related_tests_with_context, relates_to_pool_test,
     required_discriminator_text, sort_related_tests_for_seam, strip_comments_and_strings,
     test_assertion_mentions_any_target_token,
 };
@@ -3646,7 +3648,7 @@ pub(crate) fn compact_evidence_for_seam(
     context: &CompactGripContext<'_>,
 ) -> TestGripEvidence {
     super::work_counts::record_compact_evidence_seam_evaluated();
-    let ranked = find_related_tests_ranked(seam, context);
+    let (ranked, best_oracles) = find_related_tests_ranked_with_oracles(seam, context);
     let related_reasons: Vec<(&TestSummary, RelationReason)> = ranked
         .iter()
         .map(|(indexed, reason)| (indexed.test, *reason))
@@ -3717,15 +3719,21 @@ pub(crate) fn compact_evidence_for_seam(
         context.index,
     );
     let mut credited_views = credit_views(seam, context, owner_fn, &limited_reasons, refuse);
-    // #12256: when the no-call-path rule leaves the slice with no oracle, a
-    // relation beyond the cap may still retain one, and the full view reads
-    // it. Only that case pays for crediting every relation.
+    // #12256: when the no-call-path rule withheld an oracle, a relation beyond
+    // the cap may retain a stronger one than the slice does, or the only one,
+    // and the full view reads it. Only those cases pay for crediting every
+    // relation; ranking already graded each credited oracle.
+    let strongest = |oracles: &[related_tests::BestOracle]| {
+        oracles.iter().map(|(_, strength, _)| strength.rank()).max()
+    };
+    let (slice_oracles, beyond_cap) = best_oracles.split_at(limited_reasons.len());
     if credited_views.unrun_withheld
-        && related_reasons.len() > limited_reasons.len()
-        && credited_views
-            .views
-            .iter()
-            .all(|test| test.assertions.is_empty())
+        && !beyond_cap.is_empty()
+        && (strongest(beyond_cap) > strongest(slice_oracles)
+            || credited_views
+                .views
+                .iter()
+                .all(|test| test.assertions.is_empty()))
     {
         let every = credit_views(seam, context, owner_fn, &related_reasons, refuse);
         if every.views.iter().any(|test| !test.assertions.is_empty()) {

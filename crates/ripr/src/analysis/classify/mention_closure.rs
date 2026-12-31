@@ -113,7 +113,10 @@ impl MentionGraph {
     /// Reads one file, whose items are all held by `file_holders`.
     fn read(&mut self, source: &str, file_holders: &[String]) {
         let parse = SourceFile::parse(source, Edition::CURRENT);
-        self.unreadable |= !parse.errors().is_empty() || splices_a_file(parse.tree().syntax());
+        // The text check spares collecting every token of a file that cannot
+        // hold `include!`.
+        self.unreadable |= !parse.errors().is_empty()
+            || (source.contains("include") && splices_a_file(parse.tree().syntax()));
         for node in parse.tree().syntax().descendants() {
             self.add(node, file_holders);
         }

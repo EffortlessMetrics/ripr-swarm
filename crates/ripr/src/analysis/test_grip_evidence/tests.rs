@@ -28701,19 +28701,32 @@ fn an_oracle_retained_past_the_compact_cap_keeps_compact_and_full_alike() -> Res
         .map(|n| format!("#[test] fn a{n:02}() {{ assert_eq!(0, 0); }}\n"))
         .collect();
     let silent = format!("#[cfg(test)]\nmod tests {{\n{silent}}}\n");
-    for (body, keeps) in [
-        ("assert_eq!(other(), 1);", true),
-        ("assert_eq!(1, 1);", false),
+    // A weak assertion that calls a function, ranked inside the cap: it
+    // survives the rule, so only the stronger one past the cap decides.
+    let weak = "#[cfg(test)]\nmod tests {\n#[test] fn weak() { assert!(crate::pricing::word::other() > 0); }\n}\n";
+    for (body, keeps, weak_row) in [
+        ("assert_eq!(other(), 1);", true, false),
+        ("assert_eq!(1, 1);", false, false),
+        ("assert_eq!(other(), 1);", true, true),
     ] {
+        let silent = if weak_row {
+            silent.replace("#[test] fn a11() { assert_eq!(0, 0); }\n", "")
+        } else {
+            silent.clone()
+        };
         let owner = format!(
             "pub fn read_word(a: u8) -> u32 {{ u32::from(a) | 256 }}\n\
              pub fn other() -> u32 {{ 1 }}\n\
              #[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test] fn last() {{ {body} }}\n}}\n"
         );
-        let index = index_from_files(&[
+        let mut files = vec![
             (PathBuf::from(OWNER), owner.as_str()),
             (PathBuf::from("src/pricing/sibling.rs"), silent.as_str()),
-        ])?;
+        ];
+        if weak_row {
+            files.push((PathBuf::from("src/pricing/weak.rs"), weak));
+        }
+        let index = index_from_files(&files)?;
         let seams = inventory_seams_from_index(&[PathBuf::from(OWNER)], &index);
         let seam = seams
             .iter()
@@ -28740,6 +28753,13 @@ fn an_oracle_retained_past_the_compact_cap_keeps_compact_and_full_alike() -> Res
             "{:?}",
             full.related_tests
         );
+        if weak_row {
+            let last = full
+                .related_tests
+                .last()
+                .map(|test| test.test_name.as_str());
+            assert_eq!(last, Some("last"), "{:?}", full.related_tests);
+        }
         assert_eq!(compact.propagate.state, full.propagate.state, "{body}");
         assert_eq!(compact.observe.state, full.observe.state, "{body}");
         assert_eq!(
