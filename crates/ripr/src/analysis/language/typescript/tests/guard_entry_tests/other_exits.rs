@@ -16,7 +16,7 @@ fn class_after(label: &str, before: &str, call: &str, expected: &str) -> Result<
         line,
         "  if (n > 50) {",
         "  if (n >= 50) {",
-        &test_with(&[(call, expected)]),
+        &test_with(&[(call, expected)]).replace("(\"price\"", "(\"exits\""),
     )
 }
 

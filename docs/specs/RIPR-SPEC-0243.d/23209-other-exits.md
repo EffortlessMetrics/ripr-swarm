@@ -9,7 +9,8 @@ provably takes them:
   condition holds or `c` does not;
 - a clause `case 'a': .. return x;` of a first-level `switch (d)` on one name,
   entered only by its own literal label, when every label up to it is a
-  literal and the clause has no `break`;
+  literal and the clause has no `break`. It counts for a line after the
+  `switch`; a line in a later clause is told by its own label;
 - an exit after a statement that ends at its line break, in an arm that
   otherwise uses semicolons.
 

@@ -115,19 +115,22 @@ impl PriorExits {
     }
 
     /// The clause `case 'a': .. return x;` of a first-level `switch (d)`,
-    /// whose text ends `masked`: the changed line runs only for another `d`.
-    pub(super) fn clause(&mut self, block: &Block, masked: &[char], original: &[char]) {
+    /// whose text ends `masked`: a line after the `switch` runs only for
+    /// another `d`. A line in a later clause is told by its own label.
+    pub(super) fn clause(block: &mut Block, masked: &[char], original: &[char]) {
         let Some(text) = &block.case_cond else {
             return;
         };
         let masked: String = masked[block.opened_at..].iter().collect();
         let original: String = original[block.opened_at..].iter().collect();
         if clause_always_exits(&masked, &original) {
-            self.push_exits(Some(vec![GuardCondition {
+            let condition = GuardCondition {
                 text: text.clone(),
                 want: false,
+                early_exit: true,
                 ..GuardCondition::default()
-            }]));
+            };
+            block.clause_exits.push(condition);
         }
     }
 

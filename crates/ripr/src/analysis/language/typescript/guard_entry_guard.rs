@@ -324,7 +324,7 @@ pub(crate) fn enclosing_conditions(
                     let rest = segment[rest..].trim_start();
                     block.terminal = !has_label_word(rest) && ends_clause(rest);
                     if depth == 2 && block.terminal && starts_exit(rest) {
-                        prior_exits.clause(block, &masked_chars[..at], &original[..at]);
+                        PriorExits::clause(block, &masked_chars[..at], &original[..at]);
                     }
                 }
                 chain = None;
@@ -713,6 +713,9 @@ struct Block {
     exit: Option<Vec<GuardCondition>>,
     /// Where the text after the block's `{` starts.
     opened_at: usize,
+    /// For a first-level `switch`: what a call needs to get past the clauses
+    /// that always exit.
+    clause_exits: Vec<GuardCondition>,
 }
 impl Block {
     fn new(conditions: Vec<GuardCondition>, switch: Option<String>) -> Self {
@@ -725,6 +728,7 @@ impl Block {
             exits: false,
             exit: None,
             opened_at: 0,
+            clause_exits: Vec::new(),
         }
     }
 }
@@ -847,6 +851,7 @@ impl PriorExits {
         let Some(block) = stack.last_mut() else {
             return;
         };
+        self.conditions.append(&mut block.clause_exits);
         // #21149: the block's last statement may follow others that end
         // at their line breaks.
         let tail = &masked[span];
