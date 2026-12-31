@@ -195,6 +195,7 @@ fn fixture_with_assertions(assertions: Vec<TypeScriptAssertion>) -> TypeScriptTe
         mock_spread_sources_in_file: Default::default(),
         conditional_registration: None,
         factory_call_line: None,
+        runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         imports_in_file: Default::default(),
         masked_file_text: Default::default(),
@@ -7205,6 +7206,36 @@ fn one_line_function_reading_does_not_claim_lookalikes_or_unchanged_guards() {
     let new = "function f(n: number) { if (n > 100) return n - 21; return 0 }";
     assert!(inline_guard_condition(new).is_some());
     assert_eq!(inline_guard_condition(old), inline_guard_condition(new));
+}
+
+#[test]
+fn inline_guarded_throw_classifies_as_predicate_not_error_path() {
+    use super::probe_shape::classify_probe_shape_detail;
+    use crate::domain::ProbeFamily;
+    for line in [
+        "if (w < 0) throw new RangeError(\"bad\");",
+        "if (w <= 0) throw new RangeError(\"bad\");",
+    ] {
+        assert_eq!(
+            classify_probe_shape_detail(line).family,
+            ProbeFamily::Predicate,
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn throw_in_the_guard_condition_is_not_the_guarded_throw_operand() {
+    use super::probe_shape::typescript_missing_discriminator_value;
+    use crate::domain::ProbeFamily;
+    assert_eq!(
+        typescript_missing_discriminator_value(
+            &ProbeFamily::ErrorPath,
+            "if (throwCount < 0) throw new RangeError(\"bad\");",
+        )
+        .as_deref(),
+        Some("throws RangeError matching \"bad\"")
+    );
 }
 
 #[test]
@@ -17074,6 +17105,8 @@ fn spec_0027_ambiguous_fallback_is_never_exposed_and_punctuation_is_ignored() ->
         "  return;",
         "  foo();",
         "  x = 1;",
+        "  * height;",
+        "  *items() {",
     ] {
         assert!(
             !should_ignore_typescript_changed_line(kept),
@@ -22933,6 +22966,7 @@ mod collection_member_hint_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
+mod commonjs_const_whole_export_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
 mod commonjs_entry_alias_tests;
@@ -22988,6 +23022,7 @@ mod issue10925_shadow_index_tests;
 mod issue10925_shadow_scan_tests;
 mod issue11613_mask_memo_tests;
 mod issue7507_shadow_tests;
+mod jest_patterns_tests;
 mod js_sibling_shadow_tests;
 mod jsx_barrel_render_tests;
 mod jsx_untaken_arm_tests;
@@ -22999,6 +23034,7 @@ mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
+mod loop_exit_tests;
 mod loop_scale_tests;
 mod match_object_tests;
 mod method_result_side_channel_tests;
@@ -23019,6 +23055,7 @@ mod nest_testing_module_tests;
 mod nested_callback_tests;
 mod nullish_chain_tests;
 mod object_key_change_tests;
+mod object_member_hook_spy_tests;
 mod object_property_entry_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
@@ -23038,6 +23075,7 @@ mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
 mod registration_table_tests;
+mod rejected_then_handler_tests;
 mod renamed_default_runner_tests;
 mod replaced_method_tests;
 mod require_member_import_tests;
@@ -23054,6 +23092,7 @@ mod runner_test_include_tests;
 mod runtime_skip_tests;
 mod scope_receiver_tests;
 mod self_name_import_static_unknown_tests;
+mod simple_rejected_error_tests;
 mod size_field_tests;
 mod spec0243_owner_tests;
 mod spy_module_object_tests;
@@ -23061,6 +23100,7 @@ mod string_length_boundary_tests;
 mod string_write_scan_tests;
 mod suite_factory_tests;
 mod table_case_tests;
+mod table_each_conditional_tests;
 mod table_loop_tests;
 mod tape_assertion_options_tests;
 mod throws_payload_form_tests;
@@ -23072,6 +23112,7 @@ mod unemitted_stage_unknown_tests;
 mod unexported_class_import_tests;
 mod unnamed_default_export_tests;
 mod unused_default_tests;
+mod uvu_callback_shadow_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
 mod vitest_for_tests;

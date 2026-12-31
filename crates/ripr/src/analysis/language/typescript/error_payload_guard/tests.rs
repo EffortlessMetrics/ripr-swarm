@@ -1081,6 +1081,7 @@ fn callback_mismatch_owner_skips_unresolved_multiline_payload_locals() {
         mock_spread_sources_in_file: Default::default(),
         conditional_registration: None,
         factory_call_line: None,
+        runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         masked_file_text: Default::default(),
         imports_in_file: vec![TypeScriptImport {

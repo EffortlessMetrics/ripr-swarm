@@ -270,7 +270,7 @@ fn machine_notice(error: &CoreError, root: &std::path::Path) -> crate::core_erro
 /// `ripr config validate --root <root>` for the bound root, shell-quoted like
 /// every other composed next command. A root the remedy parser cannot lift as
 /// one runnable command leaves `next` null instead of naming another tree.
-fn config_validate_command(root: &std::path::Path) -> String {
+pub(crate) fn config_validate_command(root: &std::path::Path) -> String {
     let bound = crate::agent::loop_commands::bound_root(&root.to_string_lossy());
     format!(
         "ripr config validate --root {}",

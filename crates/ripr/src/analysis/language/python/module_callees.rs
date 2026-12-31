@@ -432,14 +432,16 @@ pub(super) fn own_scope_alias_calls(body: &[Stmt], parameters: &[PythonParameter
     if aliases.is_empty() {
         return Vec::new();
     }
-    let mut called: Vec<String> = Vec::new();
-    own_scope_expressions(body, &mut |expr| {
-        if let Expr::Call(call) = expr
-            && let Expr::Name(name) = &*call.func
-        {
-            called.push(name.id.to_string());
-        }
-    });
+    // A `lambda` parameter or comprehension target of the alias's name takes
+    // the call: `[a(v) for a in v]` never runs what `a` held outside (#21313).
+    let mut uses = ValueRefs::default();
+    own_scope_expressions(body, &mut |expr| uses.visit(expr));
+    let called: Vec<String> = uses
+        .called
+        .into_iter()
+        .filter(|(name, range)| !shadowed(&uses.shadows, name, *range))
+        .map(|(name, _)| name)
+        .collect();
     let mut names: Vec<String> = aliases
         .into_iter()
         .filter(|(alias, name)| {
