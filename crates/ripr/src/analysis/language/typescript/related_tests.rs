@@ -1706,6 +1706,15 @@ impl ReExportIndex {
         // test imports `alias`, not the owner name (#4104-B).
         if import_module == owner_module {
             let key = (import_module, imported_name.to_string());
+            // `export const alias = ownerName` gives the owner a second name
+            // just as the rename does (#21415).
+            if self
+                .value_aliases
+                .get(&key)
+                .is_some_and(|local| *local == owner.name)
+            {
+                return true;
+            }
             let Some((original_name, source_module)) = self.entries.get(&key) else {
                 return false;
             };
