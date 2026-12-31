@@ -487,6 +487,7 @@ mod owners_tests;
 mod package_aliases;
 mod param_fixtures;
 mod parametrize;
+mod parametrized_singleton_identity;
 mod parse_budget;
 mod plain_case_bases;
 mod positional_only_marker;
@@ -4173,6 +4174,8 @@ mod literal_fixture_tests;
 
 #[cfg(test)]
 mod param_fixture_tests;
+#[cfg(test)]
+mod parametrized_singleton_identity_tests;
 
 #[cfg(test)]
 mod case_keywords_tests;
