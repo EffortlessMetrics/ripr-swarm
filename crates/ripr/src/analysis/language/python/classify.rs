@@ -1750,6 +1750,12 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
         .or_else(|| super::static_limits::generated_state_machine_limit(owner, &related_candidates))
+        .or_else(|| {
+            super::doctest_tests::examples_run_elsewhere_limit(
+                owner,
+                !related_candidates.is_empty(),
+            )
+        })
         .or_else(|| heuristic_only_relation_limit(owner, &related_candidates))
         .or_else(|| {
             unpinned_equality_dunder_limit(owner, &related_candidates, alignment.credited.is_some())
@@ -4173,7 +4179,21 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         reach_state
     };
-    let reach_summary = if generated_machine_reach {
+    let doctest_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::doctest_tests::is_examples_run_elsewhere_limit);
+    let reach_state = if doctest_reach {
+        StageState::Unknown
+    } else {
+        reach_state
+    };
+    let reach_summary = if doctest_reach {
+        format!(
+            "The docstring examples of `{}` may run as doctests; ripr does not read which ones do, so test reach is not established.",
+            owner.name
+        )
+    } else if generated_machine_reach {
         format!(
             "`{}` is called by a generated Hypothesis state-machine test whose rules the preview adapter does not analyze; test reach is not established.",
             owner.name

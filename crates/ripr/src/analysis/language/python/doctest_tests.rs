@@ -52,7 +52,11 @@ use crate::analysis::committed_source::{committed_text_at, exists_at};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::path::{Component, Path, PathBuf};
 
+mod elsewhere;
 mod glob;
+pub(super) use elsewhere::{
+    examples_run_elsewhere_limit, is_examples_run_elsewhere_limit, mark_examples_run_elsewhere,
+};
 pub(super) use glob::GlobDoctests;
 pub(crate) use glob::PythonDoctestInputs;
 
