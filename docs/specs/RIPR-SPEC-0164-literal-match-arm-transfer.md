@@ -121,6 +121,22 @@ related test row pins the exact label per arm.
   Corpus cases `eq-divert-*` pin it; evaluating simple
   earlier conditions on the row to recover those credits is future work.
 
+- Pin of a call that leaves first (#20277, #23526): an assertion that
+  would confirm a changed `return_value` or `error_path` line is not
+  counted when the one owner call it reads is shown, by the same reading
+  of that call's literal arguments, to leave the owner before the line
+  runs. The call is the bare owner call an equality compares, or the
+  scrutinee of `assert!(matches!(CALL, PATTERN))` (with a message, a
+  pattern guard, `debug_assert!`, `assert_matches!` or a path-qualified
+  macro name), written in place or bound by one `let`. The pattern is
+  not read. Another call in the same test that does enter the changed
+  code lends that pin nothing; its own assertions are read as before.
+  Not covered: a negated `matches!`, a `matches!` joined to another
+  condition (`&&`, `||`), a call spelled through `super::` or a path the
+  reader does not resolve to the owner, a method call, `if let` and
+  `match` in the test, and `.is_err()`-style checks, which are broad
+  already. Those keep the reading they had.
+
 ## Required Evidence
 
 - A positive fixture (`fixtures/match_arm_positive`) whose diff

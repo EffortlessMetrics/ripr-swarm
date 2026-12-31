@@ -6528,6 +6528,81 @@ pub(in crate::analysis) fn compared_owner_call_arguments(
     }
 }
 
+/// #23526: the arguments of the one owner call a `matches!` assertion reads
+/// as its scrutinee: `assert!(matches!(owner(..), PATTERN))` or
+/// `assert_matches!(owner(..), PATTERN)`, the scrutinee written in place or
+/// bound by the one `let` the macro names. [`compared_owner_call_arguments`]
+/// reads an equality only, so a variant pin on a call that leaves the owner
+/// before the changed line had no reader. The pattern is not read: a call
+/// that never runs the line shows nothing about it, whatever it is matched
+/// against. `None` for every other shape, a negated `matches!` included.
+pub(in crate::analysis) fn matched_owner_call_arguments(
+    owner: &FunctionSummary,
+    oracle_text: &str,
+    qualified_owner_path: Option<&str>,
+    test: &TestSummary,
+) -> Option<Vec<String>> {
+    let spelled = spell_owner_bare(owner, oracle_text, qualified_owner_path, test);
+    let (oracle_text, test_body) = match &spelled {
+        Some((oracle, body)) => (oracle.as_str(), body.as_str()),
+        None => (oracle_text, test.body.as_str()),
+    };
+    let scrutinee = matches_assertion_scrutinee(oracle_text)?;
+    let [operand] =
+        <[ResolvedOperand; 1]>::try_from(resolve_operands(vec![scrutinee], oracle_text, test_body))
+            .ok()?;
+    owner_call_arguments(&operand.text, &owner.name)
+}
+
+/// The scrutinee text of `assert!(matches!(SCRUTINEE, ..) [, message])` or
+/// `assert_matches!(SCRUTINEE, ..)` (their `debug_` and path-qualified
+/// spellings too). The inner `matches!` must be the whole asserted
+/// condition, so `!matches!(..)` and `matches!(..) && other` are `None`.
+fn matches_assertion_scrutinee(oracle_text: &str) -> Option<String> {
+    let text = oracle_text.trim().trim_end_matches(';').trim_end();
+    let (head, arguments) = macro_head_and_arguments(text)?;
+    match head {
+        "assert_matches" | "debug_assert_matches" => arguments.into_iter().next(),
+        "assert" | "debug_assert" => {
+            let condition = arguments.into_iter().next()?;
+            let (inner, inner_arguments) = macro_head_and_arguments(condition.trim())?;
+            (inner == "matches")
+                .then(|| inner_arguments.into_iter().next())
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+/// `NAME` and the top-level arguments of a macro invocation
+/// `[path::]NAME!(..)` that is the whole of `text`.
+fn macro_head_and_arguments(text: &str) -> Option<(&str, Vec<String>)> {
+    let bang = text.find('!')?;
+    let path = text[..bang].trim_end();
+    let head = path.rsplit("::").next()?.trim();
+    if head.is_empty()
+        || !head
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        || !path
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b':')
+    {
+        return None;
+    }
+    let after = &text[bang + 1..];
+    let open = bang + 1 + (after.len() - after.trim_start().len());
+    if !matches!(text.as_bytes().get(open), Some(b'(' | b'[' | b'{')) {
+        return None;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let inside = super::delimited_range(&masked, open)?;
+    if inside.end + 1 != text.len() {
+        return None;
+    }
+    Some((head, super::split_top_level_commas(&text[inside])))
+}
+
 /// `qualified_owner_path` is the one path the caller established as the
 /// owner's own-crate spelling (`pkg::owner`). The assertion and the test
 /// body are read with that path spelled bare, together, so a `let` the

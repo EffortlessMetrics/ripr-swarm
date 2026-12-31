@@ -64,7 +64,9 @@ pub(in crate::analysis) use value_contradiction::{
     tuple_branch_reached, versions_agree_at_arguments, versions_differ_somewhere,
 };
 
-pub(in crate::analysis) use value_contradiction::compared_owner_call_arguments;
+pub(in crate::analysis) use value_contradiction::{
+    compared_owner_call_arguments, matched_owner_call_arguments,
+};
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
