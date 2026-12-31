@@ -70,6 +70,16 @@ credit):
   callable from the test's package through a captured callable edge (a
   competing candidate), and an unattributable same-named definition is
   never refutable;
+- one of the first two rivals does not defeat the admit when the owner is a
+  free function and the test's scopes settle the call on the dependency
+  (#22638): the call resolves to the owner's module, is written
+  `dependency::owner(..)` with no scope giving `dependency` another meaning,
+  or is a bare call whose nearest binding is an unconditional
+  `use dependency::..::owner;`. A nearer item, block item, local binding,
+  function-body glob, macro that may bind the name or module that does not
+  inherit the import keeps refusing. When every call of the name in the test
+  is settled so, the same-named definition in the test's package does not
+  withhold what its assertion observes either;
 - exactly one direct forward declaration from the test's manifest to the
   owner's manifest participates, in a callable section: normal or dev
   dependencies (dev dependencies are callable from the declaring
