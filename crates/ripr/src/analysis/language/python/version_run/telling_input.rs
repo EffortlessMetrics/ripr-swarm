@@ -446,6 +446,17 @@ fn kinds(lines: &[&str]) -> Vec<Value> {
                 kinds.push(value);
             }
         }
+        // `not isinstance(s, str)` is met by a value of a type it leaves out.
+        kinds.extend(
+            [
+                ("int", Value::Int(1)),
+                ("str", Value::Str("a".to_string())),
+                ("None", Value::None),
+            ]
+            .into_iter()
+            .filter(|(name, _)| !has(name))
+            .map(|(_, value)| value),
+        );
     }
     kinds
 }

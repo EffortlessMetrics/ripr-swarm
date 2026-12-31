@@ -259,6 +259,7 @@ fn a_condition_on_the_kind_of_a_value_is_met_by_that_kind() -> Result<(), String
         ("isinstance(s, str)", "'a'", "4"),
         ("isinstance(s, list)", "[1]", "'a'"),
         ("isinstance(s, (int, float))", "4", "'a'"),
+        ("not isinstance(s, str)", "4", "'a'"),
     ] {
         let owner = format!("def cap(s):\n    return 3 if {condition} else 2");
         let old = format!("    return 1 if {condition} else 2");
