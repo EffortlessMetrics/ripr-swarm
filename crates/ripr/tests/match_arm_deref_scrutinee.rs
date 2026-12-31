@@ -3,7 +3,8 @@
 //! that is a test-side constant named like the variant (`f(&Beta)` with
 //! `const Beta: Kind = Kind::Alpha;`) no longer lets the token fallback
 //! credit an arm the call never takes. A `*k` call must pass exactly
-//! `&<expr>`; any other argument is unreadable and credits nothing. Every
+//! `&<expr>`; any other argument is unreadable and credits nothing. #23228: a
+//! plain `match k` with `k: &Kind` reads `f(&Kind::Beta)` the same way. Every
 //! case writes a small crate and reads the finding through `check_workspace`.
 //!
 //! Static evidence only: no case here claims a runtime mutation outcome.
@@ -474,4 +475,84 @@ fn a_borrow_scrutinee_with_reference_patterns_is_left_alone() -> Result<(), Stri
     );
     let classes = arm_classes(&owner, CONST_BETA_IS_ALPHA, "assert_eq!(f(Beta), 7);")?;
     expect_exposed(&classes, "reference patterns keep the token reading")
+}
+
+/// #23228: a plain `match k` over `k: &Kind`, the everyday spelling.
+fn shared_owner() -> Owner {
+    owner(
+        "k: &Kind",
+        "k",
+        [
+            "Kind::Alpha => 1,",
+            "Kind::Beta => @V@,",
+            "Kind::Gamma => 3,",
+        ],
+    )
+}
+
+#[test]
+fn a_shared_parameter_keeps_credit_for_the_selecting_input() -> Result<(), String> {
+    for (prelude, argument) in [
+        ("", "&Kind::Beta"),
+        ("", "&demo::Kind::Beta"),
+        ("use demo::Kind::*;\n", "&Beta"),
+    ] {
+        let body = format!("assert_eq!(f({argument}), 7);");
+        let classes = arm_classes(&shared_owner(), prelude, &body)?;
+        expect_exposed(&classes, &format!("f({argument}) on `match k`"))?;
+    }
+    Ok(())
+}
+
+/// Each of these tests passes on the old and the new `Beta` arm.
+#[test]
+fn a_shared_parameter_does_not_credit_an_input_selecting_another_arm() -> Result<(), String> {
+    for (prelude, body) in [
+        ("", "assert_eq!(f(&Kind::Alpha), 1);"),
+        ("", "assert_eq!(f(&Kind::Gamma), 3);"),
+        (CONST_BETA_IS_ALPHA, "assert_eq!(f(&Beta), 1);"),
+    ] {
+        let classes = arm_classes(&shared_owner(), prelude, body)?;
+        expect_not_exposed(&classes, body)?;
+    }
+    Ok(())
+}
+
+/// #21959: `0 * 6` and `0 * 7` are one number, so the first two tests of each
+/// spelling pass on both versions although they run the changed arm.
+#[test]
+fn an_arm_body_that_gives_one_number_on_both_versions_is_not_credited() -> Result<(), String> {
+    let payload = |signature: &str| {
+        owner(
+            signature,
+            "k",
+            ["None => 1,", "Some(9) => 2,", "Some(a) => a * @V@,"],
+        )
+    };
+    let by_value = payload("k: Option<u32>");
+    let by_reference = payload("k: &Option<u32>");
+    let argument = owner(
+        "k: &Kind, n: u32",
+        "k",
+        [
+            "Kind::Alpha => 1,",
+            "Kind::Beta => n * @V@,",
+            "Kind::Gamma => 3,",
+        ],
+    );
+    for (owner, body) in [
+        (&by_value, "assert_eq!(f(Some(0)), 0);"),
+        (&by_reference, "assert_eq!(f(&Some(0)), 0);"),
+        (&argument, "assert_eq!(f(&Kind::Beta, 0), 0);"),
+    ] {
+        expect_not_exposed(&arm_classes(owner, "", body)?, body)?;
+    }
+    for (owner, body) in [
+        (&by_value, "assert_eq!(f(Some(2)), 14);"),
+        (&by_reference, "assert_eq!(f(&Some(2)), 14);"),
+        (&argument, "assert_eq!(f(&Kind::Beta, 2), 14);"),
+    ] {
+        expect_exposed(&arm_classes(owner, "", body)?, body)?;
+    }
+    Ok(())
 }
