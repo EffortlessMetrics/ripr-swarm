@@ -363,7 +363,7 @@ impl PushArgumentFacts {
             .expected_value_or_variant
             .as_deref()
             .and_then(|spelling| witness.expected_values.get(spelling));
-        let upper = witness.input.to_ascii_uppercase();
+        let upper = witness.input.to_uppercase();
         observed != format!("{}[0]", witness.binding)
             || upper == witness.input
             || !expected.is_some_and(|value| value == &witness.input || value == &upper)
@@ -476,7 +476,6 @@ fn test_binding(
             if !inert { return None }
         }
         let Some(Argument::StringLiteral(input)) = call.arguments.get(value) else { return None };
-        if !input.value.is_ascii() { return None }
         Some(PushTestWitness { binding: binding.to_owned(), input: input.value.to_string(), expected_values })
     }).ok().flatten()
 }

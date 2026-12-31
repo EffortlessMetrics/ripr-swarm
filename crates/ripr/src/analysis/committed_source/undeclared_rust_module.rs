@@ -117,7 +117,7 @@ fn neighbor_names_file(directory: &Path, own: &Path, quoted: &str) -> Option<boo
 /// `mod name` as whole words, anywhere in the text. A commented-out
 /// declaration counts too, which only keeps the file disclosed.
 fn declares_module(text: &str, module: &str) -> bool {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut rest = text;
     while let Some(at) = rest.find("mod") {
         let before = rest[..at].chars().next_back();
