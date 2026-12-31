@@ -1696,7 +1696,8 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
 }
 
 /// A related test's call at which the old and the new text of a condition with
-/// several parts answer differently, whatever its operands compute.
+/// several parts, or on a field or method of a parameter, answer differently.
+/// A comparison of two plain operands is read by its boundary instead.
 fn call_that_reaches_the_edit(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -1704,7 +1705,7 @@ fn call_that_reaches_the_edit(
     index: &RustIndex,
 ) -> Option<String> {
     let after = probe.expression.trim();
-    ["&&", "||"]
+    ["&&", "||", "."]
         .iter()
         .any(|part| after.contains(part))
         .then_some(())?;

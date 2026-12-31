@@ -97,7 +97,7 @@ fn next_repair_block_carries_the_start_command_and_surface() -> Result<(), Strin
         allowed_edit_surface: "tests/clamp_tests.rs".to_string(),
         placement_divergence: None,
     };
-    let value = next_repair_json(&agreement);
+    let value = next_repair_json(&agreement, &[]);
     assert_eq!(
         value["start_command"],
         "ripr agent repair --root . --seam-id 8f7fa8644fd12280 --phase before"
@@ -115,7 +115,7 @@ fn next_repair_block_carries_the_start_command_and_surface() -> Result<(), Strin
         }),
         ..agreement
     };
-    let value = next_repair_json(&divergent);
+    let value = next_repair_json(&divergent, &[]);
     assert_eq!(value["placement_divergence"]["stub_file"], "src/clamp.rs");
     assert_eq!(
         value["placement_divergence"]["packet_file"],
