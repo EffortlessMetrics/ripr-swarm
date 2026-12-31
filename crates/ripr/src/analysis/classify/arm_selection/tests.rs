@@ -377,16 +377,18 @@ index 1111111..2222222 100644
 }
 
 #[test]
-fn binding_pattern_fallback_terminates_shared_error_scan() {
+fn binding_pattern_fallback_terminates_shared_error_scan() -> Result<(), String> {
     let body = "enum E { Bad }\nfn f(s: &str) -> Result<(), E> {\n    match s {\n        \"b\" | \"c\" => Err(E::Bad),\n        _other => Err(E::Bad),\n    }\n}";
     let owner = self::owner(body, "f");
     let mut probe = arm_probe("\"b\" | \"c\" =>", 4);
     probe.before = Some("\"b\" =>".to_string());
-    let selector = ArmSelector::establish(&probe, &owner).expect("selector");
+    let selector =
+        ArmSelector::establish(&probe, &owner).ok_or("ArmSelector::establish returned None")?;
     assert!(
         selector.pattern_only_edit_shares_fallback_error(),
         "_other binding without a guard is a catch-all fallback"
     );
+    Ok(())
 }
 
 #[test]
