@@ -172,6 +172,8 @@ mod rust_names_a_member_type;
 mod rust_only_pipeline_outcome;
 #[path = "rust_owner_named_like_its_method.rs"]
 mod rust_owner_named_like_its_method;
+#[path = "rust_path_to_standard_macro.rs"]
+mod rust_path_to_standard_macro;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_root_item.rs"]

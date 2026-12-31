@@ -64,7 +64,8 @@ pub(super) fn always_failing_statement(
 }
 
 /// The standard-macro name `call` spells: its bare path, or the leaf of a
-/// `std::`/`core::` path whose root the file does not rebind.
+/// `std::`/`core::` path whose root the file does not rebind. A glob import
+/// cannot rebind the root: rustc calls such a path ambiguous (E0659).
 fn standard_macro_name(call: &ast::MacroCall) -> Option<String> {
     let path = call.path()?.syntax().text().to_string();
     let path: String = path.split_whitespace().collect();
@@ -74,7 +75,7 @@ fn standard_macro_name(call: &ast::MacroCall) -> Option<String> {
     if let Some(name) = drop_in_macro_path(&path) {
         return (!file_declares_drop_in_name(call.syntax())).then(|| name.to_string());
     }
-    if !super::std_macro_root_is_unrebound(&path, call.syntax()) {
+    if !super::std_macro_explicit_root_unrebound(&path, call.syntax()) {
         return None;
     }
     path.rsplit("::").next().map(str::to_string)
