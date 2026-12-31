@@ -1,3 +1,3 @@
 <!-- section: Fixed -->
 
-Withhold `exposed` on a changed method when the same diff also changes the constructor or `FromStr` arm that builds the tested receiver at the asserted input, including `parse` chains after `unwrap`, `s.parse()` bodies that return `Result<Self, _>`, and qualified `Type::parse` paths.
+- A changed Rust method is no longer `exposed` when the same change also edits the constructor (`Size::new`, `Size::parse`, `FromStr`) that built the tested value and both versions give the same result there. (#22396)
