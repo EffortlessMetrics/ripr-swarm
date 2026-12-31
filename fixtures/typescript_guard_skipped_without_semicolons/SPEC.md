@@ -38,5 +38,5 @@ probe:src_price.ts:typescript_preview:6c65f07a -> reachable_unrevealed
 
 - Credit an assertion on the fallthrough value to the changed block.
 - Read an `if` head after a line that leaves its statement open (an operator,
-  a comma, a keyword such as `return`, or the head of another `if`, `for` or
+  a comma, a keyword such as `typeof`, or the head of another `if`, `for` or
   `while`) as a statement of its own.

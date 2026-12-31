@@ -465,7 +465,7 @@ pub(crate) fn enclosing_conditions(
 const LINE_HEADS: [&str; 5] = ["if", "else", "for", "while", "switch"];
 /// Words that leave the statement open at a line end, so the next line
 /// continues it.
-const OPEN_ENDS: [&str; 38] = [
+const OPEN_ENDS: [&str; 37] = [
     "const",
     "let",
     "var",
@@ -490,7 +490,6 @@ const OPEN_ENDS: [&str; 38] = [
     "keyof",
     "else",
     "do",
-    "return",
     "throw",
     "typeof",
     "in",
@@ -589,6 +588,16 @@ fn continues_head(before: &str) -> bool {
     closing_callee(before) == Some("if")
 }
 
+/// Whether masked text ends in the keyword `return`, not in a member name
+/// (`a.return`) or a longer identifier. JavaScript always ends the statement
+/// at a line break there, whatever the next line starts with.
+fn ends_in_bare_return(before: &str) -> bool {
+    before.strip_suffix("return").is_some_and(|rest| {
+        !rest.ends_with(|c: char| is_identifier_char(c) || c == '#')
+            && !rest.trim_end().ends_with('.')
+    })
+}
+
 /// The word before the `(` that the closing `)` of `before` matches.
 fn closing_callee(before: &str) -> Option<&str> {
     let mut depth = 0usize;
@@ -619,7 +628,8 @@ fn closing_callee(before: &str) -> Option<&str> {
 /// #21149: the statements of `text` that end at a line break, as ranges
 /// into `text`. A break splits only at bracket depth zero, where the text
 /// so far ends a statement ([`ends_statement`]) and the next line starts
-/// with a name that is not a binary keyword operator. Every other break
+/// with a name that is not a binary keyword operator; a break after a bare
+/// `return` ([`ends_in_bare_return`]) always splits. Every other break
 /// stays inside its piece, so an unreadable run is one coarse piece.
 fn line_statements(text: &[char]) -> Vec<std::ops::Range<usize>> {
     let mut pieces = Vec::new();
@@ -640,12 +650,13 @@ fn line_statements(text: &[char]) -> Vec<std::ops::Range<usize>> {
                     .chars()
                     .next()
                     .is_some_and(|c| c.is_alphabetic() || matches!(c, '_' | '$'));
-                if starts_name
-                    && !matches!(
-                        next.as_str(),
-                        "in" | "of" | "instanceof" | "as" | "satisfies" | "is" | "extends"
-                    )
-                    && ends_statement(before.trim_end())
+                if ends_in_bare_return(before.trim_end())
+                    || (starts_name
+                        && !matches!(
+                            next.as_str(),
+                            "in" | "of" | "instanceof" | "as" | "satisfies" | "is" | "extends"
+                        )
+                        && ends_statement(before.trim_end()))
                 {
                     pieces.push(start..at);
                     start = at + 1;
@@ -835,15 +846,21 @@ impl PriorExits {
         let Some(block) = stack.last_mut() else {
             return;
         };
-        // #21149: the block's last statement may follow others that end
-        // at their line breaks.
+        // #21149: statements may end at their line breaks. Only `span`, the
+        // text since the block's last `;`, `{` or `}`, is read here: the arm
+        // exits when any of its pieces starts with `return` or `throw`, so
+        // `return` then `null` on the next line exits (#21961), while
+        // `return; x` does not. A conditional one (`if (c)` then `return`)
+        // stays one piece that starts with its head. JSX text is blank in
+        // `masked`, so a `return` written there is no piece.
         let tail = &masked[span];
-        if let Some(last) = line_statements(tail)
+        let pieces: Vec<String> = line_statements(tail)
             .into_iter()
             .map(|piece| tail[piece].iter().collect::<String>())
-            .rfind(|piece| !piece.trim().is_empty())
-        {
-            block.exits = starts_exit(&last);
+            .filter(|piece| !piece.trim().is_empty())
+            .collect();
+        if !pieces.is_empty() {
+            block.exits = pieces.iter().any(|piece| starts_exit(piece));
         }
         if block.exits
             && let Some(conditions) = block.exit.take()
