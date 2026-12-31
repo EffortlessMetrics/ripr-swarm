@@ -7052,17 +7052,15 @@ fn contains_inline_new_member_call(
 /// Getter owner (#16353) read straight off a fresh instance:
 /// `expect(new Cart(50).total).toBe(45)` runs the `get total()` body like a
 /// read through a named receiver. The property must not be extended into a
-/// longer identifier and must not be called (the call needle covers a call).
+/// longer identifier, called (the call needle covers a call) or only assigned.
 fn contains_inline_new_member_read(
     body_text: &str,
     constructor_names: &[String],
     getter_name: &str,
 ) -> bool {
     inline_new_member_access(body_text, constructor_names, getter_name, |after| {
-        after
-            .chars()
-            .next()
-            .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '(')
+        !after.starts_with(|ch| is_javascript_identifier_char(ch) || ch == '(')
+            && !is_plain_assignment(after)
     })
 }
 
