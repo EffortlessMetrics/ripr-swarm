@@ -1,0 +1,6 @@
+# RIPR-SPEC-0028: what ripr wrote does not supply a tested text (#23533).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::what_ripr_wrote_and_installed_packages_do_not_supply_the_text",
+]

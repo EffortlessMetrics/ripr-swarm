@@ -441,7 +441,8 @@ const NO_DATA_FOLDERS: [&str; 8] = [
 /// or beside the changed module, and a data file or template elsewhere in the
 /// project. A message catalog, a template or recorded output can print it
 /// without the changed line. A folder too large to search counts as one that
-/// holds it. Prose, such as `docs` or a `README.md`, is not searched.
+/// holds it. Prose, such as `docs` or a `README.md`, is not searched, and
+/// neither is what ripr wrote.
 pub(super) fn stands_in_data_file(root: &Path, file: &Path, used: &DistinctTextUse) -> bool {
     let beside = [file, used.test_file.as_path()]
         .into_iter()
@@ -477,6 +478,7 @@ fn folders_hold_text(
                 // The bytecode cache repeats the module itself.
                 let skipped = name == "__pycache__"
                     || name.starts_with('.')
+                    || holds_no_project_text(&folder, &path, &name)
                     || (whole_project && NO_DATA_FOLDERS.contains(&name.as_ref()));
                 if !skipped {
                     open.push(path);
@@ -498,9 +500,7 @@ fn folders_hold_text(
             let small = std::fs::metadata(&path).is_ok_and(|data| data.len() <= DATA_BYTES);
             let free_of_text = small
                 && std::fs::read(&path).is_ok_and(|bytes| {
-                    !bytes
-                        .windows(text.len())
-                        .any(|part| part == text.as_bytes())
+                    !holds(&bytes, text.as_bytes()) || holds(&bytes, RIPR_REPORT)
                 });
             if !free_of_text {
                 return true;
@@ -508,6 +508,22 @@ fn folders_hold_text(
         }
     }
     false
+}
+
+/// A key that only a report of ripr has. The report repeats the changed line.
+const RIPR_REPORT: &[u8] = b"\"canonical_gap_id\"";
+
+fn holds(bytes: &[u8], part: &[u8]) -> bool {
+    bytes.windows(part.len()).any(|window| window == part)
+}
+
+/// Whether a folder holds what ripr wrote itself (its cache keeps a copy of
+/// the changed module) or installed packages. A module in the project root has
+/// them beside it.
+fn holds_no_project_text(parent: &Path, folder: &Path, name: &str) -> bool {
+    name == "node_modules"
+        || name == "ripr" && parent.file_name().is_some_and(|parent| parent == "target")
+        || folder.join("pyvenv.cfg").is_file()
 }
 
 /// Whether the test's file imports a module of the top package that holds

@@ -447,6 +447,37 @@ fn a_data_file_beside_the_test_or_the_module_that_holds_the_text_refuses_it() ->
     Ok(())
 }
 
+/// A module in the project root has ripr's own cache and the installed packages
+/// beside it (#23533). The cache repeats the module.
+#[test]
+fn what_ripr_wrote_and_installed_packages_do_not_supply_the_text() -> Result<(), String> {
+    let used = pinned_by(DIRECT).ok_or("the check must pin the text")?;
+    let held = "said: is not a valid Python name\n";
+    let report = "{\"canonical_gap_id\": \"g\", \"line\": \"is not a valid Python name\"}";
+    for (files, wanted) in [
+        (vec![("target/ripr/cache/facts/a.json", held)], false),
+        (vec![("sub/target/ripr/reports/a.json", held)], false),
+        (vec![("report.json", report)], false),
+        (vec![("node_modules/x/said.json", held)], false),
+        (vec![("env/pyvenv.cfg", ""), ("env/said.json", held)], false),
+        (vec![("env/said.json", held)], true),
+        (vec![("target/said.json", held)], true),
+        (vec![("ripr/said.json", held)], true),
+        (vec![("said.json", held)], true),
+    ] {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        for (path, text) in [("names.py", SOURCE), (TEST, DIRECT)].iter().chain(&files) {
+            let path = root.path().join(path);
+            let folder = path.parent().ok_or("a file has a folder")?;
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+            std::fs::write(&path, text).map_err(|error| error.to_string())?;
+        }
+        let found = stands_in_data_file(root.path(), Path::new("names.py"), &used);
+        assert_eq!(found, wanted, "{files:?}");
+    }
+    Ok(())
+}
+
 /// A test that asks a document for the text runs no changed line. The search
 /// for data files leaves prose out, so the test itself is refused.
 #[test]
