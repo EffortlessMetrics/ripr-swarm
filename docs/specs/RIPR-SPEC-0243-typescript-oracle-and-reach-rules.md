@@ -3433,7 +3433,7 @@ read the call's arguments see them. The test must establish the reading:
   bare call of one of the last four) must be called with a string first argument that closes on its own line
   and names a package or one workspace file other
   than the module; a relative or `paths` specifier that names no one file
-  refuses. A `mock` member followed by `.`, `)` or `?.` is read as a
+  refuses. A `mock` member followed by `.`, `)` or a `?.` that opens no call is read as a
   mock function's record (`fn.mock.calls`, `expect(fn.mock)`) and is not
   checked, unless its receiver is `jest`, `vi` or `vitest` or the next
   member is `call`, `apply` or `bind`. Any other project module that exports a

@@ -936,6 +936,14 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             )],
             false,
         ),
+        (
+            star,
+            &[(
+                "src/testing/mocks.ts",
+                "const run = (mock: any) => mock('./help' + 'ers', () => ({}));\nconst j = jest;\nrun(j.doMock);\nrun(globalThis.jest?.mock);\n",
+            )],
+            false,
+        ),
         // Mock calls the line rules do not see: an alias of the runner's
         // function, a destructured one, a call opened on the next line, and
         // a path that spells the module without its name.

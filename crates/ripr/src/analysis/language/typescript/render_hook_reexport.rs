@@ -276,17 +276,18 @@ fn mocked_modules(source: &str) -> Option<Vec<&str>> {
             || (rest.starts_with("?.") && !rest.starts_with("?.("));
         // The runner's own member is never a record, and a record has no
         // `call`, `apply` or `bind`.
-        let on_runner = ["jest.", "vi.", "vitest."].iter().any(|runner| {
-            before
+        let receiver = before.trim_end_matches(['?', '.']);
+        let on_runner = ["jest", "vi", "vitest"].iter().any(|runner| {
+            receiver
                 .strip_suffix(runner)
-                .is_some_and(|receiver| !receiver.ends_with(|c: char| is_ident_char(c) || c == '.'))
+                .is_some_and(|outer| !outer.ends_with(is_ident_char))
         });
         let invoked = ["call", "apply", "bind"].iter().any(|method| {
             rest.trim_start_matches(['?', '.'])
                 .strip_prefix(method)
                 .is_some_and(|after| !after.starts_with(is_ident_char))
         });
-        if record_read && !before.ends_with('[') && !on_runner && !invoked {
+        if name == "mock" && record_read && !before.ends_with('[') && !on_runner && !invoked {
             continue;
         }
         let rest = rest.strip_prefix("?.").unwrap_or(rest);
