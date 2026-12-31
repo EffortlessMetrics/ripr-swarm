@@ -133,3 +133,66 @@ fn only_an_edit_of_one_default_is_read() {
     assert_eq!(changed("  width = 'md',", "  size = 'lg',"), None);
     assert_eq!(changed("  size,", "  size = 'lg',"), None);
 }
+
+/// The finding on the changed default of [`PARAMETER`], read from files.
+fn file_verdict(module: &str, helper: &str, checks: &str) -> Result<Finding, String> {
+    let root = super::tests::ts_unique_tempdir("field-default")?;
+    let write = |path: &str, text: &str| super::tests::ts_write_file(&root.join(path), text);
+    write("src/m.ts", &format!("{PARAMETER}\n{module}\n"))?;
+    write(
+        "tests/m.test.ts",
+        &format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ f, z }} from '../src/m';\n{helper}\ntest('t', () => {{\n{checks}\n}});\n"
+        ),
+    )?;
+    let line = |text: &str| crate::analysis::diff::ChangedLine {
+        line: 2,
+        new_side_line: 2,
+        text: text.to_owned(),
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &super::tests::ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[ChangedFile {
+            path: PathBuf::from("src/m.ts"),
+            added_lines: vec![line("  size = 'lg',")],
+            removed_lines: vec![line("  size = 'md',")],
+        }],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 2)
+        .ok_or_else(|| "a finding on the default".to_string())
+}
+
+#[test]
+fn a_call_outside_the_test_that_leaves_the_field_out_keeps_the_credit() -> Result<(), String> {
+    let given = "  expect(f({ size: 'xs', label: 'a' })).toBe('xs-a');";
+    let omits = "export const z = () => f({ label: 'b' });";
+    for (module, helper, checks, credited) in [
+        (omits, "", "  expect(z()).toBe('lg-b');", true),
+        (
+            "export const z = 1;",
+            "const h = () => f({ label: 'b' });",
+            "  expect(h()).toBe('lg-b');",
+            true,
+        ),
+        (
+            "export const z = () => f({ size: 's', label: 'a' });",
+            "",
+            "  expect(z()).toBe('s-a');",
+            false,
+        ),
+    ] {
+        let finding = file_verdict(module, helper, &format!("{given}\n{checks}"))?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            credited,
+            "{module} {helper}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}

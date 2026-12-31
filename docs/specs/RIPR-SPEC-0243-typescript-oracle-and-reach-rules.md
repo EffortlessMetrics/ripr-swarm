@@ -7898,7 +7898,9 @@ keys); do not take the next number.
   passes an object literal whose value for that field cannot be `undefined`.
   The finding is `weakly_exposed` and asks for a call that omits the field. A
   spread, a computed key, a shorthand, a variable, or a test that may call the
-  owner in a way this reader does not see keeps the verdict.
+  owner in a way this reader does not see keeps the verdict. So does another call in
+  the owner's file or in the test file, `const z = () => f({ label: 'b' })`,
+  that may leave the field out: a test can reach the default through it.
 - #23557: when that edit leaves the finding `weakly_exposed`, a related test is
   credited if it compares the owner's whole result with a literal, every name
   the parameters bind is a literal or its default for that call, and the one

@@ -20108,11 +20108,65 @@ fn ts_filled_field_default(context: &TsPostLadderContext<'_>) -> Option<String> 
         context.line_text,
         context.old_line_text?,
     )?;
-    let (calls, _) = ts_related_owner_calls(context, method_owner)?;
-    calls
-        .iter()
-        .all(|arguments| change.filled_by(arguments))
-        .then_some(change.field)
+    let (calls, test_files) = ts_related_owner_calls(context, method_owner)?;
+    if !calls.iter().all(|arguments| change.filled_by(arguments)) {
+        return None;
+    }
+    // A test can reach the default through another function of the owner's
+    // module or of the test file: `const z = () => f({ label: 'b' })`.
+    let reads_default = |file: &Path, declared_at: Option<usize>| {
+        let text = context
+            .workspace_root
+            .and_then(|root| super::read_source_text(&root.join(file)))
+            .map(super::bounded_read::normalize_crlf);
+        text.is_some_and(|text| {
+            ts_calls_outside_declaration(&text, &owner.name, declared_at)
+                .iter()
+                .any(|arguments| {
+                    arguments
+                        .as_ref()
+                        .is_none_or(|arguments| !change.filled_by(arguments))
+                })
+        })
+    };
+    if reads_default(&owner.file, Some(owner.start_line))
+        || test_files.iter().any(|file| reads_default(file, None))
+    {
+        return None;
+    }
+    Some(change.field)
+}
+
+/// The arguments of each call written `name(..)` in a file, `None` for one
+/// this reader cannot split. The declaration, on the 1-based line
+/// `declared_at` or after `function`, is no call.
+fn ts_calls_outside_declaration(
+    text: &str,
+    name: &str,
+    declared_at: Option<usize>,
+) -> Vec<Option<Vec<String>>> {
+    let masked = ts_mask_keeping_byte_offsets(text);
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
+    masked
+        .match_indices(name)
+        .filter_map(|(at, _)| {
+            let before = masked.get(..at)?;
+            let inner = masked
+                .get(at + name.len()..)?
+                .trim_start()
+                .strip_prefix('(')?;
+            if before.ends_with(is_ident)
+                || before.trim_end().ends_with("function")
+                || declared_at == Some(before.matches('\n').count() + 1)
+            {
+                return None;
+            }
+            Some(
+                text.get(masked.len() - inner.len()..)
+                    .and_then(balanced_call_arguments),
+            )
+        })
+        .collect()
 }
 
 struct TsDefaultCalls<'a> {
