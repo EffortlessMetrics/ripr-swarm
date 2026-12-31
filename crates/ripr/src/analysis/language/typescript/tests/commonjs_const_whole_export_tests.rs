@@ -114,9 +114,9 @@ fn const_form_keeps_the_binding_identity_checks() -> Result<(), String> {
     Ok(())
 }
 
-/// A module that also hands the function on under a name keeps the reading
-/// it had before the `const` form: the named binding relates, the
-/// whole-module one does not.
+/// A module that also hands the function on under its own name keeps the
+/// named binding. `commonjs_own_name_export_tests` holds the whole-module
+/// binding of the first two rows (#23409).
 #[test]
 fn named_export_of_the_same_function_keeps_its_named_relation() -> Result<(), String> {
     let named = "const { triple } = require('../src/k.js');\n\ntest('triples', () => {\n  expect(triple(2)).toBe(6);\n});\n";
@@ -218,14 +218,6 @@ fn other_bindings_are_not_the_whole_export() -> Result<(), String> {
         (
             "aliased",
             "const inner = (x) => {\n  // triple\n  return x * 3;\n};\nconst triple = inner;\nmodule.exports = triple;\n",
-        ),
-        (
-            "named-export-of-the-function",
-            "const triple = (x) => {\n  // triple\n  return x * 3;\n};\nmodule.exports = triple;\nmodule.exports.triple = triple;\n",
-        ),
-        (
-            "self-reference",
-            "const triple = (x) => {\n  // triple\n  return x * 3;\n};\ntriple.triple = triple;\nmodule.exports = triple;\n",
         ),
         (
             "passed-as-a-value",

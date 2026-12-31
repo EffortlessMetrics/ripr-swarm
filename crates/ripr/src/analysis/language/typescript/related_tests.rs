@@ -636,8 +636,8 @@ impl ReExportIndex {
             }
             // `exports.parse = require('./parse')` forwards the whole export
             // under a name (#20609).
-            if frame.stand_in.commonjs_whole_function
-                && frame.stand_in.commonjs_default_export
+            if frame.stand_in.commonjs_default_export
+                && !frame.stand_in.class_default_export
                 && let Some(aliases) = self.rename_aliases.get("default")
             {
                 imported_names.extend(aliases.iter().map(String::as_str));

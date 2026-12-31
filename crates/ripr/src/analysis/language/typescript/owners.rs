@@ -3,6 +3,7 @@
 mod assigned_names;
 mod default_object;
 mod gate_exempt;
+mod own_name_export;
 
 use super::*;
 use oxc_ast::ast::{
@@ -1146,14 +1147,23 @@ fn mark_commonjs_default_binding(
             .filter(|(declared, _)| declared == name)
             .count()
     };
+    // `module.exports.name = name;` makes the function a property of itself:
+    // `require().name` is then the function too.
+    let own_name = own_name_export::own_name_writes(program, name, &code);
     // A `const` binding has no `function name` declaration to count, a
     // block-level one cannot rebind it, and nothing can assign it again. It
     // is read only where the file never hands the function on as a value and
     // gives the function no property of its own name.
+    let beside_own_name = |text: &str| {
+        super::tests_extract::blank_ranges(text, own_name.as_deref().unwrap_or_default())
+    };
     if const_bound
-        && (whole_export_const::has_property_of_its_own_name(&visible, name)
-            || !whole_export_const::named_only_as_callee_or_object(&code, name)
-            || !whole_export_const::named_only_as_callee_or_object(&division_code, name))
+        && (whole_export_const::has_property_of_its_own_name(&beside_own_name(&visible), name)
+            || !whole_export_const::named_only_as_callee_or_object(&beside_own_name(&code), name)
+            || !whole_export_const::named_only_as_callee_or_object(
+                &beside_own_name(&division_code),
+                name,
+            ))
     {
         return;
     }
@@ -1169,7 +1179,7 @@ fn mark_commonjs_default_binding(
         if is_declared_owner(owner, name) {
             owner.exported_as_default = true;
             owner.commonjs_default_export = true;
-            owner.commonjs_whole_function = true;
+            owner.commonjs_whole_function = own_name.is_none();
         } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
         {
             // A prototype method of the whole-export constructor (#17565):
