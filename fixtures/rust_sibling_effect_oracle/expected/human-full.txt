@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_sibling_effect_oracle/input
 
-Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 2 static_unknown; 2 of 2 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Summary: 2 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 1 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -26,23 +26,24 @@ Change type
   family: call_deletion
   delta:  effect (changes a side effect)
   owner:  src/sensors/ripr_limits.rs::module_limit_evidence
+  gap id (for scripts): gap:rust:src/sensors/ripr_limits.rs:module_limit_evidence:call_deletion:call_deletion:.or_insert_with_btreeset_new
 
 Static exposure
-  static_unknown (note, confidence 0.64)
+  weakly_exposed (note, confidence 0.92)
 
 Evidence
   - reach yes: Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_terminators
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Changed behavior appears to influence call effect: .or_insert_with(BTreeSet::new)
-  - observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
-  - discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches call effect: .or_insert_with(BTreeSet::new) (line 137)
-  - related test src/sensors/ripr_limits.rs:337 module_evidence_retains_single_pass_duplicates_benign_and_unavailable uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related test src/sensors/ripr_limits.rs:194 module_note_line_byte_boundary_excludes_line_terminators uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related test src/sensors/ripr_limits.rs:268 module_note_context_limit_counts_utf8_bytes uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related test src/sensors/ripr_limits.rs:283 module_note_contract_rejects_malformed_counts_reasons_and_paths uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related test src/sensors/ripr_limits.rs:238 module_note_orientation_sentence_accepts_optional_next_step uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related tests (showing 5 of 7; more in --format json)
+  - related test src/sensors/ripr_limits.rs:337 module_evidence_retains_single_pass_duplicates_benign_and_unavailable uses strong exact value oracle: assert_eq!(missing["sources"][0]["state"], "unavailable"); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - related test src/sensors/ripr_limits.rs:194 module_note_line_byte_boundary_excludes_line_terminators uses weak relational check oracle: assert!(contexts.iter().all(|context| context.len() <= 1024)); misses: assertion too weak to tell the old behavior from the new
+  - related test src/sensors/ripr_limits.rs:268 module_note_context_limit_counts_utf8_bytes uses smoke only oracle: assert!(parse_note(note(&exact_ascii).trim()).is_some()); misses: no established call path to the changed code; linked by file location only
+  - related test src/sensors/ripr_limits.rs:283 module_note_contract_rejects_malformed_counts_reasons_and_paths uses strong exact value oracle: assert_eq!( parse_note(note("tests/日本語.rs").trim()), Some(vec![( "tests/日本語.rs".into(), "rust_module_ambiguous_parent".into() )]) ); misses: no established call path to the changed code; linked by file location only
+  - related test src/sensors/ripr_limits.rs:238 module_note_orientation_sentence_accepts_optional_next_step uses strong exact value oracle: assert_eq!(parse_note(&oriented), expected); misses: no established call path to the changed code; linked by file location only
+  - related tests (showing 5 of 51; more in --format json)
   - source assertion argument value 1024 at line 209
   - source assertion argument value 8192 at line 211
   - source assertion argument value 8 at line 212
@@ -52,23 +53,10 @@ Evidence
   - source table row value "disclosed" at line 220
   - source table row value 0 at line 220
   - source values (showing 8 of 131 read from related tests; --format json keeps a ranked 32)
-  - assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in its arguments, so its expansion may define it
+  - assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:361: the assertion is inside an `if` branch
 
 Weakness
-  - A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim
-
-Stop reasons:
-  - ripr could not establish the evidence a gap needs for this change, so it does not claim one (gap_evidence_unresolved)
-
-Static limitation
-  rust_assertion_context_unresolved — A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim.
-  Next: Add an ungated test that uses the standard assertion macro on the changed value, and remove any glob import that rebinds that macro.
-
-Limitation detail
-  last established edge: related tests `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268)
-  first unresolved edge: whether the refused related assertions run as the standard `assert_eq!`
-  analyzer route: analysis/classify/gap-admission
-  non-claim: no missing test, no weak oracle, and no test adequacy is established
+  - No strong discriminator was detected
 
 Next step
   Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
@@ -77,7 +65,7 @@ Drill in:
   ripr explain --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast probe:src_sensors_ripr_limits.rs:call_deletion:11a3eb55
   ripr context --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast --at probe:src_sensors_ripr_limits.rs:call_deletion:11a3eb55
 
-NOTE ./src/sensors/ripr_limits.rs:137
+WARNING ./src/sensors/ripr_limits.rs:137
   id: probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3
 
 Changed
@@ -89,9 +77,10 @@ Change type
   family: side_effect
   delta:  effect (changes a side effect)
   owner:  src/sensors/ripr_limits.rs::module_limit_evidence
+  gap id (for scripts): gap:rust:src/sensors/ripr_limits.rs:module_limit_evidence:side_effect:side_effect:.or_default
 
 Static exposure
-  static_unknown (note, confidence 0.64)
+  reachable_unrevealed (warning, confidence 0.79)
 
 Evidence
   - reach yes: Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_terminators
@@ -100,12 +89,12 @@ Evidence
   - observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
   - discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)
   - local flow reaches call effect: .or_default() (line 137)
-  - related test src/sensors/ripr_limits.rs:337 module_evidence_retains_single_pass_duplicates_benign_and_unavailable uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related test src/sensors/ripr_limits.rs:194 module_note_line_byte_boundary_excludes_line_terminators uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related test src/sensors/ripr_limits.rs:268 module_note_context_limit_counts_utf8_bytes uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related test src/sensors/ripr_limits.rs:283 module_note_contract_rejects_malformed_counts_reasons_and_paths uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related test src/sensors/ripr_limits.rs:238 module_note_orientation_sentence_accepts_optional_next_step uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
-  - related tests (showing 5 of 7; more in --format json)
+  - related test src/sensors/ripr_limits.rs:337 module_evidence_retains_single_pass_duplicates_benign_and_unavailable uses no oracle; misses: assertion inert: this test's assertion is inside an `if` branch
+  - related test src/sensors/ripr_limits.rs:238 module_note_orientation_sentence_accepts_optional_next_step uses strong exact value oracle: assert_eq!(parse_note(&oriented), expected); misses: no established call path to the changed code; linked by file location only
+  - related test src/sensors/ripr_limits.rs:238 module_note_orientation_sentence_accepts_optional_next_step uses strong whole object equality oracle: assert_eq!( parse_note(&format!("{oriented} {MODULE_AMBIGUOUS_PARENT_NEXT_STEP}")), expected ); misses
+  - related test src/sensors/ripr_limits.rs:257 read_prefix_rejects_non_regular_files uses no oracle; misses: assertion admission unproven: ripr could not establish that this assertion counts here
+  - related test src/sensors/ripr_limits.rs:194 module_note_line_byte_boundary_excludes_line_terminators misses: asserts, but not on the changed value; checked `assert!(contexts.iter().all(|context| context.len() <= 1024))`
+  - related tests (showing 5 of 8; more in --format json)
   - source assertion argument value 1024 at line 209
   - source assertion argument value 8192 at line 211
   - source assertion argument value 8 at line 212
@@ -115,26 +104,14 @@ Evidence
   - source table row value "disclosed" at line 220
   - source table row value 0 at line 220
   - source values (showing 8 of 131 read from related tests; --format json keeps a ranked 32)
-  - assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in its arguments, so its expansion may define it
+  - assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:361: the assertion is inside an `if` branch
 
 Weakness
-  - A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim
-
-Stop reasons:
-  - ripr could not establish the evidence a gap needs for this change, so it does not claim one (gap_evidence_unresolved)
-
-Static limitation
-  rust_assertion_context_unresolved — A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim.
-  Next: Add an ungated test that uses the standard assertion macro on the changed value, and remove any glob import that rebinds that macro.
-
-Limitation detail
-  last established edge: related tests `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268)
-  first unresolved edge: whether the refused related assertions run as the standard `assert_eq!`
-  analyzer route: analysis/classify/gap-admission
-  non-claim: no missing test, no weak oracle, and no test adequacy is established
+  - No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+  - No strong discriminator was detected
 
 Next step
-  ripr could not read whether the assertions in `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268) run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does
+  Establish that the test is collected and enabled, that the assertion runs on its executed path, and that it resolves to the intended standard macro, then check the changed effect
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3

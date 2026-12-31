@@ -5325,8 +5325,15 @@ file has the same limit. This is a recorded limit. The rows are in
   test in another file is outside it when ordinary module declarations compile
   the file from a library root whose unit tests `cargo test` runs, or from a
   `tests/<name>.rs` or `tests/<name>/main.rs` root Cargo discovers and runs
-  (#22563). A target the manifest switches off or does not discover, and a test
-  in the macro call's own file, stay refused, and so does a test crate with
+  (#22563). In the macro call's own file, only a test or an assertion among the
+  call's arguments is inside the expansion (#23459); a call written in a macro
+  definition runs elsewhere, so it still refuses the whole file. `vec`,
+  `format`, `print`, `println`, `eprint`, `eprintln` and `dbg` follow the same
+  rule in a crate whose roots are known and do not spell `no_std`, which would
+  take these names out of the prelude
+  (`a_test_outside_the_macro_call_keeps_its_credit`,
+  `what_the_expansion_can_rebind_stays_in_doubt`). A target the manifest
+  switches off or does not discover stays refused, and so does a test crate with
   `#[macro_use] extern crate` of the exporting crate, where rustc reports no
   ambiguity
   (`discovered_integration_test_keeps_credit_beside_another_files_expansion`,

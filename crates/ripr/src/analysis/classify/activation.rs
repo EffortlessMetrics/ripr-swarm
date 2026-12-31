@@ -8745,6 +8745,9 @@ pub(in crate::analysis) struct ReboundSites {
     /// #16197: files holding a site that binds the name only through a macro
     /// expansion, each with whether the site may reach a test in that file.
     expansion: std::collections::BTreeSet<(std::path::PathBuf, bool)>,
+    /// #23459: the lines of each macro call that may hold such a site and the
+    /// test itself.
+    calls: std::collections::BTreeSet<(std::path::PathBuf, (usize, usize))>,
 }
 
 impl ReboundSites {
@@ -8765,6 +8768,8 @@ impl ReboundSites {
                         super::owner_pin::expansion_site_reaches(
                             holding, *own_file, &test.file, index,
                         )
+                    }) || self.calls.iter().any(|(holding, lines)| {
+                        *holding == test.file && super::owner_pin::call_may_hold_test(*lines, test)
                     })
                 }))
     }
@@ -8828,6 +8833,9 @@ impl ReboundSites {
                 path.to_path_buf(),
                 super::owner_pin::expansion_reaches_own_file(site),
             ));
+            if let Some((lines, _)) = site.call {
+                self.calls.insert((path.to_path_buf(), lines));
+            }
         }
         false
     }
