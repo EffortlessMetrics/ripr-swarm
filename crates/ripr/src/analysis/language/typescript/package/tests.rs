@@ -1179,6 +1179,7 @@ fn jest_verify_command_names_a_pattern_like_path_literally() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
     for file in [
         "pages/[id]/x.test.ts",
+        "app/[id]/(x)/a.test.ts",
         "app/(auth)/login.test.ts",
         "src/routes/+page.test.ts",
     ] {
