@@ -101,12 +101,19 @@ they already trust for a direct import (#13592 B3). The chain is the one a
 function owner follows: `MAX_REEXPORT_HOPS`, mock-aware, ambiguity-failing.
 The relation is disclosed as `re_export_chain_followed`, never as a direct
 import. An import is left as written when the chain is mocked, ambiguous,
-cyclic or over-deep, lands on a function, constant or type, lands on a
+cyclic or over-deep, lands on a type or on a function or constant of an
+unchanged file, lands on a
 different module than the owner's, or is a namespace, default or type-only
 import of the barrel. A body-local or enclosing-scope rebinding of the class
 name, a computed or reassigned constructor, and a class used only in type
 position still bind no construction, because the unchanged receiver rules
 apply to the rewritten import.
+
+In diff mode the top-level functions and constants of the changed files are
+followed the same way (#23616), so `import { LIMIT } from '../src'` or `from
+'@x/a'` observes a changed `export const LIMIT = 5` as a direct import does.
+A function reached this way still discloses `re_export_chain_followed`; a
+constant reads `module_value_reference`, as it does through a direct import.
 
 Illustrations (fixture-backed; not numbered acceptance examples, which the
 runtime-labeled verdict corpus covers one for one):
