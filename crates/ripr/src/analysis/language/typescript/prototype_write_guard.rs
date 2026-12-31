@@ -658,9 +658,29 @@ fn prototype_passed_to_call(
         if !prototype_shaped(first, aliases) {
             continue;
         }
-        match string_literal(next_argument(&args[first.len() + 1..])) {
-            Some(member) => named.push(member.to_string()),
-            None => dynamic = true,
+        let rest = &args[first.len() + 1..];
+        let key = next_argument(rest);
+        // `Object.defineProperty(X.prototype, 'm', { enumerable: true })`
+        let flags = match callee
+            .rsplit(|ch: char| !(is_javascript_identifier_char(ch) || ch == '.'))
+            .next()
+        {
+            Some("Object.defineProperty") => rest
+                .get(key.len() + 1..)
+                .is_some_and(listed_keys::only_sets_flags),
+            Some("Object.defineProperties") => listed_keys::all_only_set_flags(rest),
+            _ => false,
+        };
+        if flags && !rebound.answer("Object") {
+            continue;
+        }
+        match (
+            string_literal(key),
+            listed_keys::listed_members(source, idx, key),
+        ) {
+            (Some(member), _) => named.push(member.to_string()),
+            (None, Some(members)) => named.extend(members),
+            (None, None) => dynamic = true,
         }
     }
     dynamic
@@ -873,9 +893,13 @@ fn prototype_index_written(source: &str, aliases: &[String], named: &mut Vec<Str
         if key.trim().is_empty() || !prototype_shaped(base_expression(&source[..open]), aliases) {
             continue;
         }
-        match string_literal(key) {
-            Some(member) => named.push(member.to_string()),
-            None => dynamic = true,
+        match (
+            string_literal(key),
+            listed_keys::listed_members(source, open, key),
+        ) {
+            (Some(member), _) => named.push(member.to_string()),
+            (None, Some(members)) => named.extend(members),
+            (None, None) => dynamic = true,
         }
     }
     dynamic
@@ -912,6 +936,8 @@ fn assignment_follows(after: &str) -> bool {
     (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>"))
         || compound.iter().any(|op| after.starts_with(op))
 }
+
+mod listed_keys;
 
 #[cfg(test)]
 mod tests;

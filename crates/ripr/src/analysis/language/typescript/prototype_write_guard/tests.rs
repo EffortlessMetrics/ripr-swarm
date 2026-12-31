@@ -58,6 +58,97 @@ fn a_literal_key_names_only_that_member() {
     assert_eq!(both.named, vec!["other".to_string()]);
 }
 
+/// A loop over a written list names each member it writes (#23682).
+#[test]
+fn a_key_from_a_written_list_names_the_members_of_the_list() {
+    for (src, expected) in [
+        (
+            "for (const alias of ['equals', 'is'] as const)\n  S.prototype[alias] = S.prototype.oneOf;",
+            vec!["equals", "is"],
+        ),
+        (
+            "for (const m of ['a', 'b',]) {\n  S.prototype[`${m}At` as 'aAt' | 'bAt'] = f;\n}",
+            vec!["aAt", "bAt"],
+        ),
+        (
+            "['open', 'close'].forEach((m) => {\n  Object.defineProperty(W.prototype, `on${m}`, { get() { return m; } });\n});",
+            vec!["onopen", "onclose"],
+        ),
+        (
+            "['get'].forEach(m => { A.prototype[m] = function (url) { return this.request(m, url); }; });",
+            vec!["get"],
+        ),
+        (
+            "utils.forEach(['get', 'head'], function each(m) {\n  A.prototype[m] = f(m);\n});",
+            vec!["get", "head"],
+        ),
+        (
+            "['get'].forEach(function (m) { names[m] = true; log(m); A.prototype[m] = f; });",
+            vec!["get"],
+        ),
+    ] {
+        for writes in [prototype_writes(src), source_prototype_member_writes(src)] {
+            assert!(!writes.dynamic, "{src}");
+            assert_eq!(writes.named, expected, "{src}");
+        }
+    }
+}
+
+#[test]
+fn a_key_that_may_be_anything_else_names_no_member() {
+    for src in [
+        // An item that is no written string, and a list that is a variable.
+        "for (const m of ['a', other]) { S.prototype[m] = f; }",
+        "for (const m of ['a', ...more]) { S.prototype[m] = f; }",
+        "for (const m of names) { S.prototype[m] = f; }",
+        "names.forEach((m) => { S.prototype[m] = f; });",
+        "kinds['a'].forEach((m) => { S.prototype[m] = f; });",
+        "[['a', 'b']].forEach((m) => { S.prototype[m] = f; });",
+        // Another value or another name by then, or after the loop.
+        "['a'].forEach((m) => { m = other; S.prototype[m] = f; });",
+        "['a'].forEach((m) => { all.forEach((m) => { S.prototype[m] = f; }); });",
+        "['a'].forEach((m) => { all.map(function (m) { S.prototype[m] = f; }); });",
+        "['a'].forEach((m) => { use(m); }); S.prototype[m] = f;",
+        "for (const m of ['a']) { use(m); } S.prototype[m] = f;",
+        "for (const m of ['a']) use(m); S.prototype[m] = f;",
+        // Not the item, or not the whole key.
+        "['a'].forEach((v, m) => { S.prototype[m] = f; });",
+        "['a'].map((m) => { S.prototype[m] = f; });",
+        "for (const m in ['a']) { S.prototype[m] = f; }",
+        "['a'].forEach((m) => { S.prototype[m + x] = f; });",
+        "['a'].forEach((m) => { S.prototype[`${m}${x}`] = f; });",
+        "['a'].forEach((m) => { S.prototype[o.m] = f; });",
+    ] {
+        assert!(prototype_writes(src).dynamic, "{src}");
+        assert!(source_prototype_member_writes(src).dynamic, "{src}");
+    }
+}
+
+/// `{ enumerable: true }` leaves the member what it is (#23682).
+#[test]
+fn a_descriptor_of_flags_writes_no_member() {
+    for src in [
+        "Object.defineProperty(E.prototype, 'target', { enumerable: true });",
+        "Object.defineProperties(H.prototype, { get: { enumerable: true }, has: { enumerable: true, configurable: false }, });",
+        "['a', 'b'].forEach((p) => {\n  Object.defineProperty(W.prototype, p, { enumerable: true });\n});",
+    ] {
+        let writes = source_prototype_member_writes(src);
+        assert_eq!(writes, PrototypeWrites::default(), "{src}");
+    }
+    let named = source_prototype_member_writes(
+        "Object.defineProperty(E.prototype, 'target', { enumerable: true, value: f });",
+    );
+    assert_eq!(named.named, vec!["target".to_string()]);
+    for src in [
+        "Object.defineProperties(H.prototype, { get: { enumerable: true }, has: { value: f } });",
+        "Object.defineProperties(H.prototype, { get: { enumerable: true }, ...more });",
+        "Object.defineProperties(H.prototype, {});",
+        "const Object = fake; Object.defineProperties(H.prototype, { get: { enumerable: true } });",
+    ] {
+        assert!(source_prototype_member_writes(src).dynamic, "{src}");
+    }
+}
+
 #[test]
 fn unrelated_prototype_mentions_are_not_writes() {
     for src in [

@@ -1,0 +1,9 @@
+# Prototype members written in a loop over a written list (#23682).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard/tests.rs::a_key_from_a_written_list_names_the_members_of_the_list",
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard/tests.rs::a_key_that_may_be_anything_else_names_no_member",
+  "crates/ripr/src/analysis/language/typescript/prototype_write_guard/tests.rs::a_descriptor_of_flags_writes_no_member",
+]
+code = ["crates/ripr/src/analysis/language/typescript/prototype_write_guard/listed_keys.rs"]
