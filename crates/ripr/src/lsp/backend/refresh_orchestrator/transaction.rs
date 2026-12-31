@@ -54,7 +54,8 @@ impl RefreshExecution<'_> {
         // push publication and both pull handlers read this stored outcome
         // instead of re-evaluating the budget per transport.
         if snapshot.delivery_selection.is_none() {
-            snapshot.delivery_selection = Some(compute_delivery_selection(&snapshot));
+            snapshot.delivery_selection =
+                Some(backend.selection_for_client(compute_delivery_selection(&snapshot)));
         }
         let plan = diagnostic_refresh_plan(&last_diagnostics, batches);
         // Rust uses the raw-byte commitments carried by the completed producer,
@@ -102,7 +103,8 @@ impl RefreshExecution<'_> {
         // already computed it on the real path; this fills snapshots that
         // bypassed prepare so pull never re-evaluates the budget.
         if snapshot.delivery_selection.is_none() {
-            snapshot.delivery_selection = Some(compute_delivery_selection(&snapshot));
+            snapshot.delivery_selection =
+                Some(backend.selection_for_client(compute_delivery_selection(&snapshot)));
         }
         let input_identity = snapshot.input_identity_id();
         let snapshot = Arc::new(snapshot);

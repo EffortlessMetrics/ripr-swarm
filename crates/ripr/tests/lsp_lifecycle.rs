@@ -3189,6 +3189,13 @@ fn list_actionable_items_wire_journey_around_refresh() -> Result<(), String> {
         }),
     )?;
     expect_result(&initialize, "initialize")?;
+    // #1928: this client sent no `riprAgent` block, so it is never told the
+    // private request name; the handler still answers when it is called.
+    if initialize.to_string().contains("listActionableItems") {
+        return Err(format!(
+            "initialize named the private request to a generic client: {initialize}"
+        ));
+    }
     session.notify("initialized", Some(serde_json::json!({})))?;
 
     // Pre-refresh: the honest no-snapshot shape, never a success envelope.

@@ -16,7 +16,8 @@ snapshot-handle contract.
 
 ## Given
 
-- `capability.json` mirrors the live `server_capability()` projection
+- `capability.json` mirrors the live `server_capability(true)` projection,
+  sent only to a client with a valid `riprAgent` block (#1928)
   (implemented state, `ripr/listActionableItems`, cancellation available,
   `snapshot_handles: false` until #1602).
 - `requests/` contains one valid envelope for every reserved request.

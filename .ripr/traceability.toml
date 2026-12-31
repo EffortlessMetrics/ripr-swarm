@@ -13099,6 +13099,8 @@ spec = "docs/specs/RIPR-SPEC-0131-ripr-agent-protocol-contract.md"
 tests = [
   "crates/ripr/src/lsp/agent_protocol/tests.rs::reserved_protocol_vocabularies_are_closed_and_unique",
   "crates/ripr/src/lsp/agent_protocol/tests.rs::capability_advertises_only_implemented_handlers",
+  "crates/ripr/src/lsp/agent_protocol/tests.rs::undisclosed_capability_is_schema_valid_and_names_no_private_request",
+  "crates/ripr/src/lsp/backend/delivery_selection_parity_tests/omission_tests.rs::delivery_disclosures_name_the_private_request_only_to_ripr_agent_clients",
   "crates/ripr/src/lsp/agent_protocol/tests.rs::version_identities_are_explicit_and_independent",
   "crates/ripr/src/lsp/agent_protocol/tests.rs::unsupported_protocol_major_is_rejected",
   "crates/ripr/src/lsp/agent_protocol/tests.rs::schema_minor_bump_stays_additive_within_major_zero",

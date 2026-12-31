@@ -19,7 +19,7 @@ where
 }
 
 fn capability_fixture() -> Result<RiprAgentCapability, String> {
-    let capability = server_capability();
+    let capability = server_capability(true);
     let agent = capability
         .get("riprAgent")
         .cloned()
@@ -402,7 +402,7 @@ fn command_spec_wire_fields_match_the_serde_shape() -> Result<(), String> {
 #[test]
 fn capability_output_matches_the_published_schema() -> Result<(), String> {
     // The live producer bytes, exactly as initialize projects them.
-    let capability = server_capability();
+    let capability = server_capability(true);
     let agent = capability
         .get("riprAgent")
         .cloned()
@@ -420,6 +420,24 @@ fn capability_output_matches_the_published_schema() -> Result<(), String> {
         return Err(
             "the capability fixture drifted from the live server_capability() output".to_string(),
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn undisclosed_capability_is_schema_valid_and_names_no_private_request() -> Result<(), String> {
+    let capability = server_capability(false);
+    let agent = capability
+        .get("riprAgent")
+        .ok_or_else(|| "expected riprAgent block for version discovery".to_string())?;
+    assert_capability_matches_schema(agent)?;
+    if agent["supported_requests"] != serde_json::json!([])
+        || agent["implementation_state"] != "capability_only"
+        || capability.to_string().contains("listActionableItems")
+    {
+        return Err(format!(
+            "generic capability disclosed the private request: {agent}"
+        ));
     }
     Ok(())
 }
