@@ -51,7 +51,7 @@ fn read_plan_input(root: &Path, label: &str, path: &Path) -> Result<String, Stri
         };
         if !inside_root {
             return Err(format!(
-                "read {label} {} failed: it {reason}",
+                "read {label} {} failed: it {reason}; pass a file inside the project, then rerun",
                 output::path::human_path(path)
             ));
         }
