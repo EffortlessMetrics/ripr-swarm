@@ -43,20 +43,20 @@ fn a_loop_that_calls_every_function_is_read() {
 fn a_key_put_together_of_written_parts_is_read() {
     let call = |name: &str| (Some(name.to_string()), "5".to_string());
     for (body, names) in [
-        ("lib['cla' + 'mp'](5);", vec!["clamp"]),
+        ("expect(lib['cla' + 'mp'](5)).toBe(5);", vec!["clamp"]),
         (
-            "const end = 'mp';\n(lib as any)[`cla${end}`](5);",
+            "const end = 'mp';\nexpect((lib as any)[`cla${end}`](5)).toBe(5);",
             vec!["clamp"],
         ),
         (
-            "it.each(['a', 'b'])('%s', (end) => { lib['get' + end](5); });",
+            "it.each(['a', 'b'])('%s', (end) => { expect(lib['get' + end](5)).toBe(5); });",
             vec!["geta", "getb"],
         ),
     ] {
         let expected: Vec<_> = names.into_iter().map(call).collect();
         assert_eq!(calls(body), expected, "{body}");
     }
-    assert!(calls("lib['get' + pick()](5);").is_empty());
+    assert!(calls("expect(lib['get' + pick()](5)).toBe(5);").is_empty());
 }
 
 #[test]
