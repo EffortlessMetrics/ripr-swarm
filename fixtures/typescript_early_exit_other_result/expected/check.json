@@ -162,5 +162,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/mean.ts","digest":"sha256:27f2ba2d615336f0cd1876b9692bf180f28580e6ff8a239ae433d02554937fec"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/mean.ts","digest":"sha256:f661373b344763f2d00ede0f68374971d822de97e53e93dd5102b0cac28f6f2d"}]}
 }

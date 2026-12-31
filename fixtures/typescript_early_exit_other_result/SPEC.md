@@ -7,7 +7,7 @@ Additional contract: RIPR-SPEC-0108; #21823.
 ## Given
 
 A Vitest test imports `mean`, which returns a literal for an empty list and a
-computed quotient otherwise. The edit changes the literal the empty-list exit
+computed quotient otherwise, rounded by a method ripr does not run. The edit changes the literal the empty-list exit
 returns from `0` to `-1`. The only exact
 assertion calls `mean([2, 4])` and expects `3`.
 

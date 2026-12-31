@@ -588,6 +588,26 @@ fn assert_arm_rule_left(label: &str, finding: &Finding) {
     );
 }
 
+/// An exit no assertion can return through earns no credit. Where a test may
+/// still see the edit, the arm rule is silent; another rule that reads the
+/// tested inputs may decide the class.
+fn assert_exit_credit(label: &str, finding: &Finding, seen: bool) {
+    let arm_rule = finding
+        .missing
+        .iter()
+        .any(|line| line.contains("expect other arms' results"));
+    let as_expected = if seen {
+        !arm_rule
+    } else {
+        finding.class != ExposureClass::Exposed
+    };
+    assert!(
+        as_expected,
+        "{label}: {:?} {:?}",
+        finding.class, finding.missing
+    );
+}
+
 /// The paired truth table when the new literal is shared: `gold` stays 7
 /// while `silver` moves 5 -> 7. `silver` expecting 5 passes on the base
 /// only and `silver` expecting 7 on the candidate only, so both keep
@@ -1028,10 +1048,10 @@ fn an_arm_beside_a_repeated_or_computed_return_needs_its_own_assertion() -> Resu
             unseen.missing
         );
         assert!(
-            unseen
-                .missing
-                .iter()
-                .any(|line| line.contains("expect other arms' results (`'two'`)")),
+            unseen.missing.iter().any(|line| {
+                line.contains("expect other arms' results (`'two'`)")
+                    || line.contains("whether any test input reaches this return")
+            }),
             "{label}: {:?}",
             unseen.missing
         );
@@ -1218,13 +1238,7 @@ fn an_early_exit_is_kept_when_another_test_file_can_load_the_owner() -> Result<(
             &vitest("    expect(dir([2, 4])).toBe(3);\n"),
             &[("src/more.ts", module), ("tests/more.test.ts", &other)],
         )?;
-        assert_eq!(
-            finding.class == ExposureClass::Exposed,
-            seen,
-            "{label}: {:?} {:?}",
-            finding.class,
-            finding.missing
-        );
+        assert_exit_credit(label, &finding, seen);
     }
     Ok(())
 }
@@ -1309,13 +1323,7 @@ fn an_exit_is_kept_when_a_test_may_reach_the_owner_by_an_unread_path() -> Result
                 ("tests/more.test.ts", &test),
             ],
         )?;
-        assert_eq!(
-            finding.class == ExposureClass::Exposed,
-            seen,
-            "{label}: {:?} {:?}",
-            finding.class,
-            finding.missing
-        );
+        assert_exit_credit(label, &finding, seen);
     }
     Ok(())
 }
@@ -1356,13 +1364,7 @@ fn a_literal_only_owner_keeps_an_exit_a_weaker_check_sees() -> Result<(), String
             "    return -5;",
             &vitest(body),
         )?;
-        assert_eq!(
-            finding.class == ExposureClass::Exposed,
-            seen,
-            "{label}: {:?} {:?}",
-            finding.class,
-            finding.missing
-        );
+        assert_exit_credit(label, &finding, seen);
     }
     let beside = "import * as all from '../src/dir';\n";
     let test =
@@ -1375,12 +1377,7 @@ fn a_literal_only_owner_keeps_an_exit_a_weaker_check_sees() -> Result<(), String
         "    return -1;",
         &format!("{beside}{test}"),
     )?;
-    assert_eq!(
-        finding.class,
-        ExposureClass::Exposed,
-        "{:?}",
-        finding.missing
-    );
+    assert_exit_credit("exit-computed-member", &finding, true);
     Ok(())
 }
 

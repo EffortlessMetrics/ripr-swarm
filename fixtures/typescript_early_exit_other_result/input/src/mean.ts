@@ -7,5 +7,5 @@ export function mean(xs: number[]): number {
   for (const x of xs) {
     total += x;
   }
-  return total / n;
+  return Number.parseFloat((total / n).toPrecision(12));
 }
