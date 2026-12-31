@@ -233,10 +233,11 @@ pub(super) fn an_asserted_operand_shows_change(
     rebind_a_read_name: &dyn Fn(bool) -> bool,
 ) -> bool {
     let current = owner.body.as_str();
+    let types = Rc::<Types>::default();
     let versions = OwnerVersions::read(current, baseline);
     let body_owner = match versions {
         Some(_) => None,
-        None => BodyOwner::read(current, baseline).map(Rc::new),
+        None => BodyOwner::read(current, baseline, &types).map(Rc::new),
     };
     if versions.is_none() && body_owner.is_none() || rebind_a_read_name(body_owner.is_some()) {
         return false;
@@ -246,11 +247,15 @@ pub(super) fn an_asserted_operand_shows_change(
         wrappers: Vec::new(),
         owner: versions,
         body_owner,
+        receiver: None,
         edit: None,
         test_body: test.body.as_str(),
         assertion: "",
         initializers: RefCell::default(),
         helper_ignores_argument: &|_| false,
+        constants: Rc::default(),
+        types,
+        calls: Calls::default(),
     };
     test.assertions.iter().any(|assertion| {
         reading.assertion = assertion.text.trim();
