@@ -11164,7 +11164,8 @@ pub(crate) fn contains_member_call_name(
 /// property is not extended into a longer identifier and is not called.
 /// Getter owners are invoked by such reads, so this is their call needle
 /// (#4104-B). `cart.total(` (an actual call) is deliberately NOT a read
-/// match; the call needle covers it.
+/// match; the call needle covers it. Neither is the target of a plain `=`,
+/// which runs the setter; `+=` and `++` read the member first (#23432).
 pub(crate) fn contains_member_read_name(
     body_text: &str,
     object_name: &str,
@@ -11179,11 +11180,18 @@ pub(crate) fn contains_member_read_name(
         has_member_call_boundary(body_text, idx)
             && !line_prefix_looks_like_comment_or_string(body_text, idx)
             && !inside_block_comment(body_text, idx)
-            && body_text
-                .get(idx + needle.len()..)
-                .and_then(|rest| rest.chars().next())
-                .is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '(')
+            && body_text.get(idx + needle.len()..).is_none_or(|rest| {
+                !rest.starts_with(|ch| is_javascript_identifier_char(ch) || ch == '(')
+                    && !is_plain_assignment(rest)
+            })
     })
+}
+
+/// Whether `rest`, the text after a member, assigns it with a plain `=`.
+fn is_plain_assignment(rest: &str) -> bool {
+    rest.trim_start()
+        .strip_prefix('=')
+        .is_some_and(|value| !value.starts_with(['=', '>']))
 }
 
 /// The text after a constructor name with one optional balanced type-argument

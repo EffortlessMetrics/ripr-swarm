@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/assigned_getter_tests.rs::a_test_that_only_sets_the_property_does_not_read_the_getter",
   "crates/ripr/src/analysis/language/typescript/tests/assigned_getter_tests.rs::a_test_that_sets_the_property_still_reads_the_getter",
   "crates/ripr/src/analysis/language/typescript/tests/assigned_getter_tests.rs::a_getter_that_is_really_replaced_relates_to_nothing",
 ]

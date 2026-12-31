@@ -12,6 +12,12 @@ stub, `Object.defineProperty`, `Object.assign`, a write to a prototype or a
 from outside a class body, because a setter can put a plain property on its
 instance (`Object.defineProperty(this, "total", ..)`).
 
+The target of a plain `=` is no read of the getter: a test that only sets the
+property relates to nothing. `cart.total += 1` reads it first.
+
+Known limit: a setter that hands its instance to a function of another module,
+which defines the property there, is not seen.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/tests_extract.rs`,

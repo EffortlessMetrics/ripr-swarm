@@ -69,6 +69,42 @@ fn a_test_that_sets_the_property_still_reads_the_getter() -> Result<(), String> 
     Ok(())
 }
 
+/// The target of a plain `=` runs the setter only.
+#[test]
+fn a_test_that_only_sets_the_property_does_not_read_the_getter() -> Result<(), String> {
+    for (label, line) in [
+        (
+            "getter-only-set",
+            "cart.total = 50;\n  const other = { total: 50 };\n  expect(other.total).toBe(50);",
+        ),
+        (
+            "getter-set-value",
+            "const set = (cart.total = 50);\n  expect(set).toBe(50);",
+        ),
+        ("getter-set-in-check", "expect((cart.total = 50)).toBe(50);"),
+        (
+            "getter-set-field",
+            "cart.total = 50;\n  expect(cart._sum).toBe(50);",
+        ),
+    ] {
+        let tests = READ.replace("expect(cart.total).toBe(1);", line);
+        assert_eq!(
+            class_of(label, CART, &tests)?,
+            ExposureClass::NoStaticPath,
+            "{label}"
+        );
+    }
+    let compound = READ.replace(
+        "expect(cart.total).toBe(1);",
+        "cart.total += 2;\n  expect(cart._sum).toBe(3);",
+    );
+    assert_ne!(
+        class_of("getter-compound", CART, &compound)?,
+        ExposureClass::NoStaticPath
+    );
+    Ok(())
+}
+
 /// A spy, a new property and a setter that defines one hide the getter.
 #[test]
 fn a_getter_that_is_really_replaced_relates_to_nothing() -> Result<(), String> {
