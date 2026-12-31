@@ -242,6 +242,9 @@ fn given_a_marker_module_that_may_bind_another_function_then_the_limit_stays() {
         fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError:\n            pass\n        else:\n            method = wrap\n        return method"),
         fallback.replace("        return method", "        try:\n            method.__override__ = True\n        except TypeError:\n            pass\n        finally:\n            method = wrap\n        return method"),
         format!("{COMPAT}\nfrom sys import modules\nmodules[__name__] = Other()\n"),
+        format!("{COMPAT}\nfrom sys import modules as table\ntable[__name__] = other\n"),
+        format!("{COMPAT}\nimport sys as system\nsystem.modules[__name__] = other\n"),
+        format!("{COMPAT}\nimport sys as system\ngetattr(system, 'modules')[__name__] = other\n"),
         // A binding beside the accepted ones.
         format!("{COMPAT}\noverride = wrap\n"),
         format!("{COMPAT}\ndef install():\n    global override\n    override = wrap\n"),

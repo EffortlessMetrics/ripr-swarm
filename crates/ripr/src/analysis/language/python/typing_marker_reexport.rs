@@ -55,12 +55,29 @@ pub(super) fn hands_on_typing_marker<'a>(
     {
         return false;
     }
-    // `from sys import modules` and `modules[__name__] = ...`; the dotted
-    // `sys.modules` is a namespace write of the binding facts. A docstring
-    // that says the word is no code.
+    // The module table under any spelling in code: the name `modules`, an
+    // attribute `.modules` (`import sys as s; s.modules[...]`), an import of
+    // it under another name, or the word as a whole string
+    // (`getattr(sys, 'modules')`). A docstring that says the word in a
+    // sentence is no code.
     let mut names_modules = false;
     super::module_constants::visit_exprs_in_statements(statements, &mut |expr| {
-        names_modules |= matches!(expr, Expr::Name(name) if name.id.as_str() == "modules");
+        names_modules |= match expr {
+            Expr::Name(name) => name.id.as_str() == "modules",
+            Expr::Attribute(attribute) => attribute.attr.as_str() == "modules",
+            Expr::Constant(constant) => {
+                matches!(&constant.value, ast::Constant::Str(text) if text.trim() == "modules")
+            }
+            _ => false,
+        };
+    });
+    super::module_constants::visit_statements(statements, &mut |statement| {
+        if let Stmt::ImportFrom(import) = statement {
+            names_modules |= import
+                .names
+                .iter()
+                .any(|alias| alias.name.as_str() == "modules");
+        }
     });
     if names_modules {
         return false;
