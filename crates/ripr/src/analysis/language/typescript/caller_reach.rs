@@ -15,6 +15,8 @@
 //! `Ky.create(..)`, `new Ky(..)`. A test file that calls the changed function
 //! outside any test, as immer's do with `enableMapSet()`, is named too.
 
+mod wrapped_tests;
+
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
 use super::parse::parse_on_worker;
@@ -72,6 +74,8 @@ struct ModuleNames {
     commonjs: bool,
     /// It has an ES `export`, so `exports` is a name like any other.
     esm: bool,
+    /// It registers tests through a function of its own.
+    wrapped: bool,
     /// `exports` is still that object, as in `exports = module.exports = {}`.
     exports_kept: bool,
     /// The imports and re-exports above by the module they come from.
@@ -504,9 +508,21 @@ impl<'a> CallerReachIndex<'a> {
         Some(found)
     }
 
+    fn a_test_file_opens_suites(&self) -> bool {
+        let mut sources = self.graph.inputs.sources.iter();
+        sources.any(|(file, source)| is_test_file(file) && source.contains("describe("))
+    }
+
+    /// Whether `file` registers its tests through a function of its own. What
+    /// such a file mocks is not known here, so one that mocks does not count.
+    fn wraps(&self, file: &Path, module: &ModuleNames) -> bool {
+        let source = self.graph.sources.get(&normalized_path(file));
+        module.wrapped && source.is_some_and(|source| !source.to_lowercase().contains("mock"))
+    }
+
     /// The nearest test that uses something whose code leads to `owner`.
     pub(crate) fn caller_reach_of(&self, owner: &TypeScriptOwner) -> Option<CallerReach> {
-        if self.asserting.is_empty() {
+        if self.asserting.is_empty() && !self.a_test_file_opens_suites() {
             return None;
         }
         let module = self.names_of(&owner.file)?;
@@ -895,7 +911,9 @@ impl<'a> CallerReachIndex<'a> {
         };
         let locals = std::slice::from_ref(&import.local);
         let mut found = declarations_using(module, path, locals, member.as_deref(), place);
-        if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
+        if is_test_file(file)
+            && (self.asserting.contains_key(&normalized_path(file)) || self.wraps(file, module))
+        {
             // `lib.parse(..)` runs one member of a default export, and which
             // one leads to the owner is not known here.
             let whole = matches!(import.imported.as_deref(), None | Some(DEFAULT));
@@ -1115,9 +1133,14 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
             }),
             ..ModuleNames::default()
         };
-        for statement in &ret.program.body {
+        // A function is there before the first statement runs:
+        // `module.exports = f; module.exports.f = f; function f() {}`.
+        let (functions, others): (Vec<_>, Vec<_>) = (ret.program.body.iter())
+            .partition(|statement| matches!(statement, Statement::FunctionDeclaration(_)));
+        for statement in functions.into_iter().chain(others) {
             module.read_statement(statement);
         }
+        module.wrapped = wrapped_tests::registers_through_a_wrapper(&ret.program);
         module.supplied.visit_program(&ret.program);
         Some(module)
     })
