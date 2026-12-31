@@ -60,6 +60,7 @@ fn built_in_calls_and_written_places_have_the_value_javascript_gives_them() {
         (r#"[1] instanceof Array"#, r#"true"#),
         (r#"[1] instanceof Object"#, r#"true"#),
         (r#"({}) instanceof Array"#, r#"false"#),
+        (r#"Object.create(null) instanceof Object"#, r#"false"#),
         (r#"/a/ instanceof RegExp"#, r#"true"#),
         (r#"((a) => a === a)([1])"#, r#"true"#),
         (r#"((a) => [a].includes(a))({ x: 1 })"#, r#"true"#),

@@ -872,6 +872,12 @@ pub(super) fn instance_of(value: &Value<'_>, class: &Value<'_>) -> Option<bool> 
     if !value.has_identity() {
         return Some(false);
     }
+    // `Object.create(null)` has no prototype at all.
+    if let Value::Obj(members) = value
+        && is_bare(members)
+    {
+        return Some(false);
+    }
     let mut own = Some(own_class(value)?);
     while let Some(known) = own {
         if known == *class {
