@@ -14,7 +14,6 @@ use crate::analysis::committed_source::{
 use crate::analysis::disk_spelling::entry_kind_exactly;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap};
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 const CONFIG_NAMES: [&str; 7] = [
@@ -99,16 +98,7 @@ fn root_pyproject_text(root: &Path) -> Option<String> {
     if let Some(committed) = committed_text_at(&path, MAX_CONFIG_BYTES) {
         return committed.ok();
     }
-    if std::fs::metadata(&path).ok()?.len() > MAX_CONFIG_BYTES {
-        return None;
-    }
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(MAX_CONFIG_BYTES + 1)
-        .read_to_string(&mut text)
-        .ok()?;
-    (text.len() as u64 <= MAX_CONFIG_BYTES).then_some(text)
+    crate::bounded_input::read_repository_artifact_with_limit(path, MAX_CONFIG_BYTES).ok()
 }
 
 fn canonical_src_setting(text: &str) -> bool {
@@ -357,8 +347,8 @@ fn module_identifier(name: &str) -> bool {
     let mut characters = name.chars();
     characters
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-        && characters.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+        && characters.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn module_file_components(file: &Path) -> bool {

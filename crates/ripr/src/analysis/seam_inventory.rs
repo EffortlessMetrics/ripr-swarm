@@ -3900,10 +3900,14 @@ pub(crate) mod evaluation_probe;
 /// override's message.
 type SeamLimitFact = Result<Option<SeamLimitInfo>, String>;
 
-/// The repo-wide seam-limit fact without evidence or classification: the
-/// same bounded seam walk and `limit_info` rule the full classified inventory
-/// applies (`inventory_classified_seams_from_state_with_config`), over the
-/// already-built index. An invalid override is `Err`, as there.
+/// Retain an empty prefix while counting every distinct seam (#21684).
+/// This is internal to the collector. A user setting of zero maps to
+/// `None` (retain every seam) in `repo_exposure_seam_limit`.
+const COUNT_ONLY: Option<usize> = Some(0);
+
+/// Compute the seam-limit fact from the existing index without a repo-wide
+/// classification pass. Use the full inventory's bounded walk, including
+/// field admission, and report an invalid override as `Err`.
 ///
 /// Also returns the grip context the walk's field admission built, when it
 /// built one, so the caller's scoped walk and evidence pass over the same
@@ -3922,9 +3926,8 @@ fn repo_seam_limit_from_index<'index>(
         Ok(limit) => limit,
         Err(error) => return Ok((Err(error), None)),
     };
-    let limit = limit_and_source.as_ref().map(|(limit, _)| *limit);
     let (bounded, walk_context) =
-        inventory_seams_from_index_bounded_with_context(production_files, index, limit)?;
+        inventory_seams_from_index_bounded_with_context(production_files, index, COUNT_ONLY)?;
     let every_file_admitted = rust_index::declined_rust_files(index).is_empty();
     let limit_fact = limit_and_source.and_then(|(limit, source)| {
         // The consumer of this fact judges completeness the way `ripr repair`
@@ -3939,7 +3942,8 @@ fn repo_seam_limit_from_index<'index>(
             widened && bounded.total_unique > limit,
         );
         (bounded.total_unique > limit && !widened).then_some(SeamLimitInfo {
-            analyzed: bounded.seams.len(),
+            // A cut means the full inventory fills exactly this many slots.
+            analyzed: limit,
             total: bounded.total_unique,
             source,
         })
@@ -5445,7 +5449,6 @@ impl SharedOrigins {
 struct BoundedSeamCollector {
     retained: BTreeMap<SeamSortKey, RepoSeam>,
     seen: HashSet<SeamSortKey>,
-    total_unique: usize,
     limit: Option<usize>,
     peak_retained: usize,
 }
@@ -5455,7 +5458,6 @@ impl BoundedSeamCollector {
         Self {
             retained: BTreeMap::new(),
             seen: HashSet::new(),
-            total_unique: 0,
             limit,
             peak_retained: 0,
         }
@@ -5463,10 +5465,14 @@ impl BoundedSeamCollector {
 
     fn push(&mut self, seam: RepoSeam) {
         let key = SeamSortKey::of(&seam);
+        if self.limit == COUNT_ONLY {
+            // No second copy of the key is needed for the ordered prefix.
+            self.seen.insert(key);
+            return;
+        }
         if !self.seen.insert(key.clone()) {
             return;
         }
-        self.total_unique += 1;
         match self.limit {
             None => {
                 self.retained.insert(key, seam);
@@ -5490,7 +5496,7 @@ impl BoundedSeamCollector {
     fn finish(self) -> BoundedSeamInventory {
         BoundedSeamInventory {
             seams: self.retained.into_values().collect(),
-            total_unique: self.total_unique,
+            total_unique: self.seen.len(),
             peak_retained: self.peak_retained,
         }
     }
@@ -5564,7 +5570,14 @@ pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
         // instead of rescanning the source per seam.
         let line_starts = build_line_starts(&facts.source);
         let crlf_pairs = CrlfPairPositions::build(&facts.source);
-        let arm_ranges = match_arm_source_ranges(&facts.source, &facts.probe_shapes);
+        // Arm spans are for returned seams. The sort key uses the arrow
+        // offset and expression extent, and only field writes need evidence
+        // for admission. Their spans come from the shape itself (#21684).
+        let arm_ranges = if limit == COUNT_ONLY {
+            BTreeMap::new()
+        } else {
+            match_arm_source_ranges(&facts.source, &facts.probe_shapes)
+        };
         let twins = rust_index::error_path_twins(&facts.probe_shapes, &facts.source);
         let build = |shape: &ProbeShapeFact| {
             build_seam_from_shape(

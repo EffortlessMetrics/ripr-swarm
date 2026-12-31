@@ -718,6 +718,56 @@ pub fn gate(n: u8) -> u8 {
 }
 
 #[test]
+fn a_limit_the_owner_imports_in_its_own_body_stays_a_fill_in() -> Result<(), String> {
+    // (item before the owner, import in the owner's body, whether `LIMIT` is written)
+    for (item, import, written) in [
+        ("", "use core::u32::MAX as LIMIT;", false),
+        ("", "use limits::LIMIT;", false),
+        ("", "use limits::{self, FLOOR, r#LIMIT};", false),
+        // The file's own constant is hidden by the import inside the body.
+        ("const LIMIT: u32 = 3;\n", "use limits::LIMIT;", false),
+        // A rename away from the name, or another name, binds nothing here.
+        (
+            "const LIMIT: u32 = 3;\n",
+            "use limits::LIMIT as OTHER;",
+            true,
+        ),
+        ("const LIMIT: u32 = 3;\n", "use limits::FLOOR;", true),
+        // A glob in the body may be what names it, unless the file does.
+        ("", "use limits::*;", false),
+        ("const LIMIT: u32 = 3;\n", "use Kind::*;", true),
+        // The same import at file level is visible to the inline test.
+        ("use limits::LIMIT;\n", "", true),
+    ] {
+        let source = format!(
+            "{item}pub fn over(amount: u32) -> u32 {{\n    {import}\n    if amount >= LIMIT {{ 1 }} else {{ 0 }}\n}}\n"
+        );
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "amount >= LIMIT",
+            SeamKind::PredicateBoundary,
+            boundary("amount == LIMIT"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains("let amount: u32 = LIMIT;"),
+            written,
+            "{item}{import}: {}",
+            stub.text
+        );
+        assert_eq!(
+            stub.text.contains("let amount: u32 = todo!("),
+            !written,
+            "{item}{import}: {}",
+            stub.text
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn integration_stub_leaves_a_nested_module_public_constant_as_a_fill_in() -> Result<(), String> {
     const SOURCE: &str = "mod limits {
     pub const LIMIT: u8 = 3;
@@ -2525,6 +2575,60 @@ mod tests {
         let second =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
         assert!(second.already_present, "{earlier}");
+    }
+    Ok(())
+}
+
+/// #22540: an input only a condition beside the changed one reads must keep
+/// that condition from deciding, or the test does not notice the change.
+#[test]
+fn an_input_beside_the_changed_condition_must_not_decide() -> Result<(), String> {
+    let asks = |part: &str, value: bool| {
+        format!("choose `c` so that `{part}` is {value} (otherwise it hides the change)")
+    };
+    for (condition, changed, wanted) in [
+        ("a || b || c", "a || b", Some(asks("c", false))),
+        ("a && b && c", "a && b", Some(asks("c", true))),
+        ("a && b || c", "a && b", Some(asks("c", false))),
+        ("!(a || b) && !c", "a || b", Some(asks("!c", true))),
+        ("a || b", "a || b", None),
+        // A `match` around the condition does not join it to `c`.
+        ("match c { true => a || b, false => a }", "a || b", None),
+    ] {
+        let source = format!(
+            "pub fn pick(a: bool, b: bool, c: bool) -> bool {{\n    {condition}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n"
+        );
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            changed,
+            SeamKind::PredicateBoundary,
+            boundary(changed),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        let plain = "choose `c`\")";
+        match &wanted {
+            Some(ask) => {
+                assert!(
+                    stub.text.contains(ask.as_str()),
+                    "{condition}: {}",
+                    stub.text
+                );
+                // `--write` keeps a stub an earlier ripr wrote without the ask.
+                let earlier = stub.text.replace(&format!("{ask}\")"), plain);
+                assert_ne!(earlier, stub.text, "{condition}");
+                let TestStubPlacement::ExistingInlineModule { offset, .. } = stub.placement else {
+                    return Err("expected inline placement".to_string());
+                };
+                let (head, tail) = source.split_at_checked(offset).ok_or("invalid offset")?;
+                let written = format!("{head}{earlier}{tail}");
+                let second = rust_test_stub(&seam, None, &written, None)
+                    .map_err(|r| r.reason().to_string())?;
+                assert!(second.already_present, "{earlier}");
+            }
+            None => assert!(stub.text.contains(plain), "{condition}: {}", stub.text),
+        }
     }
     Ok(())
 }
@@ -5092,7 +5196,7 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
             }
             None => {
                 assert!(
-                    stub.text.contains(" = todo!(\"ripr: choose `amount`\");"),
+                    stub.text.contains(" = todo!(\"ripr: choose `amount`"),
                     "{}",
                     stub.text
                 );

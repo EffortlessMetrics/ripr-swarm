@@ -16,6 +16,7 @@
 //! file may bind the name of the decorated function.
 
 use super::forwarding_decorator::{decorated_by_call, forwarding_definition_in};
+use super::library_decorators::LibraryUse;
 use super::module_constants::{
     ModuleBindingFacts, mentions_identifier, visit_exprs_in_statements, visit_statements,
 };
@@ -31,16 +32,21 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct ReturningDecorator {
     pub(super) name: String,
-    /// It also puts the function in a table or a list, which can hand it out.
+    /// It also puts the function in a table or a list, which can hand it out,
+    /// or a library runs it on its own.
     pub(super) stores: bool,
 }
 
-/// Fills `returned_by_decorators` for the owners of `file`.
-pub(super) fn mark_returned_functions(
+/// Fills `returned_by_decorators` for the owners of `file`, with the
+/// decorators of the workspace and those of Django and Celery that leave a
+/// direct call as written (`library_decorators.rs`). `library` is read once for
+/// all changed files, and only when some decorator asks for it.
+pub(super) fn mark_returned_functions<'a>(
     owners: &mut [PythonOwner],
     file: &Path,
-    sources: &HashMap<PathBuf, String>,
+    sources: &'a HashMap<PathBuf, String>,
     may_rebind: &dyn Fn(&Path, &str) -> bool,
+    library: &std::cell::OnceCell<LibraryUse<'a>>,
 ) {
     if !owners
         .iter()
@@ -81,6 +87,23 @@ pub(super) fn mark_returned_functions(
                         })
                     })
                     .clone()
+                    .or_else(|| {
+                        let (body, facts) = module.as_ref()?;
+                        let module = super::library_decorators::OwnerModule {
+                            file,
+                            body,
+                            facts,
+                            sources,
+                            library: library.get_or_init(|| LibraryUse::of(sources)),
+                        };
+                        // The library keeps the function too: it runs a queued
+                        // task or a signal without a call in the source.
+                        super::library_decorators::leaves_calls_unchanged(decorator, owner, &module)
+                            .then(|| ReturningDecorator {
+                                name: decorator.clone(),
+                                stores: true,
+                            })
+                    })
             })
             .collect();
         if decorators.is_empty() {
@@ -177,7 +200,7 @@ fn hands_function_back(
 }
 
 /// The source of the one workspace module that `import` names.
-fn defining_module<'a>(
+pub(super) fn defining_module<'a>(
     import: &ast::StmtImportFrom,
     file: &Path,
     sources: &'a HashMap<PathBuf, String>,
