@@ -39,6 +39,10 @@ struct Reading {
 }
 
 fn read(header: &str, tests: &str) -> Result<Reading, String> {
+    read_naming(header, tests, "focused `.only` registration")
+}
+
+fn read_naming(header: &str, tests: &str, focus: &str) -> Result<Reading, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = std::env::temp_dir();
     fs::create_dir_all(&parent).map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
@@ -94,7 +98,7 @@ fn read(header: &str, tests: &str) -> Result<Reading, String> {
         .ok_or_else(|| format!("missing class: {finding}"))?;
     Ok(Reading {
         class: class.to_string(),
-        names_focus: finding.to_string().contains("focused `.only` registration"),
+        names_focus: finding.to_string().contains(focus),
     })
 }
 
@@ -154,5 +158,73 @@ fn node_test_only_needs_a_flag_so_the_file_keeps_its_reading() -> Result<(), Str
     let reading = read(NODE_TEST, tests)?;
     assert_eq!(reading.class, "exposed", "{tests}");
     assert!(!reading.names_focus, "{tests}");
+    Ok(())
+}
+
+#[test]
+fn a_test_beside_fit_fdescribe_or_the_only_option_earns_no_credit() -> Result<(), String> {
+    let pins = format!("it(\"pins\", () => {{ {PIN} }});");
+    for (header, focus, named) in [
+        (
+            "",
+            "fit(\"other\", () => { expect(1).toBe(1); });",
+            "focused `fit` or `fdescribe` registration",
+        ),
+        (
+            "",
+            "fdescribe(\"s\", () => { it(\"other\", () => { expect(1).toBe(1); }); });",
+            "focused `fit` or `fdescribe` registration",
+        ),
+        (
+            "",
+            "fit.each([1])(\"other %i\", (n) => { expect(n).toBe(1); });",
+            "focused `fit` or `fdescribe` registration",
+        ),
+        (
+            VITEST,
+            "it(\"other\", { only: true }, () => { expect(1).toBe(1); });",
+            "focused `only: true` registration",
+        ),
+        (
+            VITEST,
+            "describe(\"s\", { only: true }, () => { it(\"other\", () => { expect(1).toBe(1); }); });",
+            "focused `only: true` registration",
+        ),
+    ] {
+        let tests = format!("{pins}\n{focus}");
+        let reading = read_naming(header, &tests, named)?;
+        assert_eq!(reading.class, "static_unknown", "{tests}");
+        assert!(reading.names_focus, "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_only_looks_like_a_focus_keeps_the_reading() -> Result<(), String> {
+    for (header, other) in [
+        // The file's own function.
+        (
+            "",
+            "function fit(name: string, run: () => void) { run(); }\nfit(\"model\", () => {});",
+        ),
+        (
+            "",
+            "import { fit } from \"./curve\";\nfit(\"model\", () => {});",
+        ),
+        // One argument registers nothing.
+        ("", "const later = () => fit(1);"),
+        (VITEST, "it(\"other\", { only: false }, () => {});"),
+        // Jest takes no options object.
+        ("", "it(\"other\", { only: true }, () => {});"),
+    ] {
+        let tests = format!("it(\"pins\", () => {{ {PIN} }});\n{other}");
+        let reading = read(header, &tests)?;
+        assert_eq!(reading.class, "exposed", "{tests}");
+    }
+    // The focused test itself keeps its credit.
+    let tests = format!(
+        "it(\"pins\", {{ only: true }}, () => {{ {PIN} }});\nit(\"other\", () => {{ expect(1).toBe(1); }});"
+    );
+    assert_eq!(read(VITEST, &tests)?.class, "exposed", "{tests}");
     Ok(())
 }
