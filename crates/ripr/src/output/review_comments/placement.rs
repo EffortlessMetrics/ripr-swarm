@@ -133,7 +133,7 @@ pub(crate) fn placement_json(placement: &ReviewPlacement) -> Value {
     })
 }
 
-pub(super) fn is_test_like_path(path: &Path) -> bool {
+pub(crate) fn is_test_like_path(path: &Path) -> bool {
     let text = normalize_path_text(path);
     text.starts_with("tests/")
         || text.contains("/tests/")

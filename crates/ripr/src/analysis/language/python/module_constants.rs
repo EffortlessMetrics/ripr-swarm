@@ -267,22 +267,22 @@ pub(super) fn module_object_bindings(source: &SourceText<'_>, statements: &[Stmt
 /// when the module's bindings cannot be enumerated (a star import, a
 /// module-scope `match`, or a dynamic namespace writer), so no imported
 /// name is trusted (#14150).
-pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<String> {
+///
+/// The second list is empty unless the first is `*`: then it holds the names
+/// the walk still sees bound again, so a reader that only needs to know that
+/// some test may reach a function can tell `helper = other` from a file that
+/// merely spells `object.__setattr__` (#21238).
+pub(super) fn module_rebound_names(
+    source: &str,
+    statements: &[Stmt],
+) -> (Vec<String>, Vec<String>) {
     let facts = ModuleBindingFacts::of(source, statements);
+    let seen = facts.names_bound_again();
     if facts.opaque {
-        return vec!["*".to_string()];
+        (vec!["*".to_string()], seen)
+    } else {
+        (seen, Vec::new())
     }
-    let mut names: Vec<String> = facts
-        .counts
-        .iter()
-        .filter(|(_, count)| **count != 1)
-        .map(|(name, _)| name.clone())
-        .collect();
-    names.extend(facts.rebound.iter().cloned());
-    names.extend(facts.attributes.iter().cloned());
-    names.sort();
-    names.dedup();
-    names
 }
 
 /// Callback names in `setattr(obj, "field", callback)` that still have one
@@ -384,6 +384,15 @@ pub(super) fn module_stable_names<'a>(
                 [Expr::Name(name)] => Some(PythonModuleValue {
                     name: name.id.as_str(),
                     value: assign.value.as_ref(),
+                    offset: usize::from(assign.range.start()),
+                }),
+                _ => None,
+            },
+            // `CASES: list[tuple[int, int]] = [...]` binds as the bare form does.
+            Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
+                (Expr::Name(name), Some(value)) => Some(PythonModuleValue {
+                    name: name.id.as_str(),
+                    value,
                     offset: usize::from(assign.range.start()),
                 }),
                 _ => None,
@@ -613,7 +622,7 @@ fn without_test_bodies(source: &str, statements: &[Stmt]) -> String {
     // characters that `char::is_alphanumeric` rejects, such as `\u{2118}`) is
     // not a word of its own, so it keeps the per-name scan.
     let named_outside_its_def = {
-        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         let mut final_counts: std::collections::HashMap<&str, usize> =
             std::collections::HashMap::new();
         for word in words(&blanked) {
@@ -686,6 +695,22 @@ impl ModuleBindingFacts {
             star_import: bindings.opaque,
             opaque: bindings.opaque || writes_namespace_dynamically(source),
         }
+    }
+
+    /// Every name bound other than once at module scope, by a walrus or a
+    /// `global` declaration, or written as a module attribute. Sorted, unique.
+    fn names_bound_again(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .counts
+            .iter()
+            .filter(|(_, count)| **count != 1)
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.extend(self.rebound.iter().cloned());
+        names.extend(self.attributes.iter().cloned());
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Whether `name` is bound exactly once at module scope and nothing in
@@ -884,6 +909,9 @@ pub(super) struct PythonTestRebinding {
     /// A module `def`/`class` header (decorator, default, annotation, base) or
     /// a conditional import can run code at import (#10040 `no_call_path`).
     pub(super) header_reach: bool,
+    /// A decorator or class keyword can replace the method the runner sees.
+    #[serde(default)]
+    pub(super) class_may_replace_methods: bool,
     /// One import and one argument-free test with no definition-time
     /// expressions; only bounded dunder truthiness consumes this fact.
     pub(super) plain_test_module: bool,
@@ -914,6 +942,19 @@ pub(super) struct PythonTestRebinding {
     /// name the module or attribute (#11424). Empty until the workspace pass.
     #[serde(default)]
     pub(super) foreign_attributes: Arc<Vec<String>>,
+    /// Changed files that print, and whose output code of this test's file may
+    /// read (`print_readers::mark_output_reads`).
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) reads_output_of: Arc<Vec<PathBuf>>,
+    /// Test helpers this test's file imports, and `conftest.py` files above it,
+    /// that capture what other code prints (same pass).
+    #[serde(skip)]
+    pub(super) capturing_helpers: Arc<Vec<PathBuf>>,
+    /// Names this test's file imports whose workspace file is read and
+    /// captures no output (same pass).
+    #[serde(skip)]
+    pub(super) quiet_imports: Arc<Vec<String>>,
     /// Every name the test's file spells outside its test functions and
     /// import statements: module scope, class bodies, `setUp`, helpers
     /// (#16973 review). `None` when not read, which reads as unknown. Shared
@@ -1054,6 +1095,7 @@ pub(super) fn python_test_rebinding(
         setup_reach: false,
         helper_reach_inlined: false,
         header_reach: false,
+        class_may_replace_methods: false,
         plain_test_module: false,
         fixture_substitution: false,
         around_stores: Default::default(),
@@ -1061,6 +1103,9 @@ pub(super) fn python_test_rebinding(
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
+        reads_output_of: Arc::default(),
+        capturing_helpers: Arc::default(),
+        quiet_imports: Arc::default(),
         outside_test_names: None,
         names_outside_read_helpers: None,
         import_parts: Arc::default(),
@@ -1989,7 +2034,7 @@ fn writes_namespace_dynamically(source: &str) -> bool {
                 if !kind.is_any_fstring()
                     && !value.trim().contains(char::is_whitespace)
                     && value
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                         .any(|part| {
                             DYNAMIC_NAMESPACE_WRITERS.contains(&part)
                                 && (part != "patch" || patch_reachable)
@@ -2059,7 +2104,7 @@ fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
             // writer (review on #18337).
             Tok::String { value, .. }
                 if value
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .any(names_patch_source) =>
             {
                 return true;
@@ -2187,7 +2232,7 @@ pub(super) fn watched_names_used_beyond_construction(
             Ok((token, _)) => tokens.push(token),
             Err(_) => {
                 return source
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|word| !word.is_empty() && watched(word))
                     .map(str::to_string)
                     .collect::<BTreeSet<_>>()
@@ -2227,7 +2272,7 @@ pub(super) fn watched_names_used_beyond_construction(
             }
             Tok::String { value, .. } => names.extend(
                 value
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|word| !word.is_empty() && watched(word))
                     .map(str::to_string),
             ),
@@ -2702,7 +2747,7 @@ fn walrus_targets(text: &str, name: &str) -> bool {
 /// `bound_names`), and a hash order made a cached envelope differ from a fresh
 /// extraction of the same file.
 fn walrus_target_names(text: &str) -> std::collections::BTreeSet<&str> {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(":=")
         .filter_map(|(start, _)| {
             let before = text[..start].trim_end();
@@ -2725,13 +2770,13 @@ pub(super) fn mentions_identifier(text: &str, identifier: &str) -> bool {
 /// The identifier-like words of `text`, split on anything that is not
 /// alphanumeric or `_` (the same boundary [`identifier_offsets`] uses).
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 
 /// End offsets of every whole-word occurrence of `identifier` in `text`.
 fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<Item = usize> + 'a {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(identifier)
         .filter_map(move |(start, _)| {
             let end = start + identifier.len();

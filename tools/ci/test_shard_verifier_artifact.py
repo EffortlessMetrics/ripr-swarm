@@ -458,7 +458,8 @@ class PackedProductFixture(unittest.TestCase):
         (self.cwd / "crates/ripr").mkdir(parents=True)
         (self.cwd / "crates/ripr/Cargo.toml").write_text('[package]\nversion = "0.1.0"\n')
         self.env = dict(PATH=f"{self.tools}:{os.defpath}", HOME=str(root), RUNNER_TEMP=str(root),
-                        GITHUB_JOB="rust-test-shard", GITHUB_WORKSPACE=str(self.cwd), CARGO_PROFILE_DEV_DEBUG="0",
+                        GITHUB_JOB="rust-test-shard", GITHUB_WORKSPACE=str(self.cwd),
+                        CARGO_PROFILE_DEV_DEBUG="0", CARGO_PROFILE_DEV_STRIP="symbols",
                         GITHUB_OUTPUT=str(root / "output"), GITHUB_REPOSITORY="fixture/repo",
                         GITHUB_RUN_ID="17", GITHUB_RUN_ATTEMPT="2", RIPR_PLAN_DIGEST="a" * 64,
                         GITHUB_EVENT_NAME="merge_group", GITHUB_EVENT_PATH=str(root / "event"),

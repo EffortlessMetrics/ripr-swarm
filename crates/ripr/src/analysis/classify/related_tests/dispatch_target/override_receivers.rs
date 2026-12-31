@@ -96,8 +96,8 @@ pub(super) fn constructed_by(value: &str, ty: &str, index: &RustIndex) -> bool {
     let name = &rest[..open];
     !name.is_empty()
         && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .chars()
+            .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         && rest.ends_with(')')
         && matching_open(rest.as_bytes(), rest.len() - 1, b'(', b')') == Some(open)
         && crate::analysis::classify::related_tests::associated_constructor_names_own_type(

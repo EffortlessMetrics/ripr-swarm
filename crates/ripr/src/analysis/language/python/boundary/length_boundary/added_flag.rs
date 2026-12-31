@@ -8,8 +8,66 @@ use super::{
 };
 use crate::analysis::language::python::arm_activation::builtin_names_intact;
 use crate::analysis::language::python::module_parse::parse_module_shared;
-use crate::analysis::language::python::module_value::{mentions_reflection, names_may_differ};
+use crate::analysis::language::python::module_value::{
+    ForeignWrites, mentions_reflection, names_may_differ,
+};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
+
+/// Check that the function, its defaults and the builtins still have the
+/// bindings used to evaluate a literal length on this call.
+pub(super) fn intact_bindings(
+    (owner, owners): (&PythonOwner, &[PythonOwner]),
+    source: &str,
+    builtins: &[&str],
+    earlier: Option<&ForeignWrites>,
+) -> Option<()> {
+    if names_may_differ(source) || !builtin_names_intact(owner, source, builtins) {
+        return None;
+    }
+    // An imported module can replace a builtin or discover the function
+    // without spelling its name. Python also normalizes identifiers in
+    // other files, including the test class's assertion method.
+    let module_owner = owners
+        .iter()
+        .find(|other| other.is_module_owner() && other.file == owner.file)?;
+    // A multiline target can shadow a builtin without an assignment on
+    // the line naming it. Check all module bindings, including later ones.
+    let parsed = parse_module_shared(&owner.file, source).ok()?;
+    let Mod::Module(module) = parsed.as_ref() else {
+        return None;
+    };
+    let bindings = ModuleBindingFacts::of(source, &module.body);
+    // The parameter list for call binding omits *args and **kwargs, but
+    // either name can still hide len or bool inside the function.
+    let args = &owner_function(&module.body, source, owner)?.args;
+    // Keyword-only defaults live in a mutable dict. Reflective code
+    // can update that dict without assigning the attribute itself.
+    let keyword_defaults = args.kwonlyargs.iter().any(|arg| arg.default.is_some());
+    if !bindings.bound_once(&owner.name)
+        || bindings.assigns_dunder()
+        || (keyword_defaults && mentions_reflection(source))
+        || std::iter::once(&module_owner.foreign_writes)
+            .chain(earlier)
+            .any(|foreign| {
+                foreign.names_may_differ_elsewhere()
+                    || foreign.may_replace_reader_code()
+                    || (keyword_defaults && foreign.reflection_elsewhere())
+                    || foreign.may_rebind(&owner.name, &owner.file)
+                    || builtins
+                        .iter()
+                        .any(|name| foreign.may_rebind(name, &owner.file))
+            })
+        || !builtins.iter().all(|name| bindings.unbound(name))
+        || args
+            .vararg
+            .iter()
+            .chain(&args.kwarg)
+            .any(|arg| builtins.contains(&arg.arg.as_str()))
+    {
+        return None;
+    }
+    Some(())
+}
 
 pub(in super::super) struct AddedFlag {
     length: LengthTest,
@@ -75,52 +133,10 @@ impl AddedFlag {
             || !parameter(&length.name)
             || !parameter(flag)
             || length.name == flag
-            || names_may_differ(source)
-            || !builtin_names_intact(owner, source, builtins)
         {
             return None;
         }
-        // An imported module can replace a builtin or discover the function
-        // without spelling its name. Python also normalizes identifiers in
-        // other files, including the test class's assertion method.
-        let module_owner = owners
-            .iter()
-            .find(|other| other.is_module_owner() && other.file == owner.file)?;
-        let foreign = &module_owner.foreign_writes;
-        if foreign.names_may_differ_elsewhere()
-            || foreign.may_replace_reader_code()
-            || foreign.may_rebind(&owner.name, &owner.file)
-            || builtins
-                .iter()
-                .any(|name| foreign.may_rebind(name, &owner.file))
-        {
-            return None;
-        }
-        // A multiline target can shadow a builtin without an assignment on
-        // the line naming it. Check all module bindings, including later ones.
-        let parsed = parse_module_shared(&owner.file, source).ok()?;
-        let Mod::Module(module) = parsed.as_ref() else {
-            return None;
-        };
-        let bindings = ModuleBindingFacts::of(source, &module.body);
-        // The parameter list for call binding omits *args and **kwargs, but
-        // either name can still hide len or bool inside the function.
-        let args = &owner_function(&module.body, source, owner)?.args;
-        // Keyword-only defaults live in a mutable dict. Reflective code
-        // can update that dict without assigning the attribute itself.
-        let keyword_defaults = args.kwonlyargs.iter().any(|arg| arg.default.is_some());
-        if !bindings.bound_once(&owner.name)
-            || bindings.assigns_dunder()
-            || (keyword_defaults && (foreign.reflection_elsewhere() || mentions_reflection(source)))
-            || !builtins.iter().all(|name| bindings.unbound(name))
-            || args
-                .vararg
-                .iter()
-                .chain(&args.kwarg)
-                .any(|arg| builtins.contains(&arg.arg.as_str()))
-        {
-            return None;
-        }
+        intact_bindings((owner, owners), source, builtins, None)?;
         Some(Self {
             length,
             flag: flag.to_string(),

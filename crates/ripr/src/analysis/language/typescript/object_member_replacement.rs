@@ -277,21 +277,314 @@ pub(crate) fn test_replaces_object_member(
     if RESTORING_WORDS.iter().any(|word| body.contains(word)) {
         return false;
     }
+    let whole = test.body_text.as_str();
     owner_receivers(test, owner).iter().any(|receiver| {
-        let uses = member_uses(body, receiver, key);
-        if uses.reads > 0
-            || owner_destructured(body, receiver)
-            || receiver_redeclared(body, receiver)
-            || (uses.calls > 1 && body.contains("Once("))
-        {
-            return false;
-        }
-        let before = uses.first_call.unwrap_or(body.len());
-        let body = &body[..before];
-        replacement_call(body, test.body_text.as_str(), "spyOn", receiver, key, true)
-            || replacement_call(body, test.body_text.as_str(), "stub", receiver, key, false)
-            || assigns_receiver_member(body, receiver, key)
+        body_prefix_replaces_member(body, whole, receiver, key)
+            || setup_hooks_effectively_replace_member(
+                test.setup_hook_bodies
+                    .iter()
+                    .chain(&test.runner_setup_hook_bodies),
+                body,
+                receiver,
+                key,
+            )
     })
+}
+
+/// Reads of the member, shadowing, and multi-call `*Once` spies that leave
+/// the test related even when a prefix replaces the member.
+fn member_replacement_unblocked(body: &str, receiver: &str, key: &str) -> bool {
+    let uses = member_uses(body, receiver, key);
+    uses.reads == 0
+        && !owner_destructured(body, receiver)
+        && !receiver_redeclared(body, receiver)
+        && !(uses.calls > 1 && body.contains("Once("))
+}
+
+fn body_prefix_replaces_member(body: &str, whole: &str, receiver: &str, key: &str) -> bool {
+    if !member_replacement_unblocked(body, receiver, key) {
+        return false;
+    }
+    let before = member_uses(body, receiver, key)
+        .first_call
+        .unwrap_or(body.len());
+    prefix_replaces_member(&body[..before], whole, receiver, key)
+}
+
+/// Whether registered setup hooks still leave a fabricated member replacement
+/// active when the test runs, in registration order (#22352).
+fn setup_hooks_effectively_replace_member<'a>(
+    hooks: impl Iterator<Item = &'a String>,
+    body: &str,
+    receiver: &str,
+    key: &str,
+) -> bool {
+    if !member_replacement_unblocked(body, receiver, key) {
+        return false;
+    }
+    let body_uses = member_uses(body, receiver, key);
+    let mut replaces = false;
+    let mut owner_binding_live = true;
+    for entry in hooks {
+        for statement in legacy_hook_entry_statements(entry) {
+            if receiver_redeclared(statement, receiver) || owner_destructured(statement, receiver) {
+                owner_binding_live = false;
+            }
+            let invalidates = statement_invalidates_member_replacement(statement, receiver, key);
+            if invalidates {
+                replaces = false;
+            }
+            if invalidates || !owner_binding_live {
+                continue;
+            }
+            if body_uses.calls > 1 && statement.contains("Once(") {
+                continue;
+            }
+            if statement_applies_fabricated_replacement(statement, receiver, key) {
+                replaces = true;
+            }
+        }
+    }
+    replaces
+}
+
+/// Mocha setup hooks are still one combined body per registration; vitest/jest
+/// runner hooks are one AST statement per entry (#22352).
+fn legacy_hook_entry_statements(entry: &str) -> Vec<&str> {
+    if entry.contains(';') {
+        top_level_statements(entry)
+    } else {
+        vec![entry]
+    }
+}
+
+/// Split legacy combined hook bodies on top-level semicolons.
+fn top_level_statements(text: &str) -> Vec<&str> {
+    let mut statements = Vec::new();
+    let mut start = 0usize;
+    let mut depth = 0u32;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+    for (index, ch) in text.char_indices() {
+        if in_single {
+            if escape {
+                escape = false;
+                continue;
+            }
+            if ch == '\\' {
+                escape = true;
+                continue;
+            }
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if in_double {
+            if escape {
+                escape = false;
+                continue;
+            }
+            if ch == '\\' {
+                escape = true;
+                continue;
+            }
+            if ch == '"' {
+                in_double = false;
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            ';' if depth == 0 => {
+                let slice = text[start..index].trim();
+                if !slice.is_empty() {
+                    statements.push(slice);
+                }
+                start = index + ch.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    let tail = text[start..].trim();
+    if !tail.is_empty() {
+        statements.push(tail);
+    }
+    statements
+}
+
+fn statement_opens_control_flow(statement: &str) -> bool {
+    let s = statement.trim_start();
+    [
+        "if ", "if(", "for ", "for(", "while ", "while(", "switch ", "switch(", "try ", "try{",
+    ]
+    .iter()
+    .any(|prefix| s.starts_with(prefix))
+}
+
+fn statement_invalidates_member_replacement(statement: &str, receiver: &str, key: &str) -> bool {
+    let uses = member_uses(statement, receiver, key);
+    RESTORING_WORDS.iter().any(|word| statement.contains(word))
+        || receiver_redeclared(statement, receiver)
+        || owner_destructured(statement, receiver)
+        || assignment_restores_receiver_member(statement, receiver, key)
+        || uses.calls > 0
+}
+
+/// An assignment of a non-function value puts the real member back.
+fn assignment_restores_receiver_member(statement: &str, receiver: &str, key: &str) -> bool {
+    if !assigns_receiver_member(statement, receiver, key) {
+        return false;
+    }
+    let Some(rhs) = assignment_rhs(statement, receiver, key) else {
+        return false;
+    };
+    let rhs = rhs.trim();
+    !(rhs.starts_with('(') || rhs.starts_with("function") || rhs.starts_with("async "))
+}
+
+fn assignment_rhs<'a>(statement: &'a str, receiver: &str, key: &str) -> Option<&'a str> {
+    let needle = format!("{receiver}.{key}");
+    let index = statement.find(&needle)?;
+    let rest = statement[index + needle.len()..].trim_start();
+    if !is_plain_assignment(rest) {
+        return None;
+    }
+    Some(rest.trim_start_matches('=').trim_start())
+}
+
+fn statement_applies_fabricated_replacement(statement: &str, receiver: &str, key: &str) -> bool {
+    let core = hook_statement_core(statement);
+    if statement_opens_control_flow(core)
+        || declares_local_binding(core)
+        || receiver_redeclared(core, receiver)
+        || owner_destructured(core, receiver)
+        || has_top_level_logical_or_conditional(core)
+    {
+        return false;
+    }
+    if assigns_receiver_member(core, receiver, key) {
+        return true;
+    }
+    direct_spy_or_stub_replacement(core, statement, receiver, key)
+}
+
+/// A fabricated `spyOn`/`stub` that is the hook statement itself, not nested
+/// under another call or callback.
+fn direct_spy_or_stub_replacement(core: &str, _whole: &str, receiver: &str, key: &str) -> bool {
+    for (word, fabricated) in [("spyOn", true), ("stub", false)] {
+        if direct_runner_call_index(core, word).is_none() {
+            continue;
+        }
+        // Indices in `replacement_call` must live in the same string; `core`
+        // strips leading `await`/`return` from the hook statement slice.
+        if replacement_call(core, core, word, receiver, key, fabricated) {
+            return true;
+        }
+    }
+    false
+}
+
+fn direct_runner_call_index(core: &str, word: &str) -> Option<usize> {
+    let needle = format!("{word}(");
+    let index = core.find(&needle)?;
+    let before = core[..index].trim();
+    if before.is_empty()
+        || before == "vi"
+        || before == "vi."
+        || before == "jest"
+        || before == "jest."
+        || before.ends_with("sinon.")
+    {
+        Some(index)
+    } else {
+        None
+    }
+}
+
+/// Vitest/Jest may prefix a hook statement with `await` or `return`.
+fn hook_statement_core(statement: &str) -> &str {
+    let mut text = statement.trim().trim_end_matches(';').trim();
+    for prefix in ["await ", "return "] {
+        if text.starts_with(prefix) {
+            text = text[prefix.len()..].trim_start();
+        }
+    }
+    text.trim_end_matches(';').trim()
+}
+
+fn declares_local_binding(statement: &str) -> bool {
+    let s = statement.trim_start();
+    ["const ", "let ", "var "]
+        .iter()
+        .any(|keyword| s.starts_with(keyword))
+}
+
+fn has_top_level_logical_or_conditional(text: &str) -> bool {
+    let mut depth = 0u32;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+    let mut index = 0usize;
+    while index < text.len() {
+        let ch = match text[index..].chars().next() {
+            Some(ch) => ch,
+            None => break,
+        };
+        let step = ch.len_utf8();
+        if in_single {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '\'' {
+                in_single = false;
+            }
+            index += step;
+            continue;
+        }
+        if in_double {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+            index += step;
+            continue;
+        }
+        if ch == '\'' {
+            in_single = true;
+            index += step;
+            continue;
+        }
+        if ch == '"' {
+            in_double = true;
+            index += step;
+            continue;
+        }
+        match ch {
+            '(' | '{' | '[' => depth += 1,
+            ')' | '}' | ']' => depth = depth.saturating_sub(1),
+            '&' if depth == 0 && text[index..].starts_with("&&") => return true,
+            '|' if depth == 0 && text[index..].starts_with("||") => return true,
+            '?' if depth == 0 => return true,
+            _ => {}
+        }
+        index += step;
+    }
+    false
+}
+
+fn prefix_replaces_member(prefix: &str, whole: &str, receiver: &str, key: &str) -> bool {
+    replacement_call(prefix, whole, "spyOn", receiver, key, true)
+        || replacement_call(prefix, whole, "stub", receiver, key, false)
+        || assigns_receiver_member(prefix, receiver, key)
 }
 
 /// Whether a file that imports ubq replaces a member named `key` anywhere, a
