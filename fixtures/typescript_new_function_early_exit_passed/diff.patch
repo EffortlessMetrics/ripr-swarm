@@ -1,0 +1,11 @@
+diff --git a/src/plural.ts b/src/plural.ts
+index 2f3c9a1..7d41b0e 100644
+--- a/src/plural.ts
++++ b/src/plural.ts
+@@ -1 +1,6 @@
+ export const units = ["one"];
++
++export function plural(x: number): string {
++  if (x === 1) return "one";
++  return x + "s";
++}

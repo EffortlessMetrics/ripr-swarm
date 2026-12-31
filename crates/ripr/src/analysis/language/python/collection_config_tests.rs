@@ -803,7 +803,7 @@ fn a_path_in_addopts_is_a_collection_root() -> Result<(), String> {
         "-k \"not smoke/test_smoke.py\"",
         "-k \"not test_smoke.py\" tests",
         "-m \"not a/b\"",
-        "-k test_ok",
+        "-k test_price",
         "-q \"\"",
         // The value of an option this pass does not know.
         "--plugin-option value",
@@ -838,29 +838,18 @@ fn a_path_in_addopts_is_a_collection_root() -> Result<(), String> {
         ),
         ("-Z tests/", "pytest.collection(unevaluated config)"),
         ("--reuse-db other", "pytest.collection(unevaluated config)"),
-        // A selection that drops the test, or may.
+        // A selection that drops the test.
+        ("-k test_ok", "pytest.collection(-k)"),
         (
             "-k \"smoke/test_smoke.py or test_x\"",
-            "pytest.collection(unevaluated config)",
+            "pytest.collection(-k)",
         ),
-        (
-            "-k smoke/test_smoke.py",
-            "pytest.collection(unevaluated config)",
-        ),
-        (
-            "-ksmoke/test_smoke.py",
-            "pytest.collection(unevaluated config)",
-        ),
-        ("-qk smoke/x tests", "pytest.collection(unevaluated config)"),
-        ("-m a/b", "pytest.collection(unevaluated config)"),
-        (
-            "-k \"not calc.py\"",
-            "pytest.collection(unevaluated config)",
-        ),
-        (
-            "-k \"not a/b and test_x\"",
-            "pytest.collection(unevaluated config)",
-        ),
+        ("-k smoke/test_smoke.py", "pytest.collection(-k)"),
+        ("-ksmoke/test_smoke.py", "pytest.collection(-k)"),
+        ("-qk smoke/x tests", "pytest.collection(-k)"),
+        ("-m a/b", "pytest.collection(-m)"),
+        ("-k \"not calc.py\"", "pytest.collection(-k)"),
+        ("-k \"not a/b and test_x\"", "pytest.collection(-k)"),
     ] {
         let files = files(addopts);
         let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
@@ -1551,6 +1540,37 @@ fn collection_item_keyword_filter_reads_paths_and_added_markers() -> Result<(), 
         } else {
             assert_credited(argument, &files)?;
             assert_credited(argument, &plugin)?;
+        }
+    }
+    Ok(())
+}
+
+/// #22134: a conftest or plugin with an open bracket, as while someone types,
+/// may add the keyword. The check never ended on it.
+#[test]
+fn a_module_with_an_open_bracket_may_add_the_keyword() -> Result<(), String> {
+    let mark = "import pytest\n\ndef mark(item):\n    item.add_marker(pytest.mark.fast";
+    let named = "pytest_plugins = ['tests.plugin']\n";
+    let (open, closed) = (format!("{mark}\n"), format!("{mark})\n"));
+    let (open_names, no_marks) = (named.replace(']', ""), "X = 1\n");
+    for (name, conftest, plugin, withheld) in [
+        ("open-conftest", open.as_str(), no_marks, true),
+        ("closed-conftest", closed.as_str(), no_marks, false),
+        ("open-plugin", named, open.as_str(), true),
+        ("closed-plugin", named, closed.as_str(), false),
+        ("open-plugin-list", open_names.as_str(), no_marks, true),
+        ("closed-plugin-list", named, no_marks, false),
+    ] {
+        let files = [
+            ("tests/conftest.py", SLOW_FILTER),
+            ("conftest.py", conftest),
+            ("tests/plugin.py", plugin),
+            ("tests/test_calc.py", TEST_BODY),
+        ];
+        if withheld {
+            assert_withheld(name, &files, super::collection_item_filter::CONTROL)?;
+        } else {
+            assert_credited(name, &files)?;
         }
     }
     Ok(())

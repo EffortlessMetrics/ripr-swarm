@@ -11,7 +11,8 @@
 //! after any other option leaves the section unevaluated, and so does a bare
 //! word there that names a file or directory (`--reuse-db tests`).
 
-use super::{IniRules, UNEVALUATED_CONFIG, normalize_entry};
+use super::selection::Expression;
+use super::{IniRules, UNEVALUATED_CONFIG, normalize_entry, selection_option};
 use std::path::Path;
 
 /// The control for a test file outside every path `addopts` names.
@@ -102,8 +103,8 @@ const UNREAD_FLAGS: &[&str] = &[
 
 /// One-letter options that take no value and may share a dash (`-xvs`).
 const SHORT_FLAGS: &[char] = &['q', 'v', 'x', 's', 'l'];
-/// One-letter options whose value is the rest of the word or the next word.
-const SHORT_VALUES: &[char] = &['r', 'k', 'm', 'p', 'W', 'n'];
+/// Other one-letter options than `-k` and `-m` whose value is the rest of the word or the next word.
+const SHORT_VALUES: &[char] = &['r', 'p', 'W', 'n'];
 
 /// `--ignore` and `--ignore-glob`, including argparse's unambiguous prefixes.
 fn ignore_kind(name: &str) -> Option<IgnoreKind> {
@@ -116,39 +117,24 @@ fn ignore_kind(name: &str) -> Option<IgnoreKind> {
     }
 }
 
-/// The one word `X` of a selection that is only `not X`, which keeps every
-/// test that no part of its name matches.
-fn negated_word(expression: &str) -> Option<&str> {
-    let mut words = expression.split_whitespace();
-    let (Some("not"), Some(word), None) = (words.next(), words.next(), words.next()) else {
-        return None;
-    };
-    word.chars()
-        .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/'))
-        .then_some(word)
-}
-
 /// What a `-x` style word does with the word after it.
-enum ShortWord<'a> {
-    /// It takes nothing more.
+enum ShortWord {
+    /// It takes nothing more: a flag, or an option with its value inline.
     Complete,
-    /// It is an option with its value written inline.
-    Inline(char, &'a str),
-    /// The next word is the value of this option.
-    TakesNext(char),
+    /// The next word is the value of its option.
+    TakesNext,
     /// It holds a letter this pass does not know.
     Unknown,
 }
 
-fn short_word(word: &str) -> ShortWord<'_> {
+fn short_word(word: &str) -> ShortWord {
     let letters = word.trim_start_matches('-');
     for (index, letter) in letters.char_indices() {
         if SHORT_VALUES.contains(&letter) {
-            let value = &letters[index + letter.len_utf8()..];
-            return if value.is_empty() {
-                ShortWord::TakesNext(letter)
+            return if index + letter.len_utf8() == letters.len() {
+                ShortWord::TakesNext
             } else {
-                ShortWord::Inline(letter, value)
+                ShortWord::Complete
             };
         }
         if !SHORT_FLAGS.contains(&letter) {
@@ -223,6 +209,25 @@ impl IniRules {
                         .iter()
                         .any(|prefix| name.starts_with(prefix));
                 }
+            } else if let Some((kind, attached)) = selection_option(word) {
+                let text = match attached {
+                    Some(text) => Some(text.to_string()),
+                    None => {
+                        let value = words.get(index).cloned();
+                        index += usize::from(value.is_some());
+                        value
+                    }
+                };
+                settled = true;
+                match text {
+                    None => self.unevaluated = true,
+                    // An empty expression selects everything, as in pytest.
+                    Some(text) if text.trim().is_empty() => *self.selection_slot(kind) = None,
+                    Some(text) => match Expression::parse(&text) {
+                        Some(expression) => *self.selection_slot(kind) = Some(expression),
+                        None => self.unevaluated = true,
+                    },
+                }
             } else if word.starts_with('-') {
                 // `-o name=value` and `-c file` rewrite configuration.
                 if word.starts_with("-o") || word.starts_with("-c") {
@@ -231,16 +236,8 @@ impl IniRules {
                 }
                 settled = match short_word(word) {
                     ShortWord::Complete => true,
-                    ShortWord::Inline(option, value) => {
-                        self.scan_selection(option, value);
-                        true
-                    }
-                    ShortWord::TakesNext(option) => {
-                        let after = skip_value(words, index);
-                        if after > index {
-                            self.scan_selection(option, &words[index]);
-                        }
-                        index = after;
+                    ShortWord::TakesNext => {
+                        index = skip_value(words, index);
                         true
                     }
                     ShortWord::Unknown => false,
@@ -261,27 +258,6 @@ impl IniRules {
         self.warnings_filtered |= words
             .iter()
             .any(|word| word.starts_with("-W") || word.starts_with("--pythonwarnings"));
-    }
-
-    /// Read the value of `-k` or `-m`. A path in it (`-k "smoke/test_a.py or
-    /// test_ok"`) selects some tests and drops the others, which this pass
-    /// does not work out. `not X` alone drops only what `X` names.
-    fn scan_selection(&mut self, option: char, expression: &str) {
-        if !matches!(option, 'k' | 'm') || !(expression.contains('/') || expression.contains(".py"))
-        {
-            return;
-        }
-        match negated_word(expression) {
-            Some(word) => self.deselected.push(word.to_lowercase()),
-            None => self.unevaluated = true,
-        }
-    }
-
-    /// Whether a `not X` selection may name the file at `relative`. Pytest
-    /// matches any part of a name and ignores case.
-    pub(super) fn may_deselect(&self, relative: &str) -> bool {
-        let relative = relative.to_lowercase();
-        self.deselected.iter().any(|word| relative.contains(word))
     }
 
     /// pytest stops with a usage error, and runs nothing, when a path it was

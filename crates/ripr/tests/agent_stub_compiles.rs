@@ -410,6 +410,22 @@ pub fn shout(text: &mut str, n: usize) {
     if n > 77 { text.make_ascii_uppercase(); }
 }
 
+#[derive(Debug, PartialEq)]
+pub enum PairError {
+    Both(String, String),
+    At { left: usize, right: usize },
+}
+
+pub fn pair(a: &str, b: &str) -> Result<usize, PairError> {
+    if a.len() > 88 {
+        return Err(PairError::At { left: b.len(), right: 0 });
+    }
+    if a != b {
+        return Err(PairError::Both(b.into(), a.into()));
+    }
+    Ok(a.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -602,6 +618,16 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
             "n > 77",
             Expect::WritesInput("let expected_text: std::string::String = "),
         ),
+        // A changed payload is asserted value by value; a variant check alone
+        // passes on the old and the new code (#20742).
+        (
+            "return Err(PairError::Both(b.into(), a.into()))",
+            Expect::WritesInput("assert_eq!(actual, Err(PairError::Both(todo!("),
+        ),
+        (
+            "return Err(PairError::At {",
+            Expect::WritesInput("assert_eq!(actual, Err(PairError::At { left: todo!("),
+        ),
         // `#[derive(Default)]` beside an inherent `default(hits)`.
         (
             "n > 21",
@@ -631,7 +657,11 @@ fn written_stubs_compile_and_stop_at_their_own_todo() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
         std::fs::write(root.join("src/lib.rs"), fixture).map_err(|error| error.to_string())?;
 
-        let stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+        let mut stub = ripr_stub_write(&root, &format!("src/lib.rs:{line}"));
+        // The line also holds a return-value seam, which `--at` prefers.
+        if needle.starts_with("return Err(PairError::") {
+            stub.args(["--kind", "error_path"]);
+        }
         let output = run_bounded(stub, &root, "stub", Duration::from_mins(2))?;
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         let stderr = String::from_utf8_lossy(&output.stderr).to_string();
@@ -1728,7 +1758,14 @@ fn bare_at_stubs_only_a_reported_gap() -> Result<(), String> {
         !pinned.status.success(),
         "a seam the tests pin is no gap to stub: {stdout}{stderr}"
     );
-    assert!(stderr.contains("no reported gap"), "{stderr}");
+    assert!(
+        stderr.contains("no gap ripr can stub is in the function at src/lib.rs:2"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`ripr check` can still report a changed line there"),
+        "{stderr}"
+    );
 
     let open = stub_at("src/lib.rs:6")?;
     let stdout = String::from_utf8_lossy(&open.stdout).to_string();

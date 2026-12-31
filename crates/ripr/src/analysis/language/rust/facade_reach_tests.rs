@@ -651,15 +651,27 @@ fn doctest_of_another_module_sharing_a_name_token_is_not_related() -> Result<(),
     Ok(())
 }
 
+/// The owner's own example stays listed though its call is not established;
+/// the example of a neighbour in the same file does not run the owner (#20306).
 #[test]
-fn doctest_in_the_owners_own_file_stays_related() -> Result<(), String> {
-    let doc = "/// ```\n/// assert_eq!(1 + 1, 2);\n/// ```\npub fn doc_anchor() {}\n\n";
-    let related =
-        doctest_related_tests("own-file", doc, "assert_eq!(dt::ready::ready_value(), 1);")?;
-    assert!(
-        related.iter().any(|(file, _)| file.ends_with("reader.rs")),
-        "{related:?}"
-    );
+fn only_the_owners_own_doctest_stays_related_without_a_call() -> Result<(), String> {
+    let example = "/// ```\n/// assert_eq!(1 + 1, 2);\n/// ```\n";
+    for (label, doc, listed) in [
+        ("own-example", example.to_string(), true),
+        (
+            "neighbour-example",
+            format!("{example}pub fn doc_anchor() {{}}\n\n"),
+            false,
+        ),
+    ] {
+        let related =
+            doctest_related_tests(label, &doc, "assert_eq!(dt::ready::ready_value(), 1);")?;
+        assert_eq!(
+            related.iter().any(|(file, _)| file.ends_with("reader.rs")),
+            listed,
+            "{label}: {related:?}"
+        );
+    }
     Ok(())
 }
 
