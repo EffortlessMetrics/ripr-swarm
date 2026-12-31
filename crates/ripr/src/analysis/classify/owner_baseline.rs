@@ -95,8 +95,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         baseline,
         ..
     } = replaced;
-    let constructors = receiver_constructors(owner, index);
-    let constructors_baseline = receiver_constructors_baseline(owner, index, changed);
+    let constructors = receiver_constructors(owner, index, Some(changed));
     let agreement = if matches!(
         owner_change_visibility_at_receiver(
             owner,
@@ -104,7 +103,6 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
             tests,
             false,
             constructors.as_ref(),
-            constructors_baseline.as_ref(),
             Some(index),
         ),
         RangeChangeVisibility::EveryAssertedInputAgrees(_)
@@ -272,26 +270,14 @@ fn scope_keeps_count_prelude(node: &SyntaxNode) -> bool {
 fn receiver_constructors(
     owner: &FunctionSummary,
     index: &RustIndex,
+    changed: Option<&crate::analysis::diff::ChangedFile>,
 ) -> Option<ReceiverConstructors> {
     // The index read is left alone unless the owner reads a receiver field.
     if !owner.body.as_str().contains("self.") {
         return None;
     }
     let file = index.files().get(&owner.file)?;
-    ReceiverConstructors::beside_owner(&file.source, owner)
-}
-
-fn receiver_constructors_baseline(
-    owner: &FunctionSummary,
-    index: &RustIndex,
-    changed: &crate::analysis::diff::ChangedFile,
-) -> Option<ReceiverConstructors> {
-    if !owner.body.as_str().contains("self.") {
-        return None;
-    }
-    let file = index.files().get(&owner.file)?;
-    let baseline = crate::analysis::diff::reconstruct_old_source(&file.source, changed)?;
-    ReceiverConstructors::beside_owner(&baseline, owner)
+    ReceiverConstructors::across_change(&file.source, changed, owner)
 }
 
 const REMOVED_CONSTANT_PREFIX: &str = "The replaced line returned ";
@@ -359,9 +345,7 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
             format!("{REMOVED_CONSTANT_PREFIX}`{spelled}`, and every related test expects that same value (for example `{pin}`), so the tests pass on both versions; no test input reaches a difference")
         }
         OwnerBaseline::AgreeingInputs(baseline) => {
-            let constructors = receiver_constructors(owner, index);
-            let constructors_baseline = owner_file_changed
-                .and_then(|changed| receiver_constructors_baseline(owner, index, changed));
+            let constructors = receiver_constructors(owner, index, owner_file_changed);
             let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
                 owner_change_visibility_at_receiver(
                     owner,
@@ -369,7 +353,6 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
                     tests,
                     owner_has_other_callers,
                     constructors.as_ref(),
-                    constructors_baseline.as_ref(),
                     Some(index),
                 )
             else {

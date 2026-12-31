@@ -164,9 +164,31 @@ pub(in crate::analysis) struct ReceiverConstructors {
     /// #22396: inherent fns that forward their sole argument to another
     /// constructor (`parse` -> `from_str`).
     delegates: BTreeMap<String, String>,
+    /// #22396: the same type's constructors before the diff.
+    before: Option<Box<Self>>,
 }
 
 impl ReceiverConstructors {
+    /// [`Self::beside_owner`], with the constructors that the file had before
+    /// `changed`: a receiver of the old version is built by the old ones.
+    pub(in crate::analysis) fn across_change(
+        source: &str,
+        changed: Option<&crate::analysis::diff::ChangedFile>,
+        owner: &FunctionSummary,
+    ) -> Option<Self> {
+        let mut constructors = Self::beside_owner(source, owner)?;
+        constructors.before = changed
+            .and_then(|changed| crate::analysis::diff::reconstruct_old_source(source, changed))
+            .and_then(|old| Self::beside_owner(&old, owner))
+            .map(Box::new);
+        Some(constructors)
+    }
+
+    /// The constructors before the diff, where they are read.
+    pub(super) fn before_change(&self) -> Option<&Self> {
+        self.before.as_deref()
+    }
+
     /// The constructors of `owner`'s self type, read from `source` (the
     /// owner's file), or `None` when none is established.
     ///
@@ -294,6 +316,7 @@ impl ReceiverConstructors {
             self_type: self_type.clone(),
             constructors,
             delegates,
+            before: None,
         })
     }
 

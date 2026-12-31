@@ -926,7 +926,6 @@ pub(in crate::analysis) fn change_is_invisible_to_every_assertion(
         tests,
         ReceiverReadings {
             helpers,
-            constructors_baseline: None,
             ..ReceiverReadings::default()
         },
         integer_names_trusted,
@@ -942,8 +941,6 @@ pub(in crate::analysis) struct ReceiverReadings<'a> {
     pub(in crate::analysis) discriminants: Option<&'a ReceiverDiscriminants>,
     /// #18865: the constructors of a tuple-struct self type.
     pub(in crate::analysis) constructors: Option<&'a ReceiverConstructors>,
-    /// #22396: the constructors before the diff, when the owner's file changed.
-    pub(in crate::analysis) constructors_baseline: Option<&'a ReceiverConstructors>,
     /// #18353: the helpers the owner's body calls.
     pub(in crate::analysis) helpers: Option<&'a FoldHelpers>,
     /// #19793: the owner's whole text before the diff, when the diff changes
@@ -1016,7 +1013,6 @@ pub(in crate::analysis) fn change_is_invisible_through_wrapper(
         tests,
         ReceiverReadings {
             helpers,
-            constructors_baseline: None,
             ..ReceiverReadings::default()
         },
         owner_separates,
@@ -1139,7 +1135,6 @@ fn change_is_invisible_given(
     let ReceiverReadings {
         discriminants,
         constructors,
-        constructors_baseline,
         helpers,
         old_owner,
     } = receiver;
@@ -1400,7 +1395,7 @@ fn change_is_invisible_given(
             let receiver_baseline = match (
                 receiver.as_ref(),
                 self_type,
-                constructors_baseline,
+                constructors.and_then(ReceiverConstructors::before_change),
             ) {
                 (Some(_current), Some(self_type), Some(baseline_constructors)) => {
                     let Some((baseline_receiver, _)) = receiver_call(
@@ -2149,7 +2144,6 @@ pub(in crate::analysis) fn owner_change_visibility(
         tests,
         owner_has_other_callers,
         None,
-        None,
         index,
     )
 }
@@ -2164,7 +2158,6 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     tests: &[&TestSummary],
     owner_has_other_callers: bool,
     constructors: Option<&ReceiverConstructors>,
-    constructors_baseline: Option<&ReceiverConstructors>,
     index: Option<&RustIndex>,
 ) -> RangeChangeVisibility {
     // #21280: a `char` the owner takes is read as its code point.
@@ -2182,7 +2175,6 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             &read_tests,
             owner_has_other_callers,
             constructors,
-            constructors_baseline,
             index,
         ) {
             RangeChangeVisibility::ExactInputSeparates(call) => {
@@ -2238,7 +2230,11 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                     }
                 },
             };
-            let receiver_baseline = match (receiver.as_ref(), self_type, constructors_baseline) {
+            let receiver_baseline = match (
+                receiver.as_ref(),
+                self_type,
+                constructors.and_then(ReceiverConstructors::before_change),
+            ) {
                 (Some(_current), Some(self_type), Some(baseline_constructors)) => Some(
                     receiver_call(called, self_type, &owner.name, Some(baseline_constructors))?.0,
                 ),

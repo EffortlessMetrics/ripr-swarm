@@ -53,7 +53,6 @@ fn reading(source: &str) -> Result<(bool, bool), String> {
         false,
         constructors.as_ref(),
         None,
-        None,
     );
     Ok((
         constructors.is_some(),
@@ -321,7 +320,6 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
         let receiver = ReceiverReadings {
             discriminants: None,
             constructors: constructors.as_ref(),
-            constructors_baseline: None,
             helpers: None,
             old_owner: None,
         };
@@ -356,6 +354,19 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
     Ok(())
 }
 
+/// The constructors of `source`, with the ones of `old` as their baseline.
+fn constructors_across(
+    source: &str,
+    old: &str,
+    owner: &crate::analysis::facts::FunctionSummary,
+) -> Result<ReceiverConstructors, String> {
+    let mut constructors =
+        ReceiverConstructors::beside_owner(source, owner).ok_or("constructors of the source")?;
+    let before = ReceiverConstructors::beside_owner(old, owner).ok_or("constructors before")?;
+    constructors.before = Some(Box::new(before));
+    Ok(constructors)
+}
+
 #[test]
 fn a_newly_ok_from_str_arm_does_not_hide_co_changed_size() -> Result<(), String> {
     const LIB: &str = "use std::str::FromStr;\n\npub struct Size(u32);\n\nimpl Size {\n    pub fn parse(s: &str) -> Result<Self, ()> {\n        Self::from_str(s)\n    }\n\n    pub fn size(&self) -> u32 {\n        self.0 * 10\n    }\n}\n\nimpl FromStr for Size {\n    type Err = ();\n    fn from_str(s: &str) -> Result<Self, Self::Err> {\n        match s {\n            \"m\" => Ok(Self(4)),\n            \"x\" => Ok(Self(1)),\n            _ => Err(()),\n        }\n    }\n}\n";
@@ -373,9 +384,7 @@ fn a_newly_ok_from_str_arm_does_not_hide_co_changed_size() -> Result<(), String>
         .find(|function| function.name == "size")
         .ok_or("owner")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
-    let constructors = ReceiverConstructors::beside_owner(LIB, owner).ok_or("constructors")?;
-    let baseline_constructors =
-        ReceiverConstructors::beside_owner(BASELINE, owner).ok_or("baseline constructors")?;
+    let constructors = constructors_across(LIB, BASELINE, owner)?;
     assert_eq!(
         change_is_invisible_at_receiver(
             owner,
@@ -385,7 +394,6 @@ fn a_newly_ok_from_str_arm_does_not_hide_co_changed_size() -> Result<(), String>
             ReceiverReadings {
                 discriminants: None,
                 constructors: Some(&constructors),
-                constructors_baseline: Some(&baseline_constructors),
                 helpers: None,
                 old_owner: None,
             },
@@ -417,14 +425,10 @@ fn co_changed_from_str_parse_receiver_hides_changed_size() -> Result<(), String>
         .find(|function| function.name == "size")
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
-    let constructors = ReceiverConstructors::beside_owner(SIZE_COCHANGE_LIB, owner)
-        .ok_or("constructors from current source")?;
-    let baseline_constructors = ReceiverConstructors::beside_owner(SIZE_COCHANGE_BASELINE, owner)
-        .ok_or("constructors from baseline source")?;
+    let constructors = constructors_across(SIZE_COCHANGE_LIB, SIZE_COCHANGE_BASELINE, owner)?;
     let receiver = ReceiverReadings {
         discriminants: None,
         constructors: Some(&constructors),
-        constructors_baseline: Some(&baseline_constructors),
         helpers: None,
         old_owner: None,
     };
@@ -458,14 +462,10 @@ fn co_changed_from_str_parse_receiver_hides_changed_size_through_a_let_binding()
         .find(|function| function.name == "size")
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
-    let constructors = ReceiverConstructors::beside_owner(SIZE_COCHANGE_LIB, owner)
-        .ok_or("constructors from current source")?;
-    let baseline_constructors = ReceiverConstructors::beside_owner(SIZE_COCHANGE_BASELINE, owner)
-        .ok_or("constructors from baseline source")?;
+    let constructors = constructors_across(SIZE_COCHANGE_LIB, SIZE_COCHANGE_BASELINE, owner)?;
     let receiver = ReceiverReadings {
         discriminants: None,
         constructors: Some(&constructors),
-        constructors_baseline: Some(&baseline_constructors),
         helpers: None,
         old_owner: None,
     };
