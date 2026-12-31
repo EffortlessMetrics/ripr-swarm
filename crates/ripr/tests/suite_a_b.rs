@@ -118,6 +118,8 @@ mod boundary_weak_oracle_owning_test;
 mod branch_seam_crate_qualified_20682;
 #[path = "broken_manifest_limitation.rs"]
 mod broken_manifest_limitation;
+#[path = "broken_rust_file_first_step.rs"]
+mod broken_rust_file_first_step;
 #[path = "build_env_macro_in_test.rs"]
 mod build_env_macro_in_test;
 #[path = "builder_default_override.rs"]

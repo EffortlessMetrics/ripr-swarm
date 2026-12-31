@@ -64,6 +64,7 @@ test = [
   { name = "boundary_weak_oracle_owning_test", path = "tests/boundary_weak_oracle_owning_test.rs", test = false },
   { name = "branch_seam_crate_qualified_20682", path = "tests/branch_seam_crate_qualified_20682.rs", test = false },
   { name = "broken_manifest_limitation", path = "tests/broken_manifest_limitation.rs", test = false },
+  { name = "broken_rust_file_first_step", path = "tests/broken_rust_file_first_step.rs", test = false },
   { name = "build_env_macro_in_test", path = "tests/build_env_macro_in_test.rs", test = false },
   { name = "builder_default_override", path = "tests/builder_default_override.rs", test = false },
   { name = "byte_peek_assertion", path = "tests/byte_peek_assertion.rs", test = false },
