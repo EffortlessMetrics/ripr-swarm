@@ -76,7 +76,7 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     }
     let masked = mask_comments_and_strings(assertion_text);
     let name = owner.name.as_str();
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let number_scope = std::cell::OnceCell::new();
     let number_only = std::cell::OnceCell::new();
     let mut calls = 0usize;
@@ -127,6 +127,78 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     calls > 0
 }
 
+/// #21039: whether a value the owner returned may reach `assertion` through the
+/// test's locals, so that it compares the other type's result with the
+/// owner's (`let got = m.discount(100); assert_eq!(got, f.discount(100));`).
+/// Calls shown to run another type's method are no source; every other mention
+/// of the owner is, a function value (`Meta::discount`) included. An assertion
+/// written outside the test reads names this does not follow: the answer is
+/// "may".
+pub(in crate::analysis) fn owner_result_may_reach_assertion(
+    index: &RustIndex,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    assertion: &OracleFact,
+    reaches_owner: &dyn Fn(&str) -> bool,
+) -> bool {
+    let Some(owner_type) = impl_self_type(owner) else {
+        return true;
+    };
+    if !assertion_is_written_in_test(test, assertion) {
+        return true;
+    }
+    let name = owner.name.as_str();
+    let lets = std::cell::OnceCell::new();
+    let runs_another_method = |receiver: &str| {
+        other_type_method(index, test, owner, &owner_type, receiver)
+            .is_some_and(|other| !method_may_run_owner(other, name, reaches_owner))
+            || primitive_receiver(lets.get_or_init(|| SoleLets::of_test(test)), receiver)
+                .is_some_and(|primitive| primitive_defines_method(primitive, name))
+    };
+    let is_source = |called: &str| called == name || reaches_owner(called);
+    let carrying = super::derived_value::carrying_locals(
+        &spell_owner_calls(&test.body, name, &runs_another_method),
+        &is_source,
+    );
+    super::derived_value::asserted_value_may_derive(
+        &carrying,
+        &spell_owner_calls(&assertion.text, name, &runs_another_method),
+        &is_source,
+    )
+}
+
+/// `text` with the calls of `name` that run another type's method renamed, and
+/// each mention of `name` that is not a call written as one.
+fn spell_owner_calls(text: &str, name: &str, runs_another_method: &dyn Fn(&str) -> bool) -> String {
+    let masked = mask_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut spelled = String::with_capacity(masked.len());
+    let mut from = 0;
+    for (at, _) in masked.match_indices(name) {
+        let after = &masked[at + name.len()..];
+        if masked[..at].chars().next_back().is_some_and(is_word)
+            || after.chars().next().is_some_and(is_word)
+        {
+            continue;
+        }
+        spelled.push_str(&masked[from..at]);
+        from = at + name.len();
+        let called = after.trim_start().starts_with(['(', ':']);
+        let another = called
+            && masked[..at]
+                .trim_end()
+                .strip_suffix('.')
+                .and_then(|before| receiver_expression(&masked, before.len()))
+                .is_some_and(|receiver| runs_another_method(&receiver));
+        spelled.push_str(if another { "another_method" } else { name });
+        if !called {
+            spelled.push_str("()");
+        }
+    }
+    spelled.push_str(&masked[from..]);
+    spelled
+}
+
 /// Whether every call of the owner's name in `assertion` is a method call
 /// that the receiver relation binds to one other workspace type's own
 /// inherent method, which cannot run the owner. The relation is the one
@@ -143,7 +215,7 @@ fn assertion_calls_bind_other_type(
 ) -> bool {
     let masked = mask_comments_and_strings(&assertion.text);
     let name = owner.name.as_str();
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut calls = 0usize;
     for (at, _) in masked.match_indices(name) {
         if masked[..at].chars().next_back().is_some_and(is_word)
@@ -383,7 +455,7 @@ impl SoleLets {
             *declared.entry(name.text().to_string()).or_default() += 1;
         }
         let masked_body = mask_comments_and_strings(&test.body);
-        let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+        let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
         // The start of the first whole-word mention of each word.
         let mut first_mention = std::collections::BTreeMap::<&str, usize>::new();
         let bytes = masked_body.as_bytes();
@@ -569,7 +641,7 @@ fn reads_only_numbers(lets: &SoleLets, text: &str, name: &str, result_locals: bo
     {
         return false;
     }
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let bytes = text.as_bytes();
     let mut start = 0;
     while start < bytes.len() {

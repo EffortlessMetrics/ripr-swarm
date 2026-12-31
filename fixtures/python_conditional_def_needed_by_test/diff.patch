@@ -1,0 +1,9 @@
+diff --git a/tool.py b/tool.py
+--- a/tool.py
++++ b/tool.py
+@@ -3,4 +3,4 @@
+ if sys.platform == "win32":
+ 
+     def drive(path):
+-        return path[:2]
++        return path[:1]

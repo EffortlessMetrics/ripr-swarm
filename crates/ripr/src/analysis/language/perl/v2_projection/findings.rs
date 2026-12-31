@@ -332,7 +332,10 @@ pub(in super::super) fn unowned_change_findings(
             if covered {
                 continue;
             }
-            let probe_id = format!("probe:{}:{line}:perl-unowned", file.path);
+            let probe_id = format!(
+                "probe:{}:{line}:perl-unowned",
+                crate::analysis::escape_id_path(&file.path)
+            );
             let unknown = StageEvidence::new(
                 StageState::Unknown,
                 RiprConfidence::Low,
@@ -394,6 +397,7 @@ pub(in super::super) fn unowned_change_findings(
                 superseded_alignment_reason: None,
                 source_currentness: perl_lines_currentness(sources, changed_files, file, line..=line),
                 base_line: None,
+                base_file: None,
             });
         }
     }
@@ -947,6 +951,7 @@ pub(in super::super) fn packet_to_findings_with_currentness(
             // the disposition stays the explicit unknown (#3280).
             source_currentness: currentness(file, change),
             base_line: None,
+            base_file: None,
         });
     }
 

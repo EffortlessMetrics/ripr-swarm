@@ -199,8 +199,9 @@ pub(super) fn holds_a_whole_test(line: &str, source: &str) -> bool {
     found && places.is_empty()
 }
 
-/// Whether `<` reads `literal`: both versions of `None < None` raise.
-fn has_an_order(literal: &str) -> bool {
+/// Whether ordering operators are defined for this scalar literal spelling.
+/// Both versions of `None < None` raise `TypeError`.
+pub(super) fn has_an_order(literal: &str) -> bool {
     canonical_decimal(literal).is_some()
         || bool_as_decimal(literal).is_some()
         || python_string_literal_value(literal).is_some()
