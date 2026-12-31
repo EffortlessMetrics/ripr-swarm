@@ -14,6 +14,9 @@ use oxc_ast::ast::{
 
 mod whole_export_const;
 
+mod named_default_class;
+pub(crate) use named_default_class::class_exported_as_default_too;
+
 #[cfg_attr(
     not(test),
     allow(
