@@ -297,7 +297,9 @@ pub(super) fn another_test_may_run_owner(
                         && !(handed.callers_only_compute() && only_runs(text, &names))
                         && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
                 }
-                Some((_, reads)) if by_name => owner_call_left_unread(text, &owner.name, &[&owner.name], reads),
+                Some((_, reads)) if by_name => {
+                    owner_call_left_unread(text, &owner.name, &[&owner.name], reads)
+                }
                 Some((_, reads)) => {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     owner_call_left_unread(text, &owner.name, &names, reads)
