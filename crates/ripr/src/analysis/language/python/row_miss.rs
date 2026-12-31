@@ -72,6 +72,7 @@
 use super::admission::PythonAssertionAdmission;
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::boundary::python_row_boundary_omission;
+use super::method_result_local::is_condition_line;
 use super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
 use super::row_discriminator_coverage::evaluate_row_discriminator_coverage;
 use super::row_reach::row_cannot_reach_owner;
@@ -185,15 +186,23 @@ pub(super) fn annotate_row_misses(
 }
 
 /// The first row whose own strong assertion ripr could not confirm or rule out.
-/// An assertion recovered from a helper the test calls is left out: its row
+/// When the changed line is a branch condition, that includes a strong row
+/// without a reason: the branch may change anything the test reads later, and
+/// ripr has not shown that this assertion misses it. An assertion recovered from a helper the test calls is left out: its row
 /// shows the helper call, and the finding keeps its plain request (#22151).
 pub(super) fn unconfirmed_strong_row<'a>(
     rows: &'a [RelatedTest],
     candidates: &[PythonRelatedCandidate<'_>],
+    line_text: &str,
 ) -> Option<&'a RelatedTest> {
+    let changes_a_branch = is_condition_line(line_text);
     rows.iter().zip(candidates).find_map(|(row, candidate)| {
         (row.oracle_strength == OracleStrength::Strong
-            && row.miss == Some(RelatedTestMiss::ObservationUnconfirmed)
+            && match row.miss {
+                Some(RelatedTestMiss::ObservationUnconfirmed) => true,
+                None => changes_a_branch && candidate.relation.uses_oracle(),
+                Some(_) => false,
+            }
             && selected_assertion(row, candidate)
                 .is_some_and(|assertion| !assertion.helper_origin.is_helper()))
         .then_some(row)

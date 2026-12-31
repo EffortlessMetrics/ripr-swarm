@@ -5203,10 +5203,11 @@ fn classify_change_for_owner_inner<'a>(
         },
         alignment_prep,
     );
-    // The rows just said which strong assertion ripr could not judge. The
-    // reason must not claim that same assertion misses the output (#22151).
+    // The rows just said which strong assertion ripr could not judge, and a
+    // changed condition can reach any assertion. The reason must not claim
+    // that such an assertion misses the output (#22151).
     if missing.first() == Some(&output_not_observed_missing(owner))
-        && let Some(row) = unconfirmed_strong_row(&related, &related_candidates)
+        && let Some(row) = unconfirmed_strong_row(&related, &related_candidates, line_text)
     {
         missing[0] = format!(
             "A strong Python oracle reaches `{}`, but {}. Break the changed line and run `{}` ({}:{}); if it still passes, check that a test runs `{}`, and add an assertion that fails when the line is wrong.",
