@@ -586,6 +586,7 @@ test = [
   { name = "python_parse_nesting", path = "tests/python_parse_nesting.rs", test = false },
   { name = "python_patch_of_another_function", path = "tests/python_patch_of_another_function.rs", test = false },
   { name = "python_patched_class_receivers", path = "tests/python_patched_class_receivers.rs", test = false },
+  { name = "python_patched_mock_calls", path = "tests/python_patched_mock_calls.rs", test = false },
   { name = "python_plain_case_base", path = "tests/python_plain_case_base.rs", test = false },
   { name = "python_preview_refusal_circle", path = "tests/python_preview_refusal_circle.rs", test = false },
   { name = "python_project_of_named_test", path = "tests/python_project_of_named_test.rs", test = false },

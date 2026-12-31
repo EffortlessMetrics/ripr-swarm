@@ -110,6 +110,8 @@ mod python_parse_nesting;
 mod python_patch_of_another_function;
 #[path = "python_patched_class_receivers.rs"]
 mod python_patched_class_receivers;
+#[path = "python_patched_mock_calls.rs"]
+mod python_patched_mock_calls;
 #[path = "python_plain_case_base.rs"]
 mod python_plain_case_base;
 #[path = "python_preview_refusal_circle.rs"]
