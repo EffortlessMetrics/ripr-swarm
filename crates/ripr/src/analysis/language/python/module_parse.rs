@@ -20,23 +20,39 @@
 //! Long-lived threads (each rayon worker, the editor analysis thread) keep
 //! theirs between runs, so the process-wide ceiling is that times the number
 //! of threads that parse Python.
+//!
+//! A diff run also shares its larger modules between threads ([`run_trees`]).
 
 use super::parse_budget::nesting_budget_reason;
-use rustpython_parser::{Mode, ast::Mod, parse};
+use rustpython_parser::{
+    Mode,
+    ast::{Mod, Stmt},
+    parse,
+};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use std::path::Path;
-use std::rc::Rc;
+use std::sync::Arc;
+
+/// The statements of a parsed module.
+pub(super) fn module_body(module: &Mod) -> Option<&[Stmt]> {
+    match module {
+        Mod::Module(module) => Some(module.body.as_slice()),
+        _ => None,
+    }
+}
 
 /// The shared result of one module parse: the tree, or the refusal text.
-pub(super) type SharedModuleParse = Result<Rc<Mod>, String>;
+pub(super) type SharedModuleParse = Result<Arc<Mod>, String>;
 
 /// Most texts the memo holds on one thread before it is cleared.
 const MEMO_ENTRIES: usize = 256;
 
 /// Most source bytes the memo keys hold on one thread before it is cleared.
 const MEMO_SOURCE_BYTES: usize = 2 * 1024 * 1024;
+
+pub(super) mod run_trees;
 
 /// Texts larger than this bypass the memo (parsed on every call).
 const MEMO_TEXT_BYTES: usize = 1024 * 1024;
@@ -58,14 +74,17 @@ thread_local! {
 /// parse that is not a module, exactly as an unmemoized parse would.
 pub(super) fn parse_module_shared(path: &Path, source: &str) -> SharedModuleParse {
     if source.len() > MEMO_TEXT_BYTES {
-        return parse_module_uncached(path, source).map(Rc::new);
+        return parse_module_uncached(path, source).map(Arc::new);
+    }
+    if let Some(kept) = run_trees::parsed(path, source) {
+        return kept;
     }
     if let Some(hit) = MODULE_PARSE_MEMO.with(|memo| memo.borrow().entries.get(source).cloned()) {
         return hit;
     }
     // Parse outside the borrow: nothing in the parse re-enters the memo, but
     // a borrow held across it would turn any future re-entry into a panic.
-    let parsed = parse_module_uncached(path, source).map(Rc::new);
+    let parsed = parse_module_uncached(path, source).map(Arc::new);
     MODULE_PARSE_MEMO.with(|memo| {
         let mut memo = memo.borrow_mut();
         if memo.entries.len() >= MEMO_ENTRIES

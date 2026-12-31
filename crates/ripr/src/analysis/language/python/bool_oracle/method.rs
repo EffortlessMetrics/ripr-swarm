@@ -57,6 +57,8 @@ pub(in crate::analysis::language::python) use runtime_rewrite::closure_fact_read
 pub(in crate::analysis::language::python) use runtime_rewrite::mark_repair_blocked_by_runtime_rewrite;
 
 use super::super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
+use super::super::module_parse::run_trees::Handoff;
+use super::super::module_parse::{module_body, parse_module_shared};
 use super::super::oracles::is_literal_constructor_call;
 use super::super::{
     PythonAssertion, PythonBareBoolCall, PythonBoolReceiver, PythonOwner, PythonTest,
@@ -69,7 +71,7 @@ use crate::domain::OwnerKind;
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
-use std::{collections::BTreeMap, collections::BTreeSet, path::Path, path::PathBuf};
+use std::{collections::BTreeMap, collections::BTreeSet, path::Path, path::PathBuf, sync::Arc};
 
 /// Text in a test function that can change an object's class or its attributes
 /// behind the construction the credit trusts.
@@ -534,7 +536,7 @@ fn imported_files<'a>(
 /// A file that does not parse contributes no imports.
 fn import_closure<'a>(
     start: &Path,
-    parsed: &mut BTreeMap<PathBuf, Option<(Mod, &'a str)>>,
+    parsed: &mut ParsedModules<'a>,
     read_source: &impl Fn(&Path) -> Option<&'a str>,
 ) -> Vec<PathBuf> {
     let mut order = vec![start.to_path_buf()];
@@ -575,13 +577,13 @@ fn parse_ahead<'a>(
         .filter(|file| !parsed.contains_key(*file))
         .map(|file| (file, read_source(file)))
         .collect();
-    let token = crate::analysis::cancellation::current_token();
-    let modules: Vec<(PathBuf, Option<(Mod, &'a str)>)> = missing
+    let handoff = Handoff::from_this_thread();
+    let modules: Vec<(PathBuf, Option<ParsedModule<'a>>)> = missing
         .par_iter()
         .map(|(file, source)| {
-            crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
+            handoff.run(|| {
                 let module = source
-                    .and_then(|source| Some((parse_module_result(file, source).ok()?, source)));
+                    .and_then(|source| Some((parse_module_shared(file, source).ok()?, source)));
                 ((*file).clone(), module)
             })
         })
@@ -589,14 +591,16 @@ fn parse_ahead<'a>(
     parsed.extend(modules);
 }
 
-type ParsedModules<'a> = BTreeMap<PathBuf, Option<(Mod, &'a str)>>;
+/// A module and its source.
+type ParsedModule<'a> = (Arc<Mod>, &'a str);
+pub(super) type ParsedModules<'a> = BTreeMap<PathBuf, Option<ParsedModule<'a>>>;
 
 fn loaded_module<'p, 'a>(
     parsed: &'p ParsedModules<'a>,
     file: &Path,
 ) -> Option<(&'p [Stmt], &'a str)> {
     match parsed.get(file) {
-        Some(Some((Mod::Module(module), source))) => Some((module.body.as_slice(), *source)),
+        Some(Some((module, source))) => Some((module_body(module)?, *source)),
         _ => None,
     }
 }
@@ -1366,7 +1370,7 @@ pub(super) fn credits_method_call<'a, 'o>(
     call: &PythonBareBoolCall,
     receiver: &PythonBoolReceiver,
     read_source: &impl Fn(&Path) -> Option<&'a str>,
-    parsed: &mut BTreeMap<PathBuf, Option<(Mod, &'a str)>>,
+    parsed: &mut ParsedModules<'a>,
     checks: &mut MethodChecks,
 ) -> bool {
     let Some((owner, class_name)) = unique_method_owner(test, owners, call, receiver) else {
@@ -1408,17 +1412,17 @@ pub(super) fn credits_method_call<'a, 'o>(
 
 /// The parsed statements and source of `path`, parsed once per call.
 fn parsed_module<'p, 'a>(
-    parsed: &'p mut BTreeMap<PathBuf, Option<(Mod, &'a str)>>,
+    parsed: &'p mut ParsedModules<'a>,
     path: &Path,
     read_source: &impl Fn(&Path) -> Option<&'a str>,
 ) -> Option<(&'p [Stmt], &'a str)> {
     let entry = parsed.entry(path.to_path_buf()).or_insert_with(|| {
         let source = read_source(path)?;
-        let module = parse_module_result(path, source).ok()?;
+        let module = parse_module_shared(path, source).ok()?;
         Some((module, source))
     });
     match entry {
-        Some((Mod::Module(module), source)) => Some((module.body.as_slice(), *source)),
+        Some((module, source)) => Some((module_body(module)?, *source)),
         _ => None,
     }
 }

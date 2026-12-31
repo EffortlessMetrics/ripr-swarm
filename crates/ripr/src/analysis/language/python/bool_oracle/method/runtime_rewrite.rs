@@ -10,6 +10,7 @@
 use super::super::super::PythonOwner;
 use super::super::super::module_constants::visit_statements;
 use super::super::super::module_parse::parse_module_shared;
+use super::super::super::module_parse::run_trees::Handoff;
 use super::{
     MAX_RUNTIME_CLOSURE_FILES, all_entries, import_bases, is_dunder, module_candidates,
     writes_attribute,
@@ -204,14 +205,10 @@ fn read_ahead<'a>(
         .iter()
         .filter(|file| !memo.contains_key(*file))
         .collect();
-    let token = crate::analysis::cancellation::current_token();
+    let handoff = Handoff::from_this_thread();
     let read: Vec<Option<ClosureFileFacts>> = missing
         .par_iter()
-        .map(|file| {
-            crate::analysis::cancellation::with_optional_token(token.as_ref(), || {
-                read_closure_facts(file, read_source)
-            })
-        })
+        .map(|file| handoff.run(|| read_closure_facts(file, read_source)))
         .collect();
     #[cfg(test)]
     CLOSURE_FACT_READS.with(|count| count.set(count.get() + read.iter().flatten().count()));

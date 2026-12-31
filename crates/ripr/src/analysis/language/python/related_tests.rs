@@ -258,6 +258,8 @@ pub(super) struct RelatedCandidateMemo<'a> {
     dunder_index: Option<Rc<DunderOwnerIndex>>,
     cross_module_over_cap: HashMap<OwnerKey, bool>,
     caller_chain_cut: HashMap<OwnerKey, bool>,
+    /// The file last asked about and where its owners stand (#20592).
+    file_owners: Option<(PathBuf, std::ops::Range<usize>)>,
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
     alignment_lookup: Option<Rc<TestLookup<'a>>>,
     table_readers: super::table_readers::TableReaderMemo,
@@ -372,6 +374,28 @@ impl<'a> RelatedCandidateMemo<'a> {
         file: &Path,
     ) -> Rc<super::membership_activation::MembershipSites> {
         Rc::clone(self.membership.entry(file.to_owned()).or_default())
+    }
+
+    /// [`owners_around`](super::workspace::owners_around) of `file`, found
+    /// once for all its changed lines (#20592). `owners` is the run's list.
+    pub(super) fn owners_around<'o>(
+        &mut self,
+        file: &Path,
+        owners: &'o [PythonOwner],
+    ) -> &'o [PythonOwner] {
+        if let Some((kept, range)) = &self.file_owners
+            && kept == file
+            && let Some(run) = owners.get(range.clone())
+        {
+            return run;
+        }
+        let run = super::workspace::owners_around(file, owners);
+        let start = run
+            .first()
+            .and_then(|first| owners.iter().position(|owner| std::ptr::eq(owner, first)))
+            .unwrap_or(0);
+        self.file_owners = Some((file.to_path_buf(), start..start + run.len()));
+        run
     }
 }
 

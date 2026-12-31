@@ -40,6 +40,34 @@ pub(super) fn owner_for_changed_line<'a>(
         .min_by_key(|owner| (owner.span_width(), owner.specificity_rank()))
 }
 
+/// The shortest run of `owners` that holds every owner of `file`, in any of
+/// its spellings. The owners of a file are collected together, so a lookup by
+/// line that would read every function of the project reads one file's
+/// (#20592). Another file's owner inside the run is harmless: each lookup
+/// still compares the file.
+pub(super) fn owners_around<'a>(file: &Path, owners: &'a [PythonOwner]) -> &'a [PythonOwner] {
+    #[cfg(test)]
+    OWNER_RUN_SCANS.with(|count| count.set(count.get() + 1));
+    let wanted = normalized_path(file);
+    let name = last_path_segment(&wanted);
+    let of_file = |owner: &PythonOwner| {
+        owner.file.as_path() == file
+            || last_path_segment(&owner.file.to_string_lossy()) == name
+                && normalized_path(&owner.file) == wanted
+    };
+    let Some(first) = owners.iter().position(of_file) else {
+        return &[];
+    };
+    let last = owners.iter().rposition(of_file).unwrap_or(first);
+    owners.get(first..=last).unwrap_or(owners)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whole-list scans by [`owners_around`] on this thread.
+    pub(super) static OWNER_RUN_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The text after the last `/` or `\` of a path spelling. Replacing `\`
 /// with `/` and stripping leading `./` (what [`normalized_path`] does) keeps
 /// it, so two spellings with different last segments never normalize equal.
