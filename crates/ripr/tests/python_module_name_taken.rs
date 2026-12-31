@@ -191,6 +191,11 @@ fn a_name_that_still_holds_the_module_keeps_its_credit() -> Result<(), String> {
             "",
             "import sys\nif sys.version_info < (3, 0):\n    from fastpkg import core\nelse:\n    from . import core\n",
         ),
+        (
+            MODULE,
+            "",
+            "import sys\nif sys.version_info < (3, 0):\n    from fakes import core\nelse:\n    from . import core\n",
+        ),
     ] {
         let class = class_of(import, lines, package)?;
         if class != "exposed" {
