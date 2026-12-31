@@ -1,0 +1,12 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -8,7 +8,7 @@ def look_up(names, host):
+ 
+ 
+ def check_host(names, host):
+-    plain = host.strip("[]")
++    plain = host.strip("[]x")
+     if is_address(plain):
+         host = plain
+     look_up(names, host)

@@ -627,7 +627,9 @@ impl<'m, 'a> Run<'m, 'a> {
                 Stmt::Break(_) => return Some(Exit::Broke),
                 Stmt::Continue(_) => return Some(Exit::Continued),
                 Stmt::Expr(expression) => {
-                    if !matches!(expression.value.as_ref(), Expr::Constant(_)) {
+                    if self.calls_own_function(&expression.value) {
+                        self.local_value(&expression.value, names, locals)?;
+                    } else if !matches!(expression.value.as_ref(), Expr::Constant(_)) {
                         self.grow(&expression.value, names, locals)?;
                     }
                 }
@@ -640,6 +642,14 @@ impl<'m, 'a> Run<'m, 'a> {
             }
         }
         Some(Exit::Through)
+    }
+
+    /// `check(x)` as a statement. A function of the module that changes what it
+    /// is given is not read, so all it can do is raise.
+    fn calls_own_function(&self, expression: &Expr) -> bool {
+        matches!(expression, Expr::Call(call)
+            if matches!(call.func.as_ref(), Expr::Name(name)
+                if self.module.functions.contains_key(name.id.as_str())))
     }
 
     /// The items a loop walks over. A generator reads its names while the loop

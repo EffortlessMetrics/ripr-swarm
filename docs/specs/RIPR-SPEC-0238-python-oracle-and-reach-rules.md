@@ -3860,8 +3860,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     changed default. The message names one call with its value, and asks for a
     nearby input that returned two different values. The search varies one
     argument, by the literals of the line and the other arguments, and once more
-    with a `bool` argument turned over. When ripr finds no such
-    input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
+    with a `bool` argument turned over. A text argument also takes texts put
+    together from the short literals of the line, the function and the helpers it
+    calls (#23330): `host.strip("[]")` made `host.strip("[]x")` shows only for a
+    host that passes the `host.count(":") > 1` further on as well. When ripr
+    finds no such input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
     stays: the edit may change no result, and then no test could notice it.
 
     The function's assignments, `if` statements, loops, comprehensions and
