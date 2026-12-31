@@ -868,7 +868,9 @@ the function, token for token:
   new, and `true` when the added condition guards code that ran before. Two
   guards added together leave it unknown, because the other one still answers;
 - for a changed constant, the consumer's comparison with the old literal,
-  when the consuming function did not change.
+  when the consuming function did not change. `ripr check` then prints the
+  `--kind predicate` stub, also where the comparison decides a returned value
+  (#22282).
 
 Every other constant the function reads must be unchanged as well, through the
 constants and `const fn`s it is made of, its imports and the diff's other files.
