@@ -68,6 +68,8 @@ mod typescript_collapsed_observation;
 mod typescript_collapsed_ternary;
 #[path = "typescript_default_applied.rs"]
 mod typescript_default_applied;
+#[path = "typescript_default_export_factory.rs"]
+mod typescript_default_export_factory;
 #[path = "typescript_default_export_spy.rs"]
 mod typescript_default_export_spy;
 #[path = "typescript_default_spy_note.rs"]
