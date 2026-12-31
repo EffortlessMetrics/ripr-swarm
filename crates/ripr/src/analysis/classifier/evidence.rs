@@ -40,6 +40,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::analysis::classify::{paired_panic_guard, panic_guard_summary};
+
 /// Evidence line for a finding kept out of `reachable_unrevealed` because its
 /// related tests are proximity guesses and a production caller chain leads to
 /// a function tests call (#12900).
@@ -3609,6 +3611,25 @@ impl ClassifiedProbeEvidence {
                 .as_ref()
                 .unwrap_or(context.boundary_probe()),
         };
+        // #20216: `if !thr(100) { panic!(..) }` is the boundary check itself.
+        // It is read only where the comparison is the owner's one exit and
+        // one changed line, for the `return_value` finding and the predicate
+        // finding on the same line alike.
+        let panic_guard = || {
+            let mut returned = context.probe.clone();
+            returned.family = ProbeFamily::ReturnValue;
+            context.owner_sole_change.as_ref()?;
+            owner_return_pin
+                .as_ref()
+                .filter(|pin| pin.is_unconditional_boolean_tail())?;
+            paired_panic_guard(
+                &returned_comparison_view(&returned)?,
+                context.owner_fn?,
+                &test_summaries,
+                context.index,
+                pin_syntax,
+            )
+        };
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
@@ -3855,11 +3876,18 @@ impl ClassifiedProbeEvidence {
                     }),
                 context.index,
             ) {
-            StageEvidence::new(
-                StageState::Weak,
-                Confidence::Medium,
-                same_test_pairing_missing_summary(),
-            )
+            match panic_guard() {
+                Some(guard) => StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    panic_guard_summary(&guard),
+                ),
+                None => StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    same_test_pairing_missing_summary(),
+                ),
+            }
         } else {
             discriminate
         };
