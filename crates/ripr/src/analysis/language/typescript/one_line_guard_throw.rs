@@ -677,15 +677,15 @@ impl<'a> Visit<'a> for Tampers {
                     params.items.len() + usize::from(params.rest.is_some()) > 0
                 });
         }
-        let expect = |object: &Expression<'_>| matches!(object, Expression::Identifier(id) if id.name == "expect");
+        let is_expect = |object: &Expression<'_>| matches!(object, Expression::Identifier(id) if id.name == "expect");
         // The object still to walk, when the callee is one of the calls that
         // stays with its own test.
         let own = match &call.callee {
             Expression::StaticMemberExpression(member) => {
                 let name = member.property.name.as_str();
                 let negated = matches!(&member.object, Expression::StaticMemberExpression(not)
-                    if not.property.name == "not" && expect(&not.object));
-                if negated || expect(&member.object) && OWN_TEST_MEMBERS.contains(&name) {
+                    if not.property.name == "not" && is_expect(&not.object));
+                if negated || is_expect(&member.object) && OWN_TEST_MEMBERS.contains(&name) {
                     Some(None)
                 } else {
                     (name == "expect").then_some(Some(&member.object))
@@ -699,7 +699,7 @@ impl<'a> Visit<'a> for Tampers {
                 self.visit_expression(object);
             }
         }
-        if own.is_some() || expect(&call.callee) {
+        if own.is_some() || is_expect(&call.callee) {
             for argument in &call.arguments {
                 self.visit_argument(argument);
             }
