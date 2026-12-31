@@ -8,10 +8,24 @@ const QUEUE: &str = "export class Q {\n  waiting = new Set<{ gone?: boolean }>()
 fn class_of(
     label: &str,
     source: &str,
-    (old_line, new_line): (&str, &str),
+    edit: (&str, &str),
     body: &str,
 ) -> Result<ExposureClass, String> {
+    class_beside(label, source, edit, body, &[])
+}
+
+/// [`class_of`] with more files in the project.
+fn class_beside(
+    label: &str,
+    source: &str,
+    (old_line, new_line): (&str, &str),
+    body: &str,
+    files: &[(&str, &str)],
+) -> Result<ExposureClass, String> {
     let root = ts_unique_tempdir(label)?;
+    for (path, text) in files {
+        ts_write_file(&root.join(path), text)?;
+    }
     ts_write_file(&root.join("src/lib.ts"), source)?;
     let data = if body.contains("emptied") {
         "import { emptied } from \"./data\";\n"
@@ -121,6 +135,70 @@ fn a_call_that_returns_nothing_shows_no_field_it_wrote() -> Result<(), String> {
     ] {
         let class = class_of(label, source, edit, size)?;
         assert_eq!(class, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
+/// The changed file loads the code that reads the field (review of #23401).
+#[test]
+fn a_loaded_module_may_read_the_field() -> Result<(), String> {
+    let edit = ("      task.gone = false;", "      task.gone = true;");
+    let body = "const q = new Q();\n  q.add();\n  expect((q.clear(), q.pending())).toBe(0);";
+    let pending = |import: &str, reads: &str| {
+        let method =
+            format!("  pending(): number {{\n    return {reads};\n  }}\n  clear(): void {{");
+        format!("{import}{}", QUEUE.replace("  clear(): void {", &method))
+    };
+    let reader = "export const left = (all: Iterable<{ gone?: boolean }>): number => [...all].filter((job) => !job.gone).length;\n";
+    let counter = "export const left = (all: Set<unknown>): number => all.size;\n";
+    let manifest = "{ \"dependencies\": { \"lodash\": \"^4.0.0\" } }";
+    let helper = pending("import { left } from \"./count\";\n", "left(this.waiting)");
+    let alias = pending("import { left } from \"#count\";\n", "left(this.waiting)");
+    let package = pending("import { size } from \"lodash\";\n", "size(this.waiting)");
+    let typed = pending("import type { Job } from \"./job\";\n", "this.waiting.size");
+    for (label, source, files, expected) in [
+        (
+            "void-reader",
+            &helper,
+            vec![("src/count.ts", reader)],
+            ExposureClass::Exposed,
+        ),
+        (
+            "void-reader-behind",
+            &helper,
+            vec![
+                ("src/count.ts", "export { left } from \"./all\";\n"),
+                ("src/all.ts", reader),
+            ],
+            ExposureClass::Exposed,
+        ),
+        (
+            "void-counter",
+            &helper,
+            vec![("src/count.ts", counter)],
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "void-alias",
+            &alias,
+            vec![("src/count.ts", reader)],
+            ExposureClass::Exposed,
+        ),
+        (
+            "void-package",
+            &package,
+            vec![("package.json", manifest)],
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "void-type",
+            &typed,
+            vec![("src/job.ts", "export type Job = { gone?: boolean };\n")],
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let class = class_beside(label, source, edit, body, &files)?;
+        assert_eq!(class, expected, "{label}");
     }
     Ok(())
 }

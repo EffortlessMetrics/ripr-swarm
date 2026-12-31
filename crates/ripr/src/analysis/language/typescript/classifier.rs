@@ -324,7 +324,14 @@ pub(crate) fn ts_candidate_changed_sink_observation(
     let owner_name = owner.name.as_str();
     let change_facts = super::exact_actual_guard::change_facts(line_text, changed_fields);
     let void_owner_write = matches!(probe_shape.family, ProbeFamily::FieldConstruction)
-        .then(|| super::void_owner_write::VoidOwnerWrite::read(line_text, owner, workspace_root))
+        .then(|| {
+            super::void_owner_write::VoidOwnerWrite::read(
+                line_text,
+                owner,
+                alias_map,
+                workspace_root,
+            )
+        })
         .flatten();
     // Apply the guard to effect families (SideEffect / CallDeletion) and value
     // families (ReturnValue / FieldConstruction). All other families keep the

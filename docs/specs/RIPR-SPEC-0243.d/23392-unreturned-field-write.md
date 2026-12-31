@@ -8,10 +8,12 @@ only when something may show the field:
 
 - the test file names it, compares with an imported value, uses a snapshot or
   loads another module of the workspace;
-- other code of the function's file reads it (`pending()` counts the jobs that
-  are not `gone`), or that file spreads an object or hands one to `JSON`,
+- other code of the function's file, or of a module that file loads directly or
+  through others, reads it (`pending()` counts the jobs that
+  are not `gone`), or such a file spreads an object or hands one to `JSON`,
   `Object` or `structuredClone`. A type member and another plain write of the
-  field are no read.
+  field are no read. An import that leads neither to a file nor to a declared
+  package counts as a reader.
 
 The rule reads one plain `=` to a field of a local or
 module name of the changed function's file. A field of `this`, a field of a

@@ -3,4 +3,5 @@
 id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/src/analysis/language/typescript/tests/unreturned_field_write_tests.rs::a_call_that_returns_nothing_shows_no_field_it_wrote",
+  "crates/ripr/src/analysis/language/typescript/tests/unreturned_field_write_tests.rs::a_loaded_module_may_read_the_field",
 ]
