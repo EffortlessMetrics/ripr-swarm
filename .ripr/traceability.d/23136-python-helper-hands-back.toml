@@ -1,0 +1,11 @@
+# A helper of the test file that only hands one call back (#23136).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/apart_definitions_tests.rs::a_helper_that_hands_the_result_back_is_read_as_the_call",
+  "crates/ripr/src/analysis/language/python/helper_inline/handed_back/tests.rs::a_call_that_could_mean_something_else_stays",
+  "crates/ripr/src/analysis/language/python/helper_inline/handed_back/tests.rs::a_helper_that_hands_one_call_back_reads_as_that_call",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/helper_inline/handed_back.rs::write_out",
+]

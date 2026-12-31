@@ -289,3 +289,42 @@ fn a_changed_number_is_judged_beside_a_class_and_other_tests() -> Result<(), Str
     assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }
+
+/// #23136: the helper is read as the call it hands back, so it earns what the
+/// call written by hand earns, beside a class too.
+#[test]
+fn a_helper_that_hands_the_result_back_is_read_as_the_call() -> Result<(), String> {
+    let module = "def total(size):\n    return size % 4\n\n\nclass Box:\n    def left(self):\n        return 1\n";
+    let run = "\n\n\ndef run(size):\n    return total(size)\n";
+    for (body, helper, class) in [
+        ("assert total(3) == 3", "", ExposureClass::Exposed),
+        ("assert run(3) == 3", run, ExposureClass::Exposed),
+        (
+            "got = run(3)\n    assert got == 3",
+            run,
+            ExposureClass::Exposed,
+        ),
+        ("assert run(1) == 1", run, ExposureClass::WeaklyExposed),
+        (
+            "assert run(3) is not None",
+            run,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert run(3) == 1",
+            "\n\n\ndef run(size):\n    return total(1)\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert run(3) == 0",
+            "\n\n\ndef run(size):\n    return total(size) - total(size)\n",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let test = format!("    {body}{helper}\n");
+        let tests = [("total", test.as_str())];
+        let got = classify_edit(module, ("% 4", "% 3"), &tests)?;
+        assert_eq!(got, class, "{test}");
+    }
+    Ok(())
+}
