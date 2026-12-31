@@ -17,10 +17,10 @@ use super::super::boundary::{
     strong_owner_call_rows_with_gaps, unrebound_constants, weaker_owner_call_rows,
 };
 use super::super::related_tests::PythonRelatedCandidate;
+use super::Module;
 use super::methods::{Arguments, Given};
 use super::telling_input::telling_input;
 use super::witness::{WitnessSite, literal, may_replace, with_versions};
-use super::Module;
 use crate::analysis::language::python::OwnerKind;
 use crate::analysis::language::python::PythonTest;
 use crate::analysis::language::python::constant_arithmetic::RunOwnersAndTests;
@@ -62,10 +62,7 @@ fn row_given(owner: &PythonOwner, row: &CallRow, init_owner: bool) -> Option<Giv
             call: (Vec::new(), Vec::new()),
         }
     } else {
-        Given {
-            object: None,
-            call,
-        }
+        Given { object: None, call }
     })
 }
 
@@ -230,8 +227,7 @@ pub(in crate::analysis::language::python) fn same_outcome_evidence(
             let new_condition = branch_condition(new_line)?;
             (old_condition == new_condition).then(|| old_condition.to_string())
         })?;
-        let default =
-            "every strong related call gets the same observable outcome on both versions";
+        let default = "every strong related call gets the same observable outcome on both versions";
         let results_text = telling_input(owner, (old_module, new_module), &given, changed)
             .and_then(|found| found.shown.map(|(_, results)| results))
             .unwrap_or_else(|| default.to_string());

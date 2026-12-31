@@ -411,4 +411,3 @@ fn a_body_outside_the_model_returns_nothing() {
     let rows = UNREAD_BODIES.iter().map(|body| (body.to_string(), None));
     assert_eq!(wrong(rows), Vec::<String>::new());
 }
-
