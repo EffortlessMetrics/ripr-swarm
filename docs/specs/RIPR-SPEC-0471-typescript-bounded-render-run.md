@@ -96,8 +96,8 @@ The run knows a small subset of the language and of React:
 - `toBeGreaterThan`, `toBeLessThan` and their `OrEqual` forms;
 - assignments to local variables and to `ref.current`, `switch`, `for (.. of ..)`;
 - `new Set(..)` and `new Map(..)` with `add`, `set`, `get`, `has`, `delete`, `clear` and
-  `size`. A test that reads a list or collection made once for the whole file stops
-  the run when an earlier test may have changed it;
+  `size`. A collection made once for the whole file is known only when no code
+  the run can reach may change it, like any object;
 - `beforeEach`, `beforeAll` and constants around the test.
 
 A role query is answered for the common roles, and only when nothing on the page
