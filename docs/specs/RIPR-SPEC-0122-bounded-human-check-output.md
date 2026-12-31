@@ -2084,6 +2084,12 @@ drill-in targets the first printed record. The terminal stays `stop=`; `limit=`
 names what ripr could not establish, never a runtime outcome or a value to
 assert.
 
+An incomplete analysis prints the same records (#21275): one test title ripr
+cannot index makes a run incomplete, and the changed lines are still where to
+look. The terminal is then
+`stop=analysis incomplete; retained findings are advisory, not a complete result`,
+never `open=`, and no repair start is offered.
+
 ### Owner Lines On Every Agent Record
 
 Every `check --format agent` record (gap, `open=` limited, and `stop=` limited
@@ -2097,6 +2103,7 @@ owner and nothing else; it adds no verdict.
 
 ## Test Mapping
 
+- `crates/ripr/src/output/human/agent_tests.rs::agent_incomplete_run_lists_its_limited_rows` — #21275: an incomplete run lists its limited rows, bounded, under the incomplete terminal.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::removed_lines_name_their_static_evidence` — #15335 positive: removed lines name their class counts.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::a_moved_line_keeps_the_earlier_wording` — #15335 negative: a moved line keeps the generic base-side line.
 - `crates/ripr/src/output/human/triage/removal_action/tests.rs::unresolved_or_empty_sets_keep_the_earlier_wording` — #15335 negative: unresolved currentness and empty sets.
