@@ -14,12 +14,12 @@ mod python_20389_python_field_default_credit;
 mod python_20393_python_early_raise_call_branch;
 #[path = "python_argument_raise_first.rs"]
 mod python_argument_raise_first;
+#[path = "python_argument_write_read.rs"]
+mod python_argument_write_read;
 #[path = "python_bom_source.rs"]
 mod python_bom_source;
 #[path = "python_case_variant_sibling.rs"]
 mod python_case_variant_sibling;
-#[path = "python_changed_argument_read.rs"]
-mod python_changed_argument_read;
 #[path = "python_closure_argument.rs"]
 mod python_closure_argument;
 #[path = "python_collection_selection.rs"]
