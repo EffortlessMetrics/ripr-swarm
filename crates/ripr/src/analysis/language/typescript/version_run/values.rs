@@ -3,7 +3,7 @@
 //! primitive gives `None`, and the reader stops there.
 
 use super::budget;
-use super::collections::Collection;
+use super::collections::{Collection, Passing};
 use super::pattern::Pattern;
 use oxc_span::ContentEq;
 use std::cmp::Ordering;
@@ -68,7 +68,7 @@ pub(super) enum Value<'a> {
     /// A `Map` or a `Set`.
     Keyed(Rc<Collection<'a>>),
     /// What `keys()`, `values()` or `entries()` gives, to be run through once.
-    Iterated(Rc<Vec<Value<'a>>>, Rc<Collection<'a>>),
+    Iterated(Rc<Passing<'a>>),
     /// The `arguments` of a call.
     Args(Rc<Vec<Value<'a>>>),
     Regex(Rc<Pattern>),
@@ -97,7 +97,7 @@ pub(super) enum Value<'a> {
 }
 
 /// The built-ins read by name; anything else unbound is not read.
-const BUILTINS: [&str; 81] = [
+const BUILTINS: [&str; 83] = [
     "Math",
     "Math.min",
     "Math.max",
@@ -114,6 +114,7 @@ const BUILTINS: [&str; 81] = [
     "Number.isFinite",
     "Number.isNaN",
     "Number.parseInt",
+    "Number.parseFloat",
     "Number.isSafeInteger",
     "Number.MAX_SAFE_INTEGER",
     "Number.MIN_SAFE_INTEGER",
@@ -176,6 +177,7 @@ const BUILTINS: [&str; 81] = [
     "isNaN",
     "isFinite",
     "parseInt",
+    "parseFloat",
     "encodeURI",
     "encodeURIComponent",
     "decodeURIComponent",
@@ -300,7 +302,11 @@ impl<'a> Value<'a> {
             return None;
         }
         match self {
-            Value::Arr(items) | Value::Args(items) | Value::Iterated(items, _) => {
+            Value::Iterated(passing) => passing
+                .items
+                .iter()
+                .try_for_each(|item| item.fits(depth + 1)),
+            Value::Arr(items) | Value::Args(items) => {
                 items.iter().try_for_each(|item| item.fits(depth + 1))
             }
             Value::Keyed(collection) => collection.fits(depth + 1),
@@ -341,7 +347,7 @@ impl<'a> Value<'a> {
             }
             // One that a name still holds could be run through again, and
             // would then be empty.
-            Value::Iterated(items, _) if Rc::strong_count(items) == 1 => Some(items.to_vec()),
+            Value::Iterated(passing) if Rc::strong_count(passing) == 1 => passing.current(),
             Value::Keyed(collection) => collection.items(),
             Value::Str(letters) => letters
                 .chars()
@@ -572,9 +578,8 @@ impl<'a> Value<'a> {
             a.len() != b.len() || a.iter().zip(b).any(|(a, b)| a.always_differs(b))
         };
         match (self, other) {
-            (Value::Arr(a), Value::Arr(b))
-            | (Value::Args(a), Value::Args(b))
-            | (Value::Iterated(a, _), Value::Iterated(b, _)) => lists(a, b),
+            (Value::Arr(a), Value::Arr(b)) | (Value::Args(a), Value::Args(b)) => lists(a, b),
+            (Value::Iterated(a), Value::Iterated(b)) => lists(&a.items, &b.items),
             (Value::Thrown(a), Value::Thrown(b)) => a.0 != b.0 || lists(&a.1, &b.1),
             (Value::Promise(a), Value::Promise(b)) => a.always_differs(b),
             // Written the same, two functions may still hold other values, and

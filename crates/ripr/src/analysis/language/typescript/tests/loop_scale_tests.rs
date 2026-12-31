@@ -108,7 +108,7 @@ fn loop_inputs_the_header_rule_leaves_are_read_by_running_the_loop() -> Result<(
         (
             "loop-scale-nonnumeric",
             "expect(sum([\"0\"] as any)).toBe(0);",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let test = if label == "loop-scale-variable" {
@@ -119,7 +119,7 @@ fn loop_inputs_the_header_rule_leaves_are_read_by_running_the_loop() -> Result<(
             test_with(&[call])
         };
         // The zero-only rule cannot read either input. Running the loop on
-        // `[0]` gives 0 for both factors; a coerced text ends that reading.
+        // `[0]` or on the text `"0"` gives 0 for both factors.
         let finding = finding_at(label, SUM, &test)?;
         assert_eq!(finding.class, expected, "{label}");
     }

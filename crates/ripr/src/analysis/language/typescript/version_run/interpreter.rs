@@ -570,11 +570,10 @@ impl<'a> Run<'a> {
                 // changes only a list nothing else holds.
                 let over = self.value(&each.right, frame)?;
                 let items = over.iterated()?;
-                let walked = match &over {
-                    Value::Keyed(from) | Value::Iterated(_, from) => Some(from),
-                    _ => None,
+                let writes = match &over {
+                    Value::Keyed(over) => over.writes(),
+                    _ => 0,
                 };
-                let writes = walked.map(|from| from.writes.get());
                 let ForStatementLeft::VariableDeclaration(left) = &each.left else {
                     return None;
                 };
@@ -593,7 +592,13 @@ impl<'a> Run<'a> {
                         Flow::Return(value) => return Some(Flow::Return(value)),
                         Flow::Next | Flow::Continue => {}
                     }
-                    if walked.map(|from| from.writes.get()) != writes {
+                    // A write on the way may change the rest.
+                    let is_same = match &over {
+                        Value::Keyed(over) => over.writes() == writes,
+                        Value::Iterated(over) => over.is_current(),
+                        _ => true,
+                    };
+                    if !is_same {
                         return None;
                     }
                 }

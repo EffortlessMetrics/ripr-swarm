@@ -5208,7 +5208,9 @@ that function on the inputs that the related assertions write. The finding reads
   Nearby inputs draw on the literals of the changed line, then of the
   function and the file, and include longer and deeper lists, texts just past
   a written length, and objects with their members in another order (#20844,
-  #20887, #20812, #20923). Where the function reads a missing value
+  #20887, #20812, #20923). They also include a number with a unit or a
+  fraction behind it, two blanks in a row, and a list that sorts differently as
+  text and as numbers (#22650). Where the function reads a missing value
   (`a ?? 7`), the call without that argument or member is such an input. A
   rewrite that changes no result finds none and keeps its class.
 

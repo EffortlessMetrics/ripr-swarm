@@ -791,7 +791,7 @@ fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
                 .collect()
         }
         // `args` and the caller's copy of its first value hold it, no name.
-        Value::Iterated(items, _) if Rc::strong_count(items) <= 2 => items.to_vec(),
+        Value::Iterated(passing) if Rc::strong_count(passing) <= 2 => passing.current()?,
         from => from.iterated()?,
     };
     let by = match args.get(1) {
@@ -1074,6 +1074,9 @@ pub(super) fn call_builtin<'a>(
                 sign * whole as f64
             }))
         }
+        "parseFloat" | "Number.parseFloat" => {
+            Some(Value::Num(leading_number(first.to_text()?.trim())))
+        }
         "encodeURI" | "encodeURIComponent" => {
             let plain = if path == "encodeURI" {
                 "-_.!~*'();/?:@&=+$,#"
@@ -1244,4 +1247,38 @@ pub(super) fn call_builtin<'a>(
         "Object.prototype.toString.call" => text(format!("[object {}]", class_name(&first)?)),
         _ => None,
     }
+}
+
+/// What `parseFloat` reads at the start of `shown`: the longest decimal number,
+/// `NaN` without one.
+fn leading_number(shown: &str) -> f64 {
+    let digits = |from: usize| {
+        let rest = shown.as_bytes().get(from..).unwrap_or_default();
+        from + rest.iter().take_while(|byte| byte.is_ascii_digit()).count()
+    };
+    let signed = |from: usize| from + usize::from(shown[from..].starts_with(['+', '-']));
+    let start = signed(0);
+    if shown[start..].starts_with("Infinity") {
+        return if shown.starts_with('-') {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let whole = digits(start);
+    let mut end = whole;
+    if shown[whole..].starts_with('.') {
+        let fraction = digits(whole + 1);
+        if whole > start || fraction > whole + 1 {
+            end = fraction;
+        }
+    }
+    if end > start && shown[end..].starts_with(['e', 'E']) {
+        let exponent = signed(end + 1);
+        let last = digits(exponent);
+        if last > exponent {
+            end = last;
+        }
+    }
+    shown[..end].parse().unwrap_or(f64::NAN)
 }

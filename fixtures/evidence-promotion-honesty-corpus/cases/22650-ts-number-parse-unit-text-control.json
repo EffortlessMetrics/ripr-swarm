@@ -1,0 +1,21 @@
+{
+  "id": "ts_number_parse_unit_text_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_number_parse_unit_text_control",
+  "vector": "a_changed_number_parse_the_tested_text_shows",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

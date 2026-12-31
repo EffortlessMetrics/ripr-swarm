@@ -17,9 +17,27 @@ pub(super) struct Collection<'a> {
     /// The call from outside it was made in; `None` outside any call.
     made_in: Option<usize>,
     entries: RefCell<Vec<(Value<'a>, Value<'a>)>>,
-    /// How often it was written to. A write on the way through may change what
-    /// is still to come.
-    pub(super) writes: Cell<usize>,
+    /// Counts the writes: a loop over the collection sees each of them.
+    writes: Cell<usize>,
+}
+
+/// What `keys()`, `values()` or `entries()` of a collection gives. JavaScript
+/// reads the collection as the loop goes on, so a write to it ends the reading.
+pub(super) struct Passing<'a> {
+    pub(super) items: Vec<Value<'a>>,
+    over: Rc<Collection<'a>>,
+    writes: usize,
+}
+
+impl<'a> Passing<'a> {
+    pub(super) fn is_current(&self) -> bool {
+        self.over.writes() == self.writes
+    }
+
+    /// The items while the collection is as it was.
+    pub(super) fn current(&self) -> Option<Vec<Value<'a>>> {
+        self.is_current().then(|| self.items.clone())
+    }
 }
 
 impl<'a> Collection<'a> {
@@ -70,6 +88,10 @@ impl<'a> Collection<'a> {
         self.entries.borrow().len()
     }
 
+    pub(super) fn writes(&self) -> usize {
+        self.writes.get()
+    }
+
     /// Where `key` is; the outer `None` when an identity is not known.
     fn place(&self, key: &Value<'a>) -> Option<Option<usize>> {
         for (at, (known, _)) in self.entries.borrow().iter().enumerate() {
@@ -101,8 +123,11 @@ impl<'a> Collection<'a> {
         };
         let mut entries = self.entries.borrow_mut();
         match place {
-            Some(at) if self.is_map => entries.get_mut(at)?.1 = value,
-            Some(_) => {}
+            Some(_) if !self.is_map => {
+                drop(entries);
+                return put.fits(1);
+            }
+            Some(at) => entries.get_mut(at)?.1 = value,
             None if entries.len() >= ENTRY_LIMIT => return None,
             None if self.is_map => entries.push((plain(key), value)),
             None => entries.push((plain(key), plain(value))),
@@ -174,10 +199,12 @@ pub(super) fn method<'a>(
             Some(Value::Undefined)
         }
         "forEach" if args.len() == 1 => {
-            let writes = collection.writes.get();
-            for (key, value) in &collection.entries()? {
+            let entries = collection.entries()?;
+            let writes = collection.writes();
+            for (key, value) in &entries {
                 run.call(&first, vec![value.clone(), key.clone(), whole()])?;
-                if collection.writes.get() != writes {
+                // A write on the way may change the rest.
+                if collection.writes() != writes {
                     return None;
                 }
             }
@@ -190,7 +217,11 @@ pub(super) fn method<'a>(
                 _ => Value::array(vec![key, value]),
             };
             let parts: Option<Vec<_>> = collection.entries()?.into_iter().map(part).collect();
-            Some(Value::Iterated(Rc::new(parts?), collection.clone()))
+            Some(Value::Iterated(Rc::new(Passing {
+                items: parts?,
+                over: collection.clone(),
+                writes: collection.writes(),
+            })))
         }
         _ => None,
     }

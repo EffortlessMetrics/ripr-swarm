@@ -343,6 +343,18 @@ fn an_expression_has_the_value_javascript_gives_it() {
         (r#"parseInt("ff", 16)"#, "255"),
         (r#"parseInt("129", 8)"#, "10"),
         (r#"parseInt("z", 36)"#, "35"),
+        (r#"parseFloat("12px")"#, "12"),
+        (r#"parseFloat(" -1.50kg")"#, "-1.5"),
+        (r#"parseFloat(".5.5")"#, "0.5"),
+        (r#"parseFloat("1.")"#, "1"),
+        (r#"parseFloat("2e3x")"#, "2000"),
+        (r#"parseFloat("2e+")"#, "2"),
+        (r#"parseFloat("-.")"#, "NaN"),
+        (r#"parseFloat("0x1f")"#, "0"),
+        (r#"parseFloat("+Infinity1") > 1e300"#, "true"),
+        (r#"parseFloat("")"#, "NaN"),
+        (r#"parseFloat(7.25)"#, "7.25"),
+        (r#"["1.5", "x"].map(parseFloat)"#, "[1.5, NaN]"),
         (r#""a,b,c".split(",", 2)"#, r#"["a", "b"]"#),
         (r#""a,b,c".split(",", 0)"#, "[]"),
         (r#""abc".split("", 2)"#, r#"["a", "b"]"#),
@@ -600,6 +612,11 @@ fn an_input_that_tells_the_versions_apart_is_found_near_the_tested_one() -> Resu
         (returned("xs: any[]"), "xs.flat(2)", "xs.flat(1)", "f([1, [2]])"),
         (returned("o: object"), "Object.keys(o).sort()", "Object.keys(o)", "f({ a: 1, b: 2 })"),
         (returned("a: object, b: object"), "{ ...a, ...b }", "{ ...b, ...a }", "f({ x: 1 }, { y: 2 })"),
+        (returned("s: string"), "parseFloat(s)", "Number(s)", "f('12')"),
+        (returned("s: string"), "parseInt(s, 10)", "Number(s)", "f('12')"),
+        (returned("s: string"), "s.split(/\\s+/)", "s.split(' ')", "f('ab')"),
+        (returned("xs: number[]"), "[...xs].sort((a, b) => a - b)", "[...xs].sort()", "f([1, 2])"),
+        (returned("xs: number[]"), "xs.slice()", "[...new Set(xs)]", "f([])"),
         // The bound stands on another line, or in a constant of the file.
         (
             "export function f(n: number) {\n  let r = 0;\n  while (n > 10) {\n    n -= 10;\n    r += @@;\n  }\n  return r;\n}\n".to_string(),
@@ -1222,6 +1239,37 @@ fn a_list_that_grows_while_it_is_walked_is_not_read() {
     let source = "export function f(n: number): number {\n  const todo = [n];\n  let sum = 0;\n  for (const x of todo) sum += @@;\n  todo.push(n);\n  return sum + todo.length;\n}\n";
     let test = "import { f } from \"./m\";\nit(\"c\", () => {\n  expect(f(0)).toBe(2);\n});\n";
     assert!(unseen(source, "x * 2", "x", test, &["f(0)"]).is_some());
+}
+
+/// JavaScript reads a `Set` or a `Map` as the loop goes on.
+#[test]
+fn a_collection_written_to_while_it_is_walked_is_not_read() {
+    let run = |body: &str| {
+        read(&format!(
+            "(() => {{ const out = []; {body} return out; }})()"
+        ))
+    };
+    for body in [
+        "const s = new Set([1, 2]); for (const x of s) { out.push(x); if (x < 3) { s.delete(x); s.add(x + 2); } }",
+        "const m = new Map([[1, 1], [2, 2]]); for (const [k, v] of m) { out.push(v); m.set(2, 9); }",
+        "const m = new Map([[1, 1]]); for (const k of m.keys()) { out.push(k); if (k < 3) m.set(k + 1, 0); }",
+        "const s = new Set([1, 2]); s.forEach((x) => { out.push(x); if (x < 3) { s.delete(x); s.add(x + 2); } });",
+        "const s = new Set([1]); const all = s.values(); s.add(2); out.push(...all);",
+    ] {
+        assert_eq!(run(body), None, "{body}");
+    }
+    for (body, found) in [
+        (
+            "const s = new Set([1, 2]); const t = new Set(); for (const x of s) { out.push(x); s.add(x); t.add(x); }",
+            "[1, 2]",
+        ),
+        (
+            "const m = new Map([[1, 5]]); for (const v of m.values()) out.push(v); m.set(2, 6); out.push(m.size);",
+            "[5, 2]",
+        ),
+    ] {
+        assert_eq!(run(body).as_deref(), Some(found), "{body}");
+    }
 }
 
 /// A file may replace a built-in function in ways that the text of the owner
