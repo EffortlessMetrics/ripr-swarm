@@ -95,8 +95,9 @@ that name.
 Checks that ripr does not read count too (#23405): a test file that loads `ava`,
 `tap`, `tape` or `zora`, which hand each test what it checks with, or that holds
 a line starting with `assert(` or `assert.`, as a plain script does. When ripr
-reads no test in such a file and the file uses the changed function itself, the
-finding is `static_unknown` as well and says that ripr reads no test there.
+reads no test in a file that loads `tap` or is such a script, and the file uses
+the changed function itself, the finding is `static_unknown` as well and says that
+ripr reads no test there.
 
 A test file with an asserting test that calls the changed function in a top-level
 statement of its own, as immer's suites do with `enableMapSet()`, is named too

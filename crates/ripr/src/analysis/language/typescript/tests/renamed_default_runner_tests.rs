@@ -96,7 +96,8 @@ fn a_renamed_default_binding_that_is_not_a_known_runner_registers_nothing() -> R
             "let check = require('tape');\ncheck = (name: string, run: any) => {};\n",
             TAPE.to_string(),
         ),
-        // mocha's and node-tap's default exports are not `test`.
+        // mocha's and node-tap's default exports are not `test`. A tap file
+        // without a test that ripr reads has an answer of its own (#23405).
         (
             "mocha-default",
             "const check = require('mocha');\n",
@@ -141,7 +142,11 @@ fn a_renamed_default_binding_that_is_not_a_known_runner_registers_nothing() -> R
         ),
     ] {
         let class = class_for(label, &format!("{prelude}{IMPORT}{body}"))?;
-        assert_eq!(class, ExposureClass::NoStaticPath, "{label}");
+        let wanted = match label {
+            "tap-namespace" => ExposureClass::StaticUnknown,
+            _ => ExposureClass::NoStaticPath,
+        };
+        assert_eq!(class, wanted, "{label}");
     }
     Ok(())
 }

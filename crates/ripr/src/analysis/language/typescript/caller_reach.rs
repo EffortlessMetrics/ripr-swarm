@@ -479,17 +479,24 @@ impl<'a> CallerReachIndex<'a> {
     /// assertions.
     fn hands_checks(&self, file: &Path) -> bool {
         let source = self.graph.sources.get(&normalized_path(file));
-        source.is_some_and(|source| loads_a_handing_runner(source))
+        source.is_some_and(|source| loads(source, &HANDING_RUNNERS) || is_a_script(source))
     }
 
-    /// Whether `file` holds checks of which ripr read no test (#23405).
+    /// Whether `file` holds checks of which ripr read no test (#23405), at its
+    /// top level or on what tap itself exports. The other runners check only
+    /// inside a test: a file of theirs without one binds the runner's name to
+    /// something else, or has the answer that names the runner.
     fn checks_unread(&self, file: &Path) -> bool {
-        !self.read.contains(&normalized_path(file)) && self.hands_checks(file)
+        let source = self.graph.sources.get(&normalized_path(file));
+        !self.read.contains(&normalized_path(file))
+            && source.is_some_and(|source| loads(source, &["tap"]) || is_a_script(source))
     }
 
     fn a_runner_hands_checks(&self) -> bool {
         let mut sources = self.graph.inputs.sources.iter();
-        sources.any(|(file, source)| is_test_file(file) && loads_a_handing_runner(source))
+        sources.any(|(file, source)| {
+            is_test_file(file) && (loads(source, &HANDING_RUNNERS) || is_a_script(source))
+        })
     }
 
     /// Every link to `module`, read once.
@@ -2575,21 +2582,22 @@ const ERRORS: [&str; 6] = ["throw", "reject", "error", "catch", "fail", "status"
 /// Runners whose tests get their checks as an argument.
 const HANDING_RUNNERS: [&str; 4] = ["ava", "tap", "tape", "zora"];
 
-fn loads_a_handing_runner(source: &str) -> bool {
-    // A plain script checks at its top level: `assert.equal(run(1), 2)`.
-    let checks_as_a_script = || {
-        source
-            .lines()
-            .any(|line| line.starts_with("assert(") || line.starts_with("assert."))
-    };
-    HANDING_RUNNERS.iter().any(|runner| {
+/// Whether `source` imports or requires one of `runners`.
+fn loads(source: &str, runners: &[&str]) -> bool {
+    runners.iter().any(|runner| {
         source.match_indices(runner).any(|(at, _)| {
             let quote = |ch: char| matches!(ch, '\'' | '"');
             let before = source[..at].strip_suffix(quote).map(str::trim_end);
             source[at + runner.len()..].starts_with(quote)
                 && before.is_some_and(|it| it.ends_with("from") || it.ends_with("require("))
         })
-    }) || checks_as_a_script()
+    })
+}
+
+/// A plain script checks at its top level: `assert.equal(run(1), 2)`.
+fn is_a_script(source: &str) -> bool {
+    let mut lines = source.lines();
+    lines.any(|line| line.starts_with("assert(") || line.starts_with("assert."))
 }
 
 /// Whether `body` is a function that a test named by `names` runs, and then
