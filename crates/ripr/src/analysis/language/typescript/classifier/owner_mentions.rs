@@ -67,7 +67,7 @@ fn code_with_ascii_spaces(source: &str) -> String {
 /// `source` with the arguments of `it.skip(..)`, `describe.skip(..)`, `xit(..)`
 /// and the like turned to spaces: what stands there never runs. The text stays
 /// as it is where the file gives such a word a meaning of its own.
-fn without_skipped_tests(source: &str) -> Cow<'_, str> {
+pub(super) fn without_skipped_tests(source: &str) -> Cow<'_, str> {
     const SKIPPED: &str = "it.skip test.skip test.fixme specify.skip describe.skip suite.skip \
         context.skip test.describe.skip test.describe.fixme xit xtest xdescribe xcontext";
     let calls = || SKIPPED.split_whitespace();

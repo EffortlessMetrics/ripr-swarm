@@ -2492,3 +2492,39 @@ fn a_check_helper_is_read_with_the_object_it_passes() -> Result<(), String> {
     )?;
     assert_class(&[("a box of one", &edit, test("{ n: 1 }", "3"))], "exposed")
 }
+
+/// A second test that tells nothing, or that never runs, does not hide which
+/// inputs the helper passed.
+#[test]
+fn a_check_helper_beside_a_test_that_tells_nothing_is_read_the_same() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function tidy(s: string): string {\n  return s.@@();\n}\n",
+        old: "trim",
+        new: "trimStart",
+    };
+    for helper in [
+        "const check = (a: any, w: any) => {\n  expect(tidy(a)).toBe(w);\n};",
+        "function check(a: any, w: any) {\n  expect(tidy(a)).toBe(w);\n}",
+    ] {
+        for (label, beside) in [
+            ("alone", ""),
+            (
+                "a weak check",
+                "test(\"u\", () => {\n  expect(tidy(\"a \")).toBeDefined();\n});",
+            ),
+            (
+                "a skipped test",
+                "test.skip(\"u\", () => {\n  check(\"a \", \"a \");\n});",
+            ),
+        ] {
+            let test = |input: &str, want: &str| {
+                file(&format!(
+                    "import {{ tidy }} from \"./m\";\n\n{helper}\n\ntest(\"t\", () => {{\n  check(\"{input}\", \"{want}\");\n}});\n{beside}\n"
+                ))
+            };
+            assert_class(&[(label, &edit, test("a", "a"))], "weakly_exposed")?;
+            assert_class(&[(label, &edit, test("a ", "a "))], "exposed")?;
+        }
+    }
+    Ok(())
+}

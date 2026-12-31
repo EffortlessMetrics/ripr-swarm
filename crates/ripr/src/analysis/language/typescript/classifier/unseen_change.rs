@@ -13,7 +13,7 @@ use super::{
     owner_mentions::{
         JudgedFile, Read, another_test_may_run_owner, calls_only_the_owner,
         expected_moves_with_owner, identifier_offsets, other_names_of_owner,
-        owner_call_left_unread,
+        owner_call_left_unread, without_skipped_tests,
     },
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
@@ -22,7 +22,10 @@ use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, ResultsAlike, ReturnsExpected, change_is_unseen,
     results_alike, results_differ, versions_that_return,
 };
-use std::{collections::HashMap, ops::Range};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
 /// Matchers that compare arrays and objects by content, so equal content on
 /// both versions is the same outcome.
@@ -393,6 +396,20 @@ pub(in super::super) fn ts_use_beside_may_notice(
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
 ) -> bool {
+    // The places in `accounted` point into the text as it is written.
+    let inlined: HashMap<&Path, String> = match accounted {
+        [] => (candidates.iter())
+            .map(|candidate| candidate.test.file.as_path())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|file| {
+                let written = sources.get(file)?;
+                let text = with_helpers_inlined(file, written.clone());
+                (text != *written).then_some((file, text))
+            })
+            .collect(),
+        _ => HashMap::new(),
+    };
     let mut judged: Vec<JudgedFile<'_>> = Vec::new();
     for candidate in candidates {
         let test = candidate.test;
@@ -407,12 +424,13 @@ pub(in super::super) fn ts_use_beside_may_notice(
             Some(file) => file.reads.extend(reads),
             None => judged.push(JudgedFile {
                 path: &test.file,
-                source: None,
+                source: inlined.get(test.file.as_path()).map(String::as_str),
                 reads: reads.collect(),
             }),
         }
         // `f(0); expect("a").toBe("a")` passes whatever `f` returns.
-        if let Some(source) = sources.get(&test.file)
+        let source = inlined.get(test.file.as_path());
+        if let Some(source) = source.or_else(|| sources.get(&test.file))
             && (checks_nothing(test, &owner.name) || skips_itself(test, source))
             && let Some(file) = judged.iter_mut().find(|file| file.path == test.file)
             && let Some(start) = offset_from_line(source, test.file_body(), test.line)
@@ -468,10 +486,17 @@ fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
 /// The text the analysis read the tests of `file` from: a small check helper
 /// stands as its assertions in each test that calls it (#9636, #21474).
 fn analyzed_test_source(root: &Path, file: &Path) -> Option<String> {
-    let source = analyzed_source(root, file)?;
-    Some(super::super::tests_extract::source_with_helpers_inlined(
-        file, source,
-    ))
+    Some(with_helpers_inlined(file, analyzed_source(root, file)?))
+}
+
+/// `source` as the tests are read from it. A call in a skipped test never runs,
+/// so it does not keep the helper standing beside its assertions.
+fn with_helpers_inlined(file: &Path, source: String) -> String {
+    if !super::super::named_helper::may_declare_helper(&source) {
+        return source;
+    }
+    let source = without_skipped_tests(&source).into_owned();
+    super::super::tests_extract::source_with_helpers_inlined(file, source)
 }
 
 /// Where `text` stands on the 1-based `line` of `source`, when it stands there
