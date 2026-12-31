@@ -13,16 +13,28 @@ fn class(
     (old, new): (&str, &str),
     body: &str,
 ) -> Result<ExposureClass, String> {
-    let root = ts_unique_tempdir(label)?;
-    ts_write_file(&root.join("src/keys.ts"), source)?;
-    ts_write_file(
-        &root.join("src/index.ts"),
-        "export { KEYS, LIMIT } from './keys';\n",
-    )?;
     let test = format!(
         "import {{ expect, it }} from 'vitest';\nimport {{ KEYS, LIMIT }} from '../src/keys';\nimport * as all from '../src/keys';\nimport {{ KEYS as K2 }} from '../src/index';\nit('a', () => {{\n  {body};\n}});\n"
     );
-    ts_write_file(&root.join("test/keys.test.ts"), &test)?;
+    let files = [
+        ("src/keys.ts", source),
+        ("src/index.ts", "export { KEYS, LIMIT } from './keys';\n"),
+        ("test/keys.test.ts", &test),
+    ];
+    class_in(label, &files, (old, new))
+}
+
+/// The class of the change of `old` to `new` in the first of `files`.
+fn class_in(
+    label: &str,
+    files: &[(&str, &str)],
+    (old, new): (&str, &str),
+) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    for (path, text) in files {
+        ts_write_file(&root.join(path), text)?;
+    }
+    let source = files.first().map_or("", |(_, text)| text);
     let line = source
         .lines()
         .position(|text| text == new)
@@ -99,6 +111,7 @@ fn an_assertion_that_tells_the_values_apart_keeps_its_credit() -> Result<(), Str
             "x",
             "const want = 'y';\n  expect(KEYS.A).toBe(want)",
         ),
+        ("const-pin-barrel", "x", "expect(K2.A).toBe('y')"),
         ("const-pin-namespace", "x", "expect(all.KEYS.A).toBe('y')"),
         ("const-longer", "xx", "expect(KEYS.A.length).toBe(1)"),
         (
@@ -180,6 +193,109 @@ fn a_nested_value_and_a_plain_constant_are_put_into_the_assertion() -> Result<()
         ),
     ] {
         assert_eq!(&class(label, source, change, body)?, expected, "{label}");
+    }
+    Ok(())
+}
+
+/// #23220: Vitest fails each of these tests on the old value, unless the row
+/// says otherwise.
+#[test]
+fn a_constant_read_through_an_index_file_is_reached() -> Result<(), String> {
+    let named = "export { LIMIT } from './keys';\n";
+    let (seen, none) = (ExposureClass::Exposed, ExposureClass::NoStaticPath);
+    for (label, index, head, subject, expected) in [
+        (
+            "index-named",
+            named,
+            "import { LIMIT } from '../src/index';",
+            "LIMIT",
+            &seen,
+        ),
+        (
+            "index-folder",
+            named,
+            "import { LIMIT } from '../src';",
+            "LIMIT",
+            &seen,
+        ),
+        (
+            "index-star",
+            "export * from './keys';\n",
+            "import { LIMIT } from '../src';",
+            "LIMIT",
+            &seen,
+        ),
+        (
+            "index-renamed",
+            "export { LIMIT as MAX } from './keys';\n",
+            "import { MAX } from '../src';",
+            "MAX",
+            &seen,
+        ),
+        (
+            "index-local",
+            named,
+            "import { LIMIT as L } from '../src';",
+            "L",
+            &seen,
+        ),
+        (
+            "index-namespace",
+            named,
+            "import * as all from '../src';",
+            "all.LIMIT",
+            &seen,
+        ),
+        (
+            "index-deep",
+            "export * from './mid';\n",
+            "import { LIMIT } from '../src';",
+            "LIMIT",
+            &seen,
+        ),
+        // The name is another file's constant: the test passes on both values.
+        (
+            "index-other",
+            "export { LIMIT } from './other';\n",
+            "import { LIMIT } from '../src';",
+            "LIMIT",
+            &none,
+        ),
+        (
+            "index-own",
+            "export { MIN } from './keys';\nexport const LIMIT = 5;\n",
+            "import { LIMIT } from '../src';",
+            "LIMIT",
+            &none,
+        ),
+        (
+            "index-mocked",
+            named,
+            "import { LIMIT } from '../src';\nvi.mock('../src/keys', () => ({ LIMIT: 5 }));",
+            "LIMIT",
+            &none,
+        ),
+        // Used, and nothing tells the values apart.
+        (
+            "index-used",
+            named,
+            "import { LIMIT } from '../src';",
+            "[LIMIT].length === 1 && 5",
+            &ExposureClass::StaticUnknown,
+        ),
+    ] {
+        let test = format!(
+            "import {{ expect, it, vi }} from 'vitest';\n{head}\nit('a', () => {{\n  expect({subject}).toBe(5);\n}});\n"
+        );
+        let files = [
+            ("src/keys.ts", "export const LIMIT = 5;\n"),
+            ("src/other.ts", "export const LIMIT = 5;\n"),
+            ("src/mid.ts", "export * from './keys';\n"),
+            ("src/index.ts", index),
+            ("test/keys.test.ts", &test),
+        ];
+        let change = ("export const LIMIT = 6;", "export const LIMIT = 5;");
+        assert_eq!(&class_in(label, &files, change)?, expected, "{label}");
     }
     Ok(())
 }

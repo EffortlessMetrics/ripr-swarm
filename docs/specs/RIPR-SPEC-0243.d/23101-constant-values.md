@@ -15,7 +15,7 @@ value, and earns no credit
 
 A name counts as the constant when it is imported from its module or from a
 module that exports it again, under any local name, or read on a namespace
-import. A local that the test gives one value is read through, up to three
+import of either. A local that the test gives one value is read through, up to three
 deep. Strings, numbers, booleans, templates, arithmetic, comparisons,
 conditionals, `.length` and the case and trim methods can be worked out.
 

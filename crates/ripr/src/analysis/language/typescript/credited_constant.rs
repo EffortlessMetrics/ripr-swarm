@@ -49,7 +49,7 @@ const VALUE: &str = "__ripr_value_";
 pub(crate) struct ConstantValues {
     leaves: Vec<Leaf>,
     /// What each test file imports the constant as.
-    locals: HashMap<PathBuf, Vec<String>>,
+    locals: HashMap<PathBuf, [Vec<String>; 2]>,
 }
 
 #[derive(Clone, Debug)]
@@ -222,7 +222,7 @@ fn frozen<'b, 'a>(value: &'b Expression<'a>) -> &'b Expression<'a> {
 impl ConstantValues {
     pub(crate) fn with_locals(
         mut self,
-        locals: impl Iterator<Item = (PathBuf, Vec<String>)>,
+        locals: impl Iterator<Item = (PathBuf, [Vec<String>; 2])>,
     ) -> Self {
         self.locals = locals.collect();
         self
@@ -278,8 +278,11 @@ impl ConstantValues {
         receivers: &[String],
     ) -> Option<(Side, Side)> {
         let mut names = names.to_vec();
-        let locals = self.locals.get(&test.file).into_iter().flatten();
-        names.extend(locals.map(String::as_str));
+        let mut receivers = receivers.to_vec();
+        if let Some([locals, namespaces]) = self.locals.get(&test.file) {
+            names.extend(locals.iter().map(String::as_str));
+            receivers.extend(namespaces.iter().cloned());
+        }
         // The test's own value under the name of the constant.
         if names
             .iter()
@@ -287,7 +290,7 @@ impl ConstantValues {
         {
             return None;
         }
-        let side = |text: &str| self.side(text, test, &names, receivers);
+        let side = |text: &str| self.side(text, test, &names, &receivers);
         let expected = assertion
             .expected_value_or_variant
             .as_deref()

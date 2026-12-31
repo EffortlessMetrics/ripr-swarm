@@ -13598,12 +13598,15 @@ fn classify_resolved_owner_once(
         })
         .map(|values| {
             values.with_locals(related_candidates.iter().map(|candidate| {
-                let locals = reexport_index.named_import_locals(
-                    candidate.test,
-                    owner,
-                    alias_map,
-                    workspace_root,
-                );
+                let locals = [false, true].map(|namespace| {
+                    reexport_index.import_locals(
+                        candidate.test,
+                        owner,
+                        namespace,
+                        alias_map,
+                        workspace_root,
+                    )
+                });
                 (candidate.test.file.clone(), locals)
             }))
         });

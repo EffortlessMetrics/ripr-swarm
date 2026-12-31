@@ -1882,7 +1882,8 @@ Candidates come from the first non-empty tier:
 1. **Owner-call relations**, over all tests with no package filter:
    - module function: `ModuleValueReference`, the owner name inside an
      `expect(...)` actual, same file or through an import of the owner
-     module;
+     module; `ReExportChainFollowed` when the import goes through modules
+     that export the value again (#23220);
    - method: `ReceiverOwnerCall`, a receiver bound by `new Class(...)` in
      the body or in describe or `beforeEach` scope, a getter read (on such a
      receiver, or straight off `new Class(...)`, as in `expect(new
@@ -2459,7 +2460,7 @@ Candidates come from the first non-empty tier:
    For a module function owner, a test that only uses the changed value
    outside `expect(...)` relates through the weak, oracle-free
    `ModuleValueUse` (`module_value_use`) when the import resolves to the
-   owner module, with no shadow (including an enclosing describe-level or
+   owner module, directly or through modules that export it again, with no shadow (including an enclosing describe-level or
    test-callback binding), mock or comment/string-only mention; it reads at
    most `weakly_exposed`.
 
