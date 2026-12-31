@@ -8,14 +8,15 @@
 //!         return src.other.legacy()     # runs `NoOption(..).format_message()`
 //! ```
 //!
-//! Only the owner's file is read here, so what another file of the project does
-//! is unknown: it may run the changed method. Neither is it known which method
-//! runs once something replaces it on the object or on the class.
+//! A name an import binds may run the changed method, unless
+//! [`super::quiet_imports`] has read the function it stands for. Neither is it
+//! known which method runs once something replaces it on the object or on the
+//! class.
 
 use super::super::super::call_failure::builtin;
 use super::super::super::module_constants::{visit_statement_exprs, visit_statements, walk_expr};
 use super::super::super::module_value::names_stdlib_module;
-use super::{defined, methods_named};
+use super::{binds_an_empty_table, defined, methods_named};
 use rustpython_parser::ast::{self, Expr, ExprContext, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,18 +124,20 @@ impl<'a> WayOut<'a> {
         }
     }
 
-    /// Whether running the method on an object of the class may run code of
-    /// another file. `chain` is the class and those of its bases the file has.
-    pub(super) fn from(&self, chain: &[&'a ast::StmtClassDef]) -> bool {
-        if self.lost {
-            return true;
-        }
-        let mut pending: Vec<&'a Stmt> = Vec::new();
-        let mut attributes: BTreeSet<String> = BTreeSet::new();
-        let mut names: BTreeSet<String> = BTreeSet::new();
+    /// The imported names that running the method on an object of the class may
+    /// use, or `None` when it may run code that no name leads to. `chain` is the
+    /// class and those of its bases the file has.
+    pub(super) fn of_class(&self, chain: &[&'a ast::StmtClassDef]) -> Option<BTreeSet<String>> {
+        // Of these classes only what the call runs is read, not every method.
+        let names = chain.iter().map(|class| class.name.to_string());
+        let mut walk = Walk {
+            names: names.collect(),
+            ..Walk::default()
+        };
         for class in chain {
-            pending.extend(class.body.iter().filter(|part| runs_unasked(part)));
-            pending.extend(methods_named(class, self.method));
+            walk.pending
+                .extend(class.body.iter().filter(|part| runs_unasked(part)));
+            walk.pending.extend(methods_named(class, self.method));
             let keywords = class.keywords.iter().map(|keyword| &keyword.value);
             for expr in class
                 .decorator_list
@@ -144,14 +147,10 @@ impl<'a> WayOut<'a> {
             {
                 walk_expr(expr, &mut |inner| {
                     if let Expr::Name(name) = inner {
-                        names.insert(name.id.to_string());
+                        self.name(name.id.as_str(), &mut walk);
                     }
                 });
             }
-        }
-        let mut out = names.iter().any(|name| self.leads_out(name));
-        for name in &names {
-            pending.extend(self.parts.get(name).into_iter().flatten().copied());
         }
         // `patch(FileError)` at the top of the file.
         for part in &self.plain {
@@ -162,45 +161,81 @@ impl<'a> WayOut<'a> {
                     .any(|class| is_named(expr, class.name.as_str()));
             });
             if touches {
-                pending.push(part);
+                walk.pending.push(part);
             }
         }
-        while let Some(statement) = pending.pop() {
-            if out {
-                return true;
+        self.finish(walk, chain)
+    }
+
+    /// The same for a call of the file's function `name`; `None` as well when
+    /// the name is no plain function, or runs the method on any object.
+    pub(super) fn of_function(&self, name: &str) -> Option<BTreeSet<String>> {
+        let parts = self.parts.get(name)?;
+        let functions = parts
+            .iter()
+            .all(|part| matches!(part, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)));
+        if !functions {
+            return None;
+        }
+        let mut walk = Walk::default();
+        self.name(name, &mut walk);
+        self.finish(walk, &[])
+    }
+
+    fn finish(
+        &self,
+        mut walk: Walk<'a>,
+        chain: &[&'a ast::StmtClassDef],
+    ) -> Option<BTreeSet<String>> {
+        while let Some(statement) = walk.pending.pop() {
+            if walk.lost {
+                return None;
             }
             running_exprs(std::slice::from_ref(statement), &mut |expr| match expr {
-                Expr::Name(name) => {
-                    let name = name.id.as_str();
-                    out |= self.leads_out(name);
-                    if names.insert(name.to_string()) {
-                        pending.extend(self.parts.get(name).into_iter().flatten().copied());
-                    }
-                }
+                Expr::Name(name) => self.name(name.id.as_str(), &mut walk),
                 Expr::Attribute(attribute) => {
                     let name = attribute.attr.as_str();
-                    out |= HIDDEN.contains(&name);
-                    if attributes.insert(name.to_string()) {
-                        pending.extend(chain.iter().flat_map(|class| methods_named(class, name)));
+                    walk.lost |= HIDDEN.contains(&name) || chain.is_empty() && name == self.method;
+                    if walk.attributes.insert(name.to_string()) {
+                        walk.pending
+                            .extend(chain.iter().flat_map(|class| methods_named(class, name)));
                     }
                 }
                 _ => {}
             });
         }
-        out
+        (!walk.lost && !self.lost).then_some(walk.foreign)
     }
 
-    fn leads_out(&self, name: &str) -> bool {
-        self.foreign.contains(name)
-            || self
-                .parts
-                .get(name)
-                .is_some_and(|parts| parts.iter().any(|part| waits_for_a_value(part)))
-            || (HIDDEN.contains(&name) && builtin(name) && !self.parts.contains_key(name))
+    fn name(&self, name: &str, walk: &mut Walk<'a>) {
+        if !walk.names.insert(name.to_string()) {
+            return;
+        }
+        if self.foreign.contains(name) {
+            walk.foreign.insert(name.to_string());
+        }
+        match self.parts.get(name) {
+            Some(parts) => {
+                walk.lost |= parts.iter().any(|part| waits_for_a_value(part));
+                walk.pending.extend(parts.iter().copied());
+            }
+            None => walk.lost |= HIDDEN.contains(&name) && builtin(name),
+        }
     }
 }
 
-fn standard(module: &str) -> bool {
+/// What a walk has read and has still to read.
+#[derive(Default)]
+struct Walk<'a> {
+    pending: Vec<&'a Stmt>,
+    names: BTreeSet<String>,
+    attributes: BTreeSet<String>,
+    foreign: BTreeSet<String>,
+    lost: bool,
+}
+
+/// Whether `module` is a standard module that leads nowhere else.
+pub(super) fn standard(module: &str) -> bool {
     names_stdlib_module(module) && !FINDERS.contains(&module.split('.').next().unwrap_or_default())
 }
 
@@ -215,8 +250,11 @@ fn runs_unasked(part: &Stmt) -> bool {
     name.starts_with("__") && name.ends_with("__")
 }
 
-/// `HOOK = None`: another file may put a function there.
+/// `HOOK = None`, `REGISTRY = {}`: another file may put anything there.
 fn waits_for_a_value(statement: &Stmt) -> bool {
+    if binds_an_empty_table(statement) {
+        return true;
+    }
     let value = match statement {
         Stmt::Assign(assign) => &assign.value,
         Stmt::AnnAssign(assign) => match &assign.value {

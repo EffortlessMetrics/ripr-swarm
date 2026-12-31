@@ -1821,10 +1821,14 @@ stays too when the class reads a name that the file hands the changed class to:
 to an empty table (`REGISTRY = {}`) counts as well, since another file may fill it.
 A parametrize table counts as literals only when every row can be read and holds
 literals: `[SHARED]` may be an object of the changed class. The credit stays,
-too, when running the other class's method may run code of another file, which is
-not read: a name that an import from outside the standard library binds, used by
-the method, by what it calls in its class or file, by a dunder method or by a
-decorator or metaclass; and when the file writes the method as an attribute.
+too, when running the other class's method may run code of another file of the
+project that may lead to the changed class. That is a name such a file supplies,
+used by the method, by what it calls in its class or file, by a dunder method or
+by a decorator or metaclass. An imported function is no such name when it, and
+all it calls through further imports, can be read and uses no name of the changed
+file, no method of the changed name and no empty table (`format_filename` of
+click's `utils.py`). It stays as well when the file writes the method as an
+attribute.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or

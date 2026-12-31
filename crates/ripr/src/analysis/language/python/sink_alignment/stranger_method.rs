@@ -20,7 +20,7 @@
 //!   not descend from the changed one, and neither its body nor its bases lead
 //!   to the changed class, to a table the file puts it in, or hand the call on
 //!   to an object they were given; nor does the method run code of another
-//!   file ([`way_out`]);
+//!   file that may lead there ([`way_out`], [`quiet_imports`]);
 //! - in the test, every use of the method's name runs on such a class, the
 //!   assertion reads nothing but those results and literals, and the changed
 //!   class, a subclass of it or a function that uses it is not named. The other
@@ -38,7 +38,12 @@ use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod quiet_imports;
+#[cfg(test)]
+mod quiet_imports_tests;
 mod way_out;
+
+pub(in crate::analysis::language::python) use quiet_imports::mark_quiet_imports;
 
 /// Builtins that may run any method by name.
 const DISPATCHES: [&str; 9] = [
@@ -154,12 +159,7 @@ impl OwnerFile {
             .iter()
             .flat_map(|(names, _)| names.iter().map(String::as_str))
             .collect();
-        let mut classes: BTreeMap<&str, &ast::StmtClassDef> = BTreeMap::new();
-        for part in &module.body {
-            if let Stmt::ClassDef(found) = part {
-                classes.insert(found.name.as_str(), found);
-            }
-        }
+        let classes = top_level_classes(&module.body);
         let ancestors = file_class_ancestors(&module.body);
         let way_out = way_out::WayOut::read(&module.body, &owner.name);
         let strangers = classes
@@ -187,17 +187,37 @@ impl OwnerFile {
                     && methods.all(|method| answers_itself(method, &owner.name, &known))
             })
             .filter(|name| {
-                let above = ancestors.get(**name).into_iter().flatten().flatten();
-                let chain: Vec<&ast::StmtClassDef> = std::iter::once(**name)
-                    .chain(above.map(String::as_str))
-                    .filter_map(|class| classes.get(class).copied())
-                    .collect();
-                !way_out.from(&chain)
+                let chain = chain_of(name, &ancestors, &classes);
+                way_out.of_class(&chain).is_some_and(|names| {
+                    names.iter().all(|name| owner.quiet_imports.contains(name))
+                })
             })
             .map(|name| (*name).to_string())
             .collect();
         Some(Self { tainted, strangers })
     }
+}
+
+fn top_level_classes(body: &[Stmt]) -> BTreeMap<&str, &ast::StmtClassDef> {
+    body.iter()
+        .filter_map(|part| match part {
+            Stmt::ClassDef(found) => Some((found.name.as_str(), found)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The class called `name` and those of its bases the file has.
+fn chain_of<'a>(
+    name: &str,
+    ancestors: &BTreeMap<String, Option<Vec<String>>>,
+    classes: &BTreeMap<&str, &'a ast::StmtClassDef>,
+) -> Vec<&'a ast::StmtClassDef> {
+    let above = ancestors.get(name).into_iter().flatten().flatten();
+    std::iter::once(name)
+        .chain(above.map(String::as_str))
+        .filter_map(|class| classes.get(class).copied())
+        .collect()
 }
 
 /// Names of the file that running it hands `class` to: `REGISTRY` for

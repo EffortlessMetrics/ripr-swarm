@@ -947,6 +947,7 @@ fn owner_from_function(
         rival_definition_modules: Default::default(),
         used_otherwise: false,
         used_beyond_raises: false,
+        quiet_imports: Vec::new(),
         module_constants: constants_visible_in_function(
             context.module_constants,
             args,
@@ -1128,6 +1129,7 @@ fn owner_from_class(
         rival_definition_modules: Default::default(),
         used_otherwise: false,
         used_beyond_raises: false,
+        quiet_imports: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -1192,6 +1194,7 @@ pub(super) fn module_owner(
         rival_definition_modules: Default::default(),
         used_otherwise: false,
         used_beyond_raises: false,
+        quiet_imports: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),

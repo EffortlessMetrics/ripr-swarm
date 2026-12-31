@@ -597,3 +597,25 @@ fn a_method_that_runs_code_of_another_file_keeps_its_credit() -> Result<(), Stri
     }
     Ok(())
 }
+
+/// Only a method of the base that the call never runs leaves the file.
+#[test]
+fn a_base_whose_other_method_leaves_the_file_is_no_evidence() -> Result<(), String> {
+    for (method, expected) in [
+        ("show", ExposureClass::WeaklyExposed),
+        ("__str__", ExposureClass::Exposed),
+    ] {
+        let base = format!(
+            "class UsageError(Exception):\n    def {method}(self):\n        return other.legacy()\n\n"
+        );
+        let source = OWNER.replace("class UsageError(Exception):\n", &base);
+        let source = format!("import other\n\n\n{source}");
+        let test = body(&[
+            "message = FileError('q').format_message()",
+            "assert message == 'q'",
+        ]);
+        let found = class_from(&source, "m.py", &[], "from m import FileError", &test)?;
+        assert_eq!(found, expected, "{method}");
+    }
+    Ok(())
+}
