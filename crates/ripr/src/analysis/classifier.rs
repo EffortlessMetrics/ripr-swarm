@@ -548,6 +548,19 @@ fn classify_with_owner(
             generic_dispatch_only_reach = true;
         }
     }
+    // #22119: a test whose import the diff turned to this function ran another
+    // one before, so its result says nothing about the edit.
+    if let Some(owner) = owner_fn {
+        related_tests.retain(|(test, reason)| {
+            !reason.establishes_reach(true)
+                || !candidate_index.changed_consts().turns_test_to(
+                    test,
+                    owner,
+                    index,
+                    candidate_index.owner_pin_syntax(),
+                )
+        });
+    }
     // #9871: a changed constant has no owner function, so the finder had no
     // name to search for and a test calling the function that reads the
     // constant read as "no static test path". Relate the tests that call a
@@ -1076,29 +1089,11 @@ fn classify_with_owner(
         .zip(changed_file)
         .zip(context.owner_sole_change.as_deref())
         .and_then(|((owner, changed), old_line)| {
-            let new_line = changed
-                .added_lines
-                .iter()
-                .find(|added| added.new_side_line == probe.location.line)?;
             let tests = context.related_test_summaries();
-            // #19799: a bare returned comparison is its predicate (#16114),
-            // so its moved threshold reads the same stand-in, kept in the
-            // `return_value` family.
-            let returned = super::classify::returned_comparison_view(probe).map(|mut view| {
-                view.family = ProbeFamily::Predicate;
-                view
-            });
-            super::classify::moved_threshold_boundary_probe(
-                returned.as_ref().unwrap_or(probe),
-                owner,
-                &tests,
-                old_line,
-                &new_line.text,
-            )
+            moved_threshold_reading(probe, owner, changed, old_line, &tests)
         });
     match moved_threshold {
-        Some(super::classify::MovedThreshold::ReadAt(mut stand_in)) => {
-            stand_in.family = probe.family.clone();
+        Some(super::classify::MovedThreshold::ReadAt(stand_in)) => {
             context.moved_threshold_probe = Some(*stand_in);
         }
         Some(super::classify::MovedThreshold::NoInputDiffers) => {
@@ -2061,10 +2056,45 @@ fn restore_reveal_misses(
     }
 }
 
+/// #19067: what a moved comparison threshold's boundary is read from,
+/// for a predicate and for a bare returned comparison alike. `old_line` is
+/// [`owner_sole_change`] for the probe's line. The diff path and the review
+/// path (#20561) both read the move here, so they name one value.
+pub(in crate::analysis) fn moved_threshold_reading(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &crate::analysis::diff::ChangedFile,
+    old_line: &str,
+    tests: &[&TestSummary],
+) -> Option<super::classify::MovedThreshold> {
+    let new_line = changed
+        .added_lines
+        .iter()
+        .find(|added| added.new_side_line == probe.location.line)?;
+    // #19799: a bare returned comparison is its predicate (#16114), so its
+    // moved threshold reads the same stand-in, kept in the `return_value`
+    // family.
+    let returned = super::classify::returned_comparison_view(probe).map(|mut view| {
+        view.family = ProbeFamily::Predicate;
+        view
+    });
+    let mut reading = super::classify::moved_threshold_boundary_probe(
+        returned.as_ref().unwrap_or(probe),
+        owner,
+        tests,
+        old_line,
+        &new_line.text,
+    )?;
+    if let super::classify::MovedThreshold::ReadAt(stand_in) = &mut reading {
+        stand_in.family = probe.family.clone();
+    }
+    Some(reading)
+}
+
 /// #14387: the old text of `line` when it is the one line of `owner` the diff
 /// replaces: exactly one added line inside the owner, at `line`, paired with
 /// exactly one removed line inside it.
-fn owner_sole_change(
+pub(in crate::analysis) fn owner_sole_change(
     changed: &crate::analysis::diff::ChangedFile,
     owner: &crate::analysis::rust_index::FunctionSummary,
     line: usize,

@@ -237,8 +237,10 @@ line.
 
 The JSON object is present on every decision. For a policy-eligible candidate,
 all identity, seam location, behavior, discriminator, target, intent, verify,
-receipt, inspection, and boundary fields must be complete. If any required fact is
-absent, `limitation` is:
+receipt, inspection, and boundary fields must be complete. A review card with
+`boundary_read_from: "diff"` (RIPR-SPEC-0068) has no receipt command to carry;
+its route is complete without one. If any other required fact is absent,
+`limitation` is:
 
 ```json
 {

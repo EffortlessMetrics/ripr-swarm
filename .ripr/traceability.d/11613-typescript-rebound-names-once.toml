@@ -1,0 +1,9 @@
+# The names a class rebinds on `this` cost one pass over its text (#11613).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/class_heritage/rebound_names_tests.rs::rebound_names_match_the_question_asked_name_by_name",
+  "crates/ripr/src/analysis/language/typescript/class_heritage/rebound_names_tests.rs::each_use_of_a_member_is_judged_once",
+  "crates/ripr/src/analysis/language/typescript/class_entries/callee_question_tests.rs::names_written_on_this_cover_every_form_of_member_access",
+  "crates/ripr/src/analysis/language/typescript/class_entries/callee_question_tests.rs::a_method_is_asked_only_about_the_names_it_writes",
+]

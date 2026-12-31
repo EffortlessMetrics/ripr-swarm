@@ -12,8 +12,8 @@ use super::PythonTest;
 use super::integer_expression::folded_integer;
 use super::module_constants::walk_expr;
 use super::test_local_literal::test_local_literal;
+use crate::analysis::language::python::rustpython_substrate::{Parse, text_size::TextRange};
 use rustpython_parser::ast::{Expr, Ranged};
-use rustpython_parser::{Parse, text_size::TextRange};
 
 /// The integer `text` evaluates to at the call whose argument list starts at
 /// `call_start` in the test body, as canonical literal text, or None.

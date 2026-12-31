@@ -105,7 +105,7 @@ struct PythonIdentityContext<'a> {
 
 impl<'a> PythonIdentityContext<'a> {
     fn new(source: &'a str) -> Option<Self> {
-        use rustpython_parser::{Mode, Tok, lexer::lex};
+        use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
         let mut literals = Vec::new();
         for token in lex(source, Mode::Module) {
             if let (
@@ -391,6 +391,8 @@ mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
+#[cfg(test)]
+mod import_identity_tests;
 mod imported_call_operator;
 mod imported_mixins;
 mod integer_expression;
@@ -442,6 +444,7 @@ mod compound_atom_boundary;
 mod connective_swap;
 mod constant_arithmetic;
 mod constructor_raise;
+mod decimal_integer_budget;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;
@@ -507,6 +510,7 @@ mod row_discriminator_coverage;
 mod row_discriminator_coverage_tests;
 mod row_miss;
 mod row_reach;
+mod rustpython_substrate;
 mod self_container_reader;
 #[cfg(test)]
 mod self_container_reader_tests;
@@ -828,7 +832,7 @@ struct PythonOwner {
     rival_definition_modules: related_tests::RivalDefinitionModules,
     /// Whether some file uses this top-level function in a way the caller walk
     /// does not follow, such as `REG = {"f": f}` (`other_uses.rs`, #20411).
-    /// Only filled for the functions of a changed file.
+    /// Only filled for the functions whose lines changed.
     #[serde(default)]
     used_otherwise: bool,
     /// For a method whose header line the diff adds: whether a file other
@@ -1755,9 +1759,14 @@ fn parse_budget_limitation(
             "The Python preview adapter hit a parse budget on a file that looks like fixture or data content you typically should not rewrite. Add a repository-relative glob under `[languages.python] excluded_file_patterns` (for example `tests/syntax-tests/**`) to omit it from preview-language indexing, then re-run the analysis.",
         )?
     } else {
+        let long_number = bounded_detail.contains("decimal integer literal");
         AnalysisRecovery::new(
             AnalysisRecoveryKind::Retry,
-            "Split or simplify the deeply nested Python expression, operator chain, or elif chain, then re-run the analysis.",
+            if long_number {
+                "Shorten the decimal number, for example by computing it or by reading it from a file, then re-run the analysis."
+            } else {
+                "Split or simplify the deeply nested Python expression, operator chain, or elif chain, then re-run the analysis."
+            },
         )?
     };
     Ok(Some(
@@ -1915,7 +1924,7 @@ fn pep758_except_clause(line: &str) -> bool {
     // rewrite the recovery suggests parses; otherwise keep the ordinary
     // parse-failure recovery.
     let rewrite = format!("try:\n    pass\nexcept ({types}):\n    pass\n");
-    rustpython_parser::parse(
+    crate::analysis::language::python::rustpython_substrate::parse(
         &rewrite,
         rustpython_parser::Mode::Module,
         "<pep758-rewrite>",
@@ -2629,6 +2638,8 @@ impl PythonAdapter {
             .keys()
             .flat_map(|file| file.ancestors().skip(1))
             .collect();
+        let compiled_package_shadow_probe =
+            std::cell::RefCell::new(module_value::CompiledPackageShadowProbe::default());
         let import_path_admission = if !workspace_incomplete && !unchecked_bytecode {
             import_identity::import_path_admission(
                 &options.root,
@@ -2651,7 +2662,12 @@ impl PythonAdapter {
         let import_shadow_for = |file: &Path| {
             shadowed_import
                 || module_value::extension_beside(&options.root, file)
-                || module_value::compiled_package_shadow(&options.root, &import_roots, file)
+                || module_value::compiled_package_shadow(
+                    &mut compiled_package_shadow_probe.borrow_mut(),
+                    &options.root,
+                    &import_roots,
+                    file,
+                )
                 || extension_names
                     .as_ref()
                     .is_none_or(|names| module_value::shadowed_by_extension(names, file))
@@ -2690,15 +2706,18 @@ impl PythonAdapter {
                 &options.root,
                 &changed.path,
                 &workspace_read.sources,
-                &import_roots,
-                extension_names.as_ref(),
+                import_identity::ImportShadowRoots {
+                    probe: &mut compiled_package_shadow_probe.borrow_mut(),
+                    import_roots: &import_roots,
+                    extension_names: extension_names.as_ref(),
+                },
                 import_path_admission,
                 &foreign,
             );
             if module_import_unshadowed {
                 unshadowed_modules.insert(changed.path.clone());
             }
-            // Keep the legacy refusal on the shared owner. Only the two
+            // Keep the legacy refusal on the shared owner. Only the
             // bounded readings receive the separate positive import fact.
             if import_shadow_for(&changed.path) {
                 foreign.mark_compiled_shadow();
@@ -2763,9 +2782,7 @@ impl PythonAdapter {
         }
         other_uses::mark_other_uses(
             &mut all_owners,
-            python_changed_files
-                .iter()
-                .map(|changed| changed.path.as_path()),
+            python_changed_files.iter().copied(),
             &workspace_read.sources,
             &all_tests,
         );
@@ -2877,10 +2894,13 @@ impl PythonAdapter {
             && ["runpy.py", "io.py", "contextlib.py", "unittest.py"]
                 .iter()
                 .all(|module| {
-                    import_identity::external_module_unshadowed(
+                    import_identity::external_module_unshadowed_with(
                         &options.root,
-                        &import_roots,
-                        extension_names.as_ref(),
+                        import_identity::ImportShadowRoots {
+                            probe: &mut compiled_package_shadow_probe.borrow_mut(),
+                            import_roots: &import_roots,
+                            extension_names: extension_names.as_ref(),
+                        },
                         Path::new(module),
                     )
                 }) {
@@ -3599,8 +3619,12 @@ impl PythonAdapter {
                                             &options.root,
                                             file,
                                             &workspace_read.sources,
-                                            &import_roots,
-                                            extension_names.as_ref(),
+                                            import_identity::ImportShadowRoots {
+                                                probe: &mut compiled_package_shadow_probe
+                                                    .borrow_mut(),
+                                                import_roots: &import_roots,
+                                                extension_names: extension_names.as_ref(),
+                                            },
                                             import_path_admission,
                                             &foreign,
                                         )
@@ -3624,8 +3648,12 @@ impl PythonAdapter {
                                             &options.root,
                                             file,
                                             &workspace_read.sources,
-                                            &import_roots,
-                                            extension_names.as_ref(),
+                                            import_identity::ImportShadowRoots {
+                                                probe: &mut compiled_package_shadow_probe
+                                                    .borrow_mut(),
+                                                import_roots: &import_roots,
+                                                extension_names: extension_names.as_ref(),
+                                            },
                                             import_path_admission,
                                             &foreign,
                                         )
@@ -4192,6 +4220,8 @@ mod boundary_multiline_string_tests;
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
+#[cfg(test)]
+mod compiled_package_shadow_tests;
 #[cfg(test)]
 mod cross_module_forwarder_tests;
 #[cfg(test)]

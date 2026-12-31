@@ -63,6 +63,29 @@ fn checks_job_runs_every_clippy_command_of_the_required_gate() -> Result<(), Str
     Ok(())
 }
 
+/// Admission refuses a stale relocation owner list; the checks job must run the
+/// same scanner before the first build, also after a formatting failure (#19956).
+#[test]
+fn checks_job_reads_the_relocation_owner_list_as_admission_does() -> Result<(), String> {
+    const SCANNER: &str = ".github/actions/pr-candidate-admission/mechanical_relocation.py";
+    let focused = workflow("focused-tests.yml")?;
+    let checks = job_block(&focused, "focused-checks")?;
+    let step = format!(
+        "      - name: Relocation owner list\n        if: ${{{{ !cancelled() }}}}\n        run: python3 -I {SCANNER} indirect-owners --check\n"
+    );
+    let at = checks
+        .find(&step)
+        .ok_or("the checks job lost the relocation owner check")?;
+    let cache = checks
+        .find("Swatinem/rust-cache@")
+        .ok_or("the checks job lost its read-only cache")?;
+    assert!(at < cache, "the check must not wait for a cache restore");
+    let routed = workflow("routed-rust.yml")?;
+    assert!(routed.contains(&format!("scanner={SCANNER}\n")));
+    assert!(routed.contains("indirect-owners --check --repo ."));
+    Ok(())
+}
+
 #[test]
 fn checks_job_formats_before_any_build_and_keeps_reporting_after_a_failure() -> Result<(), String> {
     let focused = workflow("focused-tests.yml")?;

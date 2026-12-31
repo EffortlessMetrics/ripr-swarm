@@ -26,6 +26,7 @@ crates/ripr/src/analysis/generator_header/django_migration_tests.rs
 crates/ripr/src/analysis/generator_header_tests.rs
 crates/ripr/src/analysis/language/perl/composition_tests.rs
 crates/ripr/src/analysis/language/perl/recommendation_tests.rs
+crates/ripr/src/analysis/language/python/decimal_integer_budget/tests.rs
 crates/ripr/src/analysis/language/python/environment_default_tests.rs
 crates/ripr/src/analysis/language/python/module_parse_tests.rs
 crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs
@@ -82,6 +83,7 @@ crates/ripr/src/analysis/workspace/cargo_targets/context_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/extraction_tests.rs
 crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs
 crates/ripr/src/analysis/workspace/discover/discover_probe_tests.rs
+crates/ripr/src/analysis/workspace/discover/walk_prune_tests.rs
 crates/ripr/src/app/agent_review_summary/root_tests.rs
 crates/ripr/src/app/pr_causal_delta/mod.rs
 crates/ripr/src/app/python_repair_verification/python_repair_verification_semantics_tests.rs
