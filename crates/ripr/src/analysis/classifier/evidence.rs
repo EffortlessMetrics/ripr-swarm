@@ -483,7 +483,7 @@ impl ClassifiedProbeEvidence {
             &context.related_tests,
             context.owner_fn,
             context.diff_touched,
-            crate::analysis::classify::ProximityMacros(&rebound),
+            crate::analysis::classify::ProximityMacros(&rebound, Some(context.index)),
             || {
                 context
                     .owner_fn
