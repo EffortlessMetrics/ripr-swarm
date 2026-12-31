@@ -215,16 +215,20 @@ bind:
   comment (`from m import name  # note`).
   A call argument followed by a comma is no destructuring target (#23254):
   `value = lookup(word, table)` binds only `value`, so the guard below it is
-  still read against the call-time argument. A name followed by a comma is a
-  target only when an assignment `=` comes after it, outside the brackets
-  that hold the name (`word, other = ..`, `(word, other) = ..`,
-  `first = word, other = ..`); a keyword inside the same call
-  (`lookup(word, key=1)`) is not one. Where one line cannot tell, the name
-  still counts as rebound: an open string, a `for`, `with` or `case` header,
-  a name after `as`, a line whose only `=` is in a comment or a string, and a
-  statement that goes on below with no `=` before the name. Still missed, as
-  before: a target list split over lines with no `=` on the name's line. Still
-  read as a rebinding: `value = {word: 1, "a": 2}` and `d[g(word, 1)] = 2`.
+  still read against the call-time argument. A name followed by a comma is
+  let go only when the parentheses of a call opened on the same line hold it
+  (`lookup(word, key=1)`, `d[g(word, 1)] = 2`, `rows[0](word, 1)`). Every
+  other such name still counts as rebound, because one line cannot tell a
+  target from a value: a display (`value = [word, 1]`,
+  `value = {word: 1, "a": 2}`), a list that began on an earlier line or goes
+  on below (`first = (word,` / `other) = pair`), a parenthesis after a
+  keyword (`for(word, other) in ..`), a line that starts with `case`, whose
+  class pattern `Point(x=word, y=1)` captures inside what reads as a call, a
+  name after `as`, and a name behind an open string or a comment mark. Still
+  missed: a class pattern on a continuation line of a multi-line `case`
+  header reads as a call where the single-line scan is used (the loop-entry
+  and lookup-table readers), and, as before, a target list split over lines
+  with no `=` on the name's line.
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
   not excluded by a numeric guard (or vice versa).

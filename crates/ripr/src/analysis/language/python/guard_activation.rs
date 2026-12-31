@@ -1650,113 +1650,79 @@ fn line_is_assignment(line: &str) -> bool {
     false
 }
 
-/// Whether the name at byte `at` of an assignment `line` can stand in a
-/// target list: an assignment `=` follows it outside the brackets that hold
-/// the name. In `value = lookup(word, table)` the only `=` comes before
-/// `word`, and in `value = lookup(word, key=1)` the later one is a keyword
-/// inside the same call, so neither binds `word` (#23254).
+/// Whether the name at byte `at` of `line` can stand in a target list: it is
+/// not held by the parentheses of a call opened on this line. A call argument
+/// is never a target, whatever the lines around it do, so
+/// `value = lookup(word, table)`, `lookup(word, key=1)` and
+/// `d[g(word, 1)] = 2` bind nothing through `word,` (#23254).
 ///
-/// One line cannot always tell. It counts as a target, which keeps the
-/// fail-open refusal, when: the scan cannot follow the line to its end (an
-/// open string); the line is a `for`, `with` or `case` header, whose targets
-/// have no `=` of their own; the name follows `as` (a `with` item on a line
-/// of its own); no `=` stands in code at all (the caller saw one in a comment or a
-/// string); or the statement goes on below (the name's bracket is still open,
-/// or the line ends in a backslash) and no `=` before the name puts it on the
-/// value side.
-fn target_precedes_assignment(line: &str, at: usize) -> bool {
-    let header = line.trim_start();
-    if ["for ", "async for ", "with ", "async with ", "case "]
-        .iter()
-        .any(|keyword| header.starts_with(keyword))
-        || line[..at.min(line.len())].trim_end().ends_with(" as")
-    {
+/// Everything else keeps the fail-open refusal, because one line cannot tell
+/// a target from a value: a display on the value side (`value = [word, 1]`),
+/// a list that began on an earlier line, a parenthesis after a keyword
+/// (`for(word, other) in ..`), a `case` header, whose class pattern
+/// `Point(x=word, y=1)` captures inside what reads as a call, a name after
+/// `as`, and a name the scan reaches inside a string or a comment.
+fn may_be_assignment_target(line: &str, at: usize) -> bool {
+    const KEYWORDS: [&str; 25] = [
+        "and", "as", "assert", "async", "await", "case", "del", "elif", "else", "except", "for",
+        "from", "if", "import", "in", "is", "lambda", "match", "not", "or", "raise", "return",
+        "while", "with", "yield",
+    ];
+    let at = at.min(line.len());
+    let before = &line[..at];
+    if case_header_opens(line.trim_start()) || before.trim_end().ends_with(" as") {
         return true;
     }
-    let bytes = line.as_bytes();
-    let mut depth = 0i32;
-    let mut held = None;
-    // The shallowest bracket depth of an `=` before the name, and whether
-    // the name's own bracket closes after it.
-    let mut assigned_before: Option<i32> = None;
-    let mut closed = false;
-    let mut any_assignment = false;
-    let mut last_code = b' ';
+    let bytes = before.as_bytes();
+    // One entry per open bracket: whether it is a call's parenthesis.
+    let mut open: Vec<bool> = Vec::new();
+    // End of the last code token, to read what stands before a `(`.
+    let mut last_code_end = 0;
     let mut quote: Option<u8> = None;
     let mut index = 0;
     while index < bytes.len() {
         let byte = bytes[index];
-        if index == at {
-            held = Some(depth);
-        }
-        if let Some(open) = quote {
+        if let Some(opened) = quote {
             if byte == b'\\' {
                 index += 1;
-            } else if byte == open {
+            } else if byte == opened {
                 quote = None;
             }
             index += 1;
             continue;
         }
-        if byte == b'#' {
-            break;
-        }
-        if !byte.is_ascii_whitespace() {
-            last_code = byte;
-        }
         match byte {
+            b'#' => return true,
             b'"' | b'\'' => quote = Some(byte),
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => {
-                depth -= 1;
-                closed |= held.is_some_and(|held| depth < held);
-            }
-            b'=' => {
-                if bytes.get(index + 1) == Some(&b'=') {
-                    index += 2;
-                    continue;
-                }
-                let plain = index == 0
-                    || !matches!(
-                        bytes[index - 1],
-                        b'=' | b'!'
-                            | b'<'
-                            | b'>'
-                            | b':'
-                            | b'+'
-                            | b'-'
-                            | b'*'
-                            | b'/'
-                            | b'%'
-                            | b'|'
-                            | b'&'
-                            | b'^'
-                            | b'@'
-                    );
-                if plain {
-                    any_assignment = true;
-                    match held {
-                        Some(held) if depth < held || (held <= 0 && depth <= 0) => return true,
-                        Some(_) => {}
-                        None => {
-                            assigned_before =
-                                Some(assigned_before.map_or(depth, |seen| seen.min(depth)));
-                        }
+            b'(' => {
+                let head = &bytes[..last_code_end];
+                let word_start = head
+                    .iter()
+                    .rposition(|byte| !is_identifier_byte(*byte))
+                    .map_or(0, |position| position + 1);
+                let word = &before[word_start..last_code_end];
+                let calls = match head.last() {
+                    Some(b')' | b']') => true,
+                    Some(_) if !word.is_empty() => {
+                        !KEYWORDS.contains(&word)
+                            && !word.starts_with(|first: char| first.is_ascii_digit())
                     }
-                }
+                    _ => false,
+                };
+                open.push(calls);
+            }
+            b'[' | b'{' => open.push(false),
+            b')' | b']' | b'}' => {
+                open.pop();
             }
             _ => {}
         }
+        if !byte.is_ascii_whitespace() {
+            last_code_end = index + 1;
+        }
         index += 1;
     }
-    let Some(held) = held else {
-        return true;
-    };
-    if quote.is_some() || !any_assignment {
-        return true;
-    }
-    let goes_on = last_code == b'\\' || (held >= 1 && !closed);
-    goes_on && !assigned_before.is_some_and(|seen| seen <= held)
+    quote.is_some() || !open.iter().any(|calls| *calls)
 }
 
 /// True when `line` names `name` as an assignment target anywhere on the
@@ -1816,7 +1782,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         // line is an assignment.
         if rest.starts_with(',')
             && line_is_assignment(line)
-            && target_precedes_assignment(line, start)
+            && may_be_assignment_target(line, start)
         {
             return true;
         }
@@ -1825,8 +1791,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
         // `[other, total] = ..`, `(a, (b, total)), c = ..`. A subscript
         // store (`seen[total] = ..`) over-refuses, which is the safe
         // fail-open direction; a call argument on an assignment line
-        // (`x = f(g(total), 1)`) has no assignment after it and binds
-        // nothing.
+        // (`x = f(g(total), 1)`) is held by the call and binds nothing.
         let closed =
             rest.trim_start_matches(|ch: char| matches!(ch, ')' | ']') || ch.is_whitespace());
         if closed.len() != rest.len()
@@ -1835,7 +1800,7 @@ pub(super) fn line_rebinds_parameter(line: &str, name: &str) -> bool {
                 .is_some_and(|after| !after.starts_with('='))
                 || (closed.starts_with(',')
                     && line_is_assignment(line)
-                    && target_precedes_assignment(line, start)))
+                    && may_be_assignment_target(line, start)))
         {
             return true;
         }

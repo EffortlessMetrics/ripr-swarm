@@ -828,36 +828,51 @@ fn rebinding_scan_finds_parameter_later_on_the_line() {
 }
 
 /// #23254: a call argument followed by a comma on an assignment line is no
-/// target. A target list always has its `=` after the name and outside the
-/// brackets that hold it.
+/// target. Only a name held by a call's own parentheses on the line is let
+/// go; every other spelling keeps the refusal.
 #[test]
 fn rebinding_scan_leaves_call_arguments_on_assignment_lines_alone() {
     for (line, binds) in [
         ("value = lookup(total, {})", false),
         ("value = lookup(total, key=1)", false),
         ("value = lookup(g(total), 1)", false),
-        ("value = [total, 1]", false),
         ("value = 'a=b' if lookup(total, 1) else 0", false),
+        ("value = lookup(total,  # a = b", false),
+        ("value = lookup(total, 1) + \\", false),
+        ("value = rows[0](total, 1)", false),
+        ("value = make()(total, key=1)", false),
+        ("d[g(total, 1)] = 2", false),
+        ("show(total, file=out)", false),
         ("total, other = 1, 2", true),
         ("(total, other) = (1, 2)", true),
         ("value = (other, total), rest = pair()", true),
         ("[(total, other), rest] = pair()", true),
         ("first = total, other = 1, 2", true),
-        ("value = lookup(total, 'open", true),
-        // A statement that goes on below, or whose `=` is not in code.
+        // A display on the value side reads like a target list.
+        ("value = [total, 1]", true),
+        ("value = (total, 1) if flag(k=1) else 0", true),
+        // A statement that goes on below: the list may be a target whatever
+        // `=` stands before the name (review on #23716).
         ("(total,  # a = b", true),
         (" total,  # n=1", true),
         ("total, d[\"a=b\"], \\", true),
         ("total, d[g(k=1)[1]], \\", true),
-        ("value = lookup(total,  # a = b", false),
-        ("value = lookup(total, 1) + \\", false),
-        // Loop and context headers bind without an `=`.
+        ("first = (total,", true),
+        ("first = total, \\", true),
+        ("    total, row[idx(i=0)],", true),
+        ("    row[idx(i=0)], (total, _),", true),
+        ("x = 0; total, \\", true),
+        ("x = 0; (total,", true),
+        // Headers bind without an `=`; a keyword's parenthesis is no call.
         ("for total, other in zip(rows, strict=True):", true),
+        ("for(total, _) in zip(rows, cols, strict=False):", true),
+        ("for\ttotal, _ in zip(rows, cols, strict=False):", true),
         ("with open_pair(mode=1) as (total, other):", true),
-        // A `with` item on a line of its own, and a class pattern, bind
-        // beside a keyword `=` that is not theirs.
         ("    open_one() as total, open_two(mode=1) as other,", true),
         ("case Point(x=total, y=1):", true),
+        // The scan cannot place a name behind an open string or a comment.
+        ("value = lookup('open, total, 1)", true),
+        ("value = 1  # lookup(total, 1)", true),
     ] {
         assert_eq!(line_rebinds_parameter(line, "total"), binds, "{line}");
     }
