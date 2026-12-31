@@ -7,6 +7,7 @@ mod fn_cfg_gates;
 pub(crate) mod fn_signature;
 mod function_locals;
 mod generated_owner_macros;
+mod help_text;
 pub(crate) mod lexical;
 mod library_modules;
 mod local_assertion_macros;
@@ -37,6 +38,7 @@ pub(crate) mod run_memo;
 mod source_snapshot;
 pub(crate) use constant_return::returns_only_a_literal;
 pub(crate) use fn_cfg_gates::unestablished_cfg_gates_of_fn;
+pub(crate) use help_text::line_is_help_text;
 pub(crate) use module_ancestors::{
     declares_module_named, enclosing_module_files, enclosing_module_files_where,
 };
@@ -62,11 +64,11 @@ pub(crate) use owner_pin::take_binding_free_index_count;
 pub(crate) use owner_pin::unraw as unraw_identifier;
 pub(crate) use owner_pin::{
     AssertionContextRefusal, EmptyVec, HelperLoan, MacroBindingCandidates, MacroBindingKind,
-    MacroBindingSite, OwnerPinAssertions, TRUSTED_MACRO_NAMES, attribute_settles_test_outcome,
-    constant_table_call_column, constant_table_column, constant_table_column_around,
-    direct_literal_call_column, eager_doctest_let_macros, empty_local_macro_invocation_ranges,
-    empty_macro_binding_ambiguities, empty_vec_reference, err_return_guard_key,
-    literal_root_macro_exports, local_empty_macro_names, macro_binding_scan,
+    MacroBindingSite, OwnerPinAssertions, PanicGuard, TRUSTED_MACRO_NAMES,
+    attribute_settles_test_outcome, constant_table_call_column, constant_table_column,
+    constant_table_column_around, direct_literal_call_column, eager_doctest_let_macros,
+    empty_local_macro_invocation_ranges, empty_macro_binding_ambiguities, empty_vec_reference,
+    err_return_guard_key, literal_root_macro_exports, local_empty_macro_names, macro_binding_scan,
     macro_call_is_statement, may_rebind_empty_vec, node_has_macro_escape, opaque_row_names,
     owner_pin_assertions, owner_pin_assertions_with_default_features, owner_reference_count,
     owner_reference_count_with_vec_argument, qualified_matches_paths, repeated_table_column,
@@ -96,7 +98,7 @@ pub(crate) use generated_owner_macros::{
     expand_owner_macro_with_invocation, generated_owner_invocation_start,
     generated_owner_macro_template_span,
 };
-pub(crate) use library_modules::{LibraryModulePath, library_module_paths};
+pub(crate) use library_modules::{LibraryFile, LibraryModulePath, library_module_paths};
 pub(crate) use local_assertion_macros::{
     LocalMacroCall, MacroArm, local_macro_calls, local_macro_calls_many,
 };

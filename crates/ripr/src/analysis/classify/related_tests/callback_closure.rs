@@ -185,8 +185,8 @@ impl<'a> Callbacks<'a> {
         let name = path.syntax().text().to_string();
         if name.is_empty()
             || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .chars()
+                .all(|ch| crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_')
         {
             return None;
         }
@@ -546,9 +546,14 @@ fn assertion_operands(name: &str) -> Option<usize> {
 /// call must still execute through [`invoked_closure`]. A function that
 /// defines a macro, a qualified macro path and a brace or bracket invocation
 /// are not read.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the caller's walk inputs, passed on for the operands it refuses"
+)]
 pub(super) fn assertion_closure_operands_resolve(
     body: &str,
     function: &ast::Fn,
+    callee: &str,
     index: &RustIndex,
     admitted: &dyn Fn(&ast::MacroCall) -> bool,
     resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
@@ -577,6 +582,7 @@ pub(super) fn assertion_closure_operands_resolve(
         };
         if tree.l_paren_token().is_none()
             || !tree.syntax().text().contains_char('|')
+            || !tree.syntax().text().to_string().contains(callee)
             || !admitted(&call)
         {
             continue;

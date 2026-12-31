@@ -121,6 +121,33 @@ never reassigned or lent `&mut`: the pin can observe only that call. Only a
 `write!(f, "{:{<3}F", self.0)` keeps its return-value reading.
 Compound (`&&`/`||`) returns keep the RIPR-SPEC-0197 short-circuit reading.
 
+A related test also pairs when it panics on the wrong boundary result
+(#20216): `if !gate(10) { panic!("old") }` is that comparison's own check,
+although RIPR-SPEC-0154 extracts no oracle from it. It counts only when all of
+these hold, for the `return_value` finding and the `predicate` finding on the
+same line:
+
+- the comparison is the owner's one exit and its one changed line;
+- the condition is one whole owner call, plain, negated, or compared with a
+  boolean literal, whose literal input separates the old and new comparison;
+- the `if` has no `else` and no attribute, and its body is exactly one
+  `panic!`, `unreachable!`, `todo!` or `unimplemented!` that no item of the
+  file shadows;
+- the panic's arguments hold no bracketed group but the tested call's own;
+- the guard passes the same execution admission as an owner pin
+  (RIPR-SPEC-0197), and the call settles on the owner;
+- the test names no process exit and no indexed function that reaches one,
+  under its own name or one a `use`, `const` or `static` item gives it, and it
+  invokes no macro but the standard expression macros. The owner counts too,
+  and so does any indexed `drop`, `fmt` or `deref`, which runs unnamed. An exit
+  inside a crate the index does not hold is not seen.
+
+The discriminate summary then names the guarded call and its line instead of
+the exact assertion beside it. A guard read any other way (a bound result, an
+`else` arm, a body that does more than panic, a method owner, a file-local
+helper) keeps `same_test_pairing_missing`, and so does a changed `Drop` or
+`Not` body the call may run.
+
 Pairing also retains the individual call's definition identity. A test that
 discards `a::gate(10)`, asserts `a::gate(11)` and asserts `b::gate(10)` does
 not establish a discriminator for `a::gate`. The same restriction applies
@@ -401,8 +428,17 @@ constant in another file, a second declaration of the name in the owner's file,
 a constant declared in another module of the file or on another type than the
 owner's `Self`, a `use` in the owner's body and a receiver field keep the reading they had. The
 rule only withholds credit; the same edit written with number literals is a
-separate reading and does not change. Proof:
-`crates/ripr/tests/moved_constant_boundary_20541.rs`.
+separate reading and does not change.
+
+When the two comparisons differ somewhere but not on every integer, a related
+test row that separates them still earns `exposed` only when that row is read
+and asserted in the same test: each version is evaluated with its own constant
+value at the row's input (`CAP` from 10 to 12 beside `n > CAP` to `n >= CAP`;
+`assert!(!over(11))` fails on the old source and passes on the new, while
+`assert!(over(12))` alone passes on both and does not read `exposed`). Rows are
+not merged across tests, ignored tests, or unread calls. Proof:
+`crates/ripr/tests/moved_constant_boundary_20541.rs`,
+`crates/ripr/tests/moved_constant_boundary_20914.rs`.
 
 An assertion RIPR-SPEC-0197 rule 7 borrows from a test-local check helper
 (#6482, including a top-level helper in a crate-root `tests/<name>.rs`
@@ -557,6 +593,8 @@ boundary credit.
 - `crates/ripr/src/analysis/classify/owner_pin/tests/helper_pins.rs::the_loan_maps_only_plain_parameters_and_lone_eager_calls`
 - `fixtures/split_test_boundary_oracle` (the `return_value` probe too, #16114)
 - `fixtures/returned_comparison_same_test_boundary_pin`
+- `fixtures/returned_comparison_panic_guard`
+- `fixtures/returned_comparison_panic_guard_control`
 - `fixtures/rust_moved_threshold_returned_comparison_at_new_bound` (#19799)
 - `fixtures/rust_moved_threshold_returned_comparison_separating_control` (#19799)
 - `crates/ripr/tests/returned_comparison_boundary.rs`

@@ -55,6 +55,10 @@ mod gap_corpus_currentness;
 #[path = "lsp_lifecycle/configuration_permutation.rs"]
 mod configuration_permutation;
 
+#[cfg(feature = "lang-rust")]
+#[path = "lsp_lifecycle/workspace_folder_reselection.rs"]
+mod workspace_folder_reselection;
+
 #[path = "common/printed_words.rs"]
 mod printed_words;
 
@@ -2537,6 +2541,9 @@ mod incremental_differential;
 
 #[path = "lsp_lifecycle/stale_reads.rs"]
 mod stale_reads;
+
+#[path = "lsp_lifecycle/open_untracked_file.rs"]
+mod open_untracked_file;
 
 /// #14099: a file that is not open has no document-sync path. Deleting it
 /// outside the editor reaches the server only as a watched-file event, and

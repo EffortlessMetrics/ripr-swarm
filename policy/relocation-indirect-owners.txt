@@ -14,6 +14,7 @@ crates/ripr/src/agent/loop_commands_tests.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match/derived_admission/return_boundary_tests.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived_tests.rs
+crates/ripr/src/analysis/classify/helper_transfer/receiver_value/old_side_tests.rs
 crates/ripr/src/analysis/classify/owner_prelude_tests.rs
 crates/ripr/src/analysis/facts/build/streamed_source_bytes_tests.rs
 crates/ripr/src/analysis/facts/build/uninserted_facts_tests.rs
@@ -29,19 +30,24 @@ crates/ripr/src/analysis/language/python/environment_default_tests.rs
 crates/ripr/src/analysis/language/python/module_parse_tests.rs
 crates/ripr/src/analysis/language/python/plain_case_bases/unrun_bodies_tests.rs
 crates/ripr/src/analysis/language/python/python_identity_review_controls_tests.rs
+crates/ripr/src/analysis/language/python/raised_response/tests.rs
 crates/ripr/src/analysis/language/python/route_client/hands_over_tests.rs
 crates/ripr/src/analysis/language/python/same_class_callees/nested_class_tests.rs
 crates/ripr/src/analysis/language/python/table_reads_tests.rs
 crates/ripr/src/analysis/language/python/transitive_reach/cross_module_dispatch_table.rs
 crates/ripr/src/analysis/language/python/unrelated_patch/tests.rs
 crates/ripr/src/analysis/language/rust/injected_classify_panic_tests.rs
+crates/ripr/src/analysis/language/typescript/constant_key_guard/tests.rs
 crates/ripr/src/analysis/language/typescript/decorated_entries_tests.rs
+crates/ripr/src/analysis/language/typescript/dropped_operand_guard/tests.rs
 crates/ripr/src/analysis/language/typescript/extend_plugin_reach/tests.rs
 crates/ripr/src/analysis/language/typescript/literal_mask_tests.rs
 crates/ripr/src/analysis/language/typescript/local_registration.rs
+crates/ripr/src/analysis/language/typescript/offpath_mocks/other_tests/tests.rs
 crates/ripr/src/analysis/language/typescript/offpath_mocks_tests.rs
 crates/ripr/src/analysis/language/typescript/parse/injected_worker_panic_tests.rs
 crates/ripr/src/analysis/language/typescript/parse/parse_job_sink_tests.rs
+crates/ripr/src/analysis/language/typescript/plain_blanks_tests.rs
 crates/ripr/src/analysis/language/typescript/rtl_screen_query_arm.rs
 crates/ripr/src/analysis/language/typescript/rtl_screen_query_page.rs
 crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs
@@ -56,6 +62,7 @@ crates/ripr/src/analysis/language/typescript/tests_extract_finder_tests.rs
 crates/ripr/src/analysis/language/typescript/tests_extract_hook_identity.rs
 crates/ripr/src/analysis/language/typescript/tests_extract_inline_loader.rs
 crates/ripr/src/analysis/language/typescript/throw_reach_tests.rs
+crates/ripr/src/analysis/language/typescript/workspace_test_loads_tests.rs
 crates/ripr/src/analysis/language_outcome/diff_aggregate_tests.rs
 crates/ripr/src/analysis/latency_phase_status/tests.rs
 crates/ripr/src/analysis/linguist_attributes_tests.rs
@@ -134,6 +141,8 @@ crates/ripr/src/cli/commands/check_write_artifact_stripped_name_tests.rs
 crates/ripr/src/cli/commands/ci_packet.rs
 crates/ripr/src/cli/commands/ci_packet/sarif_upload.rs
 crates/ripr/src/cli/commands/ci_packet/sarif_upload_tests.rs
+crates/ripr/src/cli/commands/ci_packet/suppression_policy.rs
+crates/ripr/src/cli/commands/ci_packet/suppression_policy_tests.rs
 crates/ripr/src/cli/commands/ci_packet_tests.rs
 crates/ripr/src/cli/commands/ci_summary.rs
 crates/ripr/src/cli/commands/ci_summary_tests.rs
@@ -237,6 +246,7 @@ crates/ripr/src/output/agent_seam_packets_live/render_tests.rs
 crates/ripr/src/output/agent_seam_packets_tests.rs
 crates/ripr/src/output/baseline_whole_check/tests.rs
 crates/ripr/src/output/gap_source_subject/shared.rs
+crates/ripr/src/output/gate/producer_build_identity_tests.rs
 crates/ripr/src/output/human/agent_suppression_policy_tests.rs
 crates/ripr/src/output/pilot/diff_only_coverage_tests.rs
 crates/ripr/src/output/pr_inline_comment_publish_plan/context_transition_regression_tests.rs

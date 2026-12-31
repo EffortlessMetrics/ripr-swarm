@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: the advice for a changed `except` clause names only a type that one of the two versions catches (`except KeyError` changed to `except LookupError` asks for `LookupError`), and says that the edit may change nothing when both catch the same. A membership check (`assert f(1) in {"small", "x"}`) is no longer quoted as already checking a line that its call never runs. A template literal keeps its backticks in the pull request comment (#21981).

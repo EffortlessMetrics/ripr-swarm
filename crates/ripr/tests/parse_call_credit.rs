@@ -225,6 +225,18 @@ fn a_string_literal_parsed_into_the_type_reads_as_the_named_from_str_call() -> R
             "let_bound_result",
             "let parsed = \"\".parse::<Version>();\n        assert_eq!(parsed, Err(Error::Empty));",
         ),
+        with_body(
+            "std_qualified_assert_eq",
+            "::std::assert_eq!(\"\".parse::<Version>(), Err(Error::Empty));",
+        ),
+        with_body(
+            "core_qualified_assert_eq",
+            "core::assert_eq!(\"\".parse::<Version>(), Err(Error::Empty));",
+        ),
+        with_body(
+            "spaced_std_qualified_assert_eq",
+            ":: std :: assert_eq ! ( \"\" . parse :: < Version > ( ), Err ( Error :: Empty ) );",
+        ),
     ];
     let mut failures = Vec::new();
     for case in &cases {
@@ -468,6 +480,20 @@ fn an_integration_test_parsing_a_known_str_reads_as_the_named_from_str_call() ->
             integration_test("", "    assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));"),
         ),
         (
+            "std_qualified_literal",
+            integration_test(
+                "",
+                "    ::std::assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));",
+            ),
+        ),
+        (
+            "core_qualified_literal",
+            integration_test(
+                "",
+                "    core::assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));",
+            ),
+        ),
+        (
             "bound_literal",
             integration_test(
                 "",
@@ -487,6 +513,18 @@ fn an_integration_test_parsing_a_known_str_reads_as_the_named_from_str_call() ->
     } else {
         Err(failures.join("\n"))
     }
+}
+
+#[test]
+fn a_spaced_std_qualified_assert_links_a_bound_parse_result() -> Result<(), String> {
+    let test = integration_test(
+        "",
+        "    let parsed = \"75\".parse::<Size>();\n    :: std :: assert_eq ! (parsed, Ok(Size(150)));",
+    );
+    if !related_directly(&integration_finding("bound_spaced_std_qualified", &test)?) {
+        return Err("bound_spaced_std_qualified: not related by a direct owner call".into());
+    }
+    Ok(())
 }
 
 #[test]
@@ -614,6 +652,27 @@ fn an_integration_parse_that_may_not_run_the_owner_stays_unrelated() -> Result<(
             format!(
                 "macro_rules! noop {{\n    () => {{}};\n}}\n{}",
                 helper(PIN, call)
+            ),
+        ),
+        (
+            "foreign_qualified_assert_eq",
+            integration_test(
+                "",
+                "    my_mod::assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));",
+            ),
+        ),
+        (
+            "nested_std_path_assert_eq",
+            integration_test(
+                "",
+                "    other::std::assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));",
+            ),
+        ),
+        (
+            "local_core_module_rebinds_assert_eq",
+            integration_test(
+                "mod core {\n    pub use ::std::stringify as assert_eq;\n}\n\n",
+                "    core::assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));",
             ),
         ),
     ];

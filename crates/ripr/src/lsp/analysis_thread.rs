@@ -14,29 +14,62 @@
 //! to the jobs queued behind it. If the thread is ever gone, the next job
 //! starts a fresh one.
 
-use std::sync::Mutex;
 use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
 #[cfg(test)]
 pub(super) type RecordedThread = (std::thread::ThreadId, Option<String>);
 
+/// How long a server that is about to exit waits for a cancelled analysis to
+/// stop. Cancellation reaches a running Git child within one poll interval, so
+/// this is only spent when the analysis is between checkpoints.
+const EXIT_WAIT: Duration = Duration::from_secs(1);
+
+/// Jobs that were accepted and have neither finished nor been dropped.
+#[derive(Default)]
+struct UnfinishedJobs {
+    count: Mutex<usize>,
+    changed: Condvar,
+}
+
+/// Counts one job until it is dropped, which also covers a job that panics or
+/// never runs.
+struct UnfinishedJob(Arc<UnfinishedJobs>);
+
+impl UnfinishedJob {
+    fn start(jobs: &Arc<UnfinishedJobs>) -> Self {
+        *lock_ignoring_poison(&jobs.count) += 1;
+        Self(Arc::clone(jobs))
+    }
+}
+
+impl Drop for UnfinishedJob {
+    fn drop(&mut self) {
+        *lock_ignoring_poison(&self.0.count) -= 1;
+        self.0.changed.notify_all();
+    }
+}
+
 pub(super) struct AnalysisThread {
     sender: Mutex<Option<mpsc::Sender<Job>>>,
+    unfinished: Arc<UnfinishedJobs>,
     /// Identity and name of the thread that ran each job, so backend tests
     /// can prove refreshes reach this one thread rather than the blocking
     /// pool (#6632).
     #[cfg(test)]
-    job_threads: std::sync::Arc<Mutex<Vec<RecordedThread>>>,
+    job_threads: Arc<Mutex<Vec<RecordedThread>>>,
 }
 
 impl Default for AnalysisThread {
     fn default() -> Self {
         Self {
             sender: Mutex::new(None),
+            unfinished: Arc::default(),
             #[cfg(test)]
-            job_threads: std::sync::Arc::default(),
+            job_threads: Arc::default(),
         }
     }
 }
@@ -51,8 +84,10 @@ impl AnalysisThread {
     {
         let (result_sender, result) = tokio::sync::oneshot::channel();
         #[cfg(test)]
-        let job_threads = std::sync::Arc::clone(&self.job_threads);
+        let job_threads = Arc::clone(&self.job_threads);
+        let unfinished = UnfinishedJob::start(&self.unfinished);
         self.submit(Box::new(move || {
+            let _unfinished = unfinished;
             #[cfg(test)]
             {
                 let current = std::thread::current();
@@ -69,6 +104,33 @@ impl AnalysisThread {
                  dropped before running); save again to retry, and report it if it repeats"
             )
         })
+    }
+
+    /// Waits, for at most [`EXIT_WAIT`], until no job is queued or running.
+    ///
+    /// The process must not end while a cancelled job still owns a Git child:
+    /// the job is what stops the child, and nothing else would (#20780). Call
+    /// this after the session end has cancelled the refreshes. It blocks the
+    /// calling thread only until the last job is gone.
+    pub(super) fn finish_cancelled_jobs(&self) {
+        self.wait_until_idle(EXIT_WAIT);
+    }
+
+    /// True when every accepted job is gone before `limit` runs out.
+    fn wait_until_idle(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        let mut count = lock_ignoring_poison(&self.unfinished.count);
+        while *count > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            count = match self.unfinished.changed.wait_timeout(count, left) {
+                Ok((count, _)) => count,
+                Err(poisoned) => poisoned.into_inner().0,
+            };
+        }
+        true
     }
 
     /// Threads recorded for every job that has started, in order.

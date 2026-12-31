@@ -167,6 +167,11 @@ Inputs that merely satisfy the changed predicate pass under both spellings.
   way round for an outermost `&&`. A chain with a `let` part keeps the plain
   description. `--write` recognizes a stub an earlier ripr wrote with the whole
   chain in this place.
+- An input that only a condition beside the changed one reads must keep that
+  condition from deciding (#22540). For `a || b || c` with `a || b` changed the
+  label is `choose `c` so that `c` is false (otherwise it hides the change)`;
+  beside `&&` it asks for a true one. A `let` condition asks for nothing.
+  `--write` recognizes a stub an earlier ripr wrote without this ask.
 - Quoted code leaves its comments out, so a `//` comment from a condition
   written over several lines does not read as code (#22540).
 - A relational boundary that reads receiver state (`self.len > MAX`) names that

@@ -20,6 +20,7 @@
 
 use super::super::boundary::integer_equivalent_rewrite;
 use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
+use super::super::forwarder_rows::fixed_arguments;
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
 use super::super::module_parse::parse_module_shared;
 use super::super::owner_result_field::dedent;
@@ -28,10 +29,11 @@ use super::super::term_activation::PythonTermEvidence;
 use super::super::{PythonOwner, PythonTest};
 use super::telling_input::{Arguments, telling_input};
 use super::witness::{Spellings, Subject, may_replace, rows, spellings, with_versions};
-use super::{BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
+use super::{Answer, BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, parse};
 
 /// Calls run per finding. A test with more keeps the credit.
 const MAX_CALLS: usize = 256;
@@ -60,11 +62,15 @@ pub(in super::super) fn equal_answers(
     if integer_equivalent_rewrite(new_line, site.old_line_text) {
         return None;
     }
-    let (seen, telling) = with_versions(owner, site, |old, new| {
+    let (seen, raises, telling) = with_versions(owner, site, |old, new| {
         let calls = tests.iter().map(|test| (*test, owner));
-        let (seen, given) = answers_alike(owner, (old, new), calls, owners)?;
+        let Alike {
+            seen,
+            given,
+            raises,
+        } = answers_alike(owner, (old, new), calls, owners)?;
         let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line])?;
-        Some((seen, telling))
+        Some((seen, raises, telling))
     })?;
     // The calls read are all there are.
     if !owner_paths_enumerated(owner, Some(site.source), candidates, run) {
@@ -75,6 +81,11 @@ pub(in super::super) fn equal_answers(
         .find(|fact| fact.value.len() <= SHOWN)
         .map(|fact| format!(" (`{}` with both)", fact.value))
         .unwrap_or_default();
+    let same = if raises {
+        "ends the same way"
+    } else {
+        "returns the same value"
+    };
     let mut observed_values = seen;
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     observed_values.dedup();
@@ -82,10 +93,12 @@ pub(in super::super) fn equal_answers(
         discriminator: telling.input,
         observed_values,
         reason: format!(
-            "every related call returns the same value with the old line and with the new one{shown}; {}",
+            "every related call {same} with the old line and with the new one{shown}; {}",
             telling.results
         ),
-        infection: "Related tests reach the changed line, but every related call returns the same value with the old line and with the new one.".to_string(),
+        infection: format!(
+            "Related tests reach the changed line, but every related call {same} with the old line and with the new one."
+        ),
     })
 }
 
@@ -114,7 +127,7 @@ fn answers_alike<'t>(
     (old, new): (&Module<'_>, &Module<'_>),
     calls: impl Iterator<Item = (&'t PythonTest, &'t PythonOwner)> + Clone,
     owners: &[PythonOwner],
-) -> Option<(Vec<ValueFact>, Vec<Arguments>)> {
+) -> Option<Alike> {
     let mut reader = Reader {
         owner,
         called: owner,
@@ -123,6 +136,7 @@ fn answers_alike<'t>(
         read: BTreeSet::new(),
         seen: Vec::new(),
         given: Vec::new(),
+        raises: false,
     };
     for (test, called) in calls.clone() {
         reader.called = called;
@@ -140,7 +154,20 @@ fn answers_alike<'t>(
     if reader.seen.is_empty() || reader.read.iter().any(replaced) {
         return None;
     }
-    Some((reader.seen, reader.given))
+    Some(Alike {
+        seen: reader.seen,
+        given: reader.given,
+        raises: reader.raises,
+    })
+}
+
+/// Calls that end alike in both versions.
+struct Alike {
+    seen: Vec<ValueFact>,
+    /// The arguments of each call.
+    given: Vec<Arguments>,
+    /// Whether one of them raises.
+    raises: bool,
 }
 
 struct Reader<'r, 'a> {
@@ -155,6 +182,7 @@ struct Reader<'r, 'a> {
     seen: Vec<ValueFact>,
     /// The arguments of each call.
     given: Vec<Arguments>,
+    raises: bool,
 }
 
 /// One test whose body is read statement by statement.
@@ -441,6 +469,17 @@ impl Reader<'_, '_> {
                 name.clone_from(&self.owner.parameters.get(at)?.name);
             }
         }
+        // One adds literals of its own (`return fee(size, 3)`, #22645).
+        if !std::ptr::eq(self.called, self.owner) {
+            for (at, text) in fixed_arguments(self.called, self.owner).unwrap_or_default() {
+                let Ok(Mod::Expression(literal)) = parse(text, Mode::Expression, "<literal>")
+                else {
+                    return None;
+                };
+                let value = self.value(&literal.body, &Names::new())?;
+                keywords.push((self.owner.parameters.get(at)?.name.clone(), value));
+            }
+        }
         let mut answer = |subject: Subject<'_, '_>| {
             let (value, read) = subject.answer(positional.clone(), keywords.clone())?;
             self.read.extend(read);
@@ -450,10 +489,10 @@ impl Reader<'_, '_> {
         let at = usize::from(call.range().start());
         let alike = if within.compared.contains(&at) {
             // `2` and `2.0` are one value to `==`, and so are two lists.
-            old.equals(&new)?
+            old.alike(&new, |old, new| old.equals(new) == Some(true))
         } else {
             // One version may give a list the caller holds, the other a copy.
-            same(&old, &new) && (within.only_compares || !new.holds_container())
+            old.alike(&new, same) && (within.only_compares || !new.holds_container())
         };
         if !alike {
             return None;
@@ -475,13 +514,15 @@ impl Reader<'_, '_> {
                 |given| format!("{}({})", self.owner.name, given.join(", ")),
             );
         self.given.push((positional, keywords));
+        self.raises |= matches!(new, Answer::Raised(_));
         self.seen.push(ValueFact {
             file: Some(within.test.file.clone()),
             line,
             text,
-            value: match new.repr() {
-                Some(value) => format!("{given} == {value}"),
-                None => given,
+            value: match (&new, new.repr()) {
+                (Answer::Returned(_), Some(value)) => format!("{given} == {value}"),
+                (Answer::Raised(_), Some(raised)) => format!("{given} raises {raised}"),
+                (_, None) => given,
             },
             context: ValueContext::FunctionArgument,
         });

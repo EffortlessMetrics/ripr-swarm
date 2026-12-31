@@ -6,7 +6,10 @@ use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
 pub(super) use default_spy_modules::default_runner_for_root;
 use std::collections::{BTreeSet, HashMap, HashSet};
+mod commonjs_reach;
 mod default_spy_modules;
+#[cfg(test)]
+mod method_name_first_tests;
 #[cfg(test)]
 mod named_import_tests;
 mod own_default_namespaces;
@@ -573,7 +576,6 @@ impl ReExportIndex {
         if self.outbound_calls.is_empty()
             || namespace_functions::member_name(owner).is_some()
             || owner.class_name.is_some()
-            || owner.commonjs_whole_function
         {
             return CrossModuleEntries::default();
         }
@@ -634,6 +636,14 @@ impl ReExportIndex {
             if let Some(aliases) = self.rename_aliases.get(&frame.stand_in.name) {
                 imported_names.extend(aliases.iter().map(String::as_str));
             }
+            // `exports.parse = require('./parse')` forwards the whole export
+            // under a name (#20609).
+            if frame.stand_in.commonjs_whole_function
+                && frame.stand_in.commonjs_default_export
+                && let Some(aliases) = self.rename_aliases.get("default")
+            {
+                imported_names.extend(aliases.iter().map(String::as_str));
+            }
             let candidates: BTreeSet<usize> = imported_names
                 .iter()
                 .filter_map(|name| self.outbound_by_imported.get(*name))
@@ -649,21 +659,42 @@ impl ReExportIndex {
                 if normalized_module_path(file) == target_module {
                     continue;
                 }
-                let Some(visited) = self.import_binding_reaches(
-                    file,
-                    &call.import,
-                    &frame.stand_in,
-                    alias_map,
-                    workspace_root,
-                ) else {
+                let Some(visited) = self
+                    .import_binding_reaches(
+                        file,
+                        &call.import,
+                        &frame.stand_in,
+                        alias_map,
+                        workspace_root,
+                    )
+                    .or_else(|| {
+                        // A read value (#12950) stays with ES bindings.
+                        if frame.value {
+                            return None;
+                        }
+                        self.commonjs_binding_reaches(
+                            file,
+                            &call.import,
+                            &frame.stand_in,
+                            alias_map,
+                            workspace_root,
+                        )
+                    })
+                else {
                     continue;
                 };
                 for exported in &call.entries {
                     let total = frame.hops + 1 + usize::from(exported.hops);
                     // A member of an exported class keys under its class, so
                     // it never collides with another class's member or a
-                    // function export of the same name (#17560).
-                    let key = (normalized_module_path(file), exported.display_name());
+                    // function export of the same name (#17560). A CommonJS
+                    // whole export and a property of the same name are bound
+                    // differently by a test, so they key apart (#20609).
+                    let key = (
+                        normalized_module_path(file),
+                        exported.display_name(),
+                        exported.commonjs_whole,
+                    );
                     let bound = if frame.closure {
                         MODULE_CLOSURE_MAX_HOPS
                     } else {
@@ -711,6 +742,11 @@ impl ReExportIndex {
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: exported.exported_class.clone(),
+                    };
+                    // How a test binds the entry follows its own export (#20609).
+                    let entry = TypeScriptModuleEntry {
+                        commonjs_whole: exported.commonjs_whole,
+                        ..entry
                     };
                     best.insert(key, entry.clone());
                     if best.len() > MAX_CROSS_MODULE_ENTRIES {
@@ -794,6 +830,18 @@ impl ReExportIndex {
             && (found_name == target.name
                 || (found_name == "default" && target.exported_as_default));
         lands_on_target.then(|| visited.into_inner())
+    }
+
+    /// The same-file declaration of a class with a named base (#22005).
+    pub(super) fn local_class_heritage(
+        &self,
+        file: &Path,
+        name: &str,
+    ) -> Option<&super::class_heritage::ClassHeritageFact> {
+        self.class_heritage
+            .iter()
+            .find(|(path, class)| path == file && class.name == name)
+            .map(|(_, class)| class)
     }
 
     /// The classes that inherit `owner` (an ordinary method or getter of a
@@ -2619,7 +2667,7 @@ fn namespace_member_replaced(body: &str, local: &str) -> bool {
         return true;
     }
     let needle = format!("{local}.");
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mut search = 0;
     while let Some(found) = body[search..].find(&needle) {
         let start = search + found;
@@ -3471,10 +3519,12 @@ pub(crate) fn related_test_candidates<'a>(
             | TypeScriptMethodKind::FieldShadowed
             | TypeScriptMethodKind::ReplacedInConstructor
             | TypeScriptMethodKind::ReplacedByAssignment
-            | TypeScriptMethodKind::PrototypeWritten
     ) {
         return Vec::new();
     }
+    // #20492: a prototype write in the owner's file may replace this body,
+    // so its related tests are kept and the classifier reads the finding
+    // `static_unknown` rather than `no_static_path`, which says none exist.
     let package_scope = workspace_root.map(|root| OwnerPackageScope::new(&owner.file, root));
     let in_owner_package = |test: &&TypeScriptTest| {
         package_scope
@@ -3643,8 +3693,100 @@ fn module_entry_candidates<'a>(
         .collect()
 }
 
-/// Whether the assertion may depend on a call of its test: it names
-/// something, be it the call, a local, or state that the call may have
+/// Names a related test may call `owner` by in its file.
+fn callee_names_for_owner_in_test(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    reexport_index: Option<&ReExportIndex>,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut names = vec![owner.name.clone()];
+    names.extend(
+        import_alias_owner_locals(test, owner, alias_map, workspace_root)
+            .into_iter()
+            .map(str::to_owned),
+    );
+    names.extend(
+        default_import_owner_locals(test, owner, alias_map, workspace_root)
+            .into_iter()
+            .map(str::to_owned),
+    );
+    if let Some(reexport_index) = reexport_index {
+        names.extend(
+            reexport_owner_call_locals(test, owner, reexport_index, alias_map, workspace_root)
+                .into_iter()
+                .map(str::to_owned),
+        );
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// Whether an assertion reads the result of a module entry the test also calls
+/// (#21353): a direct or locally bound assertion on the entry, or a bare call
+/// whose side effects an assertion may observe, but not an unrelated assertion
+/// in the same body (`expect(f(0))` beside `g(5);`).
+pub(crate) fn module_entry_test_assertion_reads_result(
+    test: &TypeScriptTest,
+    entry_owner: &TypeScriptOwner,
+    changed_owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    use super::classifier::{
+        entry_calls_only_plain_assertions, has_dropped_calls_to_names,
+        ts_observed_owner_call_arguments,
+    };
+
+    let entry_names = callee_names_for_owner_in_test(
+        test,
+        entry_owner,
+        Some(reexport_index),
+        alias_map,
+        workspace_root,
+    );
+    let entry_set: BTreeSet<String> = entry_names.iter().cloned().collect();
+    let entry_name_refs: Vec<&str> = entry_names.iter().map(String::as_str).collect();
+    let owner_names =
+        callee_names_for_owner_in_test(test, changed_owner, None, alias_map, workspace_root);
+    let owner_name_refs: Vec<&str> = owner_names.iter().map(String::as_str).collect();
+    let receivers: [String; 0] = [];
+    if test.assertions.iter().any(|assertion| {
+        ts_observed_owner_call_arguments(test, assertion, &entry_name_refs, entry_owner, &receivers)
+            .is_some()
+    }) {
+        return true;
+    }
+    if entry_calls_only_plain_assertions(&test.body_text, &entry_set) {
+        return false;
+    }
+    if !has_dropped_calls_to_names(&test.body_text, &entry_name_refs) {
+        return false;
+    }
+    test.assertions.iter().any(|assertion| {
+        ts_observed_owner_call_arguments(
+            test,
+            assertion,
+            &owner_name_refs,
+            changed_owner,
+            &receivers,
+        )
+        .is_none()
+            && may_read_a_call(assertion)
+            && ts_observed_owner_call_arguments(
+                test,
+                assertion,
+                &entry_name_refs,
+                entry_owner,
+                &receivers,
+            )
+            .is_none()
+    })
+}
+
 /// changed (`g(5); expect(store.total).toBe(11)`). `expect(1 + 1).toBe(2)`
 /// holds whatever the call did.
 fn may_read_a_call(assertion: &TypeScriptAssertion) -> bool {
@@ -3684,6 +3826,7 @@ pub(crate) fn tested_callers(
     }) {
         return Vec::new();
     }
+    let stand_ins = module_entry_stand_ins(owner);
     let callers: std::collections::BTreeSet<String> = module_entry_candidates(
         owner,
         all_tests,
@@ -3693,12 +3836,44 @@ pub(crate) fn tested_callers(
         relation_index,
     )
     .iter()
-    .filter(|candidate| candidate.test.assertions.iter().any(may_read_a_call))
     .flat_map(|candidate| {
         candidate_reached_entries(candidate, owner, reexport_index, alias_map, workspace_root)
+            .into_iter()
+            .filter_map(|entry| {
+                if entry.decorated.is_some() {
+                    return None;
+                }
+                let position = owner
+                    .module_entries
+                    .iter()
+                    .position(|stored| stored == entry)?;
+                let entry_owner = stand_ins.get(position)?;
+                {
+                    use super::classifier::body_calls_names;
+                    let owner_names = callee_names_for_owner_in_test(
+                        candidate.test,
+                        owner,
+                        None,
+                        alias_map,
+                        workspace_root,
+                    );
+                    let owner_name_refs: Vec<&str> =
+                        owner_names.iter().map(String::as_str).collect();
+                    let entry_reads = module_entry_test_assertion_reads_result(
+                        candidate.test,
+                        entry_owner,
+                        owner,
+                        reexport_index,
+                        alias_map,
+                        workspace_root,
+                    );
+                    let legacy_caller_assertion =
+                        candidate.test.assertions.iter().any(may_read_a_call)
+                            && !body_calls_names(&candidate.test.body_text, &owner_name_refs);
+                    (entry_reads || legacy_caller_assertion).then(|| entry.display_name())
+                }
+            })
     })
-    .filter(|entry| entry.decorated.is_none())
-    .map(TypeScriptModuleEntry::display_name)
     .collect();
     callers.into_iter().collect()
 }
@@ -4433,26 +4608,27 @@ fn reaching_module_entry_positions(
     // runs the replacement and not the class code (#9942): a spy that fabricates
     // the value, an assignment on an instance or the prototype, or a
     // `defineProperty`. A bare call-through spy still runs the real method.
-    let replaced = owner
-        .module_entries
-        .iter()
-        .any(|entry| entry.class_member.is_some())
-        && std::iter::once(owner.name.as_str())
-            .chain(
-                owner
-                    .module_entries
-                    .iter()
-                    .filter(|entry| entry.class_member.is_some())
-                    .map(|entry| entry.name.as_str()),
-            )
-            .any(|name| {
-                test_spies_owner_with_fabrication_for_owner(test, name, false)
-                    || super::method_replacement_guard::class_entry_replaced_in_test(test, name)
-            });
-    if replaced {
-        return Vec::new();
-    }
-    eligible
+    // Asked last, because it searches the body once for every sibling and most
+    // tests reach no entry (#11613).
+    let replaced = || {
+        owner
+            .module_entries
+            .iter()
+            .any(|entry| entry.class_member.is_some())
+            && std::iter::once(owner.name.as_str())
+                .chain(
+                    owner
+                        .module_entries
+                        .iter()
+                        .filter(|entry| entry.class_member.is_some())
+                        .map(|entry| entry.name.as_str()),
+                )
+                .any(|name| {
+                    test_spies_owner_with_fabrication_for_owner(test, name, false)
+                        || super::method_replacement_guard::class_entry_replaced_in_test(test, name)
+                })
+    };
+    let reached: Vec<usize> = eligible
         .filter_map(|(position, entry, stand_in)| {
             // A function-valued property of an exported object (#18333) is
             // reached by `local.property(...)`, never by calling the object.
@@ -4559,7 +4735,11 @@ fn reaching_module_entry_positions(
                 .is_some_and(TypeScriptRelationKind::uses_oracle)
                 .then_some(position)
         })
-        .collect()
+        .collect();
+    if reached.is_empty() || replaced() {
+        return Vec::new();
+    }
+    reached
 }
 
 /// A test passes the product of `factory(owner)` to another call (#18334).
@@ -4886,6 +5066,10 @@ pub(crate) fn module_initializer_observer_relation(
         if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
             return false;
         }
+        if binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+                && expect_actual_references_identifier(&test.body_text, &import.local);
+        }
         if import.namespace {
             return import_of_owner_name_reaches_declaration(&owner.name, owner)
                 && expect_actual_references_member(&test.body_text, &import.local, &owner.name);
@@ -4895,6 +5079,16 @@ pub(crate) fn module_initializer_observer_relation(
             && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
             && expect_actual_references_identifier(&test.body_text, &import.local)
     })
+}
+
+/// Whether the import binds the whole export of the owner's module, and that is
+/// the constant `owner` (#22713): `import codes from`, or `const codes =
+/// require(...)` of a file that ends with `module.exports = codes`.
+fn binds_whole_value(import: &TypeScriptImport, owner: &TypeScriptOwner) -> bool {
+    owner.owner_kind == OwnerKind::ModuleFunction
+        && owner.exported_as_default
+        && import.imported.as_deref() == Some("default")
+        && (!import.namespace || owner.commonjs_default_export)
 }
 
 /// Heuristic reach for a module-level value (`export const stop =
@@ -4930,6 +5124,10 @@ fn module_value_use_relation(
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
         if (!direct && !import.namespace) || enclosing_scope_shadows(test, &import.local) {
             return false;
+        }
+        if direct && binds_whole_value(import, owner) {
+            return !local_identifier_declared_in_test_body(body, &import.local)
+                && contains_identifier_reference(body, &import.local);
         }
         if import.namespace {
             if !import_of_owner_name_reaches_declaration(&owner.name, owner) {
@@ -5002,7 +5200,7 @@ fn class_name_bound_to_other_import(
 fn body_declares_class_named(body_text: &str, name: &str) -> bool {
     let masked = super::classifier::ts_mask_literals_and_comments(body_text);
     masked.match_indices("class").any(|(at, keyword)| {
-        let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
         let before_ok = masked
             .get(..at)
             .and_then(|before| before.chars().next_back())
@@ -5062,6 +5260,15 @@ pub(super) fn test_binds_promise(test: &TypeScriptTest, method: &str) -> bool {
         }
 }
 
+/// Whether the test body holds the method's name at all. Every call form that
+/// credits an ordinary or static method spells the name in the body, so a test
+/// without it relates to nothing, whatever its imports, receivers and mocks
+/// say. The relation index admits every test that names the class: this cheap
+/// question comes first (#11613).
+fn test_body_spells_method(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
+    test.body_text.contains(owner.name.as_str())
+}
+
 pub(crate) fn receiver_owner_call_relation(
     test: &TypeScriptTest,
     owner: &TypeScriptOwner,
@@ -5069,6 +5276,8 @@ pub(crate) fn receiver_owner_call_relation(
     workspace_root: Option<&Path>,
 ) -> bool {
     if owner.owner_kind != OwnerKind::Method
+        || (owner.method_kind == TypeScriptMethodKind::Ordinary
+            && !test_body_spells_method(test, owner))
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
     {
         return false;
@@ -5162,7 +5371,9 @@ pub(crate) fn receiver_owner_call_relation(
     // the replacement, not the method as written (#15950, #6980). A getter
     // has its own, wider rule below.
     if owner.method_kind != TypeScriptMethodKind::Getter
-        && super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        && super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+            owner_class_names(test, owner, alias_map, workspace_root)
+        })
     {
         return false;
     }
@@ -5266,7 +5477,9 @@ pub(crate) fn method_call_receivers(
 ) -> Option<MethodCallReceivers> {
     if owner.method_kind != TypeScriptMethodKind::Ordinary
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
-        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
+        || super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+            owner_class_names(test, owner, alias_map, workspace_root)
+        })
         || super::loaded_module_prototype_writes::static_member_replaced(
             test,
             owner,
@@ -5924,6 +6137,12 @@ fn owner_factory_callees(
     // The names the test binds the owner's own class under, for a static
     // factory; computed only when the owner has one.
     let mut class_names: Option<Vec<String>> = None;
+    // Imported locals that hold something other than the export spelled like
+    // them (a default, aliased or namespace import).
+    let mut renamed: Vec<String> = Vec::new();
+    // Locals bound by a whole-module `require` (#20493): that declaration is
+    // itself a file-level scope binding, so only an enclosing one shadows it.
+    let mut required: Vec<String> = Vec::new();
     for factory in &factories {
         // Any spy, mock or assignment naming the factory refuses it, not only
         // the fabrication shapes (`mockReturnValueOnce` and kin replace the
@@ -5952,14 +6171,30 @@ fn owner_factory_callees(
             if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
                 continue;
             }
-            if import.namespace {
+            if factory.commonjs_whole && import.namespace {
+                // `const box = require('./box')`: the module's one whole
+                // export (#20493). The local must hold that module only.
+                if import.imported.as_deref() == Some("default")
+                    && !test.written_locals_in_file.contains(&import.local)
+                    && !test
+                        .imports_in_file
+                        .iter()
+                        .any(|other| other.local == import.local && other != import)
+                {
+                    push_unique_string(&mut required, import.local.clone());
+                }
+            } else if import.namespace {
                 if !factory.exported_as_default {
                     push_unique_string(&mut callees, format!("{}.{}", import.local, factory.name));
+                    push_unique_string(&mut renamed, import.local.clone());
                 }
             } else if import.imported.as_deref() == Some(factory.name.as_str())
                 || (factory.exported_as_default && import.imported.as_deref() == Some("default"))
             {
                 push_unique_string(&mut callees, import.local.clone());
+                if import.imported.as_deref() != Some(import.local.as_str()) {
+                    push_unique_string(&mut renamed, import.local.clone());
+                }
             }
         }
     }
@@ -5971,10 +6206,28 @@ fn owner_factory_callees(
             .iter()
             .any(|binding| binding.name == root)
             && !local_identifier_declared_in_test_body(&test.body_text, root)
-            && !local_destructured_from_elsewhere(test, root, &[root], |source| {
-                source_is_owner_module(test, source, owner, alias_map, workspace_root)
-            })
+            // `const { box } = require(...)` loads the export named `box`:
+            // over `import box from ...` that is another value, so there any
+            // destructure of the local shadows it.
+            && !local_destructured_from_elsewhere(
+                test,
+                root,
+                if renamed.iter().any(|local| local == root) {
+                    &[]
+                } else {
+                    std::slice::from_ref(&root)
+                },
+                |source| source_is_owner_module(test, source, owner, alias_map, workspace_root),
+            )
     });
+    required.retain(|local| {
+        !enclosing_scope_shadows(test, local)
+            && !local_identifier_declared_in_test_body(&test.body_text, local)
+            && !local_destructured_in_test_body(&test.body_text, local)
+    });
+    for local in required {
+        push_unique_string(&mut callees, local);
+    }
     callees
 }
 
@@ -6284,20 +6537,21 @@ pub(crate) fn class_method_owner_call_relation(
     workspace_root: Option<&Path>,
 ) -> bool {
     if owner.owner_kind != OwnerKind::ClassMethod
+        || !test_body_spells_method(test, owner)
         || test_mocks_owner_module(test, owner, alias_map, workspace_root)
     {
         return false;
     }
     // A replaced static (`Cart.make = fake`, `spyOn(Cart, 'make')`) is not
     // the method as written (#15950, #6980).
-    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name)
-        || super::loaded_module_prototype_writes::static_member_replaced(
-            test,
-            owner,
-            alias_map,
-            workspace_root,
-        )
-    {
+    if super::method_replacement_guard::method_replaced_in_test(test, &owner.name, || {
+        owner_class_names(test, owner, alias_map, workspace_root)
+    }) || super::loaded_module_prototype_writes::static_member_replaced(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ) {
         return false;
     }
     let class_names = class_names_for_class_method_owner(test, owner, alias_map, workspace_root);
@@ -6320,6 +6574,34 @@ pub(crate) fn enclosing_scope_shadows(test: &TypeScriptTest, name: &str) -> bool
     test.scope_bindings
         .iter()
         .any(|binding| binding.name == name && !binding.file_level)
+}
+
+/// Every name under which `test` may build or call the class of `owner`, its
+/// subclasses included.
+fn owner_class_names(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<String> {
+    let mut names = constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
+    names.extend(class_names_for_class_method_owner(
+        test,
+        owner,
+        alias_map,
+        workspace_root,
+    ));
+    names.extend(owner.class_name.clone());
+    // `import Def from './users'` may be the class under a second name.
+    names.extend(
+        test.imports_in_file
+            .iter()
+            .filter(|import| {
+                import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+            })
+            .map(|import| import.local.clone()),
+    );
+    names
 }
 
 pub(crate) fn class_names_for_class_method_owner(
@@ -6486,8 +6768,11 @@ fn own_constructor_names_for_method_owner(
     if normalized_module_path(&test.file) == normalized_module_path(&owner.file) {
         push_unique_string(&mut names, class_name.to_string());
     }
+    let mut from_owner = same_source_once(|import| {
+        import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    });
     for import in &test.imports_in_file {
-        if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
+        if !from_owner(import) {
             continue;
         }
         // Two `var` requires may bind one local to different exports
@@ -7815,7 +8100,7 @@ fn owner_name_destructure_binding_mismatch(
             // unrelated binding) is.
             let init_ident: String = init
                 .chars()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$')
                 .collect();
             let resolutions: Vec<ImportSourceResolution> = test
                 .imports_in_file
@@ -7881,7 +8166,7 @@ fn owner_name_destructured_from_owner_source(
             }
             let init_ident: String = init
                 .chars()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$')
                 .collect();
             test.imports_in_file.iter().any(|import| {
                 import.namespace
@@ -8656,8 +8941,11 @@ fn test_references_owner(
     {
         return true;
     }
+    let mut from_owner = same_source_once(|import| {
+        import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    });
     test.imports_in_file.iter().any(|import| {
-        if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
+        if !from_owner(import) {
             return false;
         }
         if import.namespace {
@@ -9294,12 +9582,9 @@ const MAX_GENERIC_TYPE_ARGUMENTS_LEN: usize = 512;
 /// balance and then confirmed by the TypeScript parser as the type arguments
 /// of a call whose callee is the bare identifier `name`, the same standard
 /// `generic_owner_argument_list` applies to an observed expression. A list
-/// the scan cannot balance within the bound is no call (fail-closed). A
-/// list spread over several lines is no call either: it was added when the
-/// local-binding reader read one initializer line, so its arguments would
-/// stay unread and a pinned boundary would read as a missing one (#18650
-/// review). That reader now reads a wrapped initializer whole (#19354); the
-/// one-line rule stays as this arm's own fail-closed bound.
+/// the scan cannot balance within the bound is no call (fail-closed), and
+/// neither is one with a line break before its `(`. The argument list may
+/// wrap (#23023): every reader of a call takes its arguments whole.
 pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -9320,13 +9605,12 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
             return false;
         };
         let end = idx + name.len() + open + close;
-        // The whole call, name through the argument list's `)`, must sit on
-        // one line (#18650 review; see the doc comment above).
+        // The callee and its type arguments must sit on one line; the
+        // argument list may wrap (see the doc comment above).
         let rest = &body_text[end..];
         let gap = rest.len() - rest.trim_start_matches([' ', '\t']).len();
-        if body_text[idx..end].contains('\n')
+        if body_text[idx..end].contains(['\r', '\n', '\u{2028}', '\u{2029}'])
             || !rest[gap..].starts_with('(')
-            || !argument_list_closes_on_line(&rest[gap..])
         {
             return false;
         }
@@ -9341,28 +9625,6 @@ pub(crate) fn contains_generic_call_name(body_text: &str, name: &str) -> bool {
         call.type_arguments.is_some()
             && matches!(&call.callee, Expression::Identifier(id) if id.name == name)
     })
-}
-
-/// Whether the argument list opening `text` closes before the line ends.
-fn argument_list_closes_on_line(text: &str) -> bool {
-    let mut depth = 0usize;
-    for ch in text.chars() {
-        match ch {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => {
-                let Some(next) = depth.checked_sub(1) else {
-                    return false;
-                };
-                depth = next;
-                if depth == 0 {
-                    return true;
-                }
-            }
-            '\n' => return false,
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Byte length of the leading `<...>` list in `text` (through its closing
@@ -9483,6 +9745,17 @@ fn relative_owner_file(
     }
     let joined = normalized_path(&base);
     let candidates = if joined == module {
+        // Node takes a file of exactly this name before it tries an
+        // extension (#22594). One that names `./cart.js` may hand on what
+        // that exports.
+        if import_file_present(root, &base) == Some(true) {
+            let stem = module.rsplit('/').next().unwrap_or(module);
+            match super::bounded_read::read_small_source(root, &base) {
+                Some(text) if text.contains(&format!("/{stem}")) => {}
+                Some(_) => return OtherModule,
+                None => return Unresolved,
+            }
+        }
         &DIRECTORY_MODULE_EXTENSIONS[..]
     } else if strip_typescript_module_extension(&joined) == module {
         match import_file_present(root, &base) {
@@ -9924,6 +10197,23 @@ pub(crate) fn renamed_default_member_calls(
     default_member_calls
 }
 
+/// `answer`, asked once for the names imported from one source in a row. It
+/// must depend on nothing of the import but its source. A change of 800
+/// functions with 80 tests asked five million times (#11738).
+fn same_source_once<'a>(
+    answer: impl Fn(&TypeScriptImport) -> bool,
+) -> impl FnMut(&'a TypeScriptImport) -> bool {
+    let mut last: Option<(&'a str, bool)> = None;
+    move |import| match last {
+        Some((source, kept)) if source == import.source => kept,
+        _ => {
+            let found = answer(import);
+            last = Some((import.source.as_str(), found));
+            found
+        }
+    }
+}
+
 pub(crate) fn import_source_matches_owner(
     import: &TypeScriptImport,
     test_file: &Path,
@@ -10221,8 +10511,22 @@ fn normalized_relative_import_module_uncached(
                 // A declared source is not the loaded build artifact.
                 return None;
             }
-            if let Some(resolved) = resolve_directory_module(root, &module) {
+            // `./parse/`, `.` and `..` name the directory also beside a file
+            // `parse.js` (#22594).
+            let directory_only =
+                matches!(normalized_source.rsplit('/').next(), Some("" | "." | ".."))
+                    && !module.is_empty();
+            let looked_up = if directory_only {
+                format!("{module}/")
+            } else {
+                module.clone()
+            };
+            if let Some(resolved) = resolve_directory_module(root, &looked_up) {
                 return Some(resolved);
+            }
+            if directory_only {
+                // Not the file module of the same name.
+                return Some(looked_up);
             }
         }
         return Some(if absolute {
@@ -10303,6 +10607,9 @@ pub(super) const DIRECTORY_MODULE_EXTENSIONS: [&str; 8] =
 /// that is absolute, escapes the workspace root, or does not resolve to a
 /// supported source file also yields `None`: the specifier stays unresolved
 /// rather than being credited to a guessed module (fail-closed).
+///
+/// A trailing `/` on `module` asks for the directory alone, so a sibling file
+/// module does not win (#22594).
 ///
 /// Memoized per analysis run by [`DirectoryModuleCacheScope`] (#4638
 /// review): the owners x tests x imports loop asks the same question for
@@ -10806,12 +11113,16 @@ impl Drop for DirectoryModuleCacheScope {
 }
 
 fn resolve_directory_module_uncached(root: &Path, module: &str) -> Option<String> {
+    let (module, directory_only) = match module.strip_suffix('/') {
+        Some(module) => (module, true),
+        None => (module, false),
+    };
     let directory = if module.is_empty() {
         root.to_path_buf()
     } else {
         root.join(module)
     };
-    if !is_real_directory(&directory) || file_module_exists(root, module) {
+    if !is_real_directory(&directory) || (!directory_only && file_module_exists(root, module)) {
         return None;
     }
     let manifest = directory.join("package.json");
@@ -11360,7 +11671,7 @@ fn body_has_arrow_or_function_param_binding(masked: &str, identifier: &str) -> b
             }
             // Optional function name.
             if let Some(first) = rest.chars().next()
-                && (first.is_ascii_alphabetic() || first == '_' || first == '$')
+                && (first.is_alphabetic() || first == '_' || first == '$')
             {
                 let name_len: usize = rest
                     .char_indices()
@@ -11556,7 +11867,7 @@ pub(super) fn header_declares_identifier(header: &str, identifier: &str) -> bool
 /// its inner `in`; slicing only at char boundaries.
 fn split_for_of_left(header: &str) -> &str {
     fn is_ident_char(c: char) -> bool {
-        c.is_alphanumeric() || c == '_' || c == '$'
+        crate::analysis::is_name_letter(c) || c == '_' || c == '$'
     }
     let mut depth = 0usize;
     for (offset, c) in header.char_indices() {
@@ -12096,7 +12407,7 @@ pub(crate) fn line_prefix_looks_like_comment_or_string(body_text: &str, idx: usi
 }
 
 pub(crate) fn is_javascript_identifier_char(ch: char) -> bool {
-    ch == '_' || ch == '$' || ch.is_alphanumeric()
+    ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch)
 }
 
 fn same_file_proximity_related(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
@@ -12161,17 +12472,17 @@ fn normalize_similarity_key(input: &str) -> String {
     let mut last_was_separator = true;
     let mut previous_was_lower_or_digit = false;
     for ch in input.chars() {
-        if ch.is_ascii_alphanumeric() {
-            if ch.is_ascii_uppercase()
+        if crate::analysis::is_name_letter(ch) {
+            if ch.is_uppercase()
                 && !out.is_empty()
                 && !last_was_separator
                 && previous_was_lower_or_digit
             {
                 out.push('_');
             }
-            out.push(ch.to_ascii_lowercase());
+            out.extend(ch.to_lowercase());
             last_was_separator = false;
-            previous_was_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+            previous_was_lower_or_digit = ch.is_lowercase() || ch.is_ascii_digit();
         } else if !out.is_empty() && !last_was_separator {
             out.push('_');
             last_was_separator = true;
@@ -12220,3 +12531,6 @@ mod spy_binding_unicode_tests;
 
 #[cfg(test)]
 mod adjacency_view_tests;
+
+#[cfg(test)]
+mod tested_callers_tests;

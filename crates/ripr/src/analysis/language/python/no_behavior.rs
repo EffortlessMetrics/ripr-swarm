@@ -628,6 +628,13 @@ pub(super) fn is_comment_or_whitespace_only_change(old: &str, new: &str) -> bool
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whole-file lexes by [`multi_line_string_line_ranges`] on this thread.
+    pub(super) static STRING_LINE_SCANS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// One-based line spans of every string literal that crosses a line break
 /// (triple-quoted strings, f-strings, a backslash-continued string), taken from
 /// a lex of the whole `source`. A line inside one is string content, so a
@@ -637,9 +644,12 @@ pub(super) fn multi_line_string_line_ranges(
     source: &str,
 ) -> Option<Vec<std::ops::RangeInclusive<usize>>> {
     use rustpython_parser::{Mode, Tok, lexer::lex};
+    #[cfg(test)]
+    STRING_LINE_SCANS.set(STRING_LINE_SCANS.get() + 1);
     // One running count of line breaks, so a file with many strings is read
     // once.
     let (mut line, mut scanned) = (1usize, 0usize);
+    crate::analysis::work_counts::record_python_text_read(source.len());
     let mut line_at = |offset: usize| {
         line += source
             .get(scanned..offset)
@@ -665,12 +675,69 @@ pub(super) fn multi_line_string_line_ranges(
 /// lines of a multiline string literal. Delimiter lines that also hold
 /// executable code stay false (#22316).
 pub(super) fn line_is_strict_multiline_string_interior(source: &str, line: usize) -> Option<bool> {
-    let ranges = multi_line_string_line_ranges(source)?;
+    let ranges = shared_multi_line_string_line_ranges(source);
+    let ranges = ranges.as_ref().as_ref()?;
     Some(ranges.iter().any(|span| {
         let start = *span.start();
         let end = *span.end();
         start < line && line < end
     }))
+}
+
+type StringLineRanges = Option<Vec<std::ops::RangeInclusive<usize>>>;
+
+/// The last sources [`shared_multi_line_string_line_ranges`] lexed on this
+/// thread, newest first, each with its answer.
+struct StringLineRangesMemo {
+    source: String,
+    ranges: std::rc::Rc<StringLineRanges>,
+}
+
+/// One changed line asks about its file's new text and its old text, so two
+/// sources are kept.
+const STRING_LINE_RANGES_KEPT: usize = 2;
+
+thread_local! {
+    static STRING_LINE_RANGES_MEMO: std::cell::RefCell<Vec<StringLineRangesMemo>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+    #[cfg(test)]
+    static STRING_LINE_RANGE_LEXES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many whole-source lexes [`shared_multi_line_string_line_ranges`] has
+/// run on this thread.
+#[cfg(test)]
+pub(super) fn string_line_range_lexes() -> usize {
+    STRING_LINE_RANGE_LEXES.with(std::cell::Cell::get)
+}
+
+/// [`multi_line_string_line_ranges`] of `source`, lexed once for every line
+/// of the same text: the per-line readers below ask about each changed line
+/// of a file in turn, and a lex of the whole file per line made the cost the
+/// file's length times its changed lines (#20592). The key is the whole
+/// source text, so an answer is never given for another text.
+fn shared_multi_line_string_line_ranges(source: &str) -> std::rc::Rc<StringLineRanges> {
+    STRING_LINE_RANGES_MEMO.with(|memo| {
+        let mut memo = memo.borrow_mut();
+        if let Some(at) = memo.iter().position(|kept| kept.source == source) {
+            let kept = memo.remove(at);
+            let ranges = kept.ranges.clone();
+            memo.insert(0, kept);
+            return ranges;
+        }
+        #[cfg(test)]
+        STRING_LINE_RANGE_LEXES.with(|lexes| lexes.set(lexes.get() + 1));
+        let ranges = std::rc::Rc::new(multi_line_string_line_ranges(source));
+        memo.truncate(STRING_LINE_RANGES_KEPT - 1);
+        memo.insert(
+            0,
+            StringLineRangesMemo {
+                source: source.to_string(),
+                ranges: ranges.clone(),
+            },
+        );
+        ranges
+    })
 }
 
 /// Boundary readers abstain on a diff line only when the new or paired old
@@ -1083,6 +1150,13 @@ pub(super) type DefSignatureSkeleton = (
     Option<String>,                // **kwargs name
 );
 
+/// Whether a one-line `def` / `async def` header names a parameter default.
+pub(crate) fn def_line_has_parameter_default(line: &str) -> bool {
+    def_signature_skeleton(line).is_some_and(|(_, _, _, _, params, _, _)| {
+        params.iter().any(|(_, default)| default.is_some())
+    })
+}
+
 pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton> {
     let trimmed = line.trim_start();
     if !(trimmed.starts_with("def ") || trimmed.starts_with("async def ")) {
@@ -1392,7 +1466,7 @@ pub(super) fn is_structural_def_header_text(text: &str) -> bool {
 fn is_inert_annotation(annotation: &str) -> bool {
     !annotation.is_empty()
         && annotation.chars().all(|ch| {
-            ch.is_ascii_alphanumeric()
+            crate::analysis::is_name_letter(ch)
                 || matches!(ch, '_' | '.' | '[' | ']' | ',' | ' ' | '|' | '"' | '\'')
         })
 }
@@ -1574,7 +1648,7 @@ fn variable_annotation_skeleton(line: &str) -> Option<VariableAnnotationSkeleton
     let name_end = trimmed.find(':').filter(|&idx| {
         trimmed[..idx]
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_')
     })?;
     if name_end == 0 {
         return None;
@@ -1891,7 +1965,7 @@ pub(super) fn call_arglists_with_offsets<'a>(
         // preceding `.` is an attribute access, which is the only accepted
         // form for a method call and a rejected form for a free call.
         let prev = body[..name_start].chars().next_back();
-        if prev.is_some_and(|prev| prev == '_' || prev.is_alphanumeric())
+        if prev.is_some_and(|prev| prev == '_' || crate::analysis::is_name_letter(prev))
             || (prev == Some('.')) != method_call
         {
             continue;
@@ -1907,7 +1981,7 @@ pub(super) fn call_arglists_with_offsets<'a>(
         let rest = &body[name_end..];
         // Not part of a longer identifier after the name (`renderer`).
         if let Some(next) = rest.chars().next()
-            && (next == '_' || next.is_alphanumeric())
+            && (next == '_' || crate::analysis::is_name_letter(next))
         {
             continue;
         }
