@@ -768,6 +768,7 @@ test = [
   { name = "typescript_unseen_change", path = "tests/typescript_unseen_change.rs", test = false },
   { name = "typescript_unseen_write", path = "tests/typescript_unseen_write.rs", test = false },
   { name = "typescript_uvu_suites", path = "tests/typescript_uvu_suites.rs", test = false },
+  { name = "typescript_value_through_package_index", path = "tests/typescript_value_through_package_index.rs", test = false },
   { name = "typescript_vitest_config_selection", path = "tests/typescript_vitest_config_selection.rs", test = false },
   { name = "typescript_vitest_match_object", path = "tests/typescript_vitest_match_object.rs", test = false },
   { name = "typescript_wait_for", path = "tests/typescript_wait_for.rs", test = false },

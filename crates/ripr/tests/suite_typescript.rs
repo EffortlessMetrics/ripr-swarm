@@ -252,6 +252,8 @@ mod typescript_unseen_change;
 mod typescript_unseen_write;
 #[path = "typescript_uvu_suites.rs"]
 mod typescript_uvu_suites;
+#[path = "typescript_value_through_package_index.rs"]
+mod typescript_value_through_package_index;
 #[path = "typescript_vitest_config_selection.rs"]
 mod typescript_vitest_config_selection;
 #[path = "typescript_vitest_match_object.rs"]

@@ -1761,13 +1761,33 @@ impl TypeScriptAdapter {
             &mut all_tests,
         );
 
-        let classes = related_tests::ExportedClasses::from_owners(&all_owners);
+        let mut classes = related_tests::ExportedClasses::from_owners(&all_owners);
         reexport_index.prune_absent_class_imports(
             &mut all_tests,
             &plain_require_locals,
             &classes,
             &options.root,
         );
+
+        // #21707: tests of build output ripr could not tie to its source.
+        // Read from the imports as written: one that goes through a barrel of
+        // build output is made direct below.
+        let untied_build_loads = {
+            let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
+                .iter()
+                .map(|(file, source)| {
+                    let module = strip_typescript_module_extension(&normalized_path(file));
+                    (module, (file.as_path(), source.as_str()))
+                })
+                .collect();
+            build_output::UntiedBuildLoads::build(
+                &options.root,
+                all_tests
+                    .iter()
+                    .map(|test| (test.file.as_path(), &test.imports_in_file[..])),
+                |module| by_module.get(module).copied(),
+            )
+        };
 
         // A named import of `export * as ns from` reads as the namespace import
         // it binds (RIPR-SPEC-0095).
@@ -1777,8 +1797,12 @@ impl TypeScriptAdapter {
             Some(&options.root),
         );
 
-        // A named import of a class through a re-export barrel reads as the
-        // direct import of the declaring module (#13592 B3).
+        // A named import of a class, or of a changed function or constant,
+        // through a re-export barrel reads as the direct import of the
+        // declaring module (#13592 B3).
+        classes.follow_changed_values(&all_owners, |file| {
+            changed_paths.contains(&normalized_path(file))
+        });
         reexport_index.rewrite_class_barrel_imports(
             &mut all_tests,
             &classes,
@@ -1826,23 +1850,6 @@ impl TypeScriptAdapter {
             sources.iter().copied(),
         );
         let skipping_tests = skipped_calls::SkippingTests::new(test_sources);
-        // #21707: tests of build output ripr could not tie to its source.
-        let untied_build_loads = {
-            let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
-                .iter()
-                .map(|(file, source)| {
-                    let module = strip_typescript_module_extension(&normalized_path(file));
-                    (module, (file.as_path(), source.as_str()))
-                })
-                .collect();
-            build_output::UntiedBuildLoads::build(
-                &options.root,
-                all_tests
-                    .iter()
-                    .map(|test| (test.file.as_path(), &test.imports_in_file[..])),
-                |module| by_module.get(module).copied(),
-            )
-        };
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the
