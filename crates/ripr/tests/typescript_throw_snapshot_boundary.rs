@@ -20,6 +20,17 @@ fn edited(
     assertion: &str,
     runner: &str,
 ) -> Result<Value, Box<dyn Error>> {
+    edited_beside("", guard, current, assertion, runner)
+}
+
+/// `beside` is the rest of the owner's file.
+fn edited_beside(
+    beside: &str,
+    guard: &str,
+    current: &str,
+    assertion: &str,
+    runner: &str,
+) -> Result<Value, Box<dyn Error>> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     fs::create_dir(root.join("src"))?;
@@ -30,7 +41,7 @@ fn edited(
     let head = "export function chunk<T>(arr: readonly T[], size: number): readonly T[] {";
     fs::write(
         root.join("src/index.ts"),
-        format!("{head}\n  {current}\n  return arr;\n}}\n"),
+        format!("{head}\n  {current}\n  return arr;\n}}\n{beside}"),
     )?;
     fs::write(
         root.join("src/index.spec.ts"),
@@ -354,6 +365,111 @@ fn a_check_of_any_error_needs_plain_code_after_the_guard() -> Result<(), Box<dyn
                 let row = read(&guard, starts, assertion)?;
                 assert_eq!(row["classification"], "exposed", "{guard}: {assertion}");
             }
+        }
+    }
+    Ok(())
+}
+
+/// Everyday code that no literal call can make throw keeps the credit of a
+/// check of any error.
+#[test]
+fn everyday_code_after_the_guard_keeps_a_check_of_any_error() -> Result<(), Box<dyn Error>> {
+    const BESIDE: &str = "const RATE = 3;\nconst double = (n: number) => n * 2;\nfunction label(n: number): string {\n  const half = double(n);\n  return `${half}`;\n}\nfunction check(n: number) {\n  if (n === 0) throw new Error('other');\n  return n;\n}\nconst table = { a: 1 };\nlet rate = 2;\n";
+    let read = |beside: &str, rest: &str, starts: bool, call: &str| {
+        let on = format!("{INLINE}\n  {rest}");
+        let off = on.replacen("<=", "<", 1);
+        let (old, new) = if starts { (&off, &on) } else { (&on, &off) };
+        let assertion = format!("expect(() => {call}).toThrow();");
+        edited_beside(beside, old, new, &assertion, "vitest")
+    };
+    for rest in [
+        "const root = Math.max(Math.sqrt(size), 1);",
+        "const text = String(size) + size.toFixed(2) + size.toString();",
+        "const row = { size, total: size * 2, 'a-b': [size, size + 1] };",
+        "const later = () => read(size);",
+        "let total = 0;\n  for (let i = 0; i < size; i++) { total += i; }\n  while (total > 9) total -= 1;",
+        "const out: number[] = [];\n  out.push(size);\n  if (out.length > 3) return out.slice(1) as any;",
+        "const at = new Date(size);\n  const seen = new Map([[size, 1]]);\n  const set = new Set();",
+        "console.log('ok');",
+        "const price = size * RATE;",
+        "const twice = double(size);\n  const text = label(size);",
+        "const pages = Math.ceil(arr.length / size);\n  const first = arr.slice(0, size)[0];",
+    ] {
+        for starts in [true, false] {
+            let row = read(BESIDE, rest, starts, "chunk([1, 2], 0)")?;
+            assert_eq!(row["classification"], "exposed", "{rest}");
+        }
+    }
+    for rest in [
+        "const text = size.toFixed(200);",
+        "const text = 'a'.repeat(size - 1);",
+        "const kept = check(size);",
+        "const known = table.a;",
+        "const next = size * rate;",
+        "const row = { ...arr[0].id };",
+        "const row = [...size];",
+        "const at = new Date(size).toISOString();",
+        "const fixed = 1;\n  fixed = size;",
+        "const run = () => read(size);\n  run();",
+        "let n: any = size;\n  for (let i = 0; i < 2; i++) { n.toFixed(); n = null; }",
+        "let list: any = [];\n  if (size === 0) list = null;\n  const count = list.length;",
+    ] {
+        for starts in [true, false] {
+            let row = read(BESIDE, rest, starts, "chunk([1, 2], 0)")?;
+            assert_ne!(row["classification"], "exposed", "{rest}");
+        }
+    }
+    // The file or the function has its own `Math`, `String` or `double`.
+    for (beside, rest) in [
+        (
+            "import { Math } from './math.js';",
+            "const root = Math.sqrt(size);",
+        ),
+        (
+            "function String(n: any) { return n.a.b; }",
+            "const text = String(size);",
+        ),
+        (
+            BESIDE,
+            "const twice = double(size);\n  function double(n: any) { return n.a.b; }",
+        ),
+    ] {
+        let row = read(beside, rest, true, "chunk([1, 2], 0)")?;
+        assert_ne!(row["classification"], "exposed", "{beside}: {rest}");
+    }
+    // `arr.length` is read as safe only for a test that passes an array.
+    let row = read(BESIDE, "const count = arr.length;", true, "chunk(null, 0)")?;
+    assert_ne!(row["classification"], "exposed");
+    Ok(())
+}
+
+/// A helper of the same file that throws the same text at the boundary hides
+/// the edit from a check of that text.
+#[test]
+fn a_message_that_the_file_holds_twice_does_not_name_this_guard() -> Result<(), Box<dyn Error>> {
+    let guard = format!("{INLINE}\n  prepare(size);");
+    let old = guard.replacen("<=", "<", 1);
+    for (thrown, counts) in [("bad", false), ("too bad", false), ("other", true)] {
+        let beside = format!(
+            "function prepare(n: number) {{\n  if (n === 0) throw new Error('{thrown}');\n}}\n"
+        );
+        for assertion in ["expect(() => chunk([], 0)).toThrow('bad');", PIN] {
+            let row = edited_beside(&beside, &old, &guard, assertion, "vitest")?;
+            assert_eq!(
+                row["classification"] == "exposed",
+                counts,
+                "{thrown}: {assertion}"
+            );
+            // Code that does not use the helper cannot throw its error.
+            let slots = guard.replace("prepare(size)", "new Array(size - 1)");
+            let row = edited_beside(
+                &beside,
+                &slots.replacen("<=", "<", 1),
+                &slots,
+                assertion,
+                "vitest",
+            )?;
+            assert_eq!(row["classification"], "exposed", "{thrown}: {assertion}");
         }
     }
     Ok(())

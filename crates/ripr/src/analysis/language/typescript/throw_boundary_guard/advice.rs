@@ -19,7 +19,7 @@ pub(crate) fn ts_boundary_throw_argument(
         .into_iter()
         .any(|(strict, inclusive)| before.replacen(strict, inclusive, 1) == current)
         .then_some(())?;
-    let guard = changed_throw_guard(owner, line_text, (line, old))?;
+    let guard = changed_throw_guard(owner, line_text, (line, old), None)?;
     guard_boundary(line_text, owner)?;
     let message = guard.message.filter(|message| !message.is_empty());
     Some(match message {
