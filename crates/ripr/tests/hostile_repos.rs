@@ -4644,11 +4644,11 @@ mod line_break_names {
             if started.code != Some(0) {
                 return Err(format!("repair did not start\n{}", started.stderr));
             }
-            // An exact assertion at a value both operators agree on: the gap
-            // stays open and status withholds the next start, naming the test.
+            // A range check at the boundary: the gap stays open and status
+            // withholds the next start, naming the test.
             append(
                 &root.join("tests").join(test),
-                "#[test]\nfn t_more() { assert_eq!(hx::extra::cap(3), 3); }\n",
+                "#[test]\nfn t_more() { assert!(hx::extra::cap(3) > 0); }\n",
             )?;
             run(&root, &["continue"])?;
             for args in [&["status"][..], &["agent", "status"]] {
