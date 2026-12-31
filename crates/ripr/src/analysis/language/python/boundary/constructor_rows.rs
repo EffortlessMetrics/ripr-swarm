@@ -1985,7 +1985,10 @@ fn reads_value_built_elsewhere(test: &PythonTest, names: &[String]) -> bool {
             continue;
         }
         let known = bound.contains(ident)
-            || names.iter().any(|name| name == ident)
+            // `import acme.m` binds `acme`, the start of the call `acme.m.Cap(5)`.
+            || names
+                .iter()
+                .any(|name| name.split('.').next() == Some(ident))
             || test.imports.iter().any(|import| import.alias == ident)
             || INERT_BUILTINS.contains(&ident);
         if !known {
