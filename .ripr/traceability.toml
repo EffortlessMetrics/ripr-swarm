@@ -10765,6 +10765,7 @@ tests = [
   "crates/ripr/tests/committed_config_reads.rs::a_lost_member_still_answers_for_the_commit",
   "crates/ripr/tests/committed_config_reads.rs::an_uncommitted_runner_configuration_runs_no_excluded_test",
   "crates/ripr/src/analysis/committed_source/tests.rs::cargo_metadata_runs_beside_the_committed_manifests",
+  "crates/ripr/src/analysis/committed_source/tests.rs::the_name_cargo_gives_the_root_reads_the_commit",
 ]
 fixtures = []
 code = [

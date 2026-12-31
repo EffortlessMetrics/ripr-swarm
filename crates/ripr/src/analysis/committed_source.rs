@@ -261,10 +261,23 @@ impl CommittedSourceOverlay {
             .is_none_or(|files| files.iter().any(|file| is_below(file, key)))
     }
 
+    /// The canonical root as Cargo spells it. On Windows `canonicalize` writes
+    /// `\\?\C:\repo` and `cargo metadata` writes `C:\repo`; a root given by a
+    /// short name or through a junction matches neither by itself.
+    fn plain_canonical_root(&self) -> Option<PathBuf> {
+        let root = self.canonical_root.as_deref()?;
+        Some(crate::analysis::plain_drive_verbatim_path(
+            root,
+            cfg!(windows),
+        ))
+    }
+
     fn serves(&self, root: &Path) -> bool {
-        root == self.root
-            || self.canonical_root.as_deref() == Some(root)
-            || absolute_lexical(root) == self.absolute_root
+        if root == self.root || self.canonical_root.as_deref() == Some(root) {
+            return true;
+        }
+        let absolute = absolute_lexical(root);
+        absolute == self.absolute_root || self.plain_canonical_root() == Some(absolute)
     }
 
     /// Root-relative key of `path`, a path joined onto any spelling of the
@@ -275,7 +288,9 @@ impl CommittedSourceOverlay {
             .find_map(|root| normalized_key(path.strip_prefix(root).ok()?))
             .or_else(|| {
                 let absolute = absolute_lexical(path);
-                normalized_key(absolute.strip_prefix(&self.absolute_root).ok()?)
+                std::iter::once(self.absolute_root.clone())
+                    .chain(self.plain_canonical_root())
+                    .find_map(|root| normalized_key(absolute.strip_prefix(root).ok()?))
             })
     }
 
