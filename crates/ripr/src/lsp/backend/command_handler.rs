@@ -35,6 +35,7 @@ pub(super) fn limitation_sample_sources(
         GapArtifactRejection::MalformedArtifact(_)
         | GapArtifactRejection::MissingIdentity
         | GapArtifactRejection::StaleCorpus
+        | GapArtifactRejection::TrackedByGit
         | GapArtifactRejection::StaleArtifact => vec![],
     }
 }
@@ -57,6 +58,7 @@ pub(super) fn limitation_non_claims(category: &str) -> Vec<&'static str> {
         | "unverifiable_subject"
         | "missing_identity"
         | "malformed_artifact"
+        | "tracked_by_git"
         | "malformed_command_payload" => vec![
             "not a repair packet",
             "artifact regeneration required before exposure can be assessed",
@@ -99,6 +101,9 @@ pub(super) fn collect_gap_record_context_packet(
         // Absent ledger: no packet is available, which is a normal state.
         CappedArtifactRead::Missing => return None,
         // Present but oversize/unreadable: typed sentinel, not a silent None.
+        CappedArtifactRead::TrackedByGit => {
+            return Some(repair_packet_sentinel(&tracked_report_reason()));
+        }
         CappedArtifactRead::Unusable => {
             return Some(repair_packet_sentinel(MALFORMED_GAP_LEDGER_REASON));
         }
@@ -313,9 +318,9 @@ pub(super) fn receipt_status_from_ledger(
 ) -> (serde_json::Value, serde_json::Value) {
     let not_available = "not_available".to_string();
 
-    let contents = match crate::bounded_input::read_repository_artifact(ledger_path) {
-        Ok(c) => c,
-        Err(_) => {
+    let contents = match read_artifact_capped(ledger_path) {
+        CappedArtifactRead::Contents(contents) => contents,
+        _ => {
             return (
                 serde_json::Value::String(not_available.clone()),
                 serde_json::Value::String(not_available),
@@ -393,9 +398,9 @@ pub(super) fn read_latest_attempt_outcome(
     let not_available = serde_json::Value::String("not_available".to_string());
 
     // Artifact absent → not_available (do not fabricate).
-    let contents = match crate::bounded_input::read_repository_artifact(ledger_path) {
-        Ok(c) => c,
-        Err(_) => return not_available,
+    let contents = match read_artifact_capped(ledger_path) {
+        CappedArtifactRead::Contents(contents) => contents,
+        _ => return not_available,
     };
     let report: serde_json::Value = match serde_json::from_str(&contents) {
         Ok(v) => v,
@@ -443,9 +448,9 @@ pub(super) fn read_latest_attempt_outcome(
 pub(super) fn read_route_quality_summary(path: &std::path::Path) -> serde_json::Value {
     let not_available = serde_json::Value::String("not_available".to_string());
 
-    let contents = match crate::bounded_input::read_repository_artifact(path) {
-        Ok(c) => c,
-        Err(_) => return not_available,
+    let contents = match read_artifact_capped(path) {
+        CappedArtifactRead::Contents(contents) => contents,
+        _ => return not_available,
     };
     let report: serde_json::Value = match serde_json::from_str(&contents) {
         Ok(v) => v,
@@ -523,6 +528,9 @@ pub(super) fn collect_repair_packet_from_actionable_gaps(
         CappedArtifactRead::Missing => return None,
         // Present but oversize/unreadable: typed sentinel so the client can
         // distinguish a corrupt source from "no packet"; no fallback.
+        CappedArtifactRead::TrackedByGit => {
+            return Some(repair_packet_sentinel(&tracked_report_reason()));
+        }
         CappedArtifactRead::Unusable => {
             return Some(repair_packet_sentinel(MALFORMED_ACTIONABLE_GAPS_REASON));
         }
@@ -748,6 +756,9 @@ pub(super) fn collect_repair_packet_from_ledger(
         // Absent artifact: no packet is available, which is a normal state.
         CappedArtifactRead::Missing => return None,
         // Present but oversize/unreadable: typed sentinel, not a silent None.
+        CappedArtifactRead::TrackedByGit => {
+            return Some(repair_packet_sentinel(&tracked_report_reason()));
+        }
         CappedArtifactRead::Unusable => {
             return Some(repair_packet_sentinel(MALFORMED_GAP_LEDGER_REASON));
         }
@@ -891,6 +902,13 @@ run the repair start it prints for one (`ripr repair <id>` from the same directo
         "{subject}: neither {DEFAULT_ACTIONABLE_GAPS_OUT} nor {DEFAULT_GAP_DECISION_LEDGER_OUT} \
 holds one, and this command reads only those files (`ripr check` writes neither); to repair \
 from the CLI instead, {route}"
+    )
+}
+
+fn tracked_report_reason() -> String {
+    format!(
+        "tracked_by_git: {}",
+        crate::lsp::uri::TRACKED_REPORT_RECOVERY
     )
 }
 

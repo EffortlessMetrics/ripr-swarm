@@ -167,6 +167,59 @@ fn collect_context_packet_for_gap_id_uses_default_ledger_path() -> Result<(), St
     Ok(())
 }
 
+/// Every reader of the saved gap reports uses one a command in this checkout
+/// wrote and names the reason for one Git tracks (#17514).
+#[test]
+fn a_gap_report_that_git_tracks_supplies_no_packet() -> Result<(), String> {
+    let config = crate::config::RiprConfig::default();
+    let gap_id = "gap:pr:pricing:threshold-boundary";
+    let actionable = Path::new(DEFAULT_ACTIONABLE_GAPS_OUT);
+    let ledger = Path::new(DEFAULT_GAP_DECISION_LEDGER_OUT);
+    for tracked in [false, true] {
+        let root = temp_root()?;
+        write_gap_ledger(&root)?;
+        fs::write(root.join(actionable), "{}").map_err(|err| format!("write: {err}"))?;
+        crate::testing::fixture_git::fixture_git_ok(&root, &["init"])?;
+        if tracked {
+            crate::testing::fixture_git::fixture_git_ok(&root, &["add", "--force", "."])?;
+        }
+
+        let args = serde_json::Map::new();
+        for packet in [
+            collect_gap_record_context_packet(&root, &config, &args, gap_id),
+            collect_repair_packet_from_ledger(&root, &config, &root.join(ledger), None),
+            collect_repair_packet_from_actionable_gaps(
+                &root,
+                &config,
+                &root.join(actionable),
+                None,
+            ),
+        ] {
+            let refused = packet
+                .as_ref()
+                .and_then(|packet| packet["reason"].as_str())
+                .is_some_and(|reason| {
+                    reason.starts_with("tracked_by_git: ") && reason.contains("git rm --cached")
+                });
+            assert_eq!(refused, tracked, "{packet:?}");
+        }
+        let rejections = crate::lsp::gap_artifacts::validate_workspace_gap_artifact_report(
+            &root,
+            &[crate::domain::LanguageId::Rust],
+            &config,
+        )
+        .rejections;
+        let refused = rejections
+            .iter()
+            .filter(|rejection| rejection.as_str() == "tracked_by_git")
+            .count();
+        assert_eq!(refused, if tracked { 2 } else { 0 }, "{rejections:?}");
+        fs::remove_dir_all(&root)
+            .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
+    }
+    Ok(())
+}
+
 /// Synthetic unit ledger: unknown IDs select no record even when the
 /// unrelated artifact is stale; selected records still require admission.
 #[test]
