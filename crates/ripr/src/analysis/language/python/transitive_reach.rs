@@ -119,6 +119,18 @@ pub(super) fn apply_python_no_static_path_limit(
         .extend(limitation_detail_lines(&witness, &owner.name, route));
 }
 
+/// Whether [`apply_python_no_static_path_limit`] names a path through the
+/// owner's class or the function around it. Its value-reference route says
+/// less than `caller_reach.rs`, which names the test's file too (#21456).
+pub(super) fn has_named_reach_witness(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    tests: &[PythonTest],
+) -> bool {
+    find_python_transitive_witness(owner, owners, tests).is_some()
+        || find_enclosing_factory_witness(owner, owners, tests).is_some()
+}
+
 /// How a witness test may lead to the owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WitnessRoute {
