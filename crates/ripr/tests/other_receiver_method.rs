@@ -366,3 +366,42 @@ fn an_assertion_on_another_receiver_raises_nothing_without_an_owner_observer() -
     }
     Ok(())
 }
+
+/// #21739: the other receiver in brackets, and methods whose name the check
+/// itself once used, read as the plain spelling does.
+#[test]
+fn a_bracketed_receiver_and_any_method_name_lend_no_boundary_input() -> Result<(), String> {
+    let class = |name: &str, body: &str| {
+        class_of(
+            &LIBRARY.replace("discount", name),
+            &DIFF.replace("discount", name),
+            &format!(
+                "use chan::{{Flag, Meta}};\n\n#[test]\nfn method_call() {{\n    let m = Meta::new(1);\n    assert_eq!(m.{name}(150), 141);\n    let f = Flag::new(0);\n{}}}\n",
+                body.replace("NAME", name)
+            ),
+            ProbeFamily::Predicate,
+        )
+    };
+    for name in ["discount", "read", "another_method"] {
+        for receiver in ["f", "(&f)", "(f)", "(&(&f))", "(&Flag::new(0))"] {
+            assert_eq!(
+                class(
+                    name,
+                    &format!("    assert_eq!({receiver}.NAME(100), 100);\n")
+                )?,
+                ExposureClass::WeaklyExposed,
+                "`{receiver}.{name}(100)` never runs the owner"
+            );
+        }
+        // The owner itself in brackets, and its result compared with the
+        // other type's.
+        for body in [
+            "    assert_eq!((&m).NAME(100), 91);\n",
+            "    let got = m.NAME(100);\n    assert_eq!(got, (&f).NAME(100));\n",
+            "    assert_eq!((&m).NAME(100), (&f).NAME(100));\n",
+        ] {
+            assert_eq!(class(name, body)?, ExposureClass::Exposed, "{name}: {body}");
+        }
+    }
+    Ok(())
+}

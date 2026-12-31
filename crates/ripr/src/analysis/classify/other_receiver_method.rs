@@ -21,7 +21,7 @@
 //! in an assertion made only of such numbers.
 
 use super::super::rust_index::{RustIndex, TestSummary};
-use super::helper_transfer::{impl_self_type, receiver_expression};
+use super::helper_transfer::{self, impl_self_type};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact};
 use ra_ap_syntax::{
@@ -151,6 +151,38 @@ pub(in crate::analysis) fn owner_result_may_reach_assertion(
     )
 }
 
+/// What a call of another type's method is spelled as: one no code writes, so
+/// it is never the owner's own name (#21739).
+const OTHER_CALL: &str = "__ripr_call_of_another_type";
+
+/// The receiver of the `.` at `dot` in `masked`, `f` for `(&f)` and `(f)` too:
+/// a borrow in brackets calls the same inherent method (#21739).
+fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
+    if let Some(receiver) = helper_transfer::receiver_expression(masked, dot) {
+        return Some(receiver);
+    }
+    let before = masked[..dot].trim_end().strip_suffix(')')?;
+    let mut depth = 1usize;
+    let open = before.char_indices().rev().find_map(|(at, ch)| {
+        match ch {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    })?;
+    let inside = before[open + 1..].trim();
+    let borrowed = inside.trim_start_matches('&').trim_start();
+    let borrowed = borrowed
+        .strip_prefix("mut ")
+        .filter(|_| borrowed.len() < inside.len())
+        .unwrap_or(borrowed)
+        .trim();
+    // The whole of the brackets has to be that one receiver.
+    helper_transfer::receiver_expression(borrowed, borrowed.len())
+        .filter(|receiver| receiver.trim() == borrowed)
+}
+
 /// `text` with the calls of `name` that run another type's method renamed, and
 /// each mention of `name` that is not a call written as one.
 fn spell_owner_calls(text: &str, name: &str, runs_another_method: &dyn Fn(&str) -> bool) -> String {
@@ -174,7 +206,7 @@ fn spell_owner_calls(text: &str, name: &str, runs_another_method: &dyn Fn(&str) 
                 .strip_suffix('.')
                 .and_then(|before| receiver_expression(&masked, before.len()))
                 .is_some_and(|receiver| runs_another_method(&receiver));
-        spelled.push_str(if another { "another_method" } else { name });
+        spelled.push_str(if another { OTHER_CALL } else { name });
         if !called {
             spelled.push_str("()");
         }
