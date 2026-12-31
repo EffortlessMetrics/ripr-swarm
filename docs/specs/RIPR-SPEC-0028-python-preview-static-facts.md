@@ -803,7 +803,17 @@ Another workspace file whose path ends with the name
 (`libs/b/lib/liba/mathx.py`) withholds this: a test run can put any directory
 on `sys.path` ahead of the install (a pytest `pythonpath` entry, a
 `conftest.py` path insert), so that file may be the one loaded (#17879). A
-bare one-segment name (`core`) keeps the project-root gate. In diff checks, a
+bare one-segment name (`core`) keeps the project-root gate, except the name of
+a package directory at the root of an installable project (`liba` for
+`libs/a/liba/__init__.py`, #22751): it is the installed name too, so `from liba
+import scale` in `libs/b/tests` reaches what that `__init__.py` defines or
+re-exports. Any module file or package of the name outside that directory
+(`libs/b/liba.py`, `tools/liba/`) withholds it, and `src`, `test` and `tests` are
+never such names. Neither is a package named like a standard library module
+(`libs/a/math/`), dotted or not, because Python loads its own. An `__init__.py` of another project (`from liba.mathx import
+scale` in `libs/b/libb/__init__.py`) re-exports the owner when it imports it by an
+installed name, and `libb` then names it under `libs/b`'s own root gate
+(#22752). In diff checks, a
 test in a rival project that imports the owner's name from that project's own
 module of a shared name (`from common.util import norm` in `libs/b`, where
 `libs/b/common/util.py` defines `norm`) exercises the rival, so it is not a
