@@ -2818,7 +2818,8 @@ pub(crate) fn run_command(
         TestStubPlacement::NewIntegrationFile { .. }
         | TestStubPlacement::ExistingIntegrationFile { .. } => Some(format!(
             "cargo test --manifest-path {manifest}{select} --test {} {}",
-            target?, stub.test_name
+            shell_arg(target?),
+            stub.test_name
         )),
         _ => Some(format!(
             "cargo test --manifest-path {manifest}{select} {}",
