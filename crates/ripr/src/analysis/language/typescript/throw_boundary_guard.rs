@@ -386,9 +386,15 @@ fn changed_throw_guard(
         let names = program
             .as_ref()
             .and_then(|(text, program)| Module::read(&program.body, text, &owner_name, owner_line));
+        // The test passes the guard's own limit at the boundary.
+        let small = [&test.left, &test.right].into_iter().any(|side| {
+            matches!(side, Expression::NumericLiteral(limit)
+                    if plain_code::is_small_number(limit.value))
+        });
         let rest = read_rest(
             params,
             compared,
+            compared.filter(|_| small),
             body.statements.get(1..).unwrap_or_default(),
             names.as_ref(),
         );

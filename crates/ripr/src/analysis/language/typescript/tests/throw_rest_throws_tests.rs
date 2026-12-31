@@ -175,6 +175,72 @@ fn a_thrower_of_the_file_that_is_not_called_by_name_withdraws_the_check() -> Res
     expect_class(ExposureClass::WeaklyExposed, &rows)
 }
 
+/// #23391: everyday code after the guard that cannot throw at the input the
+/// test passes, so a check of any error still tells the versions apart.
+#[test]
+fn everyday_code_after_the_guard_keeps_a_bare_check() -> Result<(), String> {
+    let mut rows = Vec::new();
+    for rest in [
+        // The issue's lines.
+        "return [n].map((x) => x);",
+        "return JSON.stringify(n);",
+        "return Object.keys({ n });",
+        "return \"a\".repeat(n);",
+        "return new Array(n);",
+        "switch (n) { default: return n; }",
+        "try { return n; } catch { return 0; }",
+        "return n.toLocaleString();",
+        "return [...[n]];",
+        // Their relatives.
+        "return [n, 2].filter((x) => x > 1).some(function (x) { return x === 2; });",
+        "let total = 0;\n  [n].forEach((x) => { total += x; });\n  return total;",
+        "return [1, n].reduce((sum, x) => sum + x, 0);",
+        "return JSON.stringify({ n, tags: [\"a\", true, null] }, null, 2);",
+        "return Object.entries({ a: n }).map((entry) => entry);",
+        "switch (n) { case 1: { const a = 1; return a; } case 2: break; }\n  return 0;",
+        "try { return n + 1; } catch (error) { return 0; } finally { console.log(n); }",
+        "return Array(n).join(\"-\") + \"ab\".repeat(3);",
+    ] {
+        rows.push(("", BIG, rest, "toThrow()"));
+        rows.push(("", BIG, rest, "toThrow(RangeError)"));
+        rows.push(("", BIG, rest, "toThrow(\"too big\")"));
+    }
+    expect_class(ExposureClass::Exposed, &rows)?;
+    let mut rows = vec![(
+        // What an imported function does with the input is not read.
+        "import { id } from \"./id\";",
+        BIG,
+        "return id(n);",
+        "toThrow()",
+    )];
+    for rest in [
+        "return \"a\".repeat(n - 11);",
+        "return new Array(n - 11);",
+        "n = -1;\n  return \"a\".repeat(n);",
+        "[1].forEach(() => { n = -1; });\n  return new Array(n);",
+        "for (let i = 0; i < 2; i++) { new Array(n); n = -1; }\n  return n;",
+        "const s = \"ab\";\n  return s.repeat(n);",
+        "return [n].map((x) => new Array(x - 11));",
+        "return [n].map((n) => \"a\".repeat(n));",
+        "return [n].reduce((a, b) => a);",
+        "return (n as any).map((x: number) => x);",
+        "const a: any[] = [];\n  a.push(a);\n  return JSON.stringify(a);",
+        "return JSON.stringify({ toJSON: () => new Array(-1) });",
+        "return JSON.stringify(1n);",
+        "return JSON.stringify(n, () => new Array(-1));",
+        "return Object.keys(null as any);",
+        "return [...(n as any)];",
+        "try { return new Array(-1); } finally { console.log(n); }",
+        "try { return n; } catch { return 0; } finally { new Array(-1); }",
+        "switch (n) { case 10: return new Array(-1); default: return n; }",
+        "switch (n) { case 1: const a = 1; return a; default: return a; }",
+        "return n.toLocaleString(\"x\" + n);",
+    ] {
+        rows.push(("", BIG, rest, "toThrow()"));
+    }
+    expect_class(ExposureClass::WeaklyExposed, &rows)
+}
+
 #[test]
 fn a_check_that_the_following_code_cannot_satisfy_keeps_the_credit() -> Result<(), String> {
     expect_class(

@@ -1,0 +1,24 @@
+{
+  "id": "typescript_throw_limit_rest_plain_code_stays_exposed",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_throw_limit_rest_plain_code",
+  "vector": "bare_throw_check_at_a_limit_whose_following_code_cannot_throw_for_the_tested_literal",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

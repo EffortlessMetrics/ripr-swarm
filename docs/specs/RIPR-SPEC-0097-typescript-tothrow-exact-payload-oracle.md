@@ -288,22 +288,36 @@ for both spellings of the guard, a check counts only when it would refuse
 whatever that code can throw (#23390). Plain code, which no call with literal
 arguments can make throw, keeps every check. It is read from the syntax tree:
 
-- `return`, `if`, `for`, `while` and declarations of one name over literals,
-  parameters, names declared there, and operators other than `in` and
-  `instanceof`; assignments to such a name;
-- array and object literals without a spread, and functions, which nothing here
-  runs;
+- `return`, `if`, `for`, `while`, `switch`, `try`, and declarations of one name
+  over literals, parameters, names declared there, and operators other than
+  `in` and `instanceof`; assignments to such a name. A case of a `switch`
+  declares no name outside a block, and a `catch` or `finally` is read like the
+  `try` block (#23391);
+- array and object literals, with a spread of an array or a string only, and
+  functions, which nothing here runs;
 - a `const` of the file that holds a literal, and a call of a function of the
   file whose body is plain, at most two calls deep;
 - `Math`, `Number`, `String`, `Boolean`, `parseInt`, `console.log` and similar
   globals, `new Date(..)`, and `new Map(..)` or `new Set(..)` over an array
   literal, when neither the function nor its file binds the name;
-- `length`, an index and common methods of a number, a string or an array. The
-  compared parameter is a number. Another parameter has the kind its annotation
-  names only when the test passes a literal of that kind.
+- `length`, an index and common methods of a number, a string or an array,
+  `toLocaleString()` of a number without arguments among them. The compared
+  parameter is a number. Another parameter has the kind its annotation names
+  only when the test passes a literal of that kind;
+- `map`, `filter`, `forEach`, `some`, `every`, `find` and `reduce` with a first
+  value, on an array, with a callback written there whose body is plain;
+- `JSON.stringify`, without a replacer, of a number, a string, `true`, `false`,
+  `null` or an object or array written out from these, without `toJSON`;
+- `Object.keys`, `values` and `entries` of an object literal;
+- `"text".repeat(n)`, `Array(n)` and `new Array(n)` when `n` is a written whole
+  number from 0 to 1,000, or the compared parameter while it still holds such
+  a limit of the guard.
 
-`repeat`, `new Array(..)`, `JSON.parse`, a `toFixed` of a computed number or
-of more than 100 digits, BigInt arithmetic, an assignment to a member such as
+What an imported function does with the input is not read, so a bare
+`toThrow()` over a call of one stays uncredited.
+
+Another `repeat` or `new Array(..)`, `JSON.parse`, a `toFixed` of a computed
+number or of more than 100 digits, BigInt arithmetic, an assignment to a member such as
 `length`, a getter and every unlisted shape are not plain. A built-in error can
 hold any text, so over such code a check is read as follows:
 

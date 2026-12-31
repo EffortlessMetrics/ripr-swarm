@@ -28,6 +28,8 @@ struct Name<'x> {
     name: &'x str,
     kind: Kind,
     constant: bool,
+    /// Still the small whole number that the test passes at the boundary.
+    small: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -324,9 +326,12 @@ impl Rest {
 }
 
 /// `compared` is the parameter the guard reads: the test passes a number there.
+/// `small` is that parameter when the number is a whole one from 0 to 1,000,
+/// which `repeat` and `new Array` take.
 pub(super) fn read_rest<'x, 'a>(
     params: &'x FormalParameters<'a>,
     compared: Option<&str>,
+    small: Option<&'x str>,
     statements: &'x [Statement<'a>],
     module: Option<&Module<'x, 'a>>,
 ) -> Rest {
@@ -345,6 +350,7 @@ pub(super) fn read_rest<'x, 'a>(
     let read = |accept: Accept| {
         let reads = |kinds: &[Kind]| {
             let mut reader = Reader::new(module, accept);
+            reader.small = small;
             reader.body(params, kinds, statements).is_some()
         };
         if reads(&any) {
@@ -374,6 +380,7 @@ struct Reader<'m, 'x, 'a> {
     /// Bounds the work on nested loops and calls.
     steps: usize,
     accept: Accept,
+    small: Option<&'x str>,
 }
 
 impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
@@ -384,6 +391,7 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
             depth: 0,
             steps: 5_000,
             accept,
+            small: None,
         }
     }
 
@@ -420,6 +428,7 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                 name: bound_name(&param.pattern)?,
                 kind: kinds.get(index).copied().unwrap_or(Kind::Any),
                 constant: false,
+                small: self.depth == 0 && self.small == Some(bound_name(&param.pattern)?),
             });
         }
         self.block(statements)
@@ -434,6 +443,7 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                     name: function.id.as_ref()?.name.as_str(),
                     kind: Kind::Any,
                     constant: true,
+                    small: false,
                 });
             }
         }
@@ -489,6 +499,45 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                 })?;
                 self.names.truncate(outer);
             }
+            Statement::SwitchStatement(item) => {
+                self.value(&item.discriminant)?;
+                for case in &item.cases {
+                    if let Some(test) = &case.test {
+                        self.value(test)?;
+                    }
+                    for statement in &case.consequent {
+                        // The cases share one scope, so a later case could
+                        // read the name before it is set.
+                        if matches!(
+                            statement,
+                            Statement::VariableDeclaration(_) | Statement::FunctionDeclaration(_)
+                        ) {
+                            return None;
+                        }
+                        self.statement(statement)?;
+                    }
+                }
+            }
+            // A handler that could run is read as well.
+            Statement::TryStatement(item) => {
+                self.block(&item.block.body)?;
+                if let Some(handler) = &item.handler {
+                    let outer = self.names.len();
+                    if let Some(param) = &handler.param {
+                        self.names.push(Name {
+                            name: bound_name(&param.pattern)?,
+                            kind: Kind::Any,
+                            constant: false,
+                            small: false,
+                        });
+                    }
+                    self.block(&handler.body.body)?;
+                    self.names.truncate(outer);
+                }
+                if let Some(finalizer) = &item.finalizer {
+                    self.block(&finalizer.body)?;
+                }
+            }
             // A helper of the file that throws a literal message.
             Statement::ThrowStatement(throw) if self.accept.named_errors && self.depth > 0 => {
                 self.literal_error(&throw.argument)?;
@@ -505,9 +554,10 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
     /// A later round starts from what the round before assigned.
     fn repeated(&mut self, mut round: impl FnMut(&mut Self) -> Option<()>) -> Option<()> {
         loop {
-            let before = self.names.iter().map(|name| name.kind).collect::<Vec<_>>();
+            let known = |name: &Name<'x>| (name.kind, name.small);
+            let before = self.names.iter().map(known).collect::<Vec<_>>();
             round(self)?;
-            if self.names.iter().map(|name| name.kind).eq(before) {
+            if self.names.iter().map(known).eq(before) {
                 return Some(());
             }
         }
@@ -529,6 +579,7 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                     name,
                     kind,
                     constant,
+                    small: false,
                 });
                 continue;
             }
@@ -555,6 +606,7 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                     name,
                     kind: Kind::Any,
                     constant,
+                    small: false,
                 });
             }
         }
@@ -588,6 +640,7 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
             .find(|bound| bound.name == name)
             .filter(|bound| !bound.constant)?;
         bound.kind = either(bound.kind, kind);
+        bound.small = false;
         Some(())
     }
 
@@ -677,9 +730,20 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
             }
             Expression::ArrayExpression(array) => {
                 for element in &array.elements {
-                    // A spread has no expression here, so it is not read.
-                    if !matches!(element, ArrayExpressionElement::Elision(_)) {
-                        self.value(element.as_expression()?)?;
+                    match element {
+                        ArrayExpressionElement::Elision(_) => {}
+                        // An array or a string can be spread; anything else
+                        // is a `TypeError` at worst.
+                        ArrayExpressionElement::SpreadElement(spread) => {
+                            let kind = self.value(&spread.argument)?;
+                            if !matches!(kind, Kind::List | Kind::Text) && !self.accept.type_errors
+                            {
+                                return None;
+                            }
+                        }
+                        element => {
+                            self.value(element.as_expression()?)?;
+                        }
                     }
                 }
                 Kind::List
@@ -752,6 +816,9 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                     return None;
                 };
                 let class = class.name.as_str();
+                if class == "Array" && self.is_global(class) {
+                    return self.sized_array(&new.arguments);
+                }
                 if !self.is_project_import(class)
                     && (!self.is_global(class) || !is_plain_construction(class, &new.arguments))
                 {
@@ -761,6 +828,131 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                 Kind::Any
             }
             _ => return None,
+        })
+    }
+
+    /// A whole number from 0 to 1,000: written, or the boundary input itself.
+    fn is_small(&self, value: &Expression<'_>) -> bool {
+        match unwrapped(value) {
+            Expression::NumericLiteral(number) => is_small_number(number.value),
+            Expression::Identifier(name) => self
+                .names
+                .iter()
+                .rev()
+                .find(|bound| bound.name == name.name.as_str())
+                .is_some_and(|bound| bound.small),
+            _ => false,
+        }
+    }
+
+    /// `Array()` or `Array(n)` for a small `n`.
+    fn sized_array(&mut self, given: &'x [Argument<'a>]) -> Option<Kind> {
+        match given {
+            [] => Some(Kind::List),
+            [size] if self.is_small(size.as_expression()?) => Some(Kind::List),
+            _ => None,
+        }
+    }
+
+    /// `JSON.stringify` of one value that holds no `toJSON`, no BigInt and no
+    /// cycle, with no replacer.
+    fn stringified(&mut self, given: &'x [Argument<'a>]) -> Option<Kind> {
+        let value = match given {
+            [value] => value,
+            [value, Argument::NullLiteral(_), Argument::NumericLiteral(_)] => value,
+            _ => return None,
+        };
+        self.json_value(value.as_expression()?)?;
+        Some(Kind::Text)
+    }
+
+    /// A number, a string, `true`, `false`, `null`, or an object or array
+    /// written out from these. A name that holds an object could hold itself.
+    fn json_value(&mut self, value: &'x Expression<'a>) -> Option<()> {
+        self.step()?;
+        match unwrapped(value) {
+            Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => Some(()),
+            Expression::ObjectExpression(object) => {
+                for property in &object.properties {
+                    let ObjectPropertyKind::ObjectProperty(property) = property else {
+                        return None;
+                    };
+                    let key = match &property.key {
+                        PropertyKey::StaticIdentifier(name) => name.name.as_str(),
+                        PropertyKey::StringLiteral(name) => name.value.as_str(),
+                        _ => return None,
+                    };
+                    if property.computed
+                        || property.kind != PropertyKind::Init
+                        || matches!(key, "toJSON" | "__proto__")
+                    {
+                        return None;
+                    }
+                    self.json_value(&property.value)?;
+                }
+                Some(())
+            }
+            Expression::ArrayExpression(array) => {
+                for element in &array.elements {
+                    if !matches!(element, ArrayExpressionElement::Elision(_)) {
+                        self.json_value(element.as_expression()?)?;
+                    }
+                }
+                Some(())
+            }
+            value => matches!(self.value(value)?, Kind::Number | Kind::Text).then_some(()),
+        }
+    }
+
+    /// `list.map((x) => ..)` and the like, over a callback written there. It
+    /// runs once for each element, so it is read like a loop body.
+    fn array_callback(&mut self, method: &str, given: &'x [Argument<'a>]) -> Option<Kind> {
+        let (callback, rest) = given.split_first()?;
+        // Without a first value `reduce` of an empty array is a `TypeError`.
+        let kinds: &[Kind] = if method == "reduce" {
+            match rest {
+                [initial] => {
+                    self.value(initial.as_expression()?)?;
+                }
+                [] if self.accept.type_errors => {}
+                _ => return None,
+            }
+            &[Kind::Any, Kind::Any, Kind::Number, Kind::List]
+        } else {
+            self.arguments(rest)?;
+            &[Kind::Any, Kind::Number, Kind::List]
+        };
+        let (params, body) = match unwrapped(callback.as_expression()?) {
+            Expression::ArrowFunctionExpression(arrow) if !arrow.r#async => {
+                (&arrow.params, &arrow.body)
+            }
+            Expression::FunctionExpression(function)
+                if function.id.is_none() && !function.r#async && !function.generator =>
+            {
+                (&function.params, function.body.as_ref()?)
+            }
+            _ => return None,
+        };
+        if params.rest.is_some() {
+            return None;
+        }
+        let outer = self.names.len();
+        for (index, param) in params.items.iter().enumerate() {
+            if param.initializer.is_some() {
+                return None;
+            }
+            self.names.push(Name {
+                name: bound_name(&param.pattern)?,
+                kind: kinds.get(index).copied().unwrap_or(Kind::Any),
+                constant: false,
+                small: false,
+            });
+        }
+        self.repeated(|reader| reader.block(&body.statements))?;
+        self.names.truncate(outer);
+        Some(match method {
+            "map" | "filter" => Kind::List,
+            _ => Kind::Any,
         })
     }
 
@@ -790,6 +982,9 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                 if self.bound(name).is_some() {
                     return None;
                 }
+                if name == "Array" && self.is_global(name) {
+                    return self.sized_array(given);
+                }
                 let arguments = self.arguments(given)?;
                 if self.is_project_import(name) {
                     return Some(Kind::Any);
@@ -812,8 +1007,22 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                 if let Expression::Identifier(name) = &member.object
                     && self.is_global(name.name.as_str())
                 {
-                    self.arguments(given)?;
-                    return global_method(name.name.as_str(), method);
+                    match (name.name.as_str(), method) {
+                        ("JSON", "stringify") => return self.stringified(given),
+                        ("Object", "keys" | "values" | "entries") => {
+                            let [Argument::ObjectExpression(object)] = given else {
+                                return None;
+                            };
+                            for property in &object.properties {
+                                self.property(property)?;
+                            }
+                            return Some(Kind::List);
+                        }
+                        (object, method) => {
+                            self.arguments(given)?;
+                            return global_method(object, method);
+                        }
+                    }
                 }
                 if let Expression::Identifier(name) = &member.object
                     && self.is_project_import(name.name.as_str())
@@ -822,12 +1031,30 @@ impl<'m, 'x, 'a> Reader<'m, 'x, 'a> {
                     return Some(Kind::Any);
                 }
                 let object = self.value(&member.object)?;
+                if object == Kind::List && is_array_callback_method(method) {
+                    return self.array_callback(method, given);
+                }
+                // A small count of a written string is within every limit.
+                if method == "repeat"
+                    && matches!(unwrapped(&member.object), Expression::StringLiteral(_))
+                    && let [count] = given
+                    && self.is_small(count.as_expression()?)
+                {
+                    return Some(Kind::Text);
+                }
                 self.arguments(given)?;
                 method_result(object, method, given)
             }
             _ => None,
         }
     }
+}
+
+fn is_array_callback_method(method: &str) -> bool {
+    matches!(
+        method,
+        "map" | "filter" | "forEach" | "some" | "every" | "find" | "reduce"
+    )
 }
 
 fn sum(sides: (Kind, Kind)) -> Kind {
@@ -857,7 +1084,7 @@ fn is_plain_construction(class: &str, given: &[Argument<'_>]) -> bool {
 /// `toFixed` of more than 100 digits can be a `RangeError`.
 fn method_result(object: Kind, method: &str, given: &[Argument<'_>]) -> Option<Kind> {
     match (object, method, given) {
-        (Kind::Number, "toString" | "toFixed", []) => Some(Kind::Text),
+        (Kind::Number, "toString" | "toFixed" | "toLocaleString", []) => Some(Kind::Text),
         (Kind::Number, "toFixed", [Argument::NumericLiteral(digits)]) if digits.value <= 100.0 => {
             Some(Kind::Text)
         }
@@ -894,6 +1121,10 @@ fn is_global_number(object: &str, property: &str) -> bool {
         ),
         _ => false,
     }
+}
+
+pub(super) fn is_small_number(value: f64) -> bool {
+    value.fract() == 0.0 && (0.0..=1000.0).contains(&value)
 }
 
 fn global_function(name: &str) -> Option<Kind> {
