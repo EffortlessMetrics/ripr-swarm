@@ -154,6 +154,8 @@ mod rust_generic_instantiation_receiver;
 mod rust_import_names_the_dependency;
 #[path = "rust_include_compilation_unit.rs"]
 mod rust_include_compilation_unit;
+#[path = "rust_inner_closure_exit.rs"]
+mod rust_inner_closure_exit;
 #[path = "rust_local_named_like_callee.rs"]
 mod rust_local_named_like_callee;
 #[path = "rust_macro_crate_scope.rs"]

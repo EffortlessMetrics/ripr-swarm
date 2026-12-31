@@ -686,6 +686,7 @@ test = [
   { name = "rust_generic_instantiation_receiver", path = "tests/rust_generic_instantiation_receiver.rs", test = false },
   { name = "rust_import_names_the_dependency", path = "tests/rust_import_names_the_dependency.rs", test = false },
   { name = "rust_include_compilation_unit", path = "tests/rust_include_compilation_unit.rs", test = false },
+  { name = "rust_inner_closure_exit", path = "tests/rust_inner_closure_exit.rs", test = false },
   { name = "rust_local_named_like_callee", path = "tests/rust_local_named_like_callee.rs", test = false },
   { name = "rust_macro_crate_scope", path = "tests/rust_macro_crate_scope.rs", test = false },
   { name = "rust_macro_use_audited_crate", path = "tests/rust_macro_use_audited_crate.rs", test = false },

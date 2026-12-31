@@ -541,7 +541,9 @@ wrong credits.
    without conditional, async, const, labeled, nested-item, attributed-node
    or prior root-return context. Root returns after the actual assertion execution
    point do not defeat it. For a bound closure, use the invocation position, not
-   its earlier definition; any closure return remains conservatively refused.
+   its earlier definition. A `return` or `?` in a closure refuses the assertions
+   that closure holds and no others: it leaves the closure, not the test (#23518,
+   `an_exit_of_another_closure_leaves_the_credit`).
    A non-async zero-argument closure is supported
    only when immediately invoked, or when its immutable simple binding has
    exactly one reference in the entire function: a subsequent zero-argument
