@@ -185,6 +185,10 @@ fn values(signature: &Signature, arguments: &[String]) -> Option<Vec<Option<Stri
             (Some(_), None) if signature.empty_objects.contains(&binding.index) => None,
             (Some(_), None) => return None,
         };
+        // `f({})` finds `Object.prototype.toString`, so no default applies.
+        if passed.is_none() && binding.read && binding.field.as_deref().is_some_and(is_inherited) {
+            return None;
+        }
         let value = passed.or_else(|| binding.default.clone());
         if value
             .as_deref()
@@ -197,6 +201,25 @@ fn values(signature: &Signature, arguments: &[String]) -> Option<Vec<Option<Stri
         }
     }
     Some(values)
+}
+
+/// Whether every object has a property of this name without writing one.
+fn is_inherited(field: &str) -> bool {
+    matches!(
+        field,
+        "constructor"
+            | "toString"
+            | "toLocaleString"
+            | "valueOf"
+            | "hasOwnProperty"
+            | "isPrototypeOf"
+            | "propertyIsEnumerable"
+            | "__proto__"
+            | "__defineGetter__"
+            | "__defineSetter__"
+            | "__lookupGetter__"
+            | "__lookupSetter__"
+    )
 }
 
 /// The text of `field` in an object literal of plain keys. The outer `None`

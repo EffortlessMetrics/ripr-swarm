@@ -125,3 +125,37 @@ fn a_call_the_reading_cannot_settle_gets_no_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_field_every_object_inherits_gets_no_credit_for_its_default() -> Result<(), String> {
+    // `f({})` reads the inherited function, on both versions.
+    for (field, expected) in [("constructor", "false"), ("toString", "true")] {
+        let finding = verdict_of(
+            &owner(
+                &format!("export function f({{ {field}: size = 12 }}: any) {{"),
+                "return size === 12;",
+            ),
+            &format!("export function f({{ {field}: size = 10 }}: any) {{"),
+            "{}",
+            expected,
+        )?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{field}");
+    }
+    // A field of that name that the result does not read changes nothing.
+    let finding = verdict_of(
+        &owner(
+            "export function f({ constructor: other, size = 12 }: any) {",
+            "return size * 2;",
+        ),
+        "export function f({ constructor: other, size = 10 }: any) {",
+        "{}",
+        "24",
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
