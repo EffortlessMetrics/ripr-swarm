@@ -3015,6 +3015,19 @@ finding keeps the limitation the same condition over a scalar has, and names no
 missing input. A length copied into a local first (`n = len(items)`) is not
 covered and keeps the existing reading.
 
+Such a call is a witness all the same when the function certainly gives
+different results for it with the old and the new condition (#21980). ripr then
+follows the function on the written arguments, once with each condition. It
+reads `if`, `for`, plain assignments, `append`, `return` and `raise` over
+integers, booleans, strings, `None` and lists of them, with the operators and
+`len`, `sum`, `min`, `max` and `abs`. `evens([1, 2, 3]) == [2]` therefore
+credits `item % 2 == 0` changed to `== 1`, and a list on which both conditions
+end alike does not. The test must be able to pass on one of the two versions:
+an assertion that fails on both, or another one of the same test that fails on
+the version the first passes on, gives no witness. A named flag added beside a
+length comparison keeps the reading of #22359. Anything else in the function gives no witness, and the
+finding keeps the limitation above.
+
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an
 observed boundary (#16974). A direct pytest row must supply exactly one
