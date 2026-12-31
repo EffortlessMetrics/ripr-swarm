@@ -78,6 +78,8 @@ mod summary_comment_ledger_row;
 mod suppression_warning_pointer;
 #[path = "tail_witness_cfg_twin.rs"]
 mod tail_witness_cfg_twin;
+#[path = "text_exit_other_input_20831.rs"]
+mod text_exit_other_input_20831;
 #[path = "task_first_facade.rs"]
 mod task_first_facade;
 #[path = "terminal_guard_unfilled_expected.rs"]
@@ -90,8 +92,6 @@ mod test_file_macro_crate_path;
 mod test_file_type_call_identity;
 #[path = "tested_private_helper_reach_21668.rs"]
 mod tested_private_helper_reach_21668;
-#[path = "text_exit_other_input_20831.rs"]
-mod text_exit_other_input_20831;
 #[path = "tier_value_flow_13037.rs"]
 mod tier_value_flow_13037;
 #[path = "tokio_select_versions_20595.rs"]
