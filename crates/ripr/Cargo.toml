@@ -29,6 +29,7 @@ test = [
   { name = "agentic_bench_provider", path = "tests/agentic_bench_provider.rs", test = false },
   { name = "aggregate_binding_return", path = "tests/aggregate_binding_return.rs", test = false },
   { name = "agreeing_pushed_payload", path = "tests/agreeing_pushed_payload.rs", test = false },
+  { name = "arm_of_returned_variant_21796", path = "tests/arm_of_returned_variant_21796.rs", test = false },
   { name = "array_row_argument_step", path = "tests/array_row_argument_step.rs", test = false },
   { name = "artifact_reuse_properties", path = "tests/artifact_reuse_properties.rs", test = false },
   { name = "assert_ready_20595", path = "tests/assert_ready_20595.rs", test = false },
