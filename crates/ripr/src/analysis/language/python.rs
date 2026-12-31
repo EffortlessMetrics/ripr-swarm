@@ -391,6 +391,8 @@ mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
+#[cfg(test)]
+mod import_identity_tests;
 mod imported_call_operator;
 mod imported_mixins;
 mod integer_expression;
@@ -2636,6 +2638,8 @@ impl PythonAdapter {
             .keys()
             .flat_map(|file| file.ancestors().skip(1))
             .collect();
+        let compiled_package_shadow_probe =
+            std::cell::RefCell::new(module_value::CompiledPackageShadowProbe::default());
         let import_path_admission = if !workspace_incomplete && !unchecked_bytecode {
             import_identity::import_path_admission(
                 &options.root,
@@ -2658,7 +2662,12 @@ impl PythonAdapter {
         let import_shadow_for = |file: &Path| {
             shadowed_import
                 || module_value::extension_beside(&options.root, file)
-                || module_value::compiled_package_shadow(&options.root, &import_roots, file)
+                || module_value::compiled_package_shadow(
+                    &mut compiled_package_shadow_probe.borrow_mut(),
+                    &options.root,
+                    &import_roots,
+                    file,
+                )
                 || extension_names
                     .as_ref()
                     .is_none_or(|names| module_value::shadowed_by_extension(names, file))
@@ -2697,8 +2706,11 @@ impl PythonAdapter {
                 &options.root,
                 &changed.path,
                 &workspace_read.sources,
-                &import_roots,
-                extension_names.as_ref(),
+                import_identity::ImportShadowRoots {
+                    probe: &mut compiled_package_shadow_probe.borrow_mut(),
+                    import_roots: &import_roots,
+                    extension_names: extension_names.as_ref(),
+                },
                 import_path_admission,
                 &foreign,
             );
@@ -2882,10 +2894,13 @@ impl PythonAdapter {
             && ["runpy.py", "io.py", "contextlib.py", "unittest.py"]
                 .iter()
                 .all(|module| {
-                    import_identity::external_module_unshadowed(
+                    import_identity::external_module_unshadowed_with(
                         &options.root,
-                        &import_roots,
-                        extension_names.as_ref(),
+                        import_identity::ImportShadowRoots {
+                            probe: &mut compiled_package_shadow_probe.borrow_mut(),
+                            import_roots: &import_roots,
+                            extension_names: extension_names.as_ref(),
+                        },
                         Path::new(module),
                     )
                 }) {
@@ -3604,8 +3619,12 @@ impl PythonAdapter {
                                             &options.root,
                                             file,
                                             &workspace_read.sources,
-                                            &import_roots,
-                                            extension_names.as_ref(),
+                                            import_identity::ImportShadowRoots {
+                                                probe: &mut compiled_package_shadow_probe
+                                                    .borrow_mut(),
+                                                import_roots: &import_roots,
+                                                extension_names: extension_names.as_ref(),
+                                            },
                                             import_path_admission,
                                             &foreign,
                                         )
@@ -3629,8 +3648,12 @@ impl PythonAdapter {
                                             &options.root,
                                             file,
                                             &workspace_read.sources,
-                                            &import_roots,
-                                            extension_names.as_ref(),
+                                            import_identity::ImportShadowRoots {
+                                                probe: &mut compiled_package_shadow_probe
+                                                    .borrow_mut(),
+                                                import_roots: &import_roots,
+                                                extension_names: extension_names.as_ref(),
+                                            },
                                             import_path_admission,
                                             &foreign,
                                         )
@@ -4197,6 +4220,8 @@ mod boundary_multiline_string_tests;
 mod boundary_operand_sign_tests;
 #[cfg(test)]
 mod call_chain_tests;
+#[cfg(test)]
+mod compiled_package_shadow_tests;
 #[cfg(test)]
 mod cross_module_forwarder_tests;
 #[cfg(test)]
