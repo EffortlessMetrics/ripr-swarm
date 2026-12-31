@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if token != \"\":","line":24}
       ],
       "evidence": ["owner: Version.bump_pre", "owner_kind: method", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_ver.py", "suggested_test_name: test_bump_pre_is_repeatable", "suggested_test_node_id: tests/test_ver.py::test_bump_pre_is_repeatable", "suggested_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_is_repeatable", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_bump_pre_is_repeatable)", "test_verify_command: python -m pytest tests/test_ver.py::test_bump_pre_is_repeatable (test_bump_pre_is_repeatable)", "related_test_relation: syntactic_call (test_bump_pre_is_repeatable)", "test_oracle: exact_value strong (test_bump_pre_is_repeatable)"],
-      "missing": ["A strong Python oracle reaches `bump_pre`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "missing": ["A strong Python oracle reaches `bump_pre`, but ripr cannot tell whether it would notice this change. Break the changed line and run `test_bump_pre_is_repeatable` (tests/test_ver.py:4); if it still passes, check that a test runs `bump_pre`, and add an assertion that fails when the line is wrong."],
       "assertion_texts": {
       },
       "activation": {
