@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- `ripr agent stub` no longer builds the receiver from a constructor call that follows a macro call inside a standard macro's arguments (`assert!(skip_if_offline!(..))`), a standard macro's name the file redefines or imports, or a `break` in a macro's arguments inside the same labeled block; and it again copies a call that follows a `break` which cannot skip it, such as one in an earlier loop (#23318).

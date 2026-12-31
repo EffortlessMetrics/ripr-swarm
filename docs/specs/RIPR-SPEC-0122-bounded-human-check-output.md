@@ -973,10 +973,15 @@ In order:
    (#21745): it carries only `test`, `allow`, `expect`, `warn`, `deny` or
    `doc` attributes (not `ignore`, which is collected but not run, and not a
    path attribute such as `#[tokio::test]`), the call sits under no `if`,
-   `match`, loop, `let .. else` block or `&&`/`||`, and before it in the
-   test comes no `return`, `?` or `break` (an earlier macro's tokens
-   included) and no macro other than a standard one, which may expand to a
-   `return` (an earlier `panic!()` or `process::exit` is not read); the
+   `match`, loop, `let .. else` block or `&&`/`||` and in no labeled block
+   with a `break` before it, and before it in the test comes no `return`
+   or `?` (an earlier macro's tokens included) and no macro that may
+   expand to one: a macro outside the input copy's standard list (so
+   `include_str!` and a qualified `std::println!` refuse too), a macro
+   call inside a standard macro's tokens, or any macro when the file
+   redefines or imports a standard macro's or plain attribute's name or
+   uses `#[macro_use]`. A diverging call before it (`panic!()`, `todo!()`,
+   `process::exit`) is not read; the
    test function is an item of the test
    module itself (not of a module nested in it, and not declared inside
    another function, a `const` block or an impl), and

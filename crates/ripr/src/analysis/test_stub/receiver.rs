@@ -15,9 +15,10 @@
 //!    type from `super` as a plain unattributed `use`, since without it the
 //!    bare name may be a prelude type such as `Vec` (#21677). The test
 //!    runs the call on every pass: it carries only plain attributes (not
-//!    `ignore`), and the call sits under no branch, loop or short-circuit
-//!    operator and after no `return`, `?`, `break` or non-standard macro
-//!    (#21745);
+//!    `ignore`), and the call sits under no branch, loop, `let .. else`
+//!    block or short-circuit operator, in no labeled block with an earlier
+//!    `break`, and after no `return`, `?` or macro that may hide one
+//!    (#21745, `donor_runs_call`);
 //! 2. a no-argument constructor named `new`, `empty` or `default`, in that
 //!    order;
 //! 3. `<T as ::core::default::Default>::default()` when `T`, spelled without
@@ -302,67 +303,103 @@ fn reused_call(
         })
 }
 
-/// Attributes a donor test may carry: none skips or rewrites its body.
-/// `ignore` is left out, since an ignored test is collected but not run.
-const DONOR_ATTRIBUTES: [&str; 6] = ["test", "allow", "expect", "warn", "deny", "doc"];
-
-/// Whether the test around `call` runs it on every pass (#21745): the test
-/// carries only plain attributes (so a harness attribute such as
-/// `#[tokio::test]` takes no copy either), the call sits under no `if`,
-/// `match`, loop, `let .. else` block or short-circuit operator, and no
-/// `return`, `?` or `break` (one inside a macro's tokens counts too) and no
-/// macro other than a standard one comes before it.
+/// Whether the test around `call` runs it on every pass (#21745):
+///
+/// - the test carries only the plain attributes the input copy accepts (so
+///   an ignored test, which is collected but not run, and a harness
+///   attribute such as `#[tokio::test]` take no copy);
+/// - the call sits under no `if`, `match`, loop, `let .. else` block or
+///   short-circuit operator, and in no labeled block with a `break` before
+///   it (a `break` elsewhere cannot skip the call);
+/// - no `return` or `?` comes before it, one inside a macro's tokens
+///   included (`leaves_before`, shared with the input copy);
+/// - every macro before it is a standard one with no other macro call in
+///   its tokens, and the file does not replace a standard macro or a plain
+///   attribute; any other macro may expand to an early `return`.
 fn donor_runs_call(call: &ra_ap_syntax::SyntaxNode) -> bool {
+    use super::reused_inputs::{
+        PLAIN_TEST_ATTRIBUTES, STANDARD_MACROS, leaves_before, standard_names_replaced,
+    };
     use ra_ap_syntax::SyntaxKind;
     let Some(function) = call.ancestors().find_map(ast::Fn::cast) else {
         return false;
     };
-    let plain = function
+    if !function
         .attrs()
-        .all(|attr| attr_named(&attr, &DONOR_ATTRIBUTES));
+        .all(|attr| attr_named(&attr, &PLAIN_TEST_ATTRIBUTES))
+    {
+        return false;
+    }
+    let before_call =
+        |range: ra_ap_syntax::TextRange| range.end() <= call.text_range().start();
     let conditional = call
         .ancestors()
         .take_while(|ancestor| !ast::Fn::can_cast(ancestor.kind()))
         .any(|ancestor| {
-            matches!(
-                ancestor.kind(),
-                SyntaxKind::IF_EXPR
-                    | SyntaxKind::MATCH_EXPR
-                    | SyntaxKind::WHILE_EXPR
-                    | SyntaxKind::FOR_EXPR
-                    | SyntaxKind::LOOP_EXPR
-                    | SyntaxKind::LET_ELSE
-            ) || ast::BinExpr::cast(ancestor)
-                .is_some_and(|binary| matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
+            let skippable_block = ancestor.kind() == SyntaxKind::BLOCK_EXPR
+                && ancestor
+                    .children()
+                    .any(|child| child.kind() == SyntaxKind::LABEL)
+                && ancestor.descendants_with_tokens().any(|inner| {
+                    inner.kind() == SyntaxKind::BREAK_KW && before_call(inner.text_range())
+                });
+            skippable_block
+                || matches!(
+                    ancestor.kind(),
+                    SyntaxKind::IF_EXPR
+                        | SyntaxKind::MATCH_EXPR
+                        | SyntaxKind::WHILE_EXPR
+                        | SyntaxKind::FOR_EXPR
+                        | SyntaxKind::LOOP_EXPR
+                        | SyntaxKind::LET_ELSE
+                )
+                || ast::BinExpr::cast(ancestor).is_some_and(|binary| {
+                    matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_)))
+                })
         });
-    let leaves_first = function.syntax().descendants_with_tokens().any(|inner| {
-        matches!(
-            inner.kind(),
-            SyntaxKind::RETURN_EXPR
-                | SyntaxKind::TRY_EXPR
-                | SyntaxKind::QUESTION
-                | SyntaxKind::RETURN_KW
-                | SyntaxKind::BREAK_EXPR
-        ) && inner.text_range().end() <= call.text_range().start()
-    });
-    // A macro defined elsewhere may expand to an early `return`.
+    if conditional || leaves_before(&function, call) {
+        return false;
+    }
     let opaque_macro_first = function
         .syntax()
         .descendants()
         .filter_map(ast::MacroCall::cast)
-        .filter(|earlier| earlier.syntax().text_range().end() <= call.text_range().start())
+        .filter(|earlier| before_call(earlier.syntax().text_range()))
         .any(|earlier| {
-            !earlier.path().is_some_and(|path| {
+            let standard = earlier.path().is_some_and(|path| {
                 path.qualifier().is_none()
                     && path
                         .segment()
                         .and_then(|segment| segment.name_ref())
-                        .is_some_and(|name| {
-                            super::reused_inputs::STANDARD_MACROS.contains(&name.text())
-                        })
-            })
+                        .is_some_and(|name| STANDARD_MACROS.contains(&unraw(name.text())))
+            });
+            !standard || earlier.token_tree().is_some_and(|tree| calls_macro(&tree))
         });
-    plain && !conditional && !leaves_first && !opaque_macro_first
+    if opaque_macro_first {
+        return false;
+    }
+    call.ancestors()
+        .last()
+        .and_then(ast::SourceFile::cast)
+        .is_some_and(|file| {
+            !standard_names_replaced(&file, &|name| PLAIN_TEST_ATTRIBUTES.contains(&name))
+        })
+}
+
+/// Whether a macro's tokens spell another macro call: a name directly
+/// followed by `!` (`assert!(!ready)` and `a != b` do not).
+fn calls_macro(tree: &ast::TokenTree) -> bool {
+    use ra_ap_syntax::SyntaxKind;
+    let tokens: Vec<SyntaxKind> = tree
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .map(|token| token.kind())
+        .filter(|kind| !kind.is_trivia())
+        .collect();
+    tokens
+        .windows(2)
+        .any(|pair| matches!(pair, [SyntaxKind::IDENT, SyntaxKind::BANG]))
 }
 
 /// The name of the `#[test]` function whose own body runs `node` to
