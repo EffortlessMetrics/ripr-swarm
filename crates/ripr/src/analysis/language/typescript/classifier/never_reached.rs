@@ -312,6 +312,29 @@ fn registers_test(call: &CallExpression<'_>) -> bool {
     }
 }
 
+/// The arguments after the title of a test or a suite: `it("price", ..)`,
+/// `describe.only("price", ..)`.
+fn after_title<'c, 'a>(call: &'c CallExpression<'a>) -> Option<&'c [Argument<'a>]> {
+    let root = match &call.callee {
+        Expression::StaticMemberExpression(member) => &member.object,
+        callee => callee,
+    };
+    let Expression::Identifier(root) = root else {
+        return None;
+    };
+    let [Argument::StringLiteral(_), rest @ ..] = call.arguments.as_slice() else {
+        return None;
+    };
+    (matches!(root.name.as_str(), "describe" | "suite" | "it" | "test")
+        && rest.iter().any(|argument| {
+            matches!(
+                argument,
+                Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+            )
+        }))
+    .then_some(rest)
+}
+
 impl<'a> Visit<'a> for Mentions<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         let name = match &call.callee {
@@ -349,7 +372,15 @@ impl<'a> Visit<'a> for Mentions<'_> {
         self.tests.extend(test);
         let before_each = usize::from(name == Some("beforeEach"));
         self.before_each += before_each;
-        walk::walk_call_expression(self, call);
+        // `describe("price", ..)` only names what it checks.
+        if let Some(rest) = after_title(call) {
+            self.visit_expression(&call.callee);
+            for argument in rest {
+                self.visit_argument(argument);
+            }
+        } else {
+            walk::walk_call_expression(self, call);
+        }
         self.before_each -= before_each;
         if test.is_some() {
             self.tests.pop();

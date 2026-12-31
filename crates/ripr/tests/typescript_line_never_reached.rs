@@ -233,6 +233,26 @@ fn a_line_no_exact_test_reaches_earns_no_exact_credit() -> Result<(), String> {
                 ),
             ),
             (
+                "the title is the owner's name",
+                &LABELLED,
+                menu(FIRST).replace("it(\"t\"", "it(\"add\""),
+            ),
+            (
+                "a title before a time limit",
+                &LABELLED,
+                menu(FIRST)
+                    .replace("it(\"t\"", "it(\"add\"")
+                    .replace("});\n", "}, 1000);\n"),
+            ),
+            (
+                "the suite's title is the owner's name",
+                &LABELLED,
+                format!(
+                    "{}}});\n",
+                    menu(FIRST).replace("it(\"t\"", "describe(\"add\", () => {\nit(\"t\"")
+                ),
+            ),
+            (
                 "a comment names the owner",
                 &LABELLED,
                 format!(
@@ -249,6 +269,14 @@ fn a_line_no_exact_test_reaches_earns_no_exact_credit() -> Result<(), String> {
 fn a_line_an_exact_test_may_reach_keeps_its_credit() -> Result<(), String> {
     assert_class(
         &[
+            (
+                "a string beside the title is the owner's name",
+                &LABELLED,
+                menu(&format!(
+                    "  const how = \"add\";\n  expect(how).toBe(\"add\");\n{FIRST}"
+                ))
+                .replace("it(\"t\"", "it(\"add\""),
+            ),
             (
                 "the test reads what the line wrote",
                 &LABELLED,
