@@ -5566,6 +5566,10 @@ Field contract:
   the root holds no source ripr analyzes, and `limited_unparsed_rust` when at
   least one Rust file did not parse. Rust source that parses and holds no
   seam keeps `0 actionable`.
+  A measured `repo-badge-plus-json` / `repo-badge-plus-shields` badge (one
+  with a `test-efficiency.json` report) shares the walk and therefore these
+  `limited` states and this list (#23536); the neutral `needs test-efficiency`
+  badge carries no projection and an empty list.
 - `analysis_complete` — (v0.8) nullable Boolean derived from the typed
   diff-scoped `analysis_outcome`; `false` means the badge is not a clean
   result even when its finding count is zero, while `null` means the badge is

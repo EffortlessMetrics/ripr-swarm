@@ -1108,7 +1108,7 @@ fn repo_badge_plus_limited_scan_carries_seam_limit_warning() -> Result<(), Strin
     super::maybe_attach_repo_plus_projection_with_source(
         &mut summary,
         &output,
-        Some(&limit),
+        Some(&seam_capped(&limit)),
         Some(super::REPO_RIPR_PLUS_BADGE_SOURCE_REPORT),
     );
     assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
