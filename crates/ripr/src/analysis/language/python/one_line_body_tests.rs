@@ -2,6 +2,7 @@
 //! A statement on the line of its `if` reads like one on its own line (#23490).
 
 use super::classify::classify_change_with_source;
+use super::one_line_body::changed_alone;
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;
 use std::path::Path;
@@ -31,12 +32,17 @@ fn class_of(source: &str, value: (&str, &str), check: &str) -> Result<ExposureCl
     .ok_or_else(|| format!("no finding: {source}"))
 }
 
-const FORMS: [&str; 5] = [
+const FORMS: [&str; 10] = [
     "def f(num):\n    if num:\n        return EDIT\n    return []\n",
     "def f(num):\n    if num: return EDIT\n    return []\n",
     "def f(num):\n    while num: return EDIT\n    return []\n",
     "def f(num):\n    if not num: return []\n    else: return EDIT\n",
     "def f(num):\n    if num in ({':': 1}, ':', 3): return EDIT\n    return []\n",
+    "def f(num):\n    if num:\n        return EDIT  # smallest first: a list\n    return []\n",
+    "def f(num):\n    if num: return EDIT # note\n    return []\n",
+    "def f(num):\n    if num:\n        size = 1; return EDIT\n    return []\n",
+    "def f(num):\n    if num: size = '#;'; return EDIT;\n    return []\n",
+    "def f(num):\n    return EDIT  # it's one\n",
 ];
 
 #[test]
@@ -94,5 +100,59 @@ fn an_arm_beside_its_case_is_read_like_one_below_it() -> Result<(), String> {
     let pattern = "def f(num):\n    match num:\n        case EDIT: return 'one'\n        case _: return 'x'\n";
     let caught = class_of(pattern, ("2", "1"), "f(2) == 'one'")?;
     assert_eq!(caught, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn only_what_did_not_change_is_left_out() {
+    for (old, new, alone) in [
+        (
+            "return 1  # a",
+            "return 2  # b",
+            Some(("return 1", "return 2")),
+        ),
+        ("return '#1'", "return '#2'", None),
+        ("return 1", "return 2", None),
+        (
+            "a = 1; return 1",
+            "a = 1; return 2",
+            Some(("return 1", "return 2")),
+        ),
+        (
+            "a = 1; return a",
+            "a = 2; return a",
+            Some(("a = 1", "a = 2")),
+        ),
+        // Both statements changed, or one came in, so neither stands alone.
+        ("a = 1; return 1", "a = 2; return 2", None),
+        ("return 1", "a = 2; return 1", None),
+        (
+            "if n: return 1 # a",
+            "if m: return 2 # a",
+            Some(("if n: return 1", "if m: return 2")),
+        ),
+        (
+            "if n: a(); return 1 # a",
+            "if n: a(); return 2",
+            Some(("return 1", "return 2")),
+        ),
+        ("return ')' + 1) # a", "return ')' + 2) # a", None),
+    ] {
+        assert_eq!(changed_alone(old, new), alone, "{old} -> {new}");
+    }
+}
+
+/// A later statement of the line hands the changed value on.
+#[test]
+fn a_value_the_next_statement_returns_keeps_its_credit() -> Result<(), String> {
+    for source in [
+        "def f(num):\n    size = EDIT; return size\n",
+        "def f(num):\n    if num: size = EDIT; return size\n    return 0\n",
+        "def f(num):\n    if num:\n        size = EDIT; size += 1; return size - 1  # note\n    return 0\n",
+        "def f(num):\n    rows = []; rows.append(EDIT); return rows[0]\n",
+    ] {
+        let class = class_of(source, ("num + 2", "num * 2"), "f(3) == 5")?;
+        assert_eq!(class, ExposureClass::Exposed, "{source}");
+    }
     Ok(())
 }

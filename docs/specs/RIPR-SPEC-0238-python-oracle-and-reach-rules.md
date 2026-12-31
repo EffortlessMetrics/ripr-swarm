@@ -4054,7 +4054,9 @@ an explicit fallback, row 5 still applies.
 A statement on the line of its header (`if n: return [1, n]`, also under
 `else`, `while`, `case` and `def`) is read a second time without the header when
 the edit left the header as it was. The line is `exposed` only when both
-readings are (#23490).
+readings are (#23490). A comment behind the changed statement and other,
+unchanged statements on its line (`k = 1; return [1, n]`) are left out of that
+second reading in the same way.
 
 Confidence is 0.6 for `exposed`, 0.2 for `static_unknown` and 0.4
 otherwise. Python emits `reachable_unrevealed` only for row 2a, where every
