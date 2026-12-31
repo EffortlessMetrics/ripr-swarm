@@ -142,14 +142,16 @@ mod rust_moved_item;
 mod rust_named_scope_literal_mount;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
-#[path = "rust_other_types_method.rs"]
-mod rust_other_types_method;
 #[path = "rust_relational_boundary_earlier_return.rs"]
 mod rust_relational_boundary_earlier_return;
 #[path = "rust_second_crate_type.rs"]
 mod rust_second_crate_type;
 #[path = "rust_trait_default_override_receivers.rs"]
 mod rust_trait_default_override_receivers;
+
+#[path = "rust_other_types_method.rs"]
+mod rust_other_types_method;
+
 #[path = "rust_trait_default_test_double_override.rs"]
 mod rust_trait_default_test_double_override;
 #[path = "rust_unchanged_code_line_edits.rs"]
