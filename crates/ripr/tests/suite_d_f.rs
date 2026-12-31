@@ -132,6 +132,8 @@ mod field_write_loop_and_unread;
 mod field_write_seam;
 #[path = "finding_identity_contract.rs"]
 mod finding_identity_contract;
+#[path = "first_look_summary_review.rs"]
+mod first_look_summary_review;
 #[path = "first_pr_nested_preview_project.rs"]
 mod first_pr_nested_preview_project;
 #[path = "first_pr_run_chain.rs"]

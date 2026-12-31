@@ -12528,6 +12528,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// More than one line of the owner changed.
     pub(crate) several_owner_lines_changed: bool,
     pub(crate) mock_paths: Vec<String>,
+    /// The owner file's import specifiers that can bring in a module of
+    /// `mock_paths` (#21731); `None` when that is not established.
+    pub(crate) mock_carriers: Option<Vec<String>>,
     pub(crate) named_limitations_from_ownership: Vec<TypeScriptNamedLimitation>,
     pub(crate) named_limitations_from_spy: Vec<TypeScriptNamedLimitation>,
     pub(super) added_guard: Option<std::sync::Arc<added_guard::Guard>>,
@@ -12703,6 +12706,7 @@ pub(crate) fn owner_line_context<'a>(
         related_candidates,
         several_owner_lines_changed: false,
         mock_paths,
+        mock_carriers: None,
         named_limitations_from_ownership,
         named_limitations_from_spy,
         added_guard: None,
@@ -13698,13 +13702,37 @@ fn classify_resolved_owner_once(
     let display_observer = guard_observer.or(retained_observer);
     let bun_array_buffer_facts = collect_related_bun_array_buffer_facts(related_candidates);
     let bun_bridge_hints = collect_related_bun_bridge_hints(&bun_array_buffer_facts);
+    // #21731: a mocked module that cannot bear on this line does not limit it.
+    let edit_is_free_of_mocks = || {
+        old_line_text.is_some_and(|old| {
+            context.mock_carriers.as_ref().is_some_and(|carriers| {
+                sources
+                    .and_then(|sources| sources.get(&owner.file))
+                    .is_some_and(|source| {
+                        changed_line_mocks::changed_line_is_free_of_mocks(
+                            &owner.file,
+                            source,
+                            line,
+                            old,
+                            line_text,
+                            carriers,
+                        )
+                    })
+            })
+        })
+    };
+    let limiting_mocks: &[String] = if context.mock_paths.is_empty() || edit_is_free_of_mocks() {
+        &[]
+    } else {
+        &context.mock_paths
+    };
     let hook_edit = old_line_text
         .filter(|_| context.single_line_replacement)
         .and_then(|old| {
             super::react_hook_edit::read(owner, sources?.get(file)?, line, line_text, old)
         });
     let mut static_limit =
-        static_limit_for_change(line_text, owner, &context.mock_paths, hook_edit.as_ref());
+        static_limit_for_change(line_text, owner, limiting_mocks, hook_edit.as_ref());
     // Ownership-resolution limitations (RIPR-SPEC-0085 §PR6):
     // Emitted when a cross-package test references the owner by name but is
     // excluded by the package-local filter — the target is unresolvable.

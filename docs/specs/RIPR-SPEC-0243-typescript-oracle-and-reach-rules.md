@@ -4828,6 +4828,26 @@ when runner setup declares it (#21410). Both packages export nothing, so the
 mock replaces no value; tests declare it only to be able to import the owner.
 A project that maps the name to a workspace file keeps the rules above.
 
+A mock on the owner's path limits an edit only when it can bear on the
+changed line (#21731). The limit is not chosen when the replaced text and its
+replacement name nothing that can hold a value from an import that is, or
+reaches, a mocked module (a parameter can, when the file calls the function with
+such a value or passes it beside one, as `kinds.map(normalize).filter(isRemote)`
+does); no branch on such a value can skip the line or leave
+the owner early; and the changed value goes only into the owner's result, or
+decides a branch that runs nothing of the kind. A sibling field, array element
+or JSX part that holds the mocked value does not matter: in
+`return { id: generateId(), l: on ? 'yes' : 'no' }` a mock of `generateId` says
+nothing about `l`. A value that is dropped, stored on a member or passed to a
+statement-level call is not followed and keeps the limit, as do a mock of the
+owner's own module or of a module that imports it, a mock whose specifier is not
+resolved, a `require` or `import()` on the way, a file that does not parse, and
+an owner wrapped in a call such as `memo(...)`. The classification does not
+change: the rule only decides whether the limit withholds the repair route.
+A mocked call that throws is not read: a statement such as `guard();` above the
+changed line, where `guard` throws on the mocked value, or a direct call of the
+mocked function, can keep the line from running and does not keep the limit.
+
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function
 name(...) {}`, `module.exports = (...) => ...` and `module.exports = name;`

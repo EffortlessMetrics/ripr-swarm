@@ -1,0 +1,2 @@
+crates/ripr/tests/first_look_summary_review.rs|Command::new|1|ci-summary-manual-review|#20339: runs the built ripr binary's `reports ci-summary` over a temp root of crafted report JSON to check when the summary says `blocked`; no shell, network, or user-repository mutation.
+crates/ripr/tests/first_look_summary_review.rs|use std::process::Command|1|ci-summary-manual-review|#20339: imports Command only for the bounded binary invocation described above.

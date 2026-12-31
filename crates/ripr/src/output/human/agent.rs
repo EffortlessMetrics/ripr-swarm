@@ -196,6 +196,8 @@ fn render_report(
         out.push('\n');
     }
     let unanalyzed = render_unanalyzed_changes(&mut out, output);
+    let notes = advisory_note_lines(output, incomplete || unanalyzed);
+    out.push_str(&notes);
     // The first printed row, which is the first gap unless that gap is a
     // predicate folded into its field row (#14713).
     let next = next_line(&triage, output, &rows, drill_in, provenance);
@@ -206,12 +208,6 @@ fn render_report(
             out.push_str("stop=nothing was in scope; zero findings is not a clean result (nothing was parsed or analyzed)\n");
             return out;
         }
-        let notes = if incomplete || unanalyzed {
-            String::new()
-        } else {
-            advisory_note_lines(output)
-        };
-        out.push_str(&notes);
         out.push_str(if unanalyzed {
             "stop=changes were not analyzed, so zero findings is not a clean result; see `unanalyzed=`\n"
         } else if incomplete {
@@ -373,20 +369,23 @@ fn requested_scope_note_line(output: &CheckOutput) -> String {
 /// #18038: on a complete run with no findings, name each advisory disclosure
 /// the producer attached (only test code changed, verifier-only text,
 /// line-ending churn) so the terminal `done=` is not read as "checked and
-/// clean". Requested-scope notes keep their own `scope_note=` line.
-fn advisory_note_lines(output: &CheckOutput) -> String {
-    let Some(outcome) = output
-        .analysis_outcome
-        .as_ref()
-        .filter(|outcome| outcome.kind.is_complete())
-    else {
+/// clean". Requested-scope notes keep their own `scope_note=` line. #21609:
+/// deleted source is outside every other run's rows too, so its note is also
+/// printed beside findings and on an incomplete run.
+fn advisory_note_lines(output: &CheckOutput, incomplete: bool) -> String {
+    let Some(outcome) = output.analysis_outcome.as_ref() else {
         return String::new();
     };
+    let deletions_only = incomplete || !output.findings.is_empty();
     outcome
         .limitations
         .iter()
         .filter(|limitation| {
-            limitation.kind.is_advisory_disclosure() && !limitation.kind.is_requested_scope_note()
+            limitation.kind.is_advisory_disclosure()
+                && !limitation.kind.is_requested_scope_note()
+                && (!deletions_only
+                    || limitation.kind
+                        == crate::analysis_outcome::AnalysisLimitationKind::DeletedSourceFiles)
         })
         .map(|limitation| {
             let reason = limitation

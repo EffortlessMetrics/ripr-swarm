@@ -81,7 +81,7 @@ impl UnseenReachNames {
         owner: &FunctionSummary,
         index: &RustIndex,
     ) -> Option<UncalledChain> {
-        if self.reads_external_docs() {
+        if self.has_unread_source() {
             return None;
         }
         let functions = index.functions();

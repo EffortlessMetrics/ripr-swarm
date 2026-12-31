@@ -20,8 +20,9 @@ use crate::analysis::committed_source;
 use crate::analysis::diff_scope_filter::{DiffIntake, DiffScopeFilter, LetterCaseMisses};
 
 use crate::analysis::diff_intake_disclosure::{
-    BINARY_SOURCE_RECOVERY, LFS_POINTER_SOURCE_RECOVERY, binary_rendered_source_paths,
-    binary_source_detail, deleted_files_disclosure, deleted_path_text, is_lfs_pointer_source,
+    BINARY_SOURCE_RECOVERY, DELETED_SOURCE_RECOVERY, LFS_POINTER_SOURCE_RECOVERY,
+    binary_rendered_source_paths, binary_source_detail, deleted_files_disclosure,
+    deleted_path_text, deleted_source_detail, is_deleted_source, is_lfs_pointer_source,
     lfs_pointer_source_detail,
 };
 use crate::analysis::language_outcome::{
@@ -1700,6 +1701,18 @@ fn run_pipeline_for_diff_text_with_language_config(
             .sample
             .push(file.path.to_string_lossy().replace('\\', "/"));
     }
+    // #21609: a deleted file joins the same scope accounting as a modified
+    // one: outside `--path`/`--exclude` it is a file the operator left out,
+    // never unanalyzed behavior. Inside, it means the scope did match.
+    let (deleted_paths, out_of_scope_deleted): (Vec<_>, Vec<_>) = parsed_diff
+        .deleted_paths
+        .into_iter()
+        .inspect(|path| letter_case_misses.observe(diff_scope, path))
+        .partition(|path| diff_scope.admits(path));
+    for path in &out_of_scope_deleted {
+        out_of_scope.count = out_of_scope.count.saturating_add(1);
+        out_of_scope.sample.push(deleted_path_text(path));
+    }
     // #15268: a scoped path the parser refused (edited in two sections of a
     // patch series) did match the scope; its located limitation, not a
     // "matched nothing" error, is the answer.
@@ -1721,6 +1734,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     if out_of_scope.count > 0
         && changed_files.is_empty()
         && lfs_pointer_sources.is_empty()
+        && deleted_paths.is_empty()
         && !refused_in_scope
     {
         return Err(scope_matched_nothing_error(
@@ -1788,7 +1802,12 @@ fn run_pipeline_for_diff_text_with_language_config(
     let mut harness_projections: Vec<crate::analysis::harness_projection::TestHarnessProjection> =
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
-    let deleted_paths = parsed_diff.deleted_paths;
+    // #21609: only deleted source had behavior to lose. Any other deleted file
+    // is counted with the modified non-source files below.
+    let (deleted_sources, deleted_non_sources): (Vec<_>, Vec<_>) = deleted_paths
+        .iter()
+        .cloned()
+        .partition(|path| is_deleted_source(path));
     let non_deletion_section_count = parsed_diff.non_deletion_section_count;
     let binary_paths = parsed_diff.binary_paths;
     let submodule_file_count = parsed_diff.submodule_file_count;
@@ -2508,7 +2527,16 @@ fn run_pipeline_for_diff_text_with_language_config(
         && changed_files_by_language
             .iter()
             .all(|(_, count)| *count == 0))
-    .then(|| non_source_disclosure_message(&changed_files))
+    .then(|| {
+        // #21609: a deleted README counts like a modified one.
+        let mut files = changed_files.clone();
+        files.extend(deleted_non_sources.iter().map(|path| diff::ChangedFile {
+            path: path.clone(),
+            added_lines: Vec::new(),
+            removed_lines: Vec::new(),
+        }));
+        non_source_disclosure_message(&files)
+    })
     .flatten();
     // Emit as stderr disclosures — these are not Findings (no probe was
     // generated), but the user needs to know what was not analyzed.
@@ -2565,7 +2593,7 @@ fn run_pipeline_for_diff_text_with_language_config(
             .iter()
             .any(|(_, count)| *count > 0);
     if findings.is_empty()
-        && let Some(message) = deleted_files_disclosure(&deleted_paths, other_changes)
+        && let Some(message) = deleted_files_disclosure(&deleted_sources, other_changes)
     {
         disclose!("{message}");
     }
@@ -2866,9 +2894,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         &mut limitations,
         &changed_language_counts,
         &evidence_only_languages,
-        deleted_paths
-            .iter()
-            .any(|path| route(path).is_some() || unanalyzed_source_language(path).is_some()),
+        !deleted_sources.is_empty(),
     );
     let kind = if limitations.iter().any(|limitation| {
         matches!(
@@ -2904,6 +2930,24 @@ fn run_pipeline_for_diff_text_with_language_config(
     } else {
         AnalysisOutcomeKind::CompleteWithFindings
     };
+    // #21609: deleted source beside other changes is carried by the typed
+    // outcome, so JSON, SARIF and `--format agent` name it too. It never
+    // changes `kind`, computed above. A deletion-only diff (`no_scope`) is
+    // already named by the scope disclosures.
+    if !deleted_sources.is_empty() && kind != AnalysisOutcomeKind::NoScope {
+        limitations.push(
+            AnalysisLimitation::new(
+                AnalysisLimitationKind::DeletedSourceFiles,
+                AnalysisStage::DiffParse,
+                AnalysisRecovery::new(
+                    AnalysisRecoveryKind::VerifySeparately,
+                    DELETED_SOURCE_RECOVERY,
+                )?,
+            )
+            .with_affected_items(deleted_sources.len() as u64)?
+            .with_detail(deleted_source_detail(&deleted_sources))?,
+        );
+    }
     let mut input_digest = Sha256::new();
     input_digest.update(diff_text.as_bytes());
     // The same diff under a different scope is a different analysis subject.

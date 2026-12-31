@@ -2,6 +2,7 @@
 
 use super::RustIndex;
 use super::includes::repository_relative_target;
+use crate::analysis::committed_source::{self, CommittedSourceRead};
 use crate::analysis::stable_path_text;
 use crate::analysis::syntax::ra::{
     EmbedFileScan, EmbedMacroShadows, RustEmbedResourceDirective, RustEmbedResourceMacro,
@@ -261,7 +262,13 @@ fn content_identity_for_path(root: &Path, index: &RustIndex, path: &Path) -> Str
     if let Some(facts) = index.files.get(path) {
         return format!("source:{}", source_digest(facts.source.as_ref()));
     }
-    match streamed_file_digest(&root.join(path)) {
+    let digest = match committed_source::lookup(root, path) {
+        CommittedSourceRead::Worktree => streamed_file_digest(&root.join(path)),
+        CommittedSourceRead::Committed(bytes) => Ok(format!("sha256:{:x}", Sha256::digest(&bytes))),
+        // A committed-history diff names a file `HEAD` does not hold.
+        CommittedSourceRead::AbsentAtHead => return "source:missing".to_string(),
+    };
+    match digest {
         Ok(digest) => format!("bytes:{digest}"),
         Err(_) => "source:missing".to_string(),
     }

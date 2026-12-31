@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0288"
+tests = [
+  "crates/ripr/tests/rust_finish_run_command.rs::continue_repeats_the_command_the_repair_start_printed",
+  "crates/ripr/src/cli/commands/agent_finish_verify_command_tests.rs::a_rust_finish_repeats_the_start_steps_command",
+]
+code = [
+  "crates/ripr/src/cli/commands/agent_finish_verify_command.rs::finish_line",
+]

@@ -195,6 +195,18 @@ use selection::{Selection, TopGapSelection};
 fn render_start_here_markdown(packet: &Value) -> String {
     render_start_here_markdown_named("first-pr", packet)
 }
+
+/// Whether a `blocked` selection only means that nothing comes with a ready
+/// repair: the analysis reports were read, and a person has to look next. The
+/// packet state stays `blocked_artifact`; the CLI and the CI job summary say
+/// "manual review needed" (#20339).
+pub(crate) fn needs_manual_review(selected: &Value) -> bool {
+    matches!(
+        selected["reason_code"].as_str(),
+        Some("changed_gaps_without_repair_start" | "source_currentness_unavailable")
+    )
+}
+
 /// Test-only path to first-pr's own start-here renderer, so another
 /// surface's tests can pin pairing parity against the real producer
 /// (#4950) instead of restating its expected lines.

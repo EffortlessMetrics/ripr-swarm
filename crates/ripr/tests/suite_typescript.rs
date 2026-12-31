@@ -132,6 +132,8 @@ mod typescript_many_tests_one_file;
 mod typescript_math_boundary_21469;
 #[path = "typescript_mocha_verify_command.rs"]
 mod typescript_mocha_verify_command;
+#[path = "typescript_mock_beside_change.rs"]
+mod typescript_mock_beside_change;
 #[path = "typescript_mock_file_scope.rs"]
 mod typescript_mock_file_scope;
 #[path = "typescript_module_siblings_witnesses.rs"]

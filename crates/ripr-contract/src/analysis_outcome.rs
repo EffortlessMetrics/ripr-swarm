@@ -212,6 +212,7 @@ impl AnalysisLimitationKind {
                 | Self::VerificationOnlyChange
                 | Self::EvidenceOnlyChange
                 | Self::RequestedScopeExcluded
+                | Self::DeletedSourceFiles
         )
     }
 
@@ -241,6 +242,7 @@ impl AnalysisLimitationKind {
             Self::EvidenceOnlyChange => "evidence_only_change",
             Self::UnevaluatedCondition => "unevaluated_condition",
             Self::RequestedScopeExcluded => "requested_scope_excluded",
+            Self::DeletedSourceFiles => "deleted_source_files",
         }
     }
 
@@ -267,6 +269,7 @@ impl AnalysisLimitationKind {
                 "a test or credited assertion sits under a condition static analysis cannot evaluate"
             }
             Self::RequestedScopeExcluded => "files were left out of the analysis at your request",
+            Self::DeletedSourceFiles => "source files the diff also deleted were not analyzed",
         }
     }
 }
@@ -414,6 +417,12 @@ pub enum AnalysisLimitationKind {
     /// names why nothing was checked; the full changed scope was read, so it
     /// may ride on a complete outcome.
     EvidenceOnlyChange,
+    /// #21609: the diff deleted in-scope source files beside other changes.
+    /// A deleted file has no new-side code, so it seeds no probe and is never
+    /// a changed file. Every file that remains was read, so this names what
+    /// the result does not cover and may ride on a complete outcome. A diff
+    /// that only deleted files is `no_scope` and carries no such record.
+    DeletedSourceFiles,
 }
 
 /// The next action associated with a producer-owned limitation.
