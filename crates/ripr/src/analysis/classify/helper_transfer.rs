@@ -5546,13 +5546,22 @@ fn transparent_macro_name_rebound_uncached(
             return false;
         }
         let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
-            index
+            let candidates: Vec<_> = index
                 .files()
                 .iter()
                 .filter(|(other_path, other)| in_scope(other_path) && may_bind_any(other, &extra))
-                .flat_map(|(other_path, other)| sites(&other, other_path, &extra, &extra))
-                .map(|(name, _)| name)
-                .collect()
+                .collect();
+            // A worker reads manifests through the caller's committed text.
+            let overlay = crate::analysis::committed_source::current_overlay();
+            super::owner_pin::map_scans(&candidates, |(other_path, other)| {
+                crate::analysis::committed_source::with_overlay(overlay.clone(), || {
+                    sites(other, other_path, &extra, &extra)
+                })
+            })
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| name)
+            .collect()
         });
         let context: Vec<&str> = names
             .iter()
