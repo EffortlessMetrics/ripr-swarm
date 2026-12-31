@@ -87,7 +87,7 @@ pub(super) struct PythonAssertionFocus {
     /// so it is observed by what observes the raise, not by a value assertion.
     feeds_only_a_raise: bool,
     /// Read the calls of every related test, whatever it asserts
-    /// (`weaker_tests.rs`, #23150).
+    /// (`weaker_checks.rs`, #23150).
     any_strength: bool,
 }
 
