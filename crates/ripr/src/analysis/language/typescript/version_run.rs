@@ -907,7 +907,7 @@ impl<'a> Version<'a> {
             .all(|(frame, facts)| {
                 let mut shared = self.run.shared.iter().filter(|(file, _)| *file == frame);
                 let mut instances = self.run.instances.iter().filter(|(file, _)| *file == frame);
-                shared.all(|(_, name)| facts.only_reads(name) && !facts.exported.contains(*name))
+                shared.all(|(_, name)| facts.only_reads(name) && !facts.hands_out(name))
                     && instances.all(|(_, name)| facts.only_asks(name))
                     && self
                         .run

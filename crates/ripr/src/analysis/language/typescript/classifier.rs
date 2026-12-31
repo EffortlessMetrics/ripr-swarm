@@ -13293,9 +13293,10 @@ fn classify_resolved_owner_once(
         });
     // Reach only through a same-module entry (an exported wrapper or factory
     // product that calls the owner) is indirect: the entry's assertions see
-    // the owner's effect only after the entry's own code. Such reach is never
-    // `exposed` (that needs a relation that calls the owner): an exact oracle
-    // reads `static_unknown`, a weak one stays `weakly_exposed`.
+    // the owner's effect only after the entry's own code. Such reach alone is
+    // never `exposed`: an exact oracle reads `static_unknown`, a weak one stays
+    // `weakly_exposed`. Only an equality that holds on the changed version
+    // alone, with the entry's code run as well, earns credit (#21401).
     let reach_only_through_module_entry = has_oracle_eligible_relation
         && related_candidates
             .iter()
@@ -14543,7 +14544,7 @@ fn classify_resolved_owner_once(
                 owner.name
             )],
         )
-    } else if reach_only_through_module_entry {
+    } else if reach_only_through_module_entry && noticed_by.is_none() {
         // An exact oracle on a same-module entry cannot say whether the
         // entry's own code carries the owner's effect to the assertion, so
         // "no discriminator" is not established: unknown, not a gap
