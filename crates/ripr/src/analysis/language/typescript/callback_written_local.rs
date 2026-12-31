@@ -79,7 +79,10 @@ pub(super) struct OwnerChange {
 /// decide whether, in what order or with what arguments those callbacks run.
 /// `changed_lines` holds the new-side position of every added and removed line
 /// of the owner file.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "structurally distinct finding inputs; bundling them would allocate"
+)]
 pub(super) fn change_cannot_reach_callback_record(
     observed: &str,
     line_text: &str,
