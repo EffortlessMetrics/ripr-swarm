@@ -112,6 +112,7 @@ fn a_place_without_a_value_or_an_array_two_names_hold_is_not_read() {
         "((m) => { m.forEach((v, k) => m.set(2, v)); return m.size; })(new Map([[1, 5], [2, 6]]))",
         "((m) => { for (const k of m.keys()) { m.set(k + 1, 0); } return 1; })(new Map([[1, 5]]))",
         "Object.create(null).toString()",
+        "((a) => { for (var a of [1]) {} return a; })(2)",
         "1n + 1",
         "+1n",
         "Math.floor(1n)",
