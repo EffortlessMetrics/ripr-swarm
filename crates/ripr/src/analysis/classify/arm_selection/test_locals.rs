@@ -3,7 +3,7 @@
 //! asks whether that call's input takes the changed arm.
 
 use super::super::OwnerPinSyntax;
-use super::{ArmSelection, ArmSelector, ScrutineeBinding, owner_calls_in};
+use super::{ArmSelector, ScrutineeBinding, owner_calls_in};
 use crate::analysis::facts::{FunctionSummary, OracleFact, TestSummary};
 use crate::analysis::rust_index::RustIndex;
 
@@ -53,15 +53,11 @@ impl ArmSelector {
     }
 
     fn compared_call_selects(&self, test: &TestSummary, call: &str) -> bool {
-        owner_calls_in(call, &self.owner, self.method, &self.local_roots, None)
-            .into_iter()
-            .filter(|read| read.span == (0, call.len()))
-            .any(|read| {
-                self.call_input_text(&read).is_some_and(|input| {
-                    !self.input_import_ambiguous(test, &input)
-                        && self.judge(&input) == ArmSelection::Selects
-                })
-            })
+        self.operand_selects(call)
+            && owner_calls_in(call, &self.owner, self.method, &self.local_roots, None)
+                .into_iter()
+                .filter_map(|read| self.call_input_text(&read))
+                .all(|input| !self.input_import_ambiguous(test, &input))
     }
 
     /// Whether `assertion` compares, through the test's plain locals, an
