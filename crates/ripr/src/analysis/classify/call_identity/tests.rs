@@ -1067,6 +1067,33 @@ fn a_path_remapped_package_has_no_identity() {
     assert!(!has_path_attribute("#[doc = \"x\"]\n#[cfg(test)]\nmod z;"));
 }
 
+/// #23145: `path` as an argument of another attribute names no module file.
+#[test]
+fn only_the_path_attribute_moves_a_module() {
+    for source in [
+        "#[path = \"x.rs\"] mod x;",
+        "# [ r#path = \"x.rs\" ] mod x;",
+        "#![path = \"x.rs\"]",
+        "#[path=$file] mod x;",
+        "#[cfg_attr(unix, path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, allow(unused), path = \"x.rs\")] mod x;",
+        "#[cfg_attr(unix, cfg_attr(test, path = \"x.rs\"))] mod x;",
+        "#[/* moved */ path = \"x.rs\"] mod x;",
+        "#[$name(path = \"x.rs\")] mod x;",
+    ] {
+        assert!(has_path_attribute(source), "{source}");
+    }
+    for source in [
+        "#[utoipa::path(get, path = \"/pets\")]\nfn pets() {}",
+        "#[path(get, path = \"/pets\")]\nfn pets() {}",
+        "#[template(path = \"x.html\")]\nstruct X;",
+        "#[cfg_attr(feature = \"docs\", utoipa::path(get, path = \"/pets\"))]\nfn pets() {}",
+        "#[oai(path = \"/pets\", method = \"get\")]\nfn pets() {}",
+    ] {
+        assert!(!has_path_attribute(source), "{source}");
+    }
+}
+
 const PAIR_ROOT: &str = "\
 #[cfg(feature = \"parking_lot\")]
 #[path = \"imp_pl.rs\"]
