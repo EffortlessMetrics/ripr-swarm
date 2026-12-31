@@ -87,6 +87,14 @@ fn a_string_that_can_be_a_written_name_names_the_class() {
         "f(\"Stats\")\n",
         "patch(\"app.stats.Stats\")\n",
         "patch(\"app.stats.Stats.record\")\n",
+        "patch(\"app.stats.Stats.record\").start()\n",
+        "p = mock.patch(\"app.stats.Stats.record\")\n",
+        "with patch(\"app.stats.Stats\"):\n    pass\n",
+        "@patch(\"app.stats.Stats\")\ndef test_a(s):\n    pass\n",
+        "with patch(\"app.stats.Stats.__init__\"):\n    pass\n",
+        "with patch(\"app.stats.Stats.record\").start():\n    pass\n",
+        "mocker.patch(\"app.stats.Stats\")\n",
+        "with patch(\"app.stats.Stats.record\"):\n    f(\"app.stats.Stats.record\")\n",
         "f(\"app.stats:Stats\")\n",
         "f(f\"{type(x).__module__}.Stats.record\")\n",
         "f(\"%(mod)s.Stats.record\" % names)\n",
@@ -101,5 +109,27 @@ fn a_string_that_can_be_a_written_name_names_the_class() {
         "x = \"Stats(\n",
     ] {
         assert!(names_class(source), "{source}");
+    }
+}
+
+/// #23545: the patch replaces a member of the class, not the class.
+#[test]
+fn a_patched_member_leaves_the_class() {
+    for source in [
+        "with patch(\"app.stats.Stats.record\"):\n    pass\n",
+        "with unittest.mock.patch(\"app.stats.Stats.record\", return_value=f(1)) as m:\n    pass\n",
+        "with mock.patch(target=\"app.stats.Stats.record\", new=fake):\n    pass\n",
+        "@mock.patch(\"app.stats.Stats.record\")\ndef test_a(m):\n    pass\n",
+        "m = mocker.patch(\"app.stats.Stats.record\")\n",
+        "monkeypatch.setattr(\"app.stats.Stats.record\", fake)\n",
+        "monkeypatch.delattr(\"app.stats.Stats.record\")\n",
+    ] {
+        assert!(!names_class(source), "{source}");
+        assert!(
+            names_spelled_as_data(source)
+                .iter()
+                .any(|name| name == "record"),
+            "{source}"
+        );
     }
 }
