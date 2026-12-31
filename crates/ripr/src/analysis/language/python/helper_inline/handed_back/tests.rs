@@ -58,9 +58,9 @@ fn a_helper_that_hands_one_call_back_reads_as_that_call() -> Result<(), String> 
             "assert total(3) == 0",
         ),
         (
-            "run = lambda size: total(size)",
-            "assert run(3) == 0",
-            "assert total(3) == 0",
+            "def run(*, size):\n    return total(size=size)",
+            "assert run(size=3) == 0",
+            "assert total(size=3) == 0",
         ),
         (
             "def run(n):\n    box = Box(n)\n    return box.left(n)",
@@ -127,6 +127,13 @@ fn a_call_that_could_mean_something_else_stays() -> Result<(), String> {
         (RUN, "total = fake; assert run(3) == 0"),
         (RUN, "assert [run(3) for total in client] == [0]"),
         (RUN, "check = lambda total: run(3)"),
+        // Another call passes an input the test does not show.
+        (
+            "def run(n):\n    return total(n)\n\n\nROWS = run(4)",
+            "assert run(3) == 0",
+        ),
+        ("run = lambda n: total(n)", "assert run(3) == 0"),
+        ("def run(*, n):\n    return total(n)", "assert run(3) == 0"),
         // The argument would run at another time, twice or not at all.
         (
             "def run(n):\n    return total(n, n)",

@@ -6,8 +6,9 @@
 //! reads as if the helper were not there: no more credit than that, and no
 //! less.
 //!
-//! A helper qualifies when it is a plain `def` of the module, or a name bound
-//! once to a `lambda`, which the file otherwise only calls. Its body returns
+//! A helper qualifies when it is a plain `def` of the module which the file
+//! otherwise only calls, and every one of those calls can be written out: a call
+//! that stays may pass an input no test then shows. Its body returns
 //! one call built of names, literals, attributes and calls. A name bound just
 //! before may be returned, or be what the returned call starts from
 //! (`box = Box(n)`, `return box.left()`). Anything that could run other code,
@@ -28,6 +29,8 @@ use std::path::Path;
 
 struct Helper {
     parameters: Vec<(String, Option<String>)>,
+    /// How many of them take an argument by place.
+    positional: usize,
     pieces: Vec<Piece>,
     /// The names it reads from its module.
     reads: BTreeSet<String>,
@@ -41,20 +44,25 @@ enum Piece {
     Parameter(usize),
 }
 
-/// The source with each such call of a test written out, or `None` when the
+/// The source with the calls of such helpers written out, or `None` when the
 /// file has none.
 pub(super) fn write_out(source: &str, body: &[Stmt]) -> Option<String> {
-    let mut written = write_once(source, body)?;
-    for _ in 1..PASSES {
+    if file_rebinds_dynamically(source, body) {
+        return None;
+    }
+    let mut helpers = collect(source, body);
+    while !helpers.is_empty() {
+        let written = write_with(source, body, &helpers)?;
         let Ok(Mod::Module(module)) = parse_module_result(Path::new("written.py"), &written) else {
             return None;
         };
-        let Some(next) = write_once(&written, &module.body) else {
-            break;
-        };
-        written = next;
+        let whole = spelled_once(&written, &module.body, &helpers);
+        if whole.len() == helpers.len() {
+            return Some(written);
+        }
+        helpers.retain(|name, _| whole.contains(name));
     }
-    Some(written)
+    None
 }
 
 /// The helpers of `written` that `inlined` spells in their definition alone.
@@ -66,18 +74,37 @@ pub(super) fn no_longer_called(
     if helpers.is_empty() {
         return BTreeSet::new();
     }
-    let left = Mentions::read(inlined, inlined_body, helpers.keys());
+    spelled_once(inlined, inlined_body, &helpers)
+}
+
+fn spelled_once(
+    source: &str,
+    body: &[Stmt],
+    helpers: &BTreeMap<String, Helper>,
+) -> BTreeSet<String> {
+    let left = Mentions::read(source, body, helpers.keys());
     helpers
-        .into_keys()
+        .keys()
         .filter(|name| left.places(name).len() == 1)
+        .cloned()
         .collect()
 }
 
-fn write_once(source: &str, body: &[Stmt]) -> Option<String> {
-    let helpers = collect(source, body);
-    if helpers.is_empty() || file_rebinds_dynamically(source, body) {
-        return None;
+fn write_with(source: &str, body: &[Stmt], helpers: &BTreeMap<String, Helper>) -> Option<String> {
+    let mut written = write_once(source, body, helpers)?;
+    for _ in 1..PASSES {
+        let Ok(Mod::Module(module)) = parse_module_result(Path::new("written.py"), &written) else {
+            return None;
+        };
+        let Some(next) = write_once(&written, &module.body, helpers) else {
+            break;
+        };
+        written = next;
     }
+    Some(written)
+}
+
+fn write_once(source: &str, body: &[Stmt], helpers: &BTreeMap<String, Helper>) -> Option<String> {
     let mut edits: Vec<Edit> = Vec::new();
     for stmt in body {
         let functions = match stmt {
@@ -85,7 +112,7 @@ fn write_once(source: &str, body: &[Stmt]) -> Option<String> {
             _ => std::slice::from_ref(stmt),
         };
         for function in functions {
-            write_test(source, &helpers, function, &mut edits);
+            write_function(source, helpers, function, &mut edits);
         }
     }
     apply(source, edits)
@@ -94,23 +121,14 @@ fn write_once(source: &str, body: &[Stmt]) -> Option<String> {
 fn collect(source: &str, body: &[Stmt]) -> BTreeMap<String, Helper> {
     let mut helpers = BTreeMap::new();
     for stmt in body {
-        let found = match stmt {
-            Stmt::FunctionDef(function)
-                if function.decorator_list.is_empty()
-                    && !function.name.as_str().starts_with("test") =>
-            {
-                read_function(source, function).map(|helper| (function.name.to_string(), helper))
-            }
-            Stmt::Assign(assign) => match (assign.targets.as_slice(), &*assign.value) {
-                ([Expr::Name(name)], Expr::Lambda(lambda)) => {
-                    read_helper(source, &lambda.args, &[], &lambda.body)
-                        .map(|helper| (name.id.to_string(), helper))
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        helpers.extend(found);
+        if let Stmt::FunctionDef(function) = stmt
+            && function.decorator_list.is_empty()
+            && !function.name.as_str().starts_with("test")
+            && let Some(helper) = read_helper(source, function)
+            && !helper.reads.contains(function.name.as_str())
+        {
+            helpers.insert(function.name.to_string(), helper);
+        }
     }
     if !helpers.is_empty() {
         let mentions = Mentions::read(source, body, helpers.keys());
@@ -126,14 +144,9 @@ fn defined_once_and_only_called(source: &str, name: &str, places: &[usize]) -> b
     for &at in places {
         let head = source[..at].trim_end_matches([' ', '\t']);
         let rest = source[at + name.len()..].trim_start_matches([' ', '\t']);
-        let line_starts = head.is_empty() || head.ends_with('\n');
         if head
             .strip_suffix("def")
             .is_some_and(|before| !before.ends_with(word_char))
-            || line_starts
-                && rest
-                    .strip_prefix('=')
-                    .is_some_and(|value| value.trim_start().starts_with("lambda"))
         {
             definitions += 1;
         } else if !rest.starts_with('(') || head.ends_with(['.', '@']) || head.ends_with("class") {
@@ -143,38 +156,27 @@ fn defined_once_and_only_called(source: &str, name: &str, places: &[usize]) -> b
     definitions == 1
 }
 
-fn read_function(source: &str, function: &ast::StmtFunctionDef) -> Option<Helper> {
+fn read_helper(source: &str, function: &ast::StmtFunctionDef) -> Option<Helper> {
     let body = match function.body.split_first() {
         Some((first, rest)) if is_docstring(first) => rest,
         _ => function.body.as_slice(),
     };
-    let (last, bindings) = body.split_last()?;
-    let Stmt::Return(returned) = last else {
+    let (Stmt::Return(returned), bindings) = body.split_last()? else {
         return None;
     };
-    read_helper(source, &function.args, bindings, returned.value.as_deref()?)
-}
-
-fn read_helper(
-    source: &str,
-    args: &ast::Arguments,
-    bindings: &[Stmt],
-    returned: &Expr,
-) -> Option<Helper> {
-    if args.vararg.is_some()
-        || args.kwarg.is_some()
-        || !args.posonlyargs.is_empty()
-        || !args.kwonlyargs.is_empty()
-    {
+    let returned = returned.value.as_deref()?;
+    let args = &function.args;
+    if args.vararg.is_some() || args.kwarg.is_some() || !args.posonlyargs.is_empty() {
         return None;
     }
     let mut helper = Helper {
         parameters: Vec::new(),
+        positional: args.args.len(),
         pieces: Vec::new(),
         reads: BTreeSet::new(),
         calls: 0,
     };
-    for arg in &args.args {
+    for arg in args.args.iter().chain(&args.kwonlyargs) {
         let default = match arg.default.as_deref() {
             Some(default) if is_fixed_literal(default) => Some(one_line(source, default)?),
             Some(_) => return None,
@@ -258,7 +260,7 @@ impl Helper {
 
     /// What `call` runs, spelled in the test.
     fn written(&self, source: &str, call: &ast::ExprCall) -> Option<String> {
-        if call.args.len() > self.parameters.len() {
+        if call.args.len() > self.positional {
             return None;
         }
         let mut given: Vec<Option<&Expr>> = vec![None; self.parameters.len()];
@@ -367,21 +369,18 @@ fn is_an_argument(before: &str, after: Option<&Piece>) -> bool {
     ends && before.trim_end().ends_with(['(', ',', '='])
 }
 
-/// Writes out the helper calls of one test.
-fn write_test(
+/// Writes out the helper calls of one function.
+fn write_function(
     source: &str,
     helpers: &BTreeMap<String, Helper>,
     function: &Stmt,
     edits: &mut Vec<Edit>,
 ) {
-    let (name, args, body) = match function {
-        Stmt::FunctionDef(test) => (&test.name, &test.args, &test.body),
-        Stmt::AsyncFunctionDef(test) => (&test.name, &test.args, &test.body),
+    let (args, body) = match function {
+        Stmt::FunctionDef(function) => (&function.args, &function.body),
+        Stmt::AsyncFunctionDef(function) => (&function.args, &function.body),
         _ => return,
     };
-    if !name.as_str().starts_with("test") {
-        return;
-    }
     let mut calls: Vec<((usize, usize), String)> = Vec::new();
     visit_statements(body, &mut |stmt| {
         visit_statement_exprs(stmt, &mut |expr| {
@@ -402,7 +401,7 @@ fn write_test(
     if calls.is_empty() {
         return;
     }
-    // A name the test binds itself hides the helper, or what the helper reads.
+    // A name the function binds itself hides the helper, or what the helper reads.
     let Some(bound) = every_name_bound(args, body) else {
         return;
     };
@@ -428,8 +427,8 @@ fn write_test(
     }
 }
 
-/// Every name bound anywhere in a test, those of nested functions, lambdas and
-/// comprehensions included. `None` when the test binds names this does not
+/// Every name bound anywhere in a function, those of nested functions, lambdas
+/// and comprehensions included. `None` when it binds names this does not
 /// read.
 fn every_name_bound(args: &ast::Arguments, body: &[Stmt]) -> Option<BTreeSet<String>> {
     let mut names = names_bound_by(body)?;
