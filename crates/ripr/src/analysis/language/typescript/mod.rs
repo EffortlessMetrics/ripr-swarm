@@ -715,7 +715,9 @@ fn changed_owner_line_context<'a>(
     }
     // #21293: read only for an owner that would say "no test found".
     if context.related_candidates.is_empty() {
-        context.caller_reach = caller_reach.caller_reach_of(owner);
+        context.caller_reach = caller_reach
+            .caller_reach_of(owner)
+            .or_else(|| caller_reach.suite_handed_the_owner(owner));
     }
     context.untied_build_output =
         untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
