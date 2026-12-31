@@ -1,2 +1,2 @@
 [languages]
-enabled = ["typescript"]
+enabled = ["rust", "typescript", "python"]
