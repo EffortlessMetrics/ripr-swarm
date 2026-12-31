@@ -146,6 +146,8 @@ mod unread_boundary_argument;
 mod unread_boundary_input;
 #[path = "unread_owner_result_field_repair_start.rs"]
 mod unread_owner_result_field_repair_start;
+#[path = "unrun_assertion_receipt.rs"]
+mod unrun_assertion_receipt;
 #[path = "unsafe_context.rs"]
 mod unsafe_context;
 #[path = "untaken_field_default.rs"]

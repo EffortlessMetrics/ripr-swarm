@@ -4128,6 +4128,8 @@ mod default_equal_keyword_tests;
 #[cfg(test)]
 mod deleted_lines_tests;
 #[cfg(test)]
+mod equal_sides_tests;
+#[cfg(test)]
 mod forwarded_param_tests;
 #[cfg(test)]
 mod owner_reentry_tests;

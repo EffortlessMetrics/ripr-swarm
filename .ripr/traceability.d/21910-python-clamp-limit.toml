@@ -1,0 +1,12 @@
+# A Python clamp's limit neither closes its gap nor is asked for (#21910).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/equal_sides_tests.rs::a_clamp_earns_nothing_at_its_limit_and_no_test_there_is_asked_for",
+  "crates/ripr/src/analysis/language/python/equal_sides_tests.rs::a_guard_whose_sides_differ_at_the_limit_keeps_its_reading",
+  "crates/ripr/tests/clamp_limit_repair.rs::a_python_clamp_starts_no_repair_at_its_limit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary.rs",
+  "crates/ripr/src/analysis/language/python/boundary/agreeing_sides.rs",
+]

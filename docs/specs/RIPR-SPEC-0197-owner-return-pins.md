@@ -4811,6 +4811,19 @@ reading too, because a snapshot or third-party assertion is the oracle the
 grip reads. A macro name a workspace file may rebind stays a fail-closed limit
 of `check` that the repo grip does not yet read.
 
+The view also drops an assertion that never runs, or whose panic the test
+throws away (#21834): the body of `if false` or `while false`, the `else` of
+`if true`, a loop over `[]` or `0..0`, code after a `return`, `break` or
+`continue` in the same block or after a root statement that always ends the
+test, a closure nothing in the test calls, and a closure handed to
+the standard library's `catch_unwind` or `thread::spawn` whose result is
+dropped with `let _ =` or as a statement. A test that holds one supplies no
+activation values either. A condition ripr cannot evaluate, and a closure
+handed to any other call, keep their reading. So does code after a statement
+with an attribute (`#[cfg(windows)] return;`), a function written inside the
+test, and a caught or spawned closure that shares a name with the code after
+the call: a channel, a flag or a value it writes can fail the test.
+
 ### Same-named method on a number receiver (#20159)
 
 An assertion that spells the changed inherent method's name does not observe
