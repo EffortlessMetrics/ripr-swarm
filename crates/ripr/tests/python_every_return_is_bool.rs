@@ -2,7 +2,9 @@
 //! `bool`, not only when its body is one `return` (#21717).
 #![cfg(feature = "lang-python")]
 
-use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use ripr::config::RiprConfig;
+use ripr::domain::LanguageId;
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace_with_config, render_check};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,19 +44,23 @@ fn exposed(source: &str, test: &str) -> Result<bool, String> {
         ),
         ("gate.py", source.replace('@', ">=").as_str()),
         ("test_gate.py", test),
-        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
         ("change.diff", diff.as_str()),
     ] {
         std::fs::create_dir_all(&scratch.0).map_err(|error| error.to_string())?;
         std::fs::write(scratch.0.join(name), text).map_err(|error| error.to_string())?;
     }
-    let report = check_workspace(CheckInput {
-        root: scratch.0.clone(),
-        diff_file: Some(scratch.0.join("change.diff")),
-        mode: Mode::Draft,
-        format: OutputFormat::Json,
-        ..CheckInput::default()
-    })?;
+    let mut config = RiprConfig::default();
+    config.languages.enabled = vec![LanguageId::Python];
+    let report = check_workspace_with_config(
+        CheckInput {
+            root: scratch.0.clone(),
+            diff_file: Some(scratch.0.join("change.diff")),
+            mode: Mode::Draft,
+            format: OutputFormat::Json,
+            ..CheckInput::default()
+        },
+        &config,
+    )?;
     let text = render_check(&report, &OutputFormat::Json)?;
     let json: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     let findings = json["findings"]
