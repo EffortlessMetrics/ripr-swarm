@@ -4257,6 +4257,12 @@ struct TsInputClassChange {
     optional_trim: bool,
 }
 
+fn ts_omitted_field_missing(owner_name: &str, field: &str) -> String {
+    format!(
+        "The change to `{owner_name}` only differs when the destructured field `{field}` is omitted, and no related test calls `{owner_name}` without supplying `{field}`; an exact assertion on a call that supplies it passes on both versions. Add a call that omits `{field}`."
+    )
+}
+
 impl TsInputClassChange {
     fn limitation(&self, owner_name: &str) -> String {
         let (class, example) = match &self.kind {
@@ -4270,9 +4276,7 @@ impl TsInputClassChange {
                 "a string with leading or trailing whitespace",
             ),
             TsInputClassKind::OmittedDestructuredField { field } => {
-                return format!(
-                    "The change to `{owner_name}` only differs when the destructured field `{field}` is omitted, and no related test calls `{owner_name}` without supplying `{field}`; an exact assertion on a call that supplies it passes on both versions. Add a call that omits `{field}`."
-                );
+                return ts_omitted_field_missing(owner_name, field);
             }
             TsInputClassKind::AddedFallback {
                 nullish_only,
@@ -17706,6 +17710,14 @@ fn ts_apply_post_ladder_rules(
         verdict.missing = vec![ts_unused_default_missing(&context.owner.name, &unused)];
         return;
     }
+    // #23496: a changed default of a destructured field that every related
+    // call passes.
+    if let Some(field) = ts_filled_field_default(context) {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![ts_omitted_field_missing(&context.owner.name, &field)];
+        return;
+    }
     // RIPR-SPEC-0243 rule 24a (#21917): a changed response body and tests that
     // compare only its status.
     if let Some(members) = context.body_free_members {
@@ -20000,6 +20012,30 @@ fn ts_namespace_only_reads_member(masked: &str, receiver: &str, member: &str) ->
         })
 }
 
+/// The destructured field whose default alone the edit changes, when every
+/// related call passes a value for it that is not `undefined` (#23496).
+fn ts_filled_field_default(context: &TsPostLadderContext<'_>) -> Option<String> {
+    let owner = context.owner;
+    let method_owner = ts_default_method_owner(owner);
+    if owner.name.is_empty()
+        || (method_owner && TS_IMPLICITLY_CALLED_METHODS.contains(&owner.name.as_str()))
+    {
+        return None;
+    }
+    let change = super::field_default_guard::changed_field_default(
+        &owner.file,
+        owner.source_text.as_deref()?,
+        context.line.checked_sub(owner.start_line)?,
+        context.line_text,
+        context.old_line_text?,
+    )?;
+    let (calls, _) = ts_related_owner_calls(context, method_owner)?;
+    calls
+        .iter()
+        .all(|arguments| change.filled_by(arguments))
+        .then_some(change.field)
+}
+
 struct TsDefaultCalls<'a> {
     change: super::unused_default_guard::ChangedDefault,
     /// Argument lists of every related call, as written.
@@ -20034,6 +20070,25 @@ fn ts_related_default_calls<'a>(
     // A method the runtime calls with no argument the text scan sees
     // (`${c}` calls `toString()`) keeps the verdict (#16970 review).
     if method_owner && TS_IMPLICITLY_CALLED_METHODS.contains(&owner.name.as_str()) {
+        return None;
+    }
+    let (calls, test_files) = ts_related_owner_calls(context, method_owner)?;
+    Some(TsDefaultCalls {
+        change,
+        calls,
+        test_files,
+    })
+}
+
+/// The argument lists of every call the related tests make of the owner, and
+/// the files of those tests. A test that could call it in a way this reader
+/// does not see refuses. With `method_owner`, member calls are read.
+fn ts_related_owner_calls<'a>(
+    context: &'a TsPostLadderContext<'_>,
+    method_owner: bool,
+) -> Option<(Vec<Vec<String>>, Vec<&'a Path>)> {
+    let owner = context.owner;
+    if context.candidates.is_empty() {
         return None;
     }
     let references_are_calls = |masked: &str, name: &str, receivers: &[String]| {
@@ -20215,11 +20270,7 @@ fn ts_related_default_calls<'a>(
         }
         test_files.push(test.file.as_path());
     }
-    Some(TsDefaultCalls {
-        change,
-        calls: all_calls,
-        test_files,
-    })
+    Some((all_calls, test_files))
 }
 
 /// #14817: whether the edit changes only one default parameter value of
