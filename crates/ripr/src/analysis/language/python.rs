@@ -2723,6 +2723,9 @@ impl PythonAdapter {
             &workspace_read.sources,
             &all_tests,
         );
+        let glob_doctests = std::cell::OnceCell::new();
+        let typing_shadowed =
+            type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
         unpassed_keyword::mark_unpassed_keywords(
             &mut all_owners,
             python_changed_files
@@ -2730,9 +2733,6 @@ impl PythonAdapter {
                 .map(|changed| changed.path.as_path()),
             &workspace_read.sources,
         );
-        let glob_doctests = std::cell::OnceCell::new();
-        let typing_shadowed =
-            type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
         for changed in &python_changed_files {
             if typing_shadowed {
                 conditional_defs::withdraw_decided_by_a_shadowed_typing(
