@@ -33,13 +33,13 @@ fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|err| format!("write {relative}: {err}"))
 }
 
-/// Controls on the only test of `test_file` after the collection pass over a
-/// scratch workspace holding `files`.
-pub(super) fn controls_of(
+/// The tests of `test_file` after the collection pass over a scratch workspace
+/// holding `files`.
+fn collected(
     label: &str,
     files: &[(&str, &str)],
     test_file: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<PythonTest>, String> {
     let root = scratch(label)?;
     for (path, text) in files {
         write(&root, path, text)?;
@@ -56,7 +56,16 @@ pub(super) fn controls_of(
         .collect();
     apply_collection_config(&mut tests, &sources, &root);
     let _ = std::fs::remove_dir_all(&root);
-    Ok(tests
+    Ok(tests)
+}
+
+/// Controls on the only test of `test_file` after that pass.
+pub(super) fn controls_of(
+    label: &str,
+    files: &[(&str, &str)],
+    test_file: &str,
+) -> Result<Vec<String>, String> {
+    Ok(collected(label, files, test_file)?
         .iter()
         .filter_map(|test| activation_control(test).map(str::to_string))
         .collect())
@@ -782,6 +791,27 @@ fn python_classes_and_functions_options_apply_to_pytest_tests() -> Result<(), St
         "tests/test_calc.py",
     )?;
     assert!(got.is_empty(), "unittest classes ignore python_*: {got:?}");
+    Ok(())
+}
+
+/// A `check_` function that pytest collects is another input (#23177).
+#[test]
+fn a_function_run_by_another_prefix_is_not_unrun() -> Result<(), String> {
+    let file = "tests/test_calc.py";
+    let source = format!("{TEST_BODY}\n\ndef check_more():\n    assert price(4) == 8\n");
+    for (label, option, left_out) in [
+        ("default", "", true),
+        ("same-prefix", "python_functions = test_*\n", true),
+        ("check-prefix", "python_functions = test_* check_*\n", false),
+    ] {
+        let ini = format!("[pytest]\n{option}");
+        let tests = collected(label, &[("pytest.ini", &ini), (file, &source)], file)?;
+        let read: Vec<bool> = tests
+            .iter()
+            .map(|test| test.constant_rebinding.names_outside_read_helpers.is_some())
+            .collect();
+        assert_eq!(read, [left_out], "{label}");
+    }
     Ok(())
 }
 

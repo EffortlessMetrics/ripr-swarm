@@ -14,12 +14,16 @@
 //! when it has read every one of them: a call it cannot run, an argument it
 //! cannot read, or one call with two answers leaves the credit as it is.
 //!
+//! Where a call has two answers, or stands in a comprehension, the whole check
+//! is run instead: `assert {"a": f(3), "b": 1}["b"] == 1` reads a value beside
+//! the changed one and passes on both lines (#23177).
+//!
 //! It also needs an input that does tell the versions apart. `a * b` made
 //! `b * a` has none: there is nothing for a test to notice, and an exact
 //! assertion on the result keeps its credit.
 
 use super::super::boundary::integer_equivalent_rewrite;
-use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
+use super::super::constant_arithmetic::{RunOwnersAndTests, rows_show_every_call};
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
 use super::super::module_parse::parse_module_shared;
 use super::super::owner_result_field::dedent;
@@ -60,18 +64,19 @@ pub(in super::super) fn equal_answers(
     if integer_equivalent_rewrite(new_line, site.old_line_text) {
         return None;
     }
-    let (seen, raises, telling) = with_versions(owner, site, |old, new| {
+    let (seen, raises, whole, telling) = with_versions(owner, site, |old, new| {
         let calls = tests.iter().map(|test| (*test, owner));
         let Alike {
             seen,
             given,
             raises,
+            whole,
         } = answers_alike(owner, (old, new), calls, owners)?;
         let telling = telling_input(owner, (old, new), &given, &[site.old_line_text, new_line])?;
-        Some((seen, raises, telling))
+        Some((seen, raises, whole, telling))
     })?;
     // The calls read are all there are.
-    if !owner_paths_enumerated(owner, Some(site.source), candidates, run) {
+    if !rows_show_every_call(owner, Some(site.source), candidates, run) {
         return None;
     }
     let shown = seen
@@ -79,7 +84,9 @@ pub(in super::super) fn equal_answers(
         .find(|fact| fact.value.len() <= SHOWN)
         .map(|fact| format!(" (`{}` with both)", fact.value))
         .unwrap_or_default();
-    let same = if raises {
+    let same = if whole {
+        "stands in a check that comes out the same"
+    } else if raises {
         "ends the same way"
     } else {
         "returns the same value"
@@ -135,6 +142,7 @@ fn answers_alike<'t>(
         seen: Vec::new(),
         given: Vec::new(),
         raises: false,
+        whole: false,
     };
     for (test, called) in calls.clone() {
         reader.called = called;
@@ -156,6 +164,7 @@ fn answers_alike<'t>(
         seen: reader.seen,
         given: reader.given,
         raises: reader.raises,
+        whole: reader.whole,
     })
 }
 
@@ -166,6 +175,8 @@ struct Alike {
     given: Vec<Arguments>,
     /// Whether one of them raises.
     raises: bool,
+    /// Whether a check was run whole: a call in it may have two answers.
+    whole: bool,
 }
 
 struct Reader<'r, 'a> {
@@ -181,6 +192,7 @@ struct Reader<'r, 'a> {
     /// The arguments of each call.
     given: Vec<Arguments>,
     raises: bool,
+    whole: bool,
 }
 
 /// One test whose body is read statement by statement.
@@ -190,6 +202,8 @@ struct Body<'b> {
     spelled: &'b Spellings,
     /// Nothing in the body could change a list or tell it from its copy.
     only_compares: bool,
+    /// Lists the test only loops over, which stay as they were written.
+    looped: BTreeSet<String>,
     /// Where the calls start that stand alone on one side of `==`.
     compared: BTreeSet<usize>,
     /// The owner calls read so far.
@@ -219,20 +233,22 @@ impl Reader<'_, '_> {
         let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
             return None;
         };
-        let bound = body_bound_names(&function.body)?;
+        let statements = &super::super::unrun_functions::run_statements(&function.body);
+        let bound = body_bound_names(statements)?;
         if bound
             .iter()
             .any(|name| spelled.names.contains(name) || spelled.modules.contains(name))
         {
             return None;
         }
-        let expected = self.calls_in(&function.body, &spelled)?;
+        let expected = self.calls_in(statements, &spelled)?;
         let mut body = Body {
             test,
             text: &text,
             spelled: &spelled,
-            only_compares: only_compares(&function.body, self.called, &spelled),
-            compared: compared(&function.body),
+            looped: looped(statements),
+            only_compares: only_compares(statements, self.called, &spelled),
+            compared: compared(statements),
             calls: 0,
         };
         let mut rows = rows(test, MAX_CALLS + 1);
@@ -243,7 +259,7 @@ impl Reader<'_, '_> {
             rows.iter_mut()
                 .for_each(|row| row.retain(|_, value| !value.holds_container()));
         }
-        self.block(&function.body, &mut body, &mut rows)?;
+        self.block(statements, &mut body, &mut rows)?;
         (body.calls == expected).then_some(())
     }
 
@@ -276,11 +292,7 @@ impl Reader<'_, '_> {
                     left = right;
                 }
             }
-            Expr::Lambda(_)
-            | Expr::ListComp(_)
-            | Expr::SetComp(_)
-            | Expr::DictComp(_)
-            | Expr::GeneratorExp(_) => walk_expr(part, &mut |inner| {
+            Expr::Lambda(_) => walk_expr(part, &mut |inner| {
                 followed &= !matches!(inner, Expr::Call(call) if self.names_owner(call, spelled));
             }),
             _ => {}
@@ -358,10 +370,13 @@ impl Reader<'_, '_> {
                 }
                 Stmt::Assign(assign) => {
                     self.calls(&assign.value, within, rows)?;
+                    let kept = within.only_compares
+                        || matches!(assign.targets.as_slice(), [Expr::Name(name)]
+                            if within.looped.contains(name.id.as_str()));
                     for row in rows.iter_mut() {
                         let value = self
                             .value(&assign.value, row)
-                            .filter(|value| within.only_compares || !value.holds_container());
+                            .filter(|value| kept || !value.holds_container());
                         for target in &assign.targets {
                             forget_target(target, std::slice::from_mut(row));
                             if let Some(value) = &value {
@@ -372,12 +387,17 @@ impl Reader<'_, '_> {
                     }
                 }
                 Stmt::Assert(assertion) => {
-                    self.calls(&assertion.test, within, rows)?;
+                    self.check(&assertion.test, &assertion.test, within, rows)?;
                     if let Some(message) = &assertion.msg {
                         self.calls(message, within, rows)?;
                     }
                 }
-                Stmt::Expr(expression) => self.calls(&expression.value, within, rows)?,
+                Stmt::Expr(expression) => {
+                    match super::super::weaker_checks::asserted(&expression.value) {
+                        Some(check) => self.check(&expression.value, &check, within, rows)?,
+                        None => self.calls(&expression.value, within, rows)?,
+                    }
+                }
                 Stmt::Pass(_) => {}
                 // The count of read calls refuses a test whose owner calls
                 // stand in a statement that is not followed.
@@ -396,16 +416,109 @@ impl Reader<'_, '_> {
         Some(value)
     }
 
+    /// Reads the calls of one assertion, or else runs all of `check`, the
+    /// condition it asks for, on both versions.
+    fn check(
+        &mut self,
+        spelled: &Expr,
+        check: &Expr,
+        within: &mut Body<'_>,
+        rows: &[Names],
+    ) -> Option<()> {
+        let before = (self.seen.len(), self.given.len(), within.calls, self.raises);
+        if self.calls(spelled, within, rows).is_some() {
+            return Some(());
+        }
+        self.seen.truncate(before.0);
+        self.given.truncate(before.1);
+        (within.calls, self.raises) = (before.2, before.3);
+        // A forwarder's calls bind under its own names.
+        if self.called.qualified_name != self.owner.qualified_name {
+            return None;
+        }
+        for row in rows {
+            let old = self.outcome(check, within, row, self.old)?;
+            let new = self.outcome(check, within, row, self.new)?;
+            // A check that fails on both was read wrongly, or is broken.
+            if !old.0 || !new.0 {
+                return None;
+            }
+            for ((positional, keywords), answer) in new.1 {
+                if self.seen.len() >= MAX_CALLS {
+                    return None;
+                }
+                let line = within.text.get(..usize::from(check.range().start()))?;
+                let given = positional
+                    .iter()
+                    .map(Value::repr)
+                    .chain(
+                        keywords
+                            .iter()
+                            .map(|(name, value)| Some(format!("{name}={}", value.repr()?))),
+                    )
+                    .collect::<Option<Vec<_>>>()?;
+                let text = format!("{}({})", self.owner.name, given.join(", "));
+                self.seen.push(ValueFact {
+                    file: Some(within.test.file.clone()),
+                    line: line.matches('\n').count() + within.test.line,
+                    value: format!("{text} == {}", answer.repr()?),
+                    text,
+                    context: ValueContext::FunctionArgument,
+                });
+                self.given.push((positional, keywords));
+            }
+        }
+        let mut calls = 0;
+        walk_expr(spelled, &mut |part| {
+            calls += usize::from(
+                matches!(part, Expr::Call(call) if self.names_owner(call, within.spelled)),
+            );
+        });
+        within.calls += calls;
+        self.whole = true;
+        Some(())
+    }
+
+    /// Whether a check holds on one version, and the owner calls it makes.
+    fn outcome(
+        &mut self,
+        check: &Expr,
+        within: &Body<'_>,
+        row: &Names,
+        version: &Module<'_>,
+    ) -> Option<(bool, Vec<(Arguments, Answer)>)> {
+        let nothing = Module::read("", &[]);
+        let mut run = Run::new(&nothing);
+        run.subject = Some(within.spelled.subject(self.owner, version));
+        let holds = run.value(check, row)?.truth();
+        self.read.extend(run.read);
+        Some((holds, run.asked))
+    }
+
     /// Runs every owner call in `expression` on both versions, once per row.
     fn calls(&mut self, expression: &Expr, within: &mut Body<'_>, rows: &[Names]) -> Option<()> {
         let mut found = Vec::new();
+        let mut followed = true;
         walk_expr(expression, &mut |part| {
+            // A call there is given the names of the comprehension.
+            if matches!(
+                part,
+                Expr::ListComp(_) | Expr::SetComp(_) | Expr::DictComp(_) | Expr::GeneratorExp(_)
+            ) {
+                walk_expr(part, &mut |inner| {
+                    followed &= !matches!(inner, Expr::Call(call)
+                        if self.names_owner(call, within.spelled));
+                });
+            }
             if let Expr::Call(call) = part
                 && self.names_owner(call, within.spelled)
             {
                 found.push(call.clone());
             }
         });
+        if !followed {
+            return None;
+        }
         for call in &found {
             within.calls += 1;
             for row in rows {
@@ -515,6 +628,42 @@ impl Reader<'_, '_> {
         });
         Some(())
     }
+}
+
+/// The names a test binds and then only loops over, in a `for` statement or a
+/// comprehension.
+fn looped(body: &[Stmt]) -> BTreeSet<String> {
+    let mut uses: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut loops = Vec::new();
+    visit_exprs_in_statements(body, &mut |part| {
+        let generators = match part {
+            Expr::Name(name) if matches!(name.ctx, ast::ExprContext::Load) => {
+                *uses.entry(name.id.to_string()).or_default() += 1;
+                return;
+            }
+            Expr::ListComp(each) => &each.generators,
+            Expr::SetComp(each) => &each.generators,
+            Expr::DictComp(each) => &each.generators,
+            Expr::GeneratorExp(each) => &each.generators,
+            _ => return,
+        };
+        loops.extend(generators.iter().map(|each| each.iter.clone()));
+    });
+    loops.extend(body.iter().filter_map(|statement| match statement {
+        Stmt::For(each) => Some(each.iter.as_ref().clone()),
+        _ => None,
+    }));
+    for each in &loops {
+        if let Expr::Name(name) = each
+            && let Some(count) = uses.get_mut(name.id.as_str())
+        {
+            *count = count.saturating_sub(1);
+        }
+    }
+    uses.into_iter()
+        .filter(|(_, others)| *others == 0)
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// The same value of the same type. `2 == 2.0` in Python, yet a test can tell

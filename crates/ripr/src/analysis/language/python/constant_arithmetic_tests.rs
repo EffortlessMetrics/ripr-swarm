@@ -119,6 +119,8 @@ fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
         "{verify}@pytest.mark.slow\n{alike}",
         "{verify}def test_path(tmp_path):\n    assert tmp_path\n\n\n{alike}",
         "{method}    @pytest.mark.slow\n    def test_months(self):\n        self.verify()\n",
+        // Nothing calls it (#23177); another file that may is read below.
+        "{verify}def test_months():\n    assert months(31) == 1\n",
     ];
     let exposed = [
         "{verify}def test_months():\n    verify(137, 5)\n",
@@ -126,8 +128,8 @@ fn a_helper_read_into_its_tests_hides_no_input() -> Result<(), String> {
         "{verify}{alike}\n\ndef test_loop():\n    for days in DAYS:\n        verify(*days)\n",
         "{verify}{alike}\n\nverify(137, 5)\n",
         "{verify}{alike}\n\nBIG = months(137)\n",
-        // Nothing here calls it, but a framework or another file may.
-        "{verify}def test_months():\n    assert months(31) == 1\n",
+        // Code may call it through the list.
+        "{verify}CHECKS = [verify]\n\n\ndef test_months():\n    assert months(31) == 1\n",
     ];
     let weak = weak.map(|tests| (tests, ExposureClass::WeaklyExposed));
     let exposed = exposed.map(|tests| (tests, ExposureClass::Exposed));

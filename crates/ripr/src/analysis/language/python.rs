@@ -420,6 +420,7 @@ mod uncredited_bool_boundary;
 mod unevaluated_expression;
 mod verify_interpreter;
 mod version_run;
+mod weaker_checks;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
 #[cfg(test)]
@@ -598,6 +599,7 @@ mod term_activation;
 mod test_activation;
 mod truthiness_swap;
 mod unrelated_patch;
+mod unrun_functions;
 use static_limits::{
     PrefixScan, PythonStaticLimit, has_identifier_boundary, line_prefix_before,
     python_callee_start_has_boundary, python_prefix_hides_code,

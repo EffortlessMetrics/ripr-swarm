@@ -253,6 +253,24 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
             }
             Some(total)
         }
+        ("all", [Value::List(items) | Value::Tuple(items)]) => {
+            Some(Value::Bool(items.iter().all(Value::truth)))
+        }
+        ("any", [Value::List(items) | Value::Tuple(items)]) => {
+            Some(Value::Bool(items.iter().any(Value::truth)))
+        }
+        ("sorted", [Value::List(items) | Value::Tuple(items)]) => {
+            let mut sorted: Vec<Value> = Vec::new();
+            for item in items {
+                let mut at = 0;
+                for held in &sorted {
+                    at += usize::from(!order(held, item)?.is_gt());
+                }
+                sorted.insert(at, item.clone());
+            }
+            Some(Value::List(sorted))
+        }
+        ("list" | "sorted", [Value::Dict(entries)]) => function(name, &[keys(entries)]),
         ("list", [Value::List(items) | Value::Tuple(items)]) => Some(Value::List(items.clone())),
         ("tuple", [Value::List(items) | Value::Tuple(items)]) => Some(Value::Tuple(items.clone())),
         ("list", [Value::Str(text)]) => Some(Value::List(
@@ -262,6 +280,10 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
         )),
         _ => None,
     }
+}
+
+fn keys(entries: &[(Value, Value)]) -> Value {
+    Value::List(entries.iter().map(|(key, _)| key.clone()).collect())
 }
 
 /// A call of a function of the module `math`.
@@ -307,6 +329,10 @@ const SPACE: [char; 10] = [
 pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Option<Value> {
     if let Value::Dict(entries) = receiver {
         return match (name, arguments) {
+            ("keys", []) => Some(keys(entries)),
+            ("values", []) => Some(Value::List(
+                entries.iter().map(|(_, value)| value.clone()).collect(),
+            )),
             ("get", [key]) => Some(entry(entries, key)?.cloned().unwrap_or(Value::None)),
             ("get", [key, default]) => Some(entry(entries, key)?.unwrap_or(default).clone()),
             _ => None,
@@ -332,6 +358,18 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
     match (name, arguments) {
         ("lower" | "casefold", []) => string(&text.to_ascii_lowercase()),
         ("upper", []) => string(&text.to_ascii_uppercase()),
+        ("count", [Value::Str(part)]) if !part.is_empty() => {
+            length(text.matches(part.as_str()).count())
+        }
+        ("zfill", [Value::Int(width)]) => {
+            let missing = usize::try_from(*width)
+                .unwrap_or(0)
+                .saturating_sub(text.len());
+            let signed = usize::from(text.starts_with(['-', '+']));
+            let (sign, digits) = text.split_at_checked(signed)?;
+            (missing <= MAX_SIZE)
+                .then(|| Value::Str(format!("{sign}{}{digits}", "0".repeat(missing))))
+        }
         ("strip", []) => string(text.trim_matches(SPACE)),
         ("lstrip", []) => string(text.trim_start_matches(SPACE)),
         ("rstrip", []) => string(text.trim_end_matches(SPACE)),

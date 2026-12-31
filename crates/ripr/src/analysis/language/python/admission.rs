@@ -757,6 +757,10 @@ const LIFECYCLE_HOOKS: &[&str] = &[
     "teardown_module",
 ];
 
+pub(super) fn is_lifecycle_hook(name: &str) -> bool {
+    LIFECYCLE_HOOKS.contains(&name) || CLASS_LIFECYCLE_HOOKS.contains(&name)
+}
+
 /// Module path segments that mark test-support code. A name imported from
 /// such a module may be an assertion helper with any name.
 fn is_test_support_path(path: &str) -> bool {

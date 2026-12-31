@@ -226,7 +226,7 @@ pub(super) fn collect_helpers(source: &str, body: &[Stmt], partial: &BTreeSet<St
     by_scope.retain(|_, helper| helper.reads.is_disjoint(&simple));
     let mut called = BTreeSet::new();
     if !by_scope.is_empty() {
-        let mentions = Mentions::read(source, body, &by_scope);
+        let mentions = Mentions::read(source, body, by_scope.keys().map(|(_, name)| name));
         by_scope.retain(|scope, _| mentions.defined_once_and_only_called(source, scope));
         called.extend(
             by_scope
@@ -303,7 +303,7 @@ pub(super) fn no_longer_called(
     };
     // The functions that spell each helper, once per mention; `None` is code
     // outside them, which the helper's own `def` line is.
-    let mentions = Mentions::read(inlined, body, &helpers.by_scope);
+    let mentions = Mentions::read(inlined, body, helpers.by_scope.keys().map(|(_, name)| name));
     let mut callers: BTreeMap<&str, Vec<Option<&str>>> = mentions
         .0
         .iter()
@@ -367,19 +367,21 @@ pub(super) fn is_plain_mark(decorator: &Expr) -> bool {
         )
 }
 
-fn is_docstring(stmt: &Stmt) -> bool {
+pub(super) fn is_docstring(stmt: &Stmt) -> bool {
     matches!(stmt, Stmt::Expr(expr) if is_string(&expr.value))
 }
 
 /// Where the file spells each helper's name outside comments and docstrings.
-struct Mentions(BTreeMap<String, Vec<usize>>);
+pub(super) struct Mentions(BTreeMap<String, Vec<usize>>);
 
 impl Mentions {
-    fn read(source: &str, body: &[Stmt], helpers: &BTreeMap<HelperScope, Helper>) -> Self {
-        let mut found: BTreeMap<String, Vec<usize>> = helpers
-            .keys()
-            .map(|(_, name)| (name.clone(), Vec::new()))
-            .collect();
+    pub(super) fn read<'n>(
+        source: &str,
+        body: &[Stmt],
+        names: impl Iterator<Item = &'n String>,
+    ) -> Self {
+        let mut found: BTreeMap<String, Vec<usize>> =
+            names.map(|name| (name.clone(), Vec::new())).collect();
         let mut docstrings = Vec::new();
         visit_statements(body, &mut |stmt| {
             if is_docstring(stmt) {
@@ -406,6 +408,10 @@ impl Mentions {
                 .map_or(0, char::len_utf8);
         }
         Self(found)
+    }
+
+    pub(super) fn places(&self, name: &str) -> &[usize] {
+        self.0.get(name).map_or(&[], Vec::as_slice)
     }
 
     /// Whether the file spells the helper's name only in its one `def` and in
@@ -1188,7 +1194,7 @@ impl Helpers {
 }
 
 /// A literal that means the same wherever and however often it is written.
-fn is_fixed_literal(expr: &Expr) -> bool {
+pub(super) fn is_fixed_literal(expr: &Expr) -> bool {
     match expr {
         Expr::Constant(_) => true,
         Expr::UnaryOp(unary) => {

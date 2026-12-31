@@ -963,8 +963,9 @@ pub(super) struct PythonTestRebinding {
     #[serde(default)]
     pub(super) outside_test_names: Option<Arc<Vec<String>>>,
     /// The same without the bodies of helpers whose every call in this file
-    /// was written into its tests (`helper_inline`, #22204). `None` when there
-    /// is no such helper. Another file may still call one.
+    /// was written into its tests (`helper_inline`, #22204), and of functions
+    /// that nothing in it runs (`unrun_functions`, #23177). `None` when there
+    /// is neither. Another file may still call one.
     #[serde(default)]
     pub(super) names_outside_read_helpers: Option<Arc<Vec<String>>>,
     /// Every part of a module or name that an import statement of the file
@@ -1082,7 +1083,10 @@ pub(super) fn python_test_rebinding(
 ) -> PythonTestRebinding {
     let locals = function_scope_names(args, body);
     PythonTestRebinding {
-        opaque: locals.is_none() || contains_nested_scope(body) || body_text.contains(":="),
+        opaque: locals.is_none()
+            || (contains_nested_scope(body)
+                && contains_nested_scope(&super::unrun_functions::run_statements(body)))
+            || body_text.contains(":="),
         names: locals.unwrap_or_default(),
         module_names: Arc::default(),
         module_stand_ins: Vec::new(),

@@ -11,10 +11,11 @@
 //!   `continue` or test-framework skip/fail (`pytest.skip`, `self.skipTest`,
 //!   ...) in the same block, or after a compound statement that always
 //!   leaves the test (`with open(..): return`, #20209). A process exit
-//!   (`sys.exit`) does not count, since tests often stub it to return.
+//!   (`sys.exit`) does not count, since tests often stub it to return;
+//! - a function written in the test that nothing in the test names (#23177).
 //!
 //! Any other condition is not evaluated, so a branch that may run keeps its
-//! calls. Nested function and class bodies are left alone.
+//! calls. Other nested function and class bodies are left alone.
 
 use super::expr_full_name;
 use super::oracles::constant_truth;
@@ -26,6 +27,11 @@ use rustpython_parser::text_size::TextSize;
 pub(super) fn dead_ranges(body: &[Stmt], base: TextSize) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     walk(body, base, &mut out);
+    for statement in body {
+        if super::unrun_functions::is_unrun(statement, body) {
+            push_block(std::slice::from_ref(statement), base, &mut out);
+        }
+    }
     out
 }
 

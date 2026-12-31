@@ -3727,8 +3727,30 @@ is inherited). An input passed there is missed, so the change reads
 `weakly_exposed`: chosen over an `exposed` for every helper whose inputs cannot
 tell the versions apart.
 
-A helper in another file (#9419), a helper with control flow, and a helper that
-returns a value (related through #15350) are not inlined.
+A helper that hands one call back, such as `def run(size): return total(size)`,
+is written out first (#23136): `assert run(3) == 0` reads as `assert total(3) ==
+0`, with the credit that line has when written by hand and no more. All of these
+must hold:
+
+- the helper is an undecorated, synchronous `def` of the module without `*args`
+  or `**kwargs`, whose defaults are literals. The file defines it once and
+  mentions it otherwise only in direct calls;
+- after an optional docstring it returns one call built of names, literals,
+  attributes and calls. Before that it may bind names, each used once, as the
+  start of the next line: `got = total(size)`, `return got`, or `box = Box(n)`,
+  `return box.left()`. An operator, a condition, a loop or another statement
+  leaves the calls as written;
+- every call of it in the file can be written out, else none is: one that stays
+  may pass an input that no test then shows. A call outside a function stays,
+  and so does one in a lambda, a generator or a nested function, which may run
+  later or never;
+- an argument other than a name or a literal is given to a helper that reads it
+  once and makes one call, and is the only such argument;
+- the calling function, with its nested functions, lambdas and comprehensions,
+  binds neither the helper's name nor a name the helper reads from the module.
+
+A helper in another file (#9419), a helper with control flow, and any other
+helper that returns a value (related through #15350) are not inlined.
 
 ## Predicate Swap Amendment (2026-10-30, #9186)
 
@@ -4556,6 +4578,24 @@ other rules give. A method of another object (`"a-b".count("-")`,
 outside a field, and a caller of the owner that the owner never reaches do not
 stop the rules. Such a caller is a helper, which the existing caller scans read
 through its own tests.
+
+A class in the owner's module and a test of another function in the same test
+file do not stop these rules by themselves (#23150). They do under the
+conditions given for a wrapped operand (#22099): the class or function leads
+back to the owner and a test names it, or a test of another file may reach the
+owner through it. A `raises` that is handed the function
+(`pytest.raises(TypeError, total, None)`) stops them, since its input is not
+among those read.
+
+These rules read the calls of the tests with a strong assertion. A related test
+with a weaker one (`assert not total(3)`) stops them, unless it is shown to pass
+on both versions: every input it passes gives the same answer on both, or each
+of its calls stands alone, stands in a check that any value passes
+(`is not None`, `isinstance`), in an `assert` that comes out alike for the old
+and the new result, or alone under a `raises` for `ValueError`, `TypeError` or
+`KeyError`. The checks of `unittest` (`self.assertLess(total(3), 9)`) are read
+as the `assert` they stand for. In a `for` loop or an `all(..)` over `range(..)`
+of numbers or a written list, each value is tried.
 
 Limit: a function of another module that the owner calls and that calls the
 owner back is not seen, nor is a call through a module fetched at run time

@@ -1,0 +1,11 @@
+# An assertion in a function no test runs (#23177).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/unrun_functions/tests.rs::a_def_is_no_call_of_the_function_it_names",
+  "crates/ripr/src/analysis/language/python/unrun_functions/tests.rs::an_assertion_that_no_test_runs_is_no_input",
+  "crates/ripr/src/analysis/language/python/unrun_functions/tests.rs::only_a_function_nothing_names_is_unrun",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/unrun_functions.rs::unrun_functions",
+]

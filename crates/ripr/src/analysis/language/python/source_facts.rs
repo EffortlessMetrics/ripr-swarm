@@ -777,10 +777,18 @@ fn extract_source_facts_with(
         }
         super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
         // The body of a helper read whole into its tests spells their calls again.
-        let read = super::helper_inline::helpers_read_whole(
+        let mut read = super::helper_inline::helpers_read_whole(
             (source, &module.body),
             (&inlined, &inlined_module.body),
         );
+        // One that no test runs spells no call of theirs (#23177).
+        read.extend(super::unrun_functions::unrun_functions(
+            source,
+            &module.body,
+        ));
+        for test in &mut rewritten.tests {
+            test.constant_rebinding.names_outside_read_helpers = None;
+        }
         if !read.is_empty() {
             let names = super::constant_arithmetic::names_outside_tests_and(
                 &inlined,
@@ -1124,6 +1132,13 @@ fn extract_source_facts_with(
         let outside_test_names =
             super::constant_arithmetic::names_outside_tests(source, &module.body)
                 .map(std::sync::Arc::new);
+        let unrun = super::unrun_functions::unrun_functions(source, &module.body);
+        let names_outside_unrun = (!unrun.is_empty())
+            .then(|| {
+                super::constant_arithmetic::names_outside_tests_and(source, &module.body, &unrun)
+            })
+            .flatten()
+            .map(std::sync::Arc::new);
         let helper_names = std::sync::Arc::new(super::admission::module_helper_names(&module.body));
         let helpers_wired = super::admission::module_helpers_wired(source, &module.body);
         let route_clients = std::sync::Arc::new(super::route_client::module_route_clients(
@@ -1141,6 +1156,7 @@ fn extract_source_facts_with(
             test.constant_rebinding.setup_reach |= setup_reach;
             test.constant_rebinding.header_reach |= header_reach;
             test.constant_rebinding.outside_test_names = outside_test_names.clone();
+            test.constant_rebinding.names_outside_read_helpers = names_outside_unrun.clone();
         }
         super::value_helpers::attach_value_helpers(
             file,

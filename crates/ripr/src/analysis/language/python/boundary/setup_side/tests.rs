@@ -75,7 +75,7 @@ fn a_same_file_fixture_owner_call_withholds_the_boundary_target() -> Result<(), 
 #[test]
 fn a_helper_or_aliased_owner_call_withholds_the_boundary_target() -> Result<(), String> {
     assert_withheld(
-        "from src.shop import check\n\n\ndef _zero():\n    return check(0)\n\n\ndef test_a():\n    assert check(2) == 2\n\n\ndef test_b():\n    assert _zero() == 0\n",
+        "from src.shop import check\n\n\ndef _zero():\n    return check(0) + 0\n\n\ndef test_a():\n    assert check(2) == 2\n\n\ndef test_b():\n    assert _zero() == 0\n",
     )?;
     assert_withheld(
         "from src.shop import check as chk\n\nZERO = chk(0)\n\n\ndef test_a():\n    assert chk(2) == 2\n\n\ndef test_b():\n    assert ZERO == 0\n",
