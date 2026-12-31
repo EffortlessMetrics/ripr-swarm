@@ -838,14 +838,16 @@ fn given_a_changed_dunder_method_then_the_apart_reading_is_not_named() -> Result
     Ok(())
 }
 
+/// Name, files, the test file, what it uses, and where the name is called.
+type ApartCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str, &'a str);
+
 /// A method of an object that one function makes and another uses (#21884):
 /// one piece of tested code names the class, another calls the method's name
 /// on some object. ripr cannot tell, and relates no test.
 #[test]
 fn given_a_class_named_in_one_place_and_its_method_called_in_another_then_cannot_tell()
 -> Result<(), String> {
-    // Name, files, the test file, what it uses, and where the name is called.
-    let cases: &[(&str, &[(&str, &str)], &str, &str, &str)] = &[
+    let cases: &[ApartCase<'_>] = &[
         (
             "the test calls a method that leads to the function, on what another function returns",
             &[
