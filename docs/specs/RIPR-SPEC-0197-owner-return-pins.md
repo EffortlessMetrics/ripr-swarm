@@ -4830,6 +4830,10 @@ owner's call counts, and so does the owner's result passed to the other type's
 method. `let got = 100;` in its place reads nothing of the owner and stays
 refused.
 
+A receiver in brackets or borrowed there (`(&f).discount(100)`) is read as `f`
+(#21739). A borrow kept in a local (`let g = &f;`) is not followed and keeps the
+reading it had.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
