@@ -316,6 +316,7 @@ pub(in crate::analysis) use owner_pin::constant_body::{
 };
 pub(in crate::analysis) use owner_pin::float_tail::{ArmFloatChange, attributes_inert};
 pub(in crate::analysis) use owner_pin::nested_parallelism_allowed;
+pub(in crate::analysis) use owner_pin::written_imports_reach_owner;
 pub(in crate::analysis) use owner_pin::{
     AssertionRefusal, EditedFiles, OwnerPinSyntax, OwnerReturnPin, WithheldMacroBindings,
     claims_payload_eq_candidates, direct_call_name, early_err_may_share_its_value,

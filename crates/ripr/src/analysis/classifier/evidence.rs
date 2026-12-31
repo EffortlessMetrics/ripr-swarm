@@ -1,3 +1,4 @@
+use crate::analysis::classify::written_imports_reach_owner;
 use crate::analysis::classify::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, ArmSelector, AssertionRefusal,
@@ -2172,6 +2173,12 @@ impl ClassifiedProbeEvidence {
         let import_defeats = |test: &TestSummary, callee: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 context.test_file_imports_foreign_callee_name(&test.file, &facts.source, callee)
+                    // #22716: `use facade::owner;` names the owner when the
+                    // workspace crate `facade` re-exports it.
+                    && !context.owner_fn.is_some_and(|owner| {
+                        owner.name == callee
+                            && written_imports_reach_owner(test, owner, context.index, pin_syntax)
+                    })
             })
         };
         // #3731 review (G1): the test's OWN package defining a same-named
