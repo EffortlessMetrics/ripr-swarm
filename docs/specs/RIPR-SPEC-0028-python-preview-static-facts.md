@@ -1852,9 +1852,12 @@ attribute. A conftest that changes the class under another name
 (`c = p.Account`, then `c.__init__ = _init`) is not seen. The test imports the class from
 the owner's module, builds it exactly once with arguments the constructor
 rows read whole, and calls the method only on that object: inline
-(`Account(100).can_withdraw(100)`) or through one local bound once to the
-build and used for nothing else. A test with a nested function, lambda or
-class, a receiver from a fixture or setup hook, a second build, or a test
+(`Account(100).can_withdraw(100)`), through one local bound once to the
+build and used for nothing else, or through one fixture parameter used for
+nothing else whose fixture is a plain function-scoped one whose whole body is
+`return Account(<literals>)` with the class imported from the owner's module.
+A test with a nested function, lambda or
+class, a receiver from any other fixture or a setup hook, a second build, or a test
 that writes the field or hands the object on lends no field value, and the
 call keeps the earlier reading. So does a comparison the call may not reach:
 one in an `and`/`or` chain, a comprehension or a lambda, or on one line of a
