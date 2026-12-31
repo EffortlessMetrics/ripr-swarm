@@ -1043,6 +1043,7 @@ fn owner_from_function(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: constants_visible_in_function(
             context.module_constants,
             args,
@@ -1226,6 +1227,7 @@ fn owner_from_class(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),
@@ -1292,6 +1294,7 @@ pub(super) fn module_owner(
         used_otherwise: false,
         method_named_elsewhere: None,
         used_beyond_raises: false,
+        test_file_reach: None,
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
         same_class_dispatch: Vec::new(),

@@ -440,6 +440,38 @@ Measured on real mutmut outcomes in #18332: killed mutants in parse and
 jmespath.py moved from `no_static_path` to `weakly_exposed`, and surviving ones
 moved with them, so the reading is no evidence either way (#21313).
 
+## Reach through other code of a test file (#23080)
+
+When no relation finds a test for a changed top-level function, ripr reads the
+test files that import it and name it, and follows names from the function over
+the definitions of the file: functions, methods, and names assigned at the top
+of the file or of a class. The finding reads `static_unknown` with the limit
+`python_transitive_reach_unresolved`, and names the file and the definition,
+when a test that is not skipped
+
+- reads such a definition, on `self` also one of a base class or subclass in
+  the file, or takes it as a fixture; or
+- has one run around it: `setUp` and the like of its class or a base class,
+  `setup_module`, a fixture with `autouse` that is not `False`; and
+- asserts something, itself or in a definition on the way.
+
+A test directory's module without tests (`tests/helpers.py`) counts for the
+test files that import the leading function from it, one import deep, and there
+too something on the way must assert. No test is related and nothing is
+credited.
+
+The walk goes by name, not by object: an attribute of another object with the
+name of a definition that leads there (`Fake().run`, `Shop().price`) counts as a
+use of it, and so does a method that a subclass replaces. A name that
+`parametrize` fills from its table is that value, not the fixture or function of
+the file, unless it is `indirect`.
+
+A file is passed over when it quotes the name after a quote, a dot or a colon
+(`patch("p.m.price")`, `setattr(m, "price", fake)`) or assigns it on an object:
+its tests may run a stand-in. Not followed, so the finding keeps `no_static_path`:
+a changed method or class, code in a top-level `if` or `try`, and a base class
+in another file.
+
 ## Required Evidence
 
 - Positive fixture: `fixtures/python_transitive_reach_positive/` — limitation fires.
