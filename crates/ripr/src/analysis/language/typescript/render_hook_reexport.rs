@@ -16,6 +16,9 @@ use std::collections::HashMap;
 
 const NAME: &str = "renderHook";
 
+/// Testing Library packages that export no `renderHook`.
+const COMPANION_PACKAGES: &[&str] = &["@testing-library/user-event", "@testing-library/jest-dom"];
+
 const HELPER_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
 
 /// `path` with `/` separators.
@@ -35,7 +38,20 @@ fn helper_file(
 ) -> Option<PathBuf> {
     let exists = |path: &Path| sources.contains_key(path) || root.join(path).is_file();
     if !(specifier.starts_with("./") || specifier.starts_with("../")) {
-        return alias_map?.resolve(specifier).filter(|file| exists(file));
+        // Only a `paths` key of the root config, and only for a test no
+        // nearer config governs: a package's own config may map the same
+        // specifier to another file.
+        let map = alias_map?;
+        let governed_by_root = matches!(
+            super::related_tests::importer_alias_map(map, root, test_file),
+            super::related_tests::ImporterAliasMap::Root
+        );
+        if !(governed_by_root && map.has_tsconfig() && map.paths_key_matches(specifier)) {
+            return None;
+        }
+        return map
+            .resolve(specifier)
+            .filter(|file| exists(file) && !has_platform_sibling(root, sources, file));
     }
     let base_text =
         super::setup_file_mocks::join_normalized(&slashed(test_file.parent()?), specifier)?;
@@ -47,9 +63,28 @@ fn helper_file(
         candidates.push(PathBuf::from(format!("{base_text}.{extension}")));
         candidates.push(PathBuf::from(format!("{base_text}/index.{extension}")));
     }
+    // A directory's `package.json` can name another entry than `index`.
+    if exists(Path::new(&format!("{base_text}/package.json"))) {
+        return None;
+    }
     let mut found = candidates.into_iter().filter(|path| exists(path));
     let first = found.next()?;
-    found.next().is_none().then_some(first)
+    (found.next().is_none() && !has_platform_sibling(root, sources, &first)).then_some(first)
+}
+
+/// `true` when a platform variant of `file` (`helpers.ios.ts`,
+/// `helpers.native.ts`) sits beside it: a React Native runner picks that one.
+fn has_platform_sibling(root: &Path, sources: &HashMap<PathBuf, String>, file: &Path) -> bool {
+    let text = slashed(file);
+    let Some((stem, extension)) = text.rsplit_once('.') else {
+        return true;
+    };
+    ["ios", "android", "native", "web", "windows", "macos"]
+        .iter()
+        .any(|platform| {
+            let sibling = PathBuf::from(format!("{stem}.{platform}.{extension}"));
+            sources.contains_key(&sibling) || root.join(&sibling).is_file()
+        })
 }
 
 /// The quoted module specifier at the start of `raw`, without its quotes.
@@ -93,6 +128,8 @@ fn reexport_source<'a>(text: &'a str, code: &str) -> Option<&'a str> {
             named.push(quoted_source(text.get(text.len() - source.len()..)?)?);
         }
     }
+    // Packages whose every export has another name may be starred beside it.
+    stars.retain(|source| !COMPANION_PACKAGES.contains(source));
     match (stars.as_slice(), named.as_slice(), mentions.len()) {
         ([source], [], 0) => Some(source),
         (_, [source], 1) => Some(source),
@@ -162,9 +199,24 @@ pub(super) fn passes_library_render_hook(
     !stand_in && !replaced_elsewhere && !config_maps(root, test_file, &word)
 }
 
-/// `true` when `source` spells `word` in the module argument of a mock call,
-/// or anywhere in a file that also sets a module mapping.
+/// `true` when `source` spells `word` on a line that says `mock`, or on the
+/// line after one (a mock call split before its module name), or anywhere in
+/// a file that also sets a module mapping.
 fn names_in_mock_or_mapping(source: &str, word: &str) -> bool {
+    // A mock call whose module is not a string on its own line or the next
+    // cannot be compared with the helper.
+    let opaque_mock = source.match_indices("mock").any(|(at, _)| {
+        let rest = source[at + 4..].trim_start();
+        let rest = rest
+            .strip_prefix('<')
+            .and_then(|generic| generic.split_once('>'))
+            .map_or(rest, |(_, after)| after.trim_start());
+        rest.strip_prefix('(')
+            .is_some_and(|argument| !argument.trim_start().starts_with(['\'', '"']))
+    });
+    if opaque_mock {
+        return true;
+    }
     if !source.contains(word) {
         return false;
     }
@@ -174,18 +226,21 @@ fn names_in_mock_or_mapping(source: &str, word: &str) -> bool {
     {
         return true;
     }
-    ["mock(", "Mock(", "requireActual(", "importActual("]
-        .iter()
-        .any(|marker| {
-            source.match_indices(marker).any(|(at, _)| {
-                // The call's arguments, up to the end of its statement line
-                // or the callback that follows the module name.
-                let rest = &source[at + marker.len()..];
-                let end = rest.find(['\n', '{']).unwrap_or(rest.len());
-                let argument = &rest[..end];
-                argument.contains(word) || !argument.trim_start().starts_with(['\'', '"'])
-            })
-        })
+    let says_mock = |line: &str| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("mock") || lower.contains("actual") || lower.contains("stub")
+    };
+    let mut previous_says_mock = false;
+    for line in source.lines() {
+        let this_says_mock = says_mock(line);
+        if line.contains(word) && (this_says_mock || previous_says_mock) {
+            return true;
+        }
+        if !line.trim().is_empty() {
+            previous_says_mock = this_says_mock;
+        }
+    }
+    false
 }
 
 /// `true` when a runner or compiler config above the test spells `word`
@@ -199,7 +254,7 @@ fn config_maps(root: &Path, test_file: &Path, word: &str) -> bool {
                 super::bounded_read::read_config_capped(root, &root.join(current).join(name))
                     .is_ok_and(|text| {
                         text.contains(word)
-                            && ["moduleNameMapper", "alias", "paths"]
+                            && ["moduleNameMapper", "alias"]
                                 .iter()
                                 .any(|marker| text.contains(marker))
                     })

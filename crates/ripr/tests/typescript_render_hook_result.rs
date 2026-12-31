@@ -167,6 +167,32 @@ impl Workspace {
         Ok(workspace)
     }
 
+    /// The class of the one finding, wherever its owner file sits.
+    fn only_class(&self) -> Result<String, String> {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .args(["check", "--quiet", "--format", "json", "--root"])
+            .arg(&self.0)
+            .arg("--diff")
+            .arg(self.0.join("change.diff"))
+            .output()
+            .map_err(|error| format!("spawn ripr check: {error}"))?;
+        let report: Value =
+            serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+        let findings = report["findings"]
+            .as_array()
+            .ok_or_else(|| format!("missing findings: {report}"))?;
+        assert_eq!(findings.len(), 1, "one changed owner: {report}");
+        assert_eq!(
+            findings[0]["related_tests"][0]["name"], "label",
+            "the test relates to the hook: {report}"
+        );
+        findings[0]["classification"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("missing class: {report}"))
+    }
+
     fn class(&self, hook: Hook) -> Result<String, String> {
         self.class_of(hook, "label")
     }
@@ -756,6 +782,11 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             &[],
             true,
         ),
+        (
+            "export * from '@testing-library/react';\nexport * from '@testing-library/user-event';\n",
+            &[],
+            true,
+        ),
         // Another test file that mocks an unrelated module.
         (
             star,
@@ -836,6 +867,31 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             )],
             false,
         ),
+        (
+            star,
+            &[(
+                "test/mocks.ts",
+                "const fake = () => ({ renderHook: () => ({ result: { current: { label: 'yes' } } }) });\njest.mock<any>('../src/testing/helpers', fake);\n",
+            )],
+            false,
+        ),
+        (
+            star,
+            &[(
+                "test/mocks.ts",
+                "const fake = () => ({ renderHook: () => ({ result: { current: { label: 'yes' } } }) });\njest.mock (\n  '../src/testing/helpers',\n  fake,\n);\n",
+            )],
+            false,
+        ),
+        (
+            star,
+            &[(
+                "test/mocks.ts",
+                "const helper = '../src/testing/' + 'help' + 'ers';\njest.mock(helper, () => ({}));\n",
+            )],
+            false,
+        ),
+        (star, &[("src/testing/helpers.native.ts", stub)], false),
         // Two files answer to the specifier.
         (star, &[("src/testing/helpers/index.ts", stub)], false),
     ];
@@ -852,6 +908,30 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
     )?;
     assert_eq!(aliased.class(MEMBER)?, "exposed", "paths alias");
+    // A package's own config maps the alias to its own helper.
+    write_file(
+        &aliased.0,
+        "packages/app/tsconfig.json",
+        "{ \"compilerOptions\": { \"paths\": { \"@/*\": [\"./src/*\"] } } }\n",
+    )?;
+    write_file(&aliased.0, "packages/app/src/testing/helpers.ts", stub)?;
+    write_file(
+        &aliased.0,
+        "packages/app/src/label.ts",
+        "export function useLabel() {\n  return { label: 'yep', count: 1 };\n}\n",
+    )?;
+    let nested = fs::read_to_string(aliased.0.join("test/label.test.ts"))
+        .map_err(|error| error.to_string())?;
+    write_file(&aliased.0, "packages/app/test/label.test.ts", &nested)?;
+    fs::remove_file(aliased.0.join("test/label.test.ts")).map_err(|error| error.to_string())?;
+    let diff =
+        fs::read_to_string(aliased.0.join("change.diff")).map_err(|error| error.to_string())?;
+    write_file(
+        &aliased.0,
+        "change.diff",
+        &diff.replace("src/label.ts", "packages/app/src/label.ts"),
+    )?;
+    assert_ne!(aliased.only_class()?, "exposed", "nested config");
     for (helper, files, credited) in cases {
         let workspace = Workspace::new(MEMBER, helper_header, &body)?;
         write_file(&workspace.0, "src/testing/helpers.ts", helper)?;
