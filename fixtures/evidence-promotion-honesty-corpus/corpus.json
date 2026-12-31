@@ -26624,8 +26624,8 @@
           "name": "rng_digit",
           "file": "tests/t.rs",
           "line": 2,
-          "kind": "exact_value",
-          "strength": "strong",
+          "kind": "unknown",
+          "strength": "none",
           "relation_reason": "weak_token_substring"
         }
       ]
