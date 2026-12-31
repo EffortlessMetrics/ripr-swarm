@@ -572,6 +572,14 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "import { lib } from './aliases';\nexport default { resolve: { alias: [{ find: '{', replacement: '/src' }, lib] } };\n",
         ),
         (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  resolve: {\n    alias /* shared */,\n  },\n};\n",
+        ),
+        (
+            "vitest.config.ts",
+            "import alias from './aliases';\nexport default {\n  resolve: {\n    alias // shared\n  },\n};\n",
+        ),
+        (
             "jest.config.js",
             "const config = { moduleNameMapper: {} };\nconfig.moduleNameMapper['^@testing-library/react$'] = './src/test-utils';\nmodule.exports = config;\n",
         ),
@@ -602,6 +610,12 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         (
             "package.json",
             r#"{"scripts":{"build":"tsc && tsc-alias"},"devDependencies":{"jest":"*","@testing-library/react":"*","tsconfig-paths":"*","vite-tsconfig-paths":"*"}}"#,
+        ),
+        // A config the mask cannot keep in place is read as written, with
+        // no crash.
+        (
+            "vite.config.ts",
+            "// \u{e9}\nconst s = paths\u{fc};\nconst x = '\\",
         ),
         // Literal mappings that name other things, and the word in a comment.
         (

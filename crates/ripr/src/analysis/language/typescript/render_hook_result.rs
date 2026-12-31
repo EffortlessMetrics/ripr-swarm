@@ -211,7 +211,15 @@ fn brackets_balance(arguments: &str, close: usize) -> bool {
 /// could not keep the bytes in place.
 fn aligned_mask(text: &str) -> Option<String> {
     let masked = super::classifier::ts_mask_keeping_byte_offsets(text);
-    (masked.len() == text.len()).then_some(masked)
+    // Equal lengths alone can hide two shifts that cancel: each character
+    // must be itself or blanks over its own bytes.
+    let in_place = masked.len() == text.len()
+        && text.char_indices().all(|(at, c)| {
+            masked
+                .get(at..at + c.len_utf8())
+                .is_some_and(|kept| kept.starts_with(c) || kept.bytes().all(|byte| byte == b' '))
+        });
+    in_place.then_some(masked)
 }
 
 /// The length of a pure read path at the start of `rest`, the text after an
@@ -384,7 +392,8 @@ fn reading(body: &str) -> Option<Reading<'_>> {
         let name = &member[..member
             .find(|c: char| !is_ident_char(c))
             .unwrap_or(member.len())];
-        name == "toSatisfy" || name == "rejects" || name.to_ascii_lowercase().contains("throw")
+        let lower = name.to_ascii_lowercase();
+        name == "rejects" || lower.contains("satisfy") || lower.contains("throw")
     }) {
         return None;
     }
@@ -728,7 +737,11 @@ fn mapping_names_library(text: &str) -> bool {
                 .chars()
                 .next_back()
                 .is_none_or(|c| !is_ident_char(c) && !matches!(c, '-' | '/' | '.' | '@'));
-            let after_key = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start();
+            // What follows the key, past a closing quote and any comment.
+            let after_key = rest_code
+                .strip_prefix(['"', '\''])
+                .unwrap_or(rest_code)
+                .trim_start();
             // A member written through the key (`config.alias[..] = ..`,
             // `config.alias = more`) is a mapping this text cannot read.
             let member = text[..at].ends_with('.') && !text[..at].ends_with("..");

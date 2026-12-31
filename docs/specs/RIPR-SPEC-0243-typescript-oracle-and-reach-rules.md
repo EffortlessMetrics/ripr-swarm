@@ -3469,7 +3469,7 @@ read the call's arguments see them. The test must establish the reading:
   binding included), a write through `current` in any spelling (inside an
   `expect` argument too), an alias or destructure of `current`, a result or
   `current` handed to a call, an asserted expression with a call or an
-  operator in it, a `toSatisfy` matcher, which runs the test's own
+  operator in it, a `toSatisfy` or `satisfy` matcher, which runs the test's own
   function on the value, and a throw or rejection matcher anywhere in the
   test (a member named `rejects` or with `throw` in its name), which calls
   the function `expect` was handed. Another object's `result` member and a member named
