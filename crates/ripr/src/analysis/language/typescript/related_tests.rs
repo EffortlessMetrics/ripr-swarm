@@ -3451,6 +3451,13 @@ impl<'r> OwnerPackageScope<'r> {
         }
     }
 
+    /// Whether the owner and `test_file` stand in one known package. Unlike
+    /// [`Self::contains`], a file outside every package is in none.
+    pub(crate) fn known_to_contain(&self, test_file: &Path) -> bool {
+        self.owner_package.is_some()
+            && package_root_for_file_path(test_file, self.workspace_root) == self.owner_package
+    }
+
     /// `same_package_root(owner_file, test_file, workspace_root)`.
     pub(crate) fn contains(&self, test_file: &Path) -> bool {
         let Some(owner_package) = &self.owner_package else {
