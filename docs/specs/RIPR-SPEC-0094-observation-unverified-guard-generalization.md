@@ -822,19 +822,24 @@ value, a function pointer held in a struct or a `static`, a helper passed to
 the same name as its plain spelling (`r#match` is `match`). Rust sources that
 file discovery skips but a `mod` can still mount (`src/generated.rs`, a
 `// @generated` file) are read the same way (#20863). No content hash covers
-those files, so the seam cache key folds a digest of their text, with its own
-value when they cannot be read or are past the bounds. An edit to one of them
-is a cache miss. A workspace without such files keeps its key.
+those files, so the seam cache key folds a digest of their names and text. An
+edit to one of them is a cache miss. When they cannot be read or are past the
+bounds the key is never reused and no portable workspace identity is
+disclosed. The portable identity folds the same digest. A workspace without
+such files keeps its key and identity.
 
 Some uses do not write the item's own name, so the reading also follows these:
 
 - A type alias or a `use .. as` rename: a marked alias marks the types it
-  stands for, so `impl Write for Req` is reached through `Request`.
+  stands for, so `impl Write for Req` is reached through `Request`. An
+  attribute naming the alias of a type that holds a marked item
+  (`with = "Codec"`) is reached too.
 - A module or type that holds a marked item, named in an attribute (strings
   and fields included, as in `#[serde(with = "crate::codec")]`), in a `use`,
   an item macro or a `#[path]` module declaration. Modules are read from
-  inline `mod` blocks and from file paths. A skipped source's module name is
-  not known, so a marked item there is taken to be named by any string-valued
+  inline `mod` blocks and from file paths, skipped sources' included. A string
+  can name a skipped source by a path this reading does not follow, so a
+  marked item there is also taken to be named by any string-valued
   attribute.
 - An item registered or exported without being named (`global_allocator`,
   `panic_handler`, `alloc_error_handler`, `export_name`, `no_mangle`,
@@ -865,6 +870,10 @@ Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
 `another_spelling_that_does_not_lead_to_the_owner_lends_no_oracle`,
 `a_file_module_named_in_an_attribute_keeps_the_oracle`,
 `a_source_discovery_skips_is_read_for_mentions`,
+`a_skipped_module_named_without_its_items_keeps_the_oracle`,
+`key_walk_reads_linked_indexed_text_without_doubting`,
+`unreadable_skipped_sources_refuse_valid_full_cache_payloads`,
+`portable_identity_follows_a_skipped_source`,
 `a_skipped_source_edit_moves_the_cached_mention_reading`, and the honesty
 cases `rust_repo_exposure_call_free_proximity_lends_no_oracle`,
 `rust_repo_exposure_call_free_proximity_keeps_a_function_value_oracle` and

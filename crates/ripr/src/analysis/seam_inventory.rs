@@ -695,7 +695,9 @@ fn inventory_classified_seams_report_collect(
 
     // Stat-only fast path (issue #2108): when the corpus fingerprint store
     // holds a mapping for the current (path, mtime, size, ctime, device, inode on unix)
-    // signature, the cache key is rebuilt without reading any file contents.
+    // signature, the cache key is rebuilt without reading the corpus files.
+    // The sources discovery skips are in no signature, so the key reads them,
+    // once per `inputs`.
     let mut fingerprint_miss_key: Option<RepoSeamCacheKey> = None;
     if let Some((key, portable_inputs)) =
         fingerprint_cached_key_and_portable_inputs(root, &inputs, fingerprint.as_deref())
@@ -1057,7 +1059,8 @@ fn workspace_cache_key_for_corpus(
 ) -> Result<RepoSeamCacheKey, String> {
     let inputs = workspace_key_inputs(root, config);
     // Fingerprint fast path (issue #2108): a stored mapping yields the
-    // byte-identical key without reading any file contents.
+    // byte-identical key without reading the corpus files (sources discovery
+    // skips are still read).
     if let Some(key) =
         fingerprint_cached_workspace_key(root, &inputs, corpus.fingerprint.as_deref())
     {

@@ -12415,8 +12415,21 @@ fn cancelled_fingerprint_cannot_publish_or_reuse_a_key() -> Result<(), String> {
 /// between two runs, in either direction, must not replay the stored result.
 #[test]
 fn a_skipped_source_edit_moves_the_cached_mention_reading() -> Result<(), String> {
+    let silent = "o.push(257);";
+    let naming = "o.extend([1u8].iter().copied().map(super::read_word));";
+    // Each order starts cold, so both edits are read by a fresh computation.
+    for bodies in [
+        &[(silent, false), (naming, true), (silent, false)][..],
+        &[(naming, true), (silent, false)][..],
+    ] {
+        skipped_edits_move_the_reading(bodies)?;
+    }
+    Ok(())
+}
+
+fn skipped_edits_move_the_reading(bodies: &[(&str, bool)]) -> Result<(), String> {
     use crate::domain::OracleStrength;
-    let root = std::env::temp_dir().join(format!("ripr-skipped-key-{}", unique_suffix()));
+    let root = make_tempdir("skipped-key")?;
     write_file(
         &root.join("Cargo.toml"),
         "[package]\nname = \"skipped-key\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -12438,8 +12451,7 @@ fn a_skipped_source_edit_moves_the_cached_mention_reading() -> Result<(), String
         )
     };
     let keeps =
-        || -> Result<bool, String> {
-            let classified = super::inventory_classified_seams_at(&root)?;
+        |classified: &[ClassifiedSeam]| -> Result<bool, String> {
             let seam = classified
                 .iter()
                 .find(|c| {
@@ -12450,13 +12462,33 @@ fn a_skipped_source_edit_moves_the_cached_mention_reading() -> Result<(), String
                 test.test_name == "pins" && test.oracle_strength != OracleStrength::None
             }))
         };
-    let silent = "o.push(257);";
-    let naming = "o.extend([1u8].iter().copied().map(super::read_word));";
-    for (body, expected) in [(silent, false), (naming, true), (silent, false)] {
+    let cache = RepoSeamFactCache::at(&root);
+    for &(body, expected) in bodies {
         generate(body)?;
-        assert_eq!(keeps()?, expected, "after `{body}`");
-        // Unchanged inputs keep one key, so the entry is replayed.
-        assert_eq!(keeps()?, expected, "warm `{body}`");
+        let cold = super::inventory_classified_seams_at(&root)?;
+        assert_eq!(keeps(&cold)?, expected, "after `{body}`");
+        // The entry under this key is what a warm run serves: replace it with
+        // a marker no computation produces and read the marker back.
+        let key = workspace_cache_key_at_with_config(&root, &RiprConfig::default())?;
+        assert!(
+            matches!(
+                cache.load_classified_seams_with_fallback(&key)?,
+                CacheLoad::Hit(_)
+            ),
+            "stored `{body}`"
+        );
+        let marker: Vec<ClassifiedSeam> = cold
+            .iter()
+            .filter(|c| c.seam.expression().contains("| 256"))
+            .cloned()
+            .collect();
+        assert!(marker.len() < cold.len(), "the marker is a strict subset");
+        cache.store_classified_seams_with_limit_and_fallback(&key, &marker, None, &[], 20_000)?;
+        let warm = super::inventory_classified_seams_at(&root)?;
+        assert_eq!(warm.len(), marker.len(), "disk hit for `{body}`");
+        assert_eq!(keeps(&warm)?, expected, "warm `{body}`");
+        // Restore the true entry for a later return to these bytes.
+        cache.store_classified_seams_with_limit_and_fallback(&key, &cold, None, &[], 20_000)?;
     }
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }

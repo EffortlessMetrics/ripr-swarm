@@ -1,4 +1,5 @@
 use super::super::facts::FunctionContainer;
+use super::super::facts::skipped_sources::SkippedSource;
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use super::related_tests::{is_established_free_function, package_prefix};
 use crate::analysis::extract::mask_comments_and_strings;
@@ -385,10 +386,10 @@ fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
     }
 }
 
-fn any_source_names(sources: &[String], name: &str) -> bool {
-    sources
-        .iter()
-        .any(|source| source.contains(name) && source.lines().any(|line| contains_word(line, name)))
+fn any_source_names(sources: &[SkippedSource], name: &str) -> bool {
+    sources.iter().any(|source| {
+        source.text.contains(name) && source.text.lines().any(|line| contains_word(line, name))
+    })
 }
 
 /// Whether every attribute on `owner` and on its `impl` is one of

@@ -54,7 +54,8 @@ const UNNAMED_USE_ATTRS: &[&str] = &[
 /// for a module or type `m` around a marked item. No identifier holds a `:`.
 const QUALIFIER: &str = "::";
 
-/// The holder of every item in a source whose module name is not known.
+/// The holder of every item in a skipped source, which a string can name by
+/// a path this reading does not follow.
 const ANY_QUALIFIER: &str = "::*";
 
 /// One item of the workspace: the names that bring it into use, or none when
@@ -93,10 +94,16 @@ impl MentionGraph {
         // with no recorded root (hand-built) has no disk to read.
         if let Some(root) = index.workspace_root.as_deref() {
             match skipped_sources::shared(index, root) {
-                // Only the text of these is kept, not their paths.
-                Some(sources) => sources
-                    .iter()
-                    .for_each(|source| graph.read(source, &[ANY_QUALIFIER.to_string()])),
+                // Held by every name it was read under, and by `::*`.
+                Some(sources) => sources.iter().for_each(|source| {
+                    let mut holders: Vec<String> = source
+                        .paths
+                        .iter()
+                        .flat_map(|path| file_qualifiers(path))
+                        .collect();
+                    holders.push(ANY_QUALIFIER.to_string());
+                    graph.read(&source.text, &holders);
+                }),
                 None => graph.unreadable = true,
             }
         }
@@ -147,6 +154,9 @@ impl MentionGraph {
                         for param in type_parameters(&alias) {
                             targets.remove(&param);
                         }
+                        // So a marked `::Target` marks the alias too: an
+                        // attribute can name the alias for its items.
+                        extra.extend(targets.iter().map(|target| qualified(target)));
                         self.alias(name.clone(), targets);
                     }
                     item.keys.push(name);

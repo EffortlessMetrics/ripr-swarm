@@ -17,7 +17,8 @@
 //! reader should learn (RIPR-SPEC-0153, RIPR-SPEC-0197).
 
 use super::model::RustIndex;
-use std::collections::BTreeSet;
+use crate::config::RustLanguageConfig;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,31 +30,90 @@ const WALK_ENTRY_LIMIT: usize = 500_000;
 /// Upper bound on the skipped text kept; more is doubt.
 const SKIPPED_TEXT_LIMIT: u64 = 16 * 1024 * 1024;
 
+/// Upper bound on the text the cache-key walk digests. It keeps none of it,
+/// and reads more than the analysis walk does (see [`cache_identity`]), so
+/// its bound is higher.
+const KEY_TEXT_LIMIT: u64 = 16 * SKIPPED_TEXT_LIMIT;
+
+/// One source the walk read.
+#[derive(Debug)]
+pub(crate) struct SkippedSource {
+    /// Every root-relative name the walk read it under: the module names it
+    /// can be mounted by.
+    pub(crate) paths: Vec<PathBuf>,
+    pub(crate) text: String,
+}
+
+/// What a cache key records about the skipped sources.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SkippedIdentity {
+    /// No such source: the key stays as it was.
+    Empty,
+    /// Names and content digests of the sources.
+    Digests(String),
+    /// The walk reported doubt. A key holding this is never reused.
+    Unknown,
+}
+
 /// [`skipped_rust_sources`], read once per index.
-pub(crate) fn shared<'a>(index: &'a RustIndex, workspace_root: &Path) -> Option<&'a [String]> {
+pub(crate) fn shared<'a>(
+    index: &'a RustIndex,
+    workspace_root: &Path,
+) -> Option<&'a [SkippedSource]> {
     index
         .skipped_rust_sources
         .get_or_init(|| skipped_rust_sources(index, workspace_root).map(Arc::from))
         .as_deref()
 }
 
-/// The cache-key identity of the text [`skipped_rust_sources`] reads below
+/// The cache-key identity of what [`skipped_rust_sources`] reads below
 /// `workspace_root`: verdicts depend on it and no other key input covers it.
-/// `None` when there is no such text, so a workspace without skipped sources
-/// keeps its key. Doubt has its own value. No index exists when a key is
-/// built, so a link's second name for an indexed file is read too, which only
-/// adds text the key already follows.
-pub(crate) fn cache_identity(workspace_root: &Path) -> Option<String> {
-    let Some(sources) = skipped_rust_sources(&RustIndex::default(), workspace_root) else {
-        return Some("unreadable-or-oversized".to_owned());
+///
+/// No index exists when a key is built, so a link's second name for an
+/// indexed file is read here and not by the analysis walk. That only adds
+/// text the key already follows, and the higher bound keeps the extra text
+/// from turning into doubt the analysis does not have. `fallback` stands in
+/// for a root configuration that does not load, which the run's own loader
+/// reports.
+pub(crate) fn cache_identity(
+    workspace_root: &Path,
+    fallback: &RustLanguageConfig,
+) -> SkippedIdentity {
+    // A root that does not exist holds no source; that is not doubt.
+    if std::fs::symlink_metadata(workspace_root)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return SkippedIdentity::Empty;
+    }
+    let config =
+        crate::config::load_for_root(workspace_root).map(|config| config.languages().rust.clone());
+    let Some(sources) = walk(
+        &RustIndex::default(),
+        workspace_root,
+        config.as_ref().unwrap_or(fallback),
+        KEY_TEXT_LIMIT,
+        |text| crate::analysis::seam_cache::hash_str(&text),
+    ) else {
+        return SkippedIdentity::Unknown;
     };
-    // The walk's order follows the directory listing, so sort the digests.
-    let mut digests: Vec<String> = sources
+    let mut entries: Vec<String> = sources
         .iter()
-        .map(|source| crate::analysis::seam_cache::hash_str(source))
+        .map(|source| {
+            let mut names: Vec<String> = source
+                .paths
+                .iter()
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .collect();
+            names.sort();
+            format!("{}={}", names.join("|"), source.text)
+        })
         .collect();
-    digests.sort();
-    (!digests.is_empty()).then(|| digests.join(","))
+    entries.sort();
+    if entries.is_empty() {
+        SkippedIdentity::Empty
+    } else {
+        SkippedIdentity::Digests(entries.join(","))
+    }
 }
 
 /// The text of every discovery-skipped `*.rs` file (any letter case) below
@@ -84,20 +144,36 @@ pub(crate) fn cache_identity(workspace_root: &Path) -> Option<String> {
 pub(crate) fn skipped_rust_sources(
     index: &RustIndex,
     workspace_root: &Path,
-) -> Option<Vec<String>> {
+) -> Option<Vec<SkippedSource>> {
     let config = crate::config::load_for_root(workspace_root).ok()?;
-    let generated = crate::analysis::language::GeneratedRustSources::for_repo(
+    walk(
+        index,
         workspace_root,
         &config.languages().rust,
-    );
+        SKIPPED_TEXT_LIMIT,
+        |text| text,
+    )
+}
+
+/// [`skipped_rust_sources`] with the text bound and what is kept of each
+/// text chosen by the caller.
+fn walk(
+    index: &RustIndex,
+    workspace_root: &Path,
+    config: &RustLanguageConfig,
+    text_limit: u64,
+    keep: impl Fn(String) -> String,
+) -> Option<Vec<SkippedSource>> {
+    let generated =
+        crate::analysis::language::GeneratedRustSources::for_repo(workspace_root, config);
     let canonical_root = std::fs::canonicalize(workspace_root).ok()?;
     // Each pending directory carries whether a directory link led to it.
     let mut pending: Vec<(PathBuf, bool)> = vec![(PathBuf::new(), false)];
     let mut visited: BTreeSet<(PathBuf, bool)> = BTreeSet::new();
     let mut entries_seen = 0usize;
     let mut text_bytes = 0u64;
-    let mut read_files: BTreeSet<PathBuf> = BTreeSet::new();
-    let mut sources = Vec::new();
+    let mut read_files: BTreeMap<PathBuf, usize> = BTreeMap::new();
+    let mut sources: Vec<SkippedSource> = Vec::new();
     while let Some((relative_dir, through_link)) = pending.pop() {
         let dir = workspace_root.join(&relative_dir);
         // A directory is walked once under its own name and once more when
@@ -110,8 +186,14 @@ pub(crate) fn skipped_rust_sources(
         if !visited.insert((canonical_dir, through_link)) {
             continue;
         }
-        for entry in std::fs::read_dir(&dir).ok()? {
-            let entry = entry.ok()?;
+        // Sorted, so the names a file is read under do not follow the
+        // listing order of one machine.
+        let mut entries = std::fs::read_dir(&dir)
+            .ok()?
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        entries.sort_by_key(std::fs::DirEntry::file_name);
+        for entry in entries {
             entries_seen += 1;
             if entries_seen > WALK_ENTRY_LIMIT {
                 return None;
@@ -167,11 +249,14 @@ pub(crate) fn skipped_rust_sources(
                 continue;
             }
             // One file under several names is one text.
-            if !read_files.insert(std::fs::canonicalize(&path).ok()?) {
+            let canonical = std::fs::canonicalize(&path).ok()?;
+            if let Some(&position) = read_files.get(&canonical) {
+                sources.get_mut(position)?.paths.push(relative);
                 continue;
             }
+            read_files.insert(canonical, sources.len());
             text_bytes += metadata.len();
-            if text_bytes > SKIPPED_TEXT_LIMIT {
+            if text_bytes > text_limit {
                 return None;
             }
             let bytes = crate::bounded_input::read_repository_file_bytes(&path).ok()?;
@@ -180,10 +265,13 @@ pub(crate) fn skipped_rust_sources(
             // reading can be longer than the bytes: charge what is kept.
             text_bytes =
                 text_bytes.saturating_add((text.len() as u64).saturating_sub(metadata.len()));
-            if text_bytes > SKIPPED_TEXT_LIMIT {
+            if text_bytes > text_limit {
                 return None;
             }
-            sources.push(text);
+            sources.push(SkippedSource {
+                paths: vec![relative],
+                text: keep(text),
+            });
         }
     }
     Some(sources)

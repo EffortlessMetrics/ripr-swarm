@@ -5,6 +5,8 @@ use super::registry::{
     verified_bolero_identity_result, verified_json_identity, verified_proptest_identity_result,
 };
 use super::{AnyhowIdentity, MetadataProbeFailure, eligible_manifest, verified_anyhow_identity};
+use crate::analysis::facts::skipped_sources::{self, SkippedIdentity};
+use crate::config::RustLanguageConfig;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -53,6 +55,7 @@ pub(crate) struct ProviderPass {
     json: OnceLock<ProviderOutcome<RegistryIdentity>>,
     proptest: OnceLock<ProviderOutcome<RegistryIdentity>>,
     bolero: OnceLock<ProviderOutcome<RegistryIdentity>>,
+    skipped_sources: OnceLock<SkippedIdentity>,
 }
 
 impl ProviderPass {
@@ -65,6 +68,13 @@ impl ProviderPass {
 
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The cache-key identity of the sources discovery skips (#12256), read
+    /// once per pass: every key of one run names the same reading.
+    pub(crate) fn skipped_sources(&self, fallback: &RustLanguageConfig) -> &SkippedIdentity {
+        self.skipped_sources
+            .get_or_init(|| skipped_sources::cache_identity(&self.root, fallback))
     }
 
     pub(crate) fn anyhow(&self) -> &ProviderOutcome<AnyhowIdentity> {

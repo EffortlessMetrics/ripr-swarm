@@ -1735,6 +1735,80 @@ fn unavailable_cargo_identity_refuses_valid_full_cache_payloads() -> Result<(), 
     Ok(())
 }
 
+/// #12256: skipped sources past the bound are unknown, not a constant
+/// identity: a payload stored under such a key is never served.
+#[test]
+fn unreadable_skipped_sources_refuse_valid_full_cache_payloads() -> Result<(), String> {
+    let root = isolated_dir("skipped-unknown");
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    // Sparse: the walk refuses it on its size, without reading it.
+    std::fs::File::create(root.join("src/generated.rs"))
+        .and_then(|file| file.set_len(crate::bounded_input::MAX_CLI_INPUT_BYTES + 1))
+        .map_err(|error| error.to_string())?;
+    let key = WorkspaceState {
+        workspace_root: &root,
+        ..empty_state()
+    }
+    .cache_key();
+    assert!(!key.is_reusable());
+    match key.require_reusable() {
+        Err(reason) => assert!(reason.contains(SKIPPED_SOURCE_IDENTITY_UNAVAILABLE)),
+        Ok(()) => return Err("unknown skipped sources passed admission".to_string()),
+    }
+    assert_eq!(
+        portable_workspace_identity(&root, &Default::default()),
+        None
+    );
+    let cache = RepoSeamFactCache::at_dir(root.join("cache"));
+    std::fs::create_dir_all(root.join("cache")).map_err(|error| error.to_string())?;
+    let envelope = CacheEnvelope::new(key.clone(), vec![sample_classified()], None);
+    std::fs::write(cache.entry_path(&key), codec::encode(&envelope)?)
+        .map_err(|error| error.to_string())?;
+    assert!(matches!(
+        cache.load_single_classified_seams(&key)?,
+        CacheLoad::Hit(_)
+    ));
+    assert!(matches!(
+        cache.load_classified_seams_with_fallback(&key)?,
+        CacheLoad::Miss
+    ));
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+/// #12256: the portable identity follows the sources discovery skips.
+#[test]
+fn portable_identity_follows_a_skipped_source() -> Result<(), String> {
+    let root = isolated_dir("skipped-portable");
+    let write = |name: &str, text: &str| {
+        std::fs::write(root.join(name), text).map_err(|error| error.to_string())
+    };
+    std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write("src/lib.rs", "mod generated;\n")?;
+    let identity = || portable_workspace_identity(&root, &Default::default());
+    let without = identity();
+    assert!(without.is_some());
+    write("src/generated.rs", "pub fn one() {}\n")?;
+    let one = identity();
+    assert!(one.is_some());
+    assert_ne!(one, without);
+    write("src/generated.rs", "pub fn two() {}\n")?;
+    assert_ne!(identity(), one);
+    // The same text under another module name reads differently.
+    write("src/generated.rs", "pub fn one() {}\n")?;
+    assert_eq!(identity(), one);
+    std::fs::rename(
+        root.join("src/generated.rs"),
+        root.join("src/generated_other.rs"),
+    )
+    .map_err(|error| error.to_string())?;
+    assert_ne!(identity(), one);
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
 pub(super) fn sample_classified() -> ClassifiedSeam {
     let seam = RepoSeam::new(
         PathBuf::from("src/foo.rs"),

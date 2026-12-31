@@ -1,4 +1,4 @@
-use super::skipped_rust_sources;
+use super::{SkippedIdentity, cache_identity, skipped_rust_sources};
 use crate::analysis::facts::model::RustIndex;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +27,9 @@ fn write(root: &Path, name: &str, text: &str) -> Result<(), String> {
 fn names_needle(root: &Path) -> Result<bool, String> {
     let sources = skipped_rust_sources(&RustIndex::default(), root)
         .ok_or_else(|| "the walk reported doubt".to_string())?;
-    Ok(sources.iter().any(|source| source.contains("needle_fn")))
+    Ok(sources
+        .iter()
+        .any(|source| source.text.contains("needle_fn")))
 }
 
 /// A root-level `fixtures/` corpus is not read under its own name, and is
@@ -103,6 +105,40 @@ fn linked_and_oddly_spelled_sources_are_read() -> Result<(), String> {
     std::os::unix::fs::symlink(root.join("src"), root.join("mirror")).map_err(|e| e.to_string())?;
     let sources =
         skipped_rust_sources(&index, &root).ok_or_else(|| "the walk reported doubt".to_string())?;
-    assert!(sources.is_empty(), "{sources:?}");
+    assert!(sources.is_empty(), "{}", sources.len());
+    std::fs::remove_dir_all(&root).map_err(|e| e.to_string())
+}
+
+/// The key walk has no index, so it also reads a link's second name for an
+/// indexed file. That must not become doubt the analysis walk does not have,
+/// and past its own bound it is doubt, not a constant identity.
+#[test]
+fn key_walk_reads_linked_indexed_text_without_doubting() -> Result<(), String> {
+    let root = scratch("key-bound")?;
+    write(&root, "big/huge.rs", "")?;
+    let sized = |bytes: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(root.join("big/huge.rs"))
+            .and_then(|file| file.set_len(bytes))
+            .map_err(|e| e.to_string())
+    };
+    sized(super::SKIPPED_TEXT_LIMIT + 1)?;
+    std::os::unix::fs::symlink(root.join("big"), root.join("src/mirror"))
+        .map_err(|e| e.to_string())?;
+    let mut index = RustIndex::default();
+    index.insert_file(PathBuf::from("big/huge.rs"), Default::default(), false);
+    let analysis =
+        skipped_rust_sources(&index, &root).ok_or_else(|| "the walk reported doubt".to_string())?;
+    assert!(analysis.is_empty());
+    assert!(matches!(
+        cache_identity(&root, &Default::default()),
+        SkippedIdentity::Digests(_)
+    ));
+    sized(super::KEY_TEXT_LIMIT + 1)?;
+    assert_eq!(
+        cache_identity(&root, &Default::default()),
+        SkippedIdentity::Unknown
+    );
     std::fs::remove_dir_all(&root).map_err(|e| e.to_string())
 }

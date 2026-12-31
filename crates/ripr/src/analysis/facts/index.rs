@@ -225,10 +225,11 @@ pub struct RustIndex {
     /// look at files the index does not hold (#20863). `None` for an index
     /// assembled without that pass.
     pub(crate) workspace_root: Option<PathBuf>,
-    /// The text of the Rust files on disk that this index does not hold
+    /// The Rust files on disk that this index does not hold
     /// ([`super::skipped_sources::skipped_rust_sources`]), read on first
     /// use. `None` inside is doubt. Cleared on any membership change.
-    pub(crate) skipped_rust_sources: std::sync::OnceLock<Option<std::sync::Arc<[String]>>>,
+    pub(crate) skipped_rust_sources:
+        std::sync::OnceLock<Option<std::sync::Arc<[super::skipped_sources::SkippedSource]>>>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,

@@ -21667,6 +21667,14 @@ fn a_use_by_another_spelling_keeps_the_oracle() -> Result<(), String> {
             DUMPS,
         ),
         (
+            "serde with a type alias",
+            serde(
+                "Codec",
+                "pub struct Real; impl Real { pub fn serialize<S>(v: &u32, s: S) { s.put(read_word(*v)) } }\npub type Codec = Real;",
+            ),
+            DUMPS,
+        ),
+        (
             "serde with a re-exporting module",
             serde(
                 "codec",
@@ -21921,6 +21929,57 @@ fn a_source_discovery_skips_is_read_for_mentions() -> Result<(), String> {
             ),
         )
         .map_err(|error| error.to_string())?;
+        let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
+        let seam = seams
+            .iter()
+            .find(|s| s.kind() == SeamKind::ReturnValue && s.expression().contains("| 256"))
+            .ok_or_else(|| format!("{label}: return seam present in {seams:?}"))?;
+        let evidence = evidence_for_seam(seam, &index);
+        assert_eq!(
+            evidence.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
+            keeps,
+            "{label}: {:?}",
+            evidence.related_tests
+        );
+    }
+    Ok(())
+}
+
+/// #12256: a skipped file's module named by an item macro, a renaming `use`
+/// or an attribute reaches the items in that file.
+#[test]
+fn a_skipped_module_named_without_its_items_keeps_the_oracle() -> Result<(), String> {
+    const RUNS: &str = "pub fn serialize() { super::note() }";
+    for (label, mount, body, keeps) in [
+        (
+            "item macro",
+            "mod generated;\ndep::register!(generated);",
+            RUNS,
+            true,
+        ),
+        (
+            "item macro, module that does not run the owner",
+            "mod generated;\ndep::register!(generated);",
+            "pub fn serialize() {}",
+            false,
+        ),
+        (
+            "item macro naming another module",
+            "mod generated;\ndep::register!(other);",
+            "pub fn run() { super::read_word(1); }",
+            false,
+        ),
+        ("module declaration alone", "mod generated;", RUNS, false),
+    ] {
+        let source = format!(
+            "{SEEN_BY_NOTE}\n{mount}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    {PINS_SEEN}\n}}\n"
+        );
+        let mut index = index_from_files(&[(PathBuf::from("src/lib.rs"), source.as_str())])?;
+        let root = index._fixture_root.to_path_buf();
+        index.index.workspace_root = Some(root.clone());
+        fs::write(root.join("src/generated.rs"), body).map_err(|error| error.to_string())?;
         let seams = inventory_seams_from_index(&[PathBuf::from("src/lib.rs")], &index);
         let seam = seams
             .iter()
