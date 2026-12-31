@@ -430,7 +430,7 @@ fn package_json_test_script_raw(pkg_json: &str) -> Option<String> {
 
 fn vitest_owned_test_script(discovery: &PackageDiscovery) -> Option<&str> {
     (discovery.framework_hint == Some(TsFramework::Vitest) && discovery.own_test_script_runs_file)
-        .then(|| discovery.package_test_script_raw.as_deref())
+        .then_some(discovery.package_test_script_raw.as_deref())
         .flatten()
 }
 
