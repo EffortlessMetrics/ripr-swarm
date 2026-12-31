@@ -8717,6 +8717,134 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
         })
 }
 
+/// Whether some assertion in `test` resolves an executable inherent call of
+/// `owner` on the owner's type (#22216 function-item paths).
+pub(in crate::analysis) fn test_assertion_observes_inherent_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let Some(impl_type) = impl_self_type_name(&owner.id.0) else {
+        return false;
+    };
+    if test_body_asserts_owner_method_result_binding(index, owner, test, &impl_type) {
+        return true;
+    }
+    test.assertions.iter().any(|assertion| {
+        if super::call_identity::assertion_settles_on_rival_inherent_method(
+            index, owner, test, assertion,
+        ) {
+            return false;
+        }
+        inherent_receiver_call_resolves_with(
+            test,
+            &owner.name,
+            &impl_type,
+            Some(index),
+            Some(owner),
+            false,
+            Some(assertion),
+        ) || assertion_reads_owner_method_result_binding(index, owner, test, assertion, &impl_type)
+            || super::call_identity::assertion_observes_owner_type_path_call(
+                index, owner, test, assertion, &impl_type,
+            )
+    })
+}
+
+fn test_body_asserts_owner_method_result_binding(
+    _index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    impl_type: &str,
+) -> bool {
+    let masked_body = mask_comments_and_strings(&test.body);
+    for line in test.body.lines() {
+        let Some((binding_name, init)) = super::call_identity::simple_let_initializer_binding(line)
+        else {
+            continue;
+        };
+        let init_as_call = if init.ends_with(')') {
+            init
+        } else {
+            format!("{init}()")
+        };
+        if !text_resolves_method_to_type(
+            &init_as_call,
+            &owner.name,
+            impl_type,
+            None,
+            &masked_body,
+            &test.body,
+            false,
+        ) {
+            continue;
+        }
+        if test.body.lines().any(|assertion_line| {
+            assertion_line.contains("assert")
+                && assertion_text_reads_binding(assertion_line, assertion_line, &binding_name)
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn assertion_reads_owner_method_result_binding(
+    _index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    impl_type: &str,
+) -> bool {
+    let body_lines: Vec<&str> = test.body.lines().collect();
+    let Some(assertion_offset) = assertion.line.checked_sub(test.start_line + 1) else {
+        return false;
+    };
+    let read_as = body_lines
+        .get(assertion_offset)
+        .copied()
+        .unwrap_or(assertion.text.as_ref());
+    let masked_body = mask_comments_and_strings(&test.body);
+    for (offset, line) in body_lines.iter().enumerate() {
+        if offset >= assertion_offset {
+            break;
+        }
+        let Some((binding_name, init)) = super::call_identity::simple_let_initializer_binding(line)
+        else {
+            continue;
+        };
+        let init_as_call = if init.ends_with(')') {
+            init.clone()
+        } else {
+            format!("{init}()")
+        };
+        if !text_resolves_method_to_type(
+            &init_as_call,
+            &owner.name,
+            impl_type,
+            None,
+            &masked_body,
+            &test.body,
+            false,
+        ) {
+            continue;
+        }
+        if method_call_sites(read_as, &binding_name).next().is_some()
+            || assertion_text_reads_binding(read_as, assertion.text.as_ref(), &binding_name)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn assertion_text_reads_binding(read_as: &str, assertion_text: &str, binding_name: &str) -> bool {
+    [read_as, assertion_text].into_iter().any(|text| {
+        method_call_sites(text, binding_name).next().is_some()
+            || text.split_whitespace().any(|token| token == binding_name)
+    })
+}
+
 /// An indexed name is not the receiver authority for an inherent method:
 /// dependency methods are absent from the workspace's same-name count (#7415).
 pub(in crate::analysis) fn requires_inherent_receiver_identity(owner: &FunctionSummary) -> bool {
@@ -9932,6 +10060,9 @@ fn assertion_arguments_resolve_with(
                 return false;
             }
             for node in syntax.descendants() {
+                if !node_executes_in(&node, wrapper.syntax(), None) {
+                    continue;
+                }
                 let name = ast::MethodCallExpr::cast(node.clone())
                     .and_then(|call| call.name_ref())
                     .or_else(|| {
@@ -13113,6 +13244,13 @@ fn owner_call_relation_reason_gated(
         if super::call_identity::test_calls_only_through_local_rival_module(index, owner, test) {
             return RelationReason::WeakTokenSubstring;
         }
+        if indexed_same_name_count > 1
+            && super::call_identity::test_assertion_settles_only_on_rival_free_fn(
+                index, owner, test,
+            )
+        {
+            return RelationReason::WeakTokenSubstring;
+        }
         return RelationReason::DirectOwnerCall;
     };
     // #6951: when the test's own module scope declares the owner's impl
@@ -13148,6 +13286,12 @@ fn owner_call_relation_reason_gated(
         return RelationReason::WeakTokenSubstring;
     }
     if requires_inherent_receiver_identity(owner) {
+        if super::call_identity::assertions_settle_only_on_rival_impl(index, owner, test) {
+            return RelationReason::WeakTokenSubstring;
+        }
+        if test_assertion_observes_inherent_owner(index, owner, test) {
+            return RelationReason::DirectOwnerCall;
+        }
         return if inherent_receiver_call_resolves_with(
             test,
             owner_name,
