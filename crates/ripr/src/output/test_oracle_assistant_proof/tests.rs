@@ -421,6 +421,40 @@ fn test_oracle_assistant_proof_treats_a_null_imitate_test_as_absent() -> Result<
     Ok(())
 }
 
+/// #12824: with no test to imitate, the record's place to work wins over the
+/// first related row, which can pin a different error arm (#12734).
+#[test]
+fn test_oracle_assistant_proof_names_the_place_to_work_over_the_first_row() {
+    let record = serde_json::json!({
+        "canonical_item": {"related_test": {
+            "name": "masked_odd", "file": "src/lib.rs", "reason": "direct_owner_call"
+        }},
+        "recommendation": {"nearest_test_to_imitate": null},
+        "related_tests": [
+            {"name": "pinned_even", "file": "src/lib.rs"},
+            {"name": "masked_odd", "file": "src/lib.rs"}
+        ]
+    });
+    assert_eq!(
+        super::related_test_from_record(&record),
+        Some("src/lib.rs::masked_odd".to_string())
+    );
+
+    // A proposed target is not an existing test.
+    let proposed = serde_json::json!({
+        "canonical_item": {"related_test": {
+            "name": "proposed_test", "file": "tests/new.rs",
+            "reason": "recommended_test_target"
+        }},
+        "recommendation": {"nearest_test_to_imitate": null},
+        "related_tests": [{"name": "lone_runs", "file": "src/lib.rs"}]
+    });
+    assert_eq!(
+        super::related_test_from_record(&proposed),
+        Some("src/lib.rs::lone_runs".to_string())
+    );
+}
+
 /// #13673: brief schema 0.2 carries the bound verify command once under
 /// `next`; a brief-only proof still recommends it.
 #[test]

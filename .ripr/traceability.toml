@@ -3435,6 +3435,7 @@ tests = [
   "crates/ripr/tests/imitate_needs_oracle_12824.rs::a_weaker_model_elsewhere_does_not_move_the_place_to_work",
   "crates/ripr/src/output/ripr_zero_status/tests.rs::ripr_zero_status_related_test_names_the_place_to_work_not_a_proposal",
   "crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_treats_a_null_imitate_test_as_absent",
+  "crates/ripr/src/output/test_oracle_assistant_proof/tests.rs::test_oracle_assistant_proof_names_the_place_to_work_over_the_first_row",
   "crates/ripr/src/output/evidence_record/tests.rs::evidence_record_carries_supplied_canonical_gap_identity",
   "crates/ripr/src/output/evidence_record/tests.rs::evidence_record_names_static_limitations_from_unknown_stages",
   "crates/ripr/src/output/evidence_record/tests.rs::evidence_record_marks_opaque_seams_as_static_limitation_work",
