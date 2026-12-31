@@ -1210,6 +1210,27 @@ fn refusal_next(
     next
 }
 
+/// #11978: says that the stub command is for another line's gap, as
+/// `ripr agent stub`'s `at_target` does. Nothing is added when no command is
+/// named or the command is for the finding's own gap.
+fn mark_stub_target(
+    mut next: Value,
+    requested_line: Option<usize>,
+    stub_seam_id: Option<&str>,
+    stub_route: Option<&(String, usize, &'static str)>,
+) -> Value {
+    if let (Some(requested), None, Some((_, nearest, _))) =
+        (requested_line, stub_seam_id, stub_route)
+        && next.get("stub_route").is_some()
+    {
+        next["stub_route"]["at_target"] = json!({
+            "requested_line": requested,
+            "nearest_line": nearest,
+        });
+    }
+    next
+}
+
 fn cli_gap_repair_next(route: &GapRepairRoute, address: &str) -> Value {
     json!({
         "kind": "run_cli_repair",
@@ -1942,14 +1963,19 @@ impl WorkspaceSession {
             let mut next = if let Some(route) = cli_gap_route {
                 cli_gap_repair_next(route, item.address())
             } else {
-                refusal_next(
-                    reason,
-                    item.class(),
-                    item.address(),
-                    item.stub_route.as_ref(),
+                mark_stub_target(
+                    refusal_next(
+                        reason,
+                        item.class(),
+                        item.address(),
+                        item.stub_route.as_ref(),
+                        item.stub_seam_id.as_deref(),
+                        item.stub_route_was.as_deref(),
+                        item.terminal_static_limit().as_ref(),
+                    ),
+                    item.stub_requested_line,
                     item.stub_seam_id.as_deref(),
-                    item.stub_route_was.as_deref(),
-                    item.terminal_static_limit().as_ref(),
+                    item.stub_route.as_ref(),
                 )
             };
             // A seam held only by an uncommitted inline test target: a refresh

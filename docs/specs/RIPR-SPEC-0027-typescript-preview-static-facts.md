@@ -94,6 +94,15 @@ Owners the adapter must recognise:
 - `function` declarations (`function name(...) { ... }`)
 - arrow functions assigned to a `const`/`let` (`const name = (...) => { ... }`)
 - class declarations and class methods
+- arrow functions written as an instance field of a top-level class
+  (`handle = (...) => { ... }`, also `#handle`), read as a method of that
+  class. Only in an ES module, and only when the field is the one function the
+  name can hold: a `static`, decorated, `declare` or computed field, a name the
+  class declares twice, and a field that the file assigns again (`x.handle =`,
+  `this[key] =`, `Object.assign(this, ...)`) yield no owner and stay named by
+  `typescript_owner_extraction_partial`. Such a field is a
+  caller and a callee of the class's other members like a method, and what
+  stands after the arrow of a one-line field is the value it returns
 - exported and default-exported variants of the above
 - top-level CommonJS assignment exports whose value is a function or arrow
   (#4545): `exports.NAME = ...` and `module.exports.NAME = ...` (owner
@@ -1270,6 +1279,13 @@ boundary without changing the guards (#4104 E):
   It asks to run the related tests on both versions before adding one. A
   boundary on a parameter keeps the unreadable test, which may be the one
   that passes the boundary value.
+- **Boundary on an inner function's parameter** (#23009): a comparison may read
+  a parameter of a function inside the owner (`match(kind)` in a factory or a
+  composable `make`). No call argument of the owner is that parameter, so the
+  missing line and the next step say so in the same way as for a computed
+  local, and no repair packet is offered. The class stays `weakly_exposed`. A
+  function passed straight to a call (`items.filter((n) => n > 3)`) keeps the
+  boundary text, since its argument may come from an argument of the owner.
 - **One-line guard boundary** (#10463): `if (<a> <op> <b>) <statement>;` (also
   `else if` and `while`) reads its condition as the predicate boundary exactly
   as the braced form does, but only when the condition is one comparison of two

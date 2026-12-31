@@ -928,7 +928,8 @@ impl StaticLimitKind {
                  reaching path is not resolvable."
             }
             StaticLimitKind::CrossLanguageOracleVisibilityUnresolved => {
-                "This owner is exposed across a language boundary (FFI or binding); whether an \
+                "This owner is exposed across a language boundary (FFI or binding), itself or as \
+                 part of a library only another language can call; whether an \
                  external-language test observes the change is not statically known \u{2014} verify \
                  the external oracle rather than adding a same-language test."
             }

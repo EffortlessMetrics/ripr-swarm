@@ -17,14 +17,21 @@
 //! left: a formatted part of a URL holds no slash, and a package outside the
 //! workspace does not reuse a route name of the project.
 //!
+//! A request also spells the method of a class view: `self.client.get(...)` is
+//! no call of every `get` (#22567). `spell_only_requests` says when each such
+//! call of a test is a request whose outcome is known and runs no other code of
+//! the class. A view class that production code uses outside a route, as in
+//! `Order.as_view()(request)` in a middleware, keeps the name match.
+//!
 //! The record is reach evidence only. The relation it gives never uses an
 //! oracle, so it can list a test but never make a finding `exposed`.
 
 use super::owners_tests::collect_imports_from_statements;
 use super::source_facts::parse_module_result;
 use super::test_activation::binding_count;
-use super::{PythonImport, PythonTest, expr_full_name};
-use rustpython_parser::ast::{self, Constant, Expr, Mod, Operator, Stmt};
+use super::{PythonImport, PythonOwner, PythonTest, expr_full_name};
+use crate::domain::OwnerKind;
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Operator, Ranged, Stmt};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -92,6 +99,44 @@ struct Reader<'a> {
     cut: bool,
 }
 
+/// Where the client requests of one test lead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct DjangoRequests {
+    /// The views, as file and qualified name (`Price.get` for a class).
+    pub(super) views: Vec<(PathBuf, String)>,
+    /// The verbs every call of which in the test is a request with a known
+    /// outcome, each with the workspace classes whose code those requests may
+    /// run: the views' classes and their bases, and the changed classes that
+    /// other code uses.
+    verbs: BTreeMap<String, BTreeSet<(PathBuf, String)>>,
+}
+
+impl DjangoRequests {
+    /// Whether a request leads to the owner.
+    pub(super) fn lead_to(&self, owner: &PythonOwner) -> bool {
+        self.views
+            .iter()
+            .any(|(file, view)| *file == owner.file && *view == owner.qualified_name)
+    }
+
+    /// Whether every call the test makes of the method owner's name is a
+    /// request that leads to the owner itself, or to nothing that may run it. A
+    /// request that may run it by way of a subclass keeps the name match.
+    pub(super) fn spell_only_requests(&self, owner: &PythonOwner) -> bool {
+        let is_method = matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        );
+        is_method
+            && self.verbs.get(&owner.name).is_some_and(|classes| {
+                self.lead_to(owner)
+                    || !classes
+                        .iter()
+                        .any(|(file, class)| *file == owner.file && *class == owner.class_path)
+            })
+    }
+}
+
 /// Where a list of routes stands: its prefix and its namespaces.
 #[derive(Clone)]
 struct Place {
@@ -100,9 +145,9 @@ struct Place {
     depth: usize,
 }
 
-/// Fill `django_views` of the tests whose requests lead to a view in one of
+/// Fill `django_requests` of the tests whose requests lead to a view in one of
 /// the `changed` files.
-pub(super) fn attach_django_views(
+pub(super) fn attach_django_requests(
     tests: &mut [PythonTest],
     changed: &BTreeSet<&Path>,
     sources: &HashMap<PathBuf, String>,
@@ -134,6 +179,7 @@ pub(super) fn attach_django_views(
     if reader.cut || !leads_to_a_change {
         return;
     }
+    let used = reader.classes_used_outside_routes(changed);
     let mut by_file: BTreeMap<PathBuf, Vec<&mut PythonTest>> = BTreeMap::new();
     for test in tests {
         if !test.doctest_example {
@@ -153,7 +199,10 @@ pub(super) fn attach_django_views(
             continue;
         };
         for test in tests {
-            test.django_views = views_of_test(&module, test, &reader.entries);
+            test.django_requests = requests_of_test(&module, test, &mut reader);
+            for classes in test.django_requests.verbs.values_mut() {
+                classes.extend(used.iter().cloned());
+            }
         }
     }
 }
@@ -527,6 +576,174 @@ impl Reader<'_> {
         let module = self.module(&source)?;
         self.definition(&source, &module, name, class, depth + 1)
     }
+
+    /// The workspace classes whose code a request of `view` may run: the class
+    /// and its bases. `None` when a base is not known, or when the code of the
+    /// view builds another view (`Order.as_view()(request)`) or calls a method
+    /// named like a verb, which may be another view's.
+    fn classes_run(&mut self, view: &View, depth: usize) -> Option<BTreeSet<(PathBuf, String)>> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let module = self.module(&view.file)?;
+        let mut classes = BTreeSet::new();
+        for statement in &module.statements {
+            let bases = match statement {
+                Stmt::ClassDef(class) if view.class && class.name.as_str() == view.name => {
+                    classes.insert((view.file.clone(), view.name.clone()));
+                    class.bases.as_slice()
+                }
+                _ if !view.class
+                    && function_of(statement).is_some_and(|(name, ..)| name == view.name) =>
+                {
+                    &[]
+                }
+                _ => continue,
+            };
+            if hands_to_a_view(statement) {
+                return None;
+            }
+            for base in bases {
+                let name = expr_full_name(base)?;
+                if let Some(base) = self.definition(&view.file, &module, &name, true, depth) {
+                    classes.extend(self.classes_run(&base, depth + 1)?);
+                    continue;
+                }
+                // A class of a package outside the workspace runs none of its
+                // classes by name.
+                let dotted = imported_path(&name, &module.statements, &module.imports)?;
+                let package = dotted.split('.').next()?;
+                if !matches!(package, "django" | "rest_framework") {
+                    return None;
+                }
+            }
+        }
+        Some(classes)
+    }
+
+    /// The classes of the `changed` files with a method named like a verb that
+    /// production code may run other than by a route.
+    fn classes_used_outside_routes(
+        &mut self,
+        changed: &BTreeSet<&Path>,
+    ) -> BTreeSet<(PathBuf, String)> {
+        let mut used = BTreeSet::new();
+        for file in changed {
+            let Some(module) = self.module(file) else {
+                continue;
+            };
+            for statement in &module.statements {
+                let Stmt::ClassDef(class) = statement else {
+                    continue;
+                };
+                let answers = class.body.iter().any(|member| {
+                    function_of(member).is_some_and(|(name, ..)| VERBS.contains(&name))
+                });
+                if answers && self.used_outside_routes(class.name.as_str(), &mut BTreeSet::new()) {
+                    used.insert((file.to_path_buf(), class.name.to_string()));
+                }
+            }
+        }
+        used
+    }
+
+    /// Whether production code names the class `name`, or a subclass, outside
+    /// `path(...)`, `super(...)` and its imports. The name decides: another
+    /// class of the same name counts too.
+    fn used_outside_routes(&mut self, name: &str, seen: &mut BTreeSet<String>) -> bool {
+        if !seen.insert(name.to_string()) {
+            return false;
+        }
+        let mut files: Vec<PathBuf> = self
+            .sources
+            .iter()
+            .filter(|(file, source)| {
+                !super::is_test_file(file) && super::admission::mentions_word(source, name)
+            })
+            .map(|(file, _)| file.clone())
+            .collect();
+        files.sort();
+        let mut subclasses = BTreeSet::new();
+        for file in files {
+            let Some(module) = self.module(&file) else {
+                return true;
+            };
+            if module
+                .imports
+                .iter()
+                .any(|import| import.imported == name && import.alias != name)
+                || names_class_outside_routes(&module.statements, name, &mut subclasses)
+            {
+                return true;
+            }
+        }
+        subclasses
+            .iter()
+            .any(|subclass| self.used_outside_routes(subclass, seen))
+    }
+}
+
+/// Whether `statements` name the class `name` outside `path(...)` and
+/// `super(...)`. A class that has it as a base is added to `subclasses`.
+fn names_class_outside_routes(
+    statements: &[Stmt],
+    name: &str,
+    subclasses: &mut BTreeSet<String>,
+) -> bool {
+    let mut allowed = Vec::new();
+    let mut named = Vec::new();
+    super::module_constants::visit_statements(statements, &mut |statement| {
+        if let Stmt::ClassDef(class) = statement {
+            for base in &class.bases {
+                if expr_full_name(base).is_some_and(|base| base.rsplit('.').next() == Some(name)) {
+                    subclasses.insert(class.name.to_string());
+                    allowed.push(base.range());
+                }
+            }
+        }
+        super::module_constants::visit_statement_exprs(statement, &mut |expr| match expr {
+            Expr::Name(found) if found.id.as_str() == name => named.push(expr.range()),
+            Expr::Attribute(found) if found.attr.as_str() == name => named.push(expr.range()),
+            Expr::Constant(text)
+                if matches!(&text.value, Constant::Str(text)
+                    if text.rsplit('.').next() == Some(name)) =>
+            {
+                named.push(expr.range());
+            }
+            Expr::Call(call)
+                if callee(call).is_some_and(|callee| {
+                    matches!(callee.as_str(), "path" | "re_path" | "url" | "super")
+                }) =>
+            {
+                allowed.push(expr.range());
+            }
+            _ => {}
+        });
+    });
+    named
+        .iter()
+        .any(|range| !allowed.iter().any(|call| call.contains_range(*range)))
+}
+
+/// Whether the code of a view may call another view.
+fn hands_to_a_view(view: &Stmt) -> bool {
+    let mut found = false;
+    super::module_constants::visit_exprs_in_statements(std::slice::from_ref(view), &mut |expr| {
+        if let Expr::Attribute(attribute) = expr {
+            found |= attribute.attr.as_str() == "as_view"
+                || VERBS.contains(&attribute.attr.as_str()) && !reads_request_data(attribute);
+        }
+    });
+    found
+}
+
+/// `request.GET.get`, `request.session.get`, `super().get`.
+fn reads_request_data(attribute: &ast::ExprAttribute) -> bool {
+    match attribute.value.as_ref() {
+        Expr::Attribute(data) => is_name(&data.value, "request"),
+        Expr::Call(call) => is_name(&call.func, "super"),
+        _ => false,
+    }
 }
 
 /// The dotted path `name` stands for through the module's one import of its
@@ -683,28 +900,48 @@ enum Answer {
     Maybe,
 }
 
-/// The view a request leads to.
-fn resolve<'e>(target: &Target, entries: &'e [Entry]) -> Option<&'e View> {
+/// What a request leads to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Outcome {
+    View(View),
+    /// No route answers.
+    Nothing,
+    /// An entry or a view that was not read may answer.
+    Unknown,
+}
+
+fn view_of(entry: &Entry) -> Outcome {
+    entry.view.clone().map_or(Outcome::Unknown, Outcome::View)
+}
+
+fn resolve(target: &Target, entries: &[Entry]) -> Outcome {
     match target {
         Target::Path(pieces) => {
-            let segments = segments_of(pieces)?;
+            let Some(segments) = segments_of(pieces) else {
+                return Outcome::Unknown;
+            };
             for entry in entries {
                 match answers(entry, &segments) {
                     Answer::No => {}
-                    Answer::Yes => return entry.view.as_ref(),
-                    Answer::Maybe => return None,
+                    Answer::Yes => return view_of(entry),
+                    Answer::Maybe => return Outcome::Unknown,
                 }
             }
-            None
+            Outcome::Nothing
         }
         Target::Name(name) => {
             let mut named = entries
                 .iter()
                 .filter(|entry| entry.name.as_ref() == Some(name));
-            let view = named.next()?.view.as_ref()?;
-            named
-                .all(|entry| entry.view.as_ref() == Some(view))
-                .then_some(view)
+            // A name no read entry has may stand in a table that was not read.
+            let Some(first) = named.next() else {
+                return Outcome::Unknown;
+            };
+            if named.all(|entry| entry.view == first.view) {
+                view_of(first)
+            } else {
+                Outcome::Unknown
+            }
         }
     }
 }
@@ -876,7 +1113,7 @@ fn only_function<'s>(
     found.next().is_none().then_some((body, args))
 }
 
-fn views_of_test(module: &Module, test: &PythonTest, entries: &[Entry]) -> Vec<(PathBuf, String)> {
+fn requests_of_test(module: &Module, test: &PythonTest, reader: &mut Reader<'_>) -> DjangoRequests {
     let scope = match test.qualified_name.split_once('.') {
         None => only_function(&module.statements, &test.name).map(|found| (None, found)),
         Some((class, method)) => module
@@ -890,7 +1127,7 @@ fn views_of_test(module: &Module, test: &PythonTest, entries: &[Entry]) -> Vec<(
             }),
     };
     let Some((class, (body, args))) = scope else {
-        return Vec::new();
+        return DjangoRequests::default();
     };
     let scope = TestScope {
         module,
@@ -904,30 +1141,67 @@ fn views_of_test(module: &Module, test: &PythonTest, entries: &[Entry]) -> Vec<(
             .map(|argument| argument.def.arg.as_str())
             .collect(),
     };
-    let mut views = BTreeSet::new();
+    let mut calls: Vec<(&str, Outcome)> = Vec::new();
     super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
         let Expr::Call(call) = expr else { return };
         let Expr::Attribute(attribute) = call.func.as_ref() else {
             return;
         };
-        let verb = attribute.attr.as_str();
-        if !VERBS.contains(&verb) || !scope.is_client(&attribute.value, test) {
-            return;
-        }
-        let Some(target) = argument(call, 0, "path").and_then(|target| scope.target(target, 0))
-        else {
+        let Some(verb) = VERBS.iter().find(|verb| **verb == attribute.attr.as_str()) else {
             return;
         };
-        if let Some(view) = resolve(&target, entries) {
-            let name = if view.class {
-                format!("{}.{verb}", view.name)
-            } else {
-                view.name.clone()
-            };
-            views.insert((view.file.clone(), name));
+        let outcome = if scope.is_client(&attribute.value, test) {
+            argument(call, 0, "path")
+                .and_then(|target| scope.target(target, 0))
+                .map_or(Outcome::Unknown, |target| resolve(&target, &reader.entries))
+        } else {
+            Outcome::Unknown
+        };
+        calls.push((verb, outcome));
+        // `follow=True` sends more requests, to URLs the view chooses.
+        if call.keywords.iter().any(|keyword| {
+            keyword
+                .arg
+                .as_ref()
+                .is_none_or(|name| name.as_str() == "follow")
+        }) {
+            calls.push((verb, Outcome::Unknown));
         }
     });
-    views.into_iter().collect()
+    let mut requests = DjangoRequests::default();
+    let mut views = BTreeSet::new();
+    let mut unknown = BTreeSet::new();
+    for (verb, outcome) in calls {
+        let run = match outcome {
+            Outcome::Unknown => None,
+            Outcome::Nothing => Some(BTreeSet::new()),
+            Outcome::View(view) => {
+                let run = reader.classes_run(&view, 0);
+                let name = if view.class {
+                    format!("{}.{verb}", view.name)
+                } else {
+                    view.name
+                };
+                views.insert((view.file, name));
+                run
+            }
+        };
+        match run {
+            Some(run) => requests
+                .verbs
+                .entry(verb.to_string())
+                .or_default()
+                .extend(run),
+            None => {
+                unknown.insert(verb);
+            }
+        }
+    }
+    requests
+        .verbs
+        .retain(|verb, _| !unknown.contains(verb.as_str()));
+    requests.views = views.into_iter().collect();
+    requests
 }
 
 impl TestScope<'_> {

@@ -625,6 +625,37 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
     Ok(())
 }
 
+/// #11978: a route for another line's gap says so; the finding's own gap,
+/// and a seam-id command, carry no `at_target`.
+#[test]
+fn refusal_next_marks_a_stub_route_for_another_line() -> Result<(), String> {
+    let route = ("src/pricing.rs".to_string(), 91_usize, "predicate");
+    let next = |id, requested| {
+        let next = refusal_next(
+            "seam_not_found",
+            "weakly_exposed",
+            "gap:x",
+            Some(&route),
+            id,
+            None,
+            None,
+        );
+        mark_stub_target(next, requested, id, Some(&route))
+    };
+    let other = next(None, Some(88));
+    if other["stub_route"]["at_target"] != json!({ "requested_line": 88, "nearest_line": 91 }) {
+        return Err(format!("other line not marked: {other}"));
+    }
+    for own in [next(None, None), next(Some("seam:abc"), Some(88))] {
+        if own["stub_route"].get("command").is_none()
+            || own["stub_route"].get("at_target").is_some()
+        {
+            return Err(format!("own gap must not be marked: {own}"));
+        }
+    }
+    Ok(())
+}
+
 /// #11622: a terminal static limit replaces the test-by-hand and verify
 /// routes with the limitation read; without it the same reason keeps the
 /// ordinary route.

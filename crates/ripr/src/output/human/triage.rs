@@ -25,6 +25,7 @@ use crate::output::python_repair_card::python_repair_card;
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
 use std::collections::BTreeSet;
 
+mod change_kind;
 mod possible_gaps;
 mod preview_action;
 mod python_declaration;
@@ -352,7 +353,7 @@ pub(crate) fn lead_finding<'a>(
         })
         .filter(|finding| file_role_rank(finding, root, &role_context) == 0)
         .collect();
-    findings
+    let ranked: Vec<(TriageRank<'_>, &'a Finding)> = findings
         .iter()
         .copied()
         .filter(|finding| finding.is_candidate_actionable())
@@ -362,8 +363,17 @@ pub(crate) fn lead_finding<'a>(
                 finding,
             )
         })
-        .reduce(|best, next| if next.0 < best.0 { next } else { best })
-        .map(|(_, finding)| finding)
+        .collect();
+    let lead = ranked
+        .iter()
+        .copied()
+        .reduce(|best, next| if next.0 < best.0 { next } else { best })?;
+    // #21212: the kind of change decides which line leads, not which finding of
+    // that line: the first one keeps its test stub and its next step.
+    ranked
+        .iter()
+        .find(|(rank, _)| rank.without_change_kind() == lead.0.without_change_kind())
+        .map(|(_, finding)| *finding)
 }
 
 /// #21212: the gap that would lead if `lead` were not an unexplained missing
@@ -3471,8 +3481,21 @@ struct TriageRank<'a> {
     /// #21460: 1 for a Python line that declares something. It stands above
     /// the code it introduces, so without this key it won the path tie below.
     declares: u8,
+    /// #21212: a possible gap at a changed condition, then one at a changed
+    /// field value. Without this key the first line of the first file won.
+    change_kind: u8,
     path: &'a std::path::Path,
     line: usize,
+}
+
+impl TriageRank<'_> {
+    /// Equal for two findings of one line that tie on every other key.
+    fn without_change_kind(self) -> Self {
+        Self {
+            change_kind: 0,
+            ..self
+        }
+    }
 }
 
 fn triage_rank<'a>(
@@ -3550,6 +3573,7 @@ fn triage_rank<'a>(
         negated_confidence: -(finding.confidence * 100.0) as i32,
         class: class_rank,
         declares: u8::from(python_declaration::is_python_declaration(finding)),
+        change_kind: change_kind::change_kind_rank(finding),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,
     }
