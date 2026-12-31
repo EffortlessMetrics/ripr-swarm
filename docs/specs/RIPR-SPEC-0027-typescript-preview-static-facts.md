@@ -1292,7 +1292,7 @@ boundary without changing the guards (#4104 E):
     the guard, value checks of such calls against literals (`toBe`,
     `toEqual`, `toStrictEqual`, `assert.equal`, `strictEqual`, `deepEqual`,
     `deepStrictEqual`), and error assertions that enter the guard and pass on
-    at least one of the old and new errors. Anywhere in the test file, `expect` is only called or
+    the error that assertion passes on. Anywhere in the test file, `expect` is only called or
     used to build a matcher argument (`expect.any` and its kin), so there is
     no `expect.extend` or `expect.assertions`; no import renames `expect` or
     a hook; and every `beforeEach`, `beforeAll`, `afterEach`, `afterAll`,

@@ -289,10 +289,13 @@ pub(crate) fn entry_is_witnessed(
                                 && exits.iter().all(|exit| call_excludes_arm(&inputs, exit))
                         })
                     };
+                    // The witness passes on exactly one version.
+                    let witness_passes_old = matches!(passes(payload), Some((true, false)));
                     // An earlier statement leaves the test to reach this
                     // assertion: an owner call that stays out of the arm, or
-                    // an error assertion that enters it and does not fail on
-                    // both versions.
+                    // an error assertion that enters it and passes on the
+                    // version the witness passes on, so that version passes
+                    // both and the other fails.
                     let holds = |earlier: &Earlier| match earlier {
                         Earlier::Call(call) => literal_call(call).is_some_and(|arguments| {
                             let inputs = CallInputs {
@@ -306,10 +309,9 @@ pub(crate) fn entry_is_witnessed(
                                 && earlier.observed_expression.as_deref().is_some_and(|observed| {
                                     earlier.error_payload.as_ref().is_some_and(|payload| {
                                         wrapped(payload.kind, observed)
-                                            && matches!(
-                                                passes(payload),
-                                                Some((true, _) | (_, true))
-                                            )
+                                            && passes(payload).is_some_and(|(old, new)| {
+                                                if witness_passes_old { old } else { new }
+                                            })
                                             && enters(observed)
                                     })
                                 })
