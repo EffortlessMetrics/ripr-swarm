@@ -4158,6 +4158,10 @@ JSON fields:
   versions did not show them to differ there, or the owner's module does not pin
   the input.
   The packet fails closed the same way.
+  Boundary that throws (#21886): `typescript_boundary_throws: toThrow(<argument>)`
+  says that the edit makes the call at the named boundary throw, and what a throw
+  check there takes: the message as a JSON string, a class, or nothing. The
+  packet's `assertion_shape` then checks the throw in place of a value.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command
