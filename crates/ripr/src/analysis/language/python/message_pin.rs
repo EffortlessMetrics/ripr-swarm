@@ -259,13 +259,6 @@ pub(super) fn python_message_pin_gap(
             {
                 return None;
             }
-            // With several arguments no reader of the caught exception
-            // (`local_read.rs`) says whether a later line checks the message.
-            if argument_raise_line.is_some()
-                && several_arguments::reads_caught_exception(&candidate.test.body_text)
-            {
-                return None;
-            }
             let readings = (
                 pattern_reading(&pattern, &old_message),
                 pattern_reading(&pattern, &new_message),
