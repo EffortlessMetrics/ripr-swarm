@@ -806,6 +806,15 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             )],
             true,
         ),
+        // A helper that wraps its render in a provider named for a mock.
+        (
+            "import { render } from '@testing-library/react';\nimport { MockedProvider } from './mine';\nexport * from '@testing-library/react';\nexport const renderWithMocks = (ui: any) => render(ui, { wrapper: MockedProvider });\n",
+            &[(
+                "src/testing/mine.ts",
+                "export const MockedProvider = ({ children }: any) => children;\n",
+            )],
+            true,
+        ),
         // A mock function's record and a mocked package.
         (
             star,
@@ -879,6 +888,11 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         ),
         (
             "export * from '@testing-library/react';\nimport { fake } from './mine';\njest.setMock<any>('@testing-library/react', fake);\n",
+            &[("src/testing/mine.ts", "export const fake = {};\n")],
+            false,
+        ),
+        (
+            "export * from '@testing-library/react';\nimport { fake } from './mine';\njest['mock']('@testing-library/react', fake);\n",
             &[("src/testing/mine.ts", "export const fake = {};\n")],
             false,
         ),

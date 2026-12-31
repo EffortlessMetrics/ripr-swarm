@@ -192,7 +192,7 @@ pub(super) fn passes_library_render_hook(
     if ["spyOn(", "exports", "require("]
         .iter()
         .any(|marker| code.contains(marker))
-        || code.to_ascii_lowercase().contains("mock")
+        || mocked_modules(text).is_none_or(|modules| !modules.is_empty())
     {
         return false;
     }
