@@ -247,6 +247,7 @@ pub(super) fn another_test_may_run_owner(
         .iter()
         .map(|(path, reads)| (normalized_path(path), reads.as_slice()))
         .collect();
+    let by_name = runs_only_by_name(owner, sources);
     sources.iter().any(|(path, text)| {
         let is_types_only = [".spec-d.", ".test-d."]
             .iter()
@@ -266,6 +267,9 @@ pub(super) fn another_test_may_run_owner(
         {
             return true;
         }
+        if by_name && identifier_offsets(&code_with_ascii_spaces(text), &owner.name).is_empty() {
+            return false;
+        }
         let given = handed.given_to(path, text);
         let path = normalized_path(path);
         let reads = judged.iter().find(|(judged, _)| *judged == path);
@@ -278,6 +282,9 @@ pub(super) fn another_test_may_run_owner(
                         && !(handed.callers_only_compute() && only_runs(text, &names))
                         && !replaces_module(owner, &path, text, sources, handed.a_caller_requires())
                 }
+                Some((_, reads)) if by_name => {
+                    owner_call_left_unread(text, &owner.name, &[&owner.name], reads)
+                }
                 Some((_, reads)) => {
                     let names: Vec<&str> = names.iter().map(String::as_str).collect();
                     owner_call_left_unread(text, &owner.name, &names, reads)
@@ -285,6 +292,147 @@ pub(super) fn another_test_may_run_owner(
             },
         }
     })
+}
+
+/// Whether a test that runs the owner names it: a test that only makes an
+/// object of the class runs no other member. The language calls a few by
+/// itself, a helper beside the tests may call it for them, and `box[member]()`
+/// may call any of them.
+pub(super) fn runs_only_by_name(
+    owner: &TypeScriptOwner,
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
+    const CALLED_BY_THE_LANGUAGE: [&str; 6] = [
+        "constructor",
+        "toString",
+        "valueOf",
+        "toJSON",
+        "then",
+        "next",
+    ];
+    let is_helper = |path: &Path| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        super::super::discovery::is_test_file(path)
+            && ![".test.", ".spec."].iter().any(|kind| name.contains(kind))
+    };
+    let Some(class) = &owner.class_name else {
+        return false;
+    };
+    !CALLED_BY_THE_LANGUAGE.contains(&owner.name.as_str())
+        && !sources.iter().any(|(path, text)| {
+            text.contains(&owner.name)
+                && is_helper(path)
+                && !identifier_offsets(&code_with_ascii_spaces(text), &owner.name).is_empty()
+        })
+        && !sources.iter().any(|(path, text)| {
+            text.contains(class.as_str())
+                && super::super::discovery::is_test_file(path)
+                && calls_a_computed_member(text)
+        })
+}
+
+/// Whether `text` calls a member whose name it works out: `box[member](3)`.
+fn calls_a_computed_member(text: &str) -> bool {
+    ["](", "]?.("].iter().any(|call| {
+        text.match_indices(call).any(|(end, _)| {
+            let mut depth = 0usize;
+            let before = text.get(..end).unwrap_or_default();
+            let start = before.rfind(|c: char| {
+                match c {
+                    ']' => depth += 1,
+                    '[' if depth == 0 => return true,
+                    '[' => depth -= 1,
+                    _ => {}
+                }
+                false
+            });
+            start.is_some_and(|start| {
+                let key = before.get(start + 1..).unwrap_or_default().trim();
+                let is_read = before.get(..start).is_some_and(|object| {
+                    object.ends_with(|c: char| {
+                        c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '.' | '!')
+                    })
+                });
+                let is_written_out = key.parse::<usize>().is_ok()
+                    || (key.starts_with(['"', '\'']) && key.ends_with(['"', '\'']));
+                is_read && !is_written_out
+            })
+        })
+    })
+}
+
+/// Where `code` names a member `name` of an array, a `Map` or a `Set` that a
+/// field holds (`this.items.push(n)`). A file without types tells nothing.
+pub(super) fn built_in_members(path: &Path, code: &str, name: &str) -> Vec<usize> {
+    let is_typed = path
+        .extension()
+        .is_some_and(|kind| kind.to_string_lossy().contains("ts"));
+    if !is_typed {
+        return Vec::new();
+    }
+    let mut found = identifier_offsets(code, name);
+    found.retain(|at| belongs_to_a_built_in(code, *at));
+    found
+}
+
+/// Whether the name at `at` is a member of `this.<field>`, and every
+/// declaration of `field` in `code` makes it an array, a `Map` or a `Set`.
+fn belongs_to_a_built_in(code: &str, at: usize) -> bool {
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let Some(object) = code.get(..at).and_then(|before| before.strip_suffix('.')) else {
+        return false;
+    };
+    let object = object.strip_suffix('?').unwrap_or(object);
+    let field = object
+        .rfind(|c: char| !is_word(c))
+        .map_or(object, |end| object.get(end + 1..).unwrap_or_default());
+    let holder = object.strip_suffix(field).unwrap_or_default();
+    if field.is_empty()
+        || !(holder.ends_with("this.") || holder.ends_with("this.#"))
+        || ["class Map", "class Set", "class Array"]
+            .iter()
+            .any(|own| code.contains(own))
+    {
+        return false;
+    }
+    let mut declared = false;
+    for start in identifier_offsets(code, field) {
+        if code
+            .get(..start)
+            .is_some_and(|before| before.ends_with('.') || before.ends_with(".#"))
+        {
+            continue;
+        }
+        let after = code.get(start + field.len()..).unwrap_or_default();
+        let after = after.trim_start_matches(['?', '!']).trim_start();
+        let is_built_in = if let Some(kind) = after.strip_prefix(':') {
+            let end = kind.find(['=', ';', '\n', ')']).unwrap_or(kind.len());
+            let kind = kind.get(..end).unwrap_or_default().trim();
+            kind.ends_with("[]") && !kind.contains('|')
+                || ["Map<", "Set<", "Array<", "WeakMap<", "WeakSet<"]
+                    .iter()
+                    .any(|name| kind.starts_with(name) && kind.ends_with('>'))
+        } else if let Some(value) = after.strip_prefix('=') {
+            let value = value.trim_start();
+            [
+                "[",
+                "new Map",
+                "new Set",
+                "new Array",
+                "new WeakMap",
+                "new WeakSet",
+            ]
+            .iter()
+            .any(|made| value.starts_with(made))
+        } else {
+            false
+        };
+        if !is_built_in {
+            return false;
+        }
+        declared = true;
+    }
+    declared
 }
 
 /// Whether the test `body`, from its `it(` on, calls nothing but `owner` and

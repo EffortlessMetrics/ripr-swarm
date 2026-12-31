@@ -15,8 +15,9 @@ use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
     TypeScriptOwner, TypeScriptRelatedCandidate, TypeScriptTest,
     owner_mentions::{
-        Read, another_test_may_run_owner, calls_only_the_owner, expected_moves_with_owner,
-        identifier_offsets, other_names_of_owner, owner_call_left_unread,
+        Read, another_test_may_run_owner, built_in_members, calls_only_the_owner,
+        expected_moves_with_owner, identifier_offsets, other_names_of_owner,
+        owner_call_left_unread, runs_only_by_name,
     },
     projected_read::source_only_reads_global,
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
@@ -308,16 +309,26 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             named.lines.push(assertion.line);
         }
     }
-    let other_names = other_names_of_owner(owner, &versions.new_source);
+    // A member is named by no other name, and a class that is only made does
+    // not run it.
+    let other_names = if sources.is_some_and(|sources| runs_only_by_name(owner, sources)) {
+        Vec::new()
+    } else {
+        other_names_of_owner(owner, &versions.new_source)
+    };
     for (file, named) in files.iter().zip(&mut mentions) {
         named.names.extend(other_names.iter().map(String::as_str));
         let expected: Vec<&str> = named.expected.iter().map(String::as_str).collect();
-        if owner_call_left_unread(
-            &file.source,
-            &owner.name,
-            &named.names,
-            &reads(&file.observed, &named.lines),
-        ) || expected_moves_with_owner(&file.source, &named.names, &expected)
+        // A test of an object may call its members on lines of their own; the
+        // reading tells which of them it ran.
+        if owner.class_name.is_none()
+            && owner_call_left_unread(
+                &file.source,
+                &owner.name,
+                &named.names,
+                &reads(&file.observed, &named.lines),
+            )
+            || expected_moves_with_owner(&file.source, &named.names, &expected)
         {
             return None;
         }
@@ -332,11 +343,28 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     let judged: Vec<(&Path, Vec<Read<'_>>)> = judged
         .iter()
         .zip(&mentions)
-        .map(|((path, observed), named)| {
+        .zip(test_sources.iter().zip(&unseen.ran))
+        .map(|(((path, observed), named), (source, ran))| {
             let observed = observed.iter().map(|(text, start)| (text.as_str(), *start));
-            (path.as_path(), places(observed, &named.lines))
+            let mut reads = places(observed, &named.lines);
+            reads.extend(ran.iter().filter_map(|part| {
+                let start = part.start as usize;
+                Some(Read {
+                    text: source.get(start..part.end as usize)?,
+                    start: Some(start),
+                    line: 1,
+                })
+            }));
+            (path.as_path(), reads)
         })
         .collect();
+    if owner.class_name.is_some()
+        && (judged.iter().zip(&mentions).zip(&test_sources)).any(|(((_, reads), named), source)| {
+            owner_call_left_unread(source, &named.names, reads)
+        })
+    {
+        return None;
+    }
     if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources, alias_map))
     {
         return None;
@@ -347,6 +375,24 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             .any(|source| !source_only_reads_global(source, global))
     }) {
         return None;
+    }
+    // The assertions of an object that changes read what the calls before them
+    // left there.
+    if let Some(moved) = unseen.moved {
+        let advice = if moved {
+            "It does leave another object behind: check the part that differs."
+        } else {
+            "Add calls on which it leaves another result or another object."
+        };
+        // The other lines of a larger edit may still change a result.
+        let same = if line.old_text.is_some() {
+            "before and after the change, so they pass on both versions"
+        } else {
+            "with and without the added line, so they pass either way"
+        };
+        return Some(format!(
+            "The tests run `{run_name}`, but every value their assertions read is the same {same}. {advice}"
+        ));
     }
     let without;
     let (same, before, after) = if let Some((call, argument)) = line.left_out {
@@ -578,13 +624,18 @@ fn places<'a>(
         .collect()
 }
 
-/// Whether code outside the test files names the member a second time.
+/// Whether code outside the test files names the member a second time. The
+/// `push` of `this.items.push(n)` is the array's own when the file declares
+/// `items` as one.
 fn member_named_elsewhere(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) -> bool {
     let name = run_name(owner);
     let named: usize = sources
         .iter()
         .filter(|(path, text)| !is_test_file(path) && text.contains(name))
-        .map(|(_, text)| identifier_offsets(&ts_mask_literals_and_comments(text), name).len())
+        .map(|(path, text)| {
+            let code = ts_mask_literals_and_comments(text);
+            identifier_offsets(&code, name).len() - built_in_members(path, &code, name).len()
+        })
         .sum();
     named != 1
 }

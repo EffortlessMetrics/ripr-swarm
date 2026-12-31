@@ -1,8 +1,8 @@
 //! Classes of the project: `new C(..)`, its fields, its methods and getters.
 //!
-//! An object of a class is read only while nothing can change it: a class
-//! that writes to `this` after its constructor, extends another class, or
-//! hands `this` on stays unread, and so does every name that holds one.
+//! An object of a class that writes to `this` after its constructor, or hands
+//! `this` on, may change with every call. It is read only while a test runs in
+//! order (`order.rs`). A class that extends another one stays unread.
 
 use super::super::facts::WRITING_METHODS;
 use super::super::values::Instance;
@@ -18,12 +18,16 @@ impl<'a> Run<'a> {
         given: Vec<Value<'a>>,
     ) -> Option<Value<'a>> {
         budget::spend(1)?;
+        let changes = !self.is_steady(class);
+        if changes && !self.order.running {
+            return None;
+        }
         let outside = self.outer_call;
         if outside.is_none() {
             self.outer_calls += 1;
             self.outer_call = Some(self.outer_calls);
         }
-        let made = self.constructed(class, around, given);
+        let made = self.constructed(class, around, given, changes);
         self.outer_call = outside;
         made
     }
@@ -33,12 +37,14 @@ impl<'a> Run<'a> {
         class: &'a Class<'a>,
         around: usize,
         given: Vec<Value<'a>>,
+        changes: bool,
     ) -> Option<Value<'a>> {
         let new = Value::Instance(Rc::new(Instance {
             class,
             frame: around,
-            members: Vec::new(),
+            members: std::cell::RefCell::default(),
             given: given.clone(),
+            changes,
         }));
         let frame = self.frame(Some(around), false, vec![("this", Binding::Value(new))]);
         // The fields come first: a target that sets the constructor's own
@@ -94,8 +100,7 @@ impl<'a> Run<'a> {
     ) -> Option<Value<'a>> {
         let (class, around, on_class) = match object {
             Value::Instance(instance) => {
-                if let Some((_, own)) = instance.members.iter().find(|(known, _)| known == name) {
-                    let own = own.clone();
+                if let Some(own) = instance.own(name) {
                     return self.call(&own, args);
                 }
                 (instance.class, instance.frame, false)
@@ -142,19 +147,43 @@ impl<'a> Run<'a> {
 
     /// What the constructor of the object a method runs on was given.
     pub(super) fn receiver_input(&self, function: &Func<'a>) -> Vec<Value<'a>> {
-        let this = match (function.role, self.frames.get(function.frame)) {
-            (Role::Method, Some(scope)) => scope.names.first(),
-            _ => None,
-        };
-        match this {
-            Some((_, Binding::Value(Value::Instance(instance)))) => instance.given.clone(),
+        match self.receiver(function) {
+            Some(Value::Instance(instance)) => instance.given.clone(),
             _ => Vec::new(),
+        }
+    }
+
+    /// The object a method runs on.
+    pub(super) fn receiver(&self, function: &Func<'a>) -> Option<&Value<'a>> {
+        match self.frames.get(function.frame)?.names.first() {
+            Some((_, Binding::Value(this))) if function.role == Role::Method => Some(this),
+            _ => None,
         }
     }
 
     /// What one member of a class comes to for `input`: the arguments of the
     /// constructor, `split` of them, then those of the member itself.
     pub(in super::super) fn member_outcome(
+        &mut self,
+        class: &Value<'a>,
+        member: &str,
+        split: usize,
+        input: Vec<Value<'a>>,
+    ) -> Option<Value<'a>> {
+        self.order.left = None;
+        if !self.order.stateful {
+            return self.outcome_of_member(class, member, split, input);
+        }
+        for given in &input {
+            // One call would change what the next one gets.
+            if given.may_change()? {
+                return None;
+            }
+        }
+        self.in_order(|run| run.outcome_of_member(class, member, split, input))
+    }
+
+    fn outcome_of_member(
         &mut self,
         class: &Value<'a>,
         member: &str,
@@ -178,8 +207,20 @@ impl<'a> Run<'a> {
         };
         let result = match self.read_getter(&object, member)? {
             Some(read) => Some(read),
-            None => self.call_method(&object, member, args),
+            None => {
+                let again = self.order.running.then(|| args.clone());
+                let result = self.call_method(&object, member, args);
+                // A new object may hold too little for the edit to show.
+                if let (Some(_), Some(again)) = (&result, again) {
+                    let read = self.call_method(&object, member, again).is_some();
+                    if !read && self.thrown.take().is_none() {
+                        return result;
+                    }
+                }
+                result
+            }
         };
+        self.order.left = Some(object);
         result.or_else(|| self.thrown.take())
     }
 }
@@ -202,6 +243,14 @@ pub(in super::super) fn member_of<'a>(
     });
     let first = named.next()?;
     named.next().is_none().then_some(first)
+}
+
+/// Whether `class` declares a method or a getter `name`.
+pub(super) fn has_method(class: &Class<'_>, name: &str) -> bool {
+    class.body.body.iter().any(|element| {
+        matches!(element, ClassElement::MethodDefinition(method)
+            if key_text(&method.key).as_deref() == Some(name))
+    })
 }
 
 fn key_text(key: &PropertyKey<'_>) -> Option<String> {
@@ -239,27 +288,37 @@ pub(super) fn is_member(parameter: &FormalParameter<'_>) -> bool {
     parameter.accessibility.is_some() || parameter.readonly || parameter.r#override
 }
 
+/// Whether the reader can make and use objects of `class` at all.
+pub(super) fn is_readable(class: &Class<'_>) -> bool {
+    class.super_class.is_none()
+        && class.decorators.is_empty()
+        && !class.r#abstract
+        && !class.declare
+        && class.body.body.iter().all(|element| match element {
+            ClassElement::MethodDefinition(method) => {
+                method.decorators.is_empty()
+                    && !method.computed
+                    && method.kind != MethodDefinitionKind::Set
+            }
+            ClassElement::PropertyDefinition(field) => {
+                field.decorators.is_empty() && !field.computed
+            }
+            ClassElement::TSIndexSignature(_) => true,
+            ClassElement::StaticBlock(_) | ClassElement::AccessorProperty(_) => false,
+        })
+}
+
 /// Whether nothing the class does changes one of its objects once the
 /// constructor is done, or hands `this` to other code.
 pub(super) fn is_steady(class: &Class<'_>) -> bool {
-    if class.super_class.is_some()
-        || !class.decorators.is_empty()
-        || class.r#abstract
-        || class.declare
-    {
+    if !is_readable(class) {
         return false;
     }
     let mut writes = Writes::default();
     writes.visit_class_body(&class.body);
-    let own_method = |name: &str| {
-        class.body.body.iter().any(|element| {
-            matches!(element, ClassElement::MethodDefinition(method)
-                if key_text(&method.key).as_deref() == Some(name))
-        })
-    };
     !writes.unread
         && writes.this == writes.this_read
-        && writes.this_calls.iter().all(|name| own_method(name))
+        && writes.this_calls.iter().all(|name| has_method(class, name))
         && writes.written.iter().all(|name| {
             writes.fresh.contains(name) && writes.fresh_count(name) == writes.bound_count(name)
         })
@@ -317,20 +376,14 @@ impl<'a> Visit<'a> for Writes {
     fn visit_class_element(&mut self, element: &ClassElement<'a>) {
         match element {
             ClassElement::MethodDefinition(method) => {
-                self.unread |= !method.decorators.is_empty()
-                    || method.computed
-                    || method.kind == MethodDefinitionKind::Set;
                 let outer = self.in_constructor;
                 self.in_constructor = method.kind == MethodDefinitionKind::Constructor;
                 walk::walk_class_element(self, element);
                 self.in_constructor = outer;
             }
-            ClassElement::PropertyDefinition(field) => {
-                self.unread |= !field.decorators.is_empty() || field.computed;
-                walk::walk_class_element(self, element);
-            }
-            ClassElement::TSIndexSignature(_) => {}
-            ClassElement::StaticBlock(_) | ClassElement::AccessorProperty(_) => self.unread = true,
+            ClassElement::PropertyDefinition(_) => walk::walk_class_element(self, element),
+            // `is_readable` has seen to the rest.
+            _ => {}
         }
     }
 

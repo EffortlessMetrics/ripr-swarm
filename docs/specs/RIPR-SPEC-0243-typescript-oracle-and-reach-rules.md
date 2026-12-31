@@ -5310,12 +5310,13 @@ names an object that tells the two apart (`new Order(2).fee()`). A `let` that on
 `beforeEach` or `beforeAll` beside it fills in has that value. The credit stays
 when:
 
-- the class changes its objects after the constructor, extends another class,
-  has a decorator, a setter or a static block, or uses `this` other than to
-  read a member of it;
-- the test writes to the object, hands it to another function, or calls one of
-  its methods as a statement of its own;
-- code outside the test files names the member a second time;
+- the class extends another class or has a decorator, a setter or a static
+  block;
+- no method changes the object, but the test writes to it, hands it to another
+  function, or calls one of its methods as a statement of its own;
+- code outside the test files names the member a second time; the `push` of
+  `this.items.push(n)` is not the member when the file declares `items` as an
+  array, a `Map` or a `Set`;
 - a test file names it in a string that can read it, as
   `expect(order).toHaveProperty("fee", 0)` does.
 
@@ -5323,6 +5324,35 @@ When the changed line is a whole statement that no tested call runs, the finding
 needs no separating input. The fixtures are
 `typescript_class_method_same_result` and
 `typescript_class_method_other_result_control`.
+
+**Objects that change (#21640).** When a method of the class writes to `this`
+(`this.items.push(n)`, `this.total += n`), or hands `this` on, what an assertion
+sees depends on every call before it. Each version then runs the test itself:
+its `beforeEach` setups, then the statements of its body in order, earlier
+assertions included, once for each assertion. In
+`const box = new Box(); box.add(1); expect(box.items).toEqual([1])` a
+`this.flush();` added under `if (this.items.length >= this.max)` never runs, so
+it reads `weakly_exposed`. When both versions leave a different object behind
+and no assertion reads the difference, the finding says so. The credit stays
+when:
+
+- a statement before the assertion is not read (a spy, a fake timer, a function
+  of a package, a call that finishes after the assertion);
+- the object is made outside the test and its `beforeEach`, so other tests may
+  have changed it, or a `beforeAll` runs;
+- the assertion stands in a block, a loop or a callback inside the test;
+- an array of the object also has another name when it is written to, or the
+  object holds another object that changes;
+- a test calls the member after its last assertion, or without one;
+- a check that may see the object is not read: one in an `afterEach`, in a local
+  function or after the last assertion read, a `throw` there, or a call there
+  that may hold one (`verify(box)`, `helpers.verify(box)` of an import);
+- another test makes the object, and a file without tests of its own under a test
+  folder names the member, or a test file calls a member whose name it works out
+  (`box[member]()`).
+
+The fixtures are `typescript_object_state_block_not_entered` and
+`typescript_object_state_block_entered_control`.
 
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`

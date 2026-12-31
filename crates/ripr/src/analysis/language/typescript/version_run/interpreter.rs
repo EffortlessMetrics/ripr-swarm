@@ -2,7 +2,7 @@
 //! over literal values.
 //!
 //! The reader has no notion of a failure it can describe: whatever it does
-//! not model (a package, a class that changes its objects, a write to module
+//! not model (a package, a class that extends another, a write to module
 //! state) is `None`, and the caller keeps its verdict.
 
 use super::budget;
@@ -16,6 +16,9 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 pub(super) mod classes;
+pub(super) mod order;
+
+use order::Order;
 
 /// Expressions inside one another, a recursive call included.
 const NESTING: usize = 200;
@@ -27,7 +30,7 @@ pub(super) enum Binding<'a> {
     Pending(&'a Expression<'a>),
     /// A function declaration.
     Function(&'a Function<'a>),
-    /// A class whose objects do not change once made.
+    /// A class the reader can make objects of.
     Class(&'a Class<'a>),
     /// A named import: the frame of the module and the name it exports.
     Import(usize, &'a str),
@@ -42,6 +45,8 @@ struct Frame<'a> {
     /// Module or test-scope state, or a finished call's: never written.
     lasting: bool,
     exports: Vec<Export<'a>>,
+    /// Names the setup of a test file writes anew before each test.
+    resets: Vec<&'a str>,
 }
 
 /// What a module hands out.
@@ -105,6 +110,8 @@ pub(super) struct Run<'a> {
     settles: bool,
     /// Whether an `await` ran since the innermost loose call began.
     awaited: bool,
+    /// What only an owner of a class whose objects change needs.
+    pub(super) order: Order<'a>,
 }
 
 impl<'a> Run<'a> {
@@ -131,6 +138,7 @@ impl<'a> Run<'a> {
             settled_call: None,
             settles: false,
             awaited: false,
+            order: Order::default(),
         }
     }
 
@@ -145,6 +153,7 @@ impl<'a> Run<'a> {
             parent,
             lasting,
             exports: Vec::new(),
+            resets: Vec::new(),
         });
         self.frames.len() - 1
     }
@@ -205,7 +214,13 @@ impl<'a> Run<'a> {
         member: Option<&str>,
         frame: usize,
     ) -> Option<Value<'a>> {
-        let owner = self.read(name, frame)?;
+        let owner = match self.class_named(name, frame) {
+            Some((class, around)) => {
+                self.order.stateful = !self.is_steady(class);
+                Value::Class(class, around)
+            }
+            None => self.read(name, frame)?,
+        };
         self.owner = Some(match (&owner, member) {
             (Value::Func(function), None) => function.body,
             (Value::Class(class, _), Some(member)) => {
@@ -294,20 +309,28 @@ impl<'a> Run<'a> {
             };
         };
         let scope = self.frames.get(at)?;
-        let lasting = scope.lasting;
+        // Each test gets its own value for a name its setup writes.
+        let lasting = scope.lasting && !scope.resets.contains(&name);
         let value = match scope.names.get(slot)?.1.clone() {
             Binding::Value(value) => value,
             Binding::Unread => return None,
             Binding::Import(module, exported) => return self.exported(module, exported, 0),
             Binding::Function(function) => self.function(function, at)?,
-            Binding::Class(class) => Value::Class(class, at),
+            Binding::Class(class) => {
+                if !self.order.running && !self.is_steady(class) {
+                    return None;
+                }
+                Value::Class(class, at)
+            }
             Binding::Pending(initializer) => {
                 // An initializer that reads itself finds no value.
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Unread;
                 // The scope around a call made it, not the call.
                 let outer = self.outer_call.take();
+                let running = std::mem::take(&mut self.order.running);
                 let value = self.value(initializer, at);
                 self.outer_call = outer;
+                self.order.running = running;
                 let value = value?;
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Value(value.clone());
                 value
@@ -362,6 +385,7 @@ impl<'a> Run<'a> {
             .is_some_and(|owner| std::ptr::eq(owner, function.body));
         if is_owner && !self.in_owner {
             let mut given = self.receiver_input(&function);
+            self.note_receiver(&function);
             self.owner_receivers.push(given.len());
             given.extend(args.iter().cloned());
             self.owner_calls.push(given);
@@ -387,7 +411,7 @@ impl<'a> Run<'a> {
         self.in_owner = outer;
         // `later(); if (size < 10)`: what follows an `await` in there runs
         // after the caller's next lines, not before them.
-        if function.is_async && self.awaited && outer && !settled {
+        if function.is_async && self.awaited && (outer || self.order.running) && !settled {
             return None;
         }
         self.awaited |= awaited;
@@ -922,14 +946,12 @@ impl<'a> Run<'a> {
                         (before, before + step)
                     } else {
                         let member = update.argument.as_member_expression()?;
-                        let object = written_object(member)?;
+                        let holder = self.written_place(member, frame)?;
                         let name = self.member_name(member, frame)?;
-                        let held = self.read(object, frame)?;
-                        let Value::Num(before) = self.member(&held, &name)? else {
+                        let Value::Num(before) = self.held_at(&holder, &name, frame)? else {
                             return None;
                         };
-                        drop(held);
-                        self.write_member(object, name, Value::Num(before + step), frame)?;
+                        self.write_at(&holder, name, Value::Num(before + step), frame)?;
                         (before, before + step)
                     };
                 Some(Value::Num(if update.prefix { after } else { before }))
@@ -1059,9 +1081,9 @@ impl<'a> Run<'a> {
             },
             Value::Keyed(collection) => collection.member(name),
             Value::Instance(instance) => {
-                budget::spend_names(instance.members.len())?;
-                if let Some((_, value)) = instance.members.iter().find(|(known, _)| known == name) {
-                    return Some(value.clone());
+                budget::spend_names(instance.members.borrow().len())?;
+                if let Some(value) = instance.own(name) {
+                    return Some(value);
                 }
                 (!is_inherited(name) && !classes::declares(instance.class, name))
                     .then_some(Value::Undefined)
@@ -1108,9 +1130,19 @@ impl<'a> Run<'a> {
         if matches!(name, "push" | "unshift")
             && !call.optional
             && let Expression::Identifier(array) = member.object()
+            && !self.is_an_instance(array.name.as_str(), frame)
         {
             let args = self.arguments(&call.arguments, frame)?;
             return self.grow(array.name.as_str(), name, args, frame).map(Some);
+        }
+        if !call.optional
+            && !member.optional()
+            && order::changes_an_array(name)
+            && let Some((holder, field)) = self.changing_field(member.object(), frame)?
+            && matches!(holder.own(&field), Some(Value::Arr(_)))
+        {
+            let args = self.arguments(&call.arguments, frame)?;
+            return order::change_array(&holder, &field, name, args).map(Some);
         }
         let Some(object) = self.link(member.object(), frame)? else {
             return Some(None);
@@ -1171,6 +1203,13 @@ impl<'a> Run<'a> {
             Value::Date(time) => builtins::date_method(Some(*time), name, &args),
             Value::Host("Date") => builtins::date_method(None, name, &args),
             Value::Keyed(collection) => collections::method(self, collection, name, &args),
+            // `map.keys().next()`: no other name can ask for the second one.
+            Value::Iterated(passing) if name == "next" && Rc::strong_count(passing) == 1 => {
+                let first = passing.current()?.into_iter().next();
+                let done = Value::Bool(first.is_none());
+                let value = first.unwrap_or(Value::Undefined);
+                Value::object(vec![("value".into(), value), ("done".into(), done)])
+            }
             // `this` is not read, so the first argument is only passed over.
             Value::Func(_) if name == "call" => {
                 self.call(&object, args.into_iter().skip(1).collect())
@@ -1312,20 +1351,18 @@ impl<'a> Run<'a> {
             target => {
                 // `out[key] = value` on an object only this call holds.
                 let member = target.as_member_expression()?;
-                let object = written_object(member)?;
+                let holder = self.written_place(member, frame)?;
                 let name = self.member_name(member, frame)?;
                 let value = if assignment.operator == AssignmentOperator::Assign {
                     self.value(&assignment.right, frame)?
                 } else {
                     let operator = assignment.operator.to_binary_operator()?;
-                    let object = self.read(object, frame)?;
-                    let before = self.member(&object, &name)?;
-                    drop(object);
+                    let before = self.held_at(&holder, &name, frame)?;
                     let right = self.value(&assignment.right, frame)?;
                     binary_value(operator, &before, &right)?
                 };
                 value.fits(1)?;
-                self.write_member(object, name, value.clone(), frame)?;
+                self.write_at(&holder, name, value.clone(), frame)?;
                 Some(value)
             }
         }
@@ -1335,7 +1372,7 @@ impl<'a> Run<'a> {
     fn held(&mut self, name: &str, frame: usize) -> Option<&mut Value<'a>> {
         let (at, slot) = self.find(name, frame)?;
         let scope = self.frames.get_mut(at)?;
-        if scope.lasting {
+        if scope.lasting && !(self.order.running && scope.resets.contains(&name)) {
             return None;
         }
         match &mut scope.names.get_mut(slot)?.1 {
@@ -1345,6 +1382,14 @@ impl<'a> Run<'a> {
     }
 
     fn write(&mut self, name: &str, value: Value<'a>, frame: usize) -> Option<()> {
+        if self.order.running
+            && let Some((at, slot)) = self.find(name, frame)
+            && let Some(scope) = self.frames.get_mut(at)
+            && scope.resets.contains(&name)
+        {
+            scope.names.get_mut(slot)?.1 = Binding::Value(value);
+            return Some(());
+        }
         *self.held(name, frame)? = value;
         Some(())
     }
@@ -1357,6 +1402,9 @@ impl<'a> Run<'a> {
         value: Value<'a>,
         frame: usize,
     ) -> Option<()> {
+        if let Some(holder) = self.changing(object, frame) {
+            return order::change(&holder, name, value);
+        }
         match self.held(object, frame)? {
             Value::Obj(members) if !name.starts_with("__") => {
                 let members = Rc::get_mut(members)?;
@@ -1367,7 +1415,7 @@ impl<'a> Run<'a> {
                 }
             }
             Value::Instance(instance) if !name.starts_with("__") => {
-                let members = &mut Rc::get_mut(instance)?.members;
+                let members = Rc::get_mut(instance)?.members.get_mut();
                 budget::spend_names(members.len())?;
                 match members.iter_mut().find(|(known, _)| *known == name) {
                     Some(slot) => slot.1 = value,
@@ -1632,7 +1680,7 @@ fn function_name<'a>(function: &'a Function<'a>, names: &mut Vec<(&'a str, Bindi
 }
 
 fn class_binding<'a>(class: &'a Class<'a>) -> Binding<'a> {
-    if classes::is_steady(class) {
+    if classes::is_readable(class) {
         Binding::Class(class)
     } else {
         Binding::Unread

@@ -494,3 +494,72 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
         ["h"]
     );
 }
+
+#[test]
+fn a_member_of_a_built_in_field_is_not_the_owners() {
+    let read = |field: &str, call: &str| {
+        let code = format!("class Box {{\n  {field}\n  add(n) {{ {call} }}\n}}\n");
+        let at = code.rfind("add(").unwrap_or_default();
+        built_in_members(Path::new("m.ts"), &code, "add").contains(&at)
+    };
+    for field in [
+        "private seen = new Set<number>();",
+        "private seen: Set<number> = make();",
+        "readonly seen = [];",
+        "seen: number[] = [];",
+        "constructor(private seen: Map<string, number>) {}",
+    ] {
+        assert!(read(field, "this.seen.add(n);"), "{field}");
+    }
+    assert!(read("#seen = new Set();", "this.#seen.add(n);"));
+    for (field, call) in [
+        ("private seen: Box = make();", "this.seen.add(n);"),
+        ("private seen: Box | number[] = [];", "this.seen.add(n);"),
+        ("private seen;", "this.seen.add(n);"),
+        ("private seen = make();", "this.seen.add(n);"),
+        ("seen = new Set();", "seen.add(n);"),
+        ("seen = new Set();", "other.seen.add(n);"),
+        ("seen = new Set();", "this.add(n);"),
+        ("seen = new Set(); f(seen: Box) {}", "this.seen.add(n);"),
+    ] {
+        assert!(!read(field, call), "{field} {call}");
+    }
+}
+
+#[test]
+fn a_test_that_only_makes_an_object_runs_no_other_member() {
+    let runs = |member: &str, body: &str, helper: &str| {
+        let owner = TypeScriptOwner {
+            name: member.to_string(),
+            class_name: Some("Box".to_string()),
+            ..super::super::super::tests::test_owner(member, "src/m.ts")
+        };
+        let judged = PathBuf::from("tests/m.test.ts");
+        let module = format!("export class Box {{\n  {member}(n) {{ return n; }}\n}}\n");
+        let test = format!("import {{ Box }} from '../src/m';\n{body}\n");
+        let sources = HashMap::from([
+            (PathBuf::from("src/m.ts"), module),
+            (PathBuf::from("tests/fill.ts"), helper.to_string()),
+            (PathBuf::from("tests/o.test.ts"), test.clone()),
+            (judged.clone(), test),
+        ]);
+        another_test_may_run_owner(&owner, &[(judged.as_path(), Vec::new())], &sources, None)
+    };
+    let made = "let box: Box;\nbeforeEach(() => { box = new Box(); });";
+    assert!(!runs("add", made, "export const n = 1; // add"));
+    assert!(runs("add", &format!("{made}\nbox.add(1);"), ""));
+    // The language calls these by itself.
+    assert!(runs("toString", made, ""));
+    assert!(runs("add", made, "export const fill = (b) => b.add(3);"));
+    // A name that is worked out may be any member.
+    for call in [
+        "box[member](3);",
+        "box[`${a}d`]?.(3);",
+        "make()[names[0]](3);",
+    ] {
+        assert!(runs("add", &format!("{made}\n{call}"), ""), "{call}");
+    }
+    for call in ["box['take'](3);", "calls[0](3);", "it.each([1])('a', f);"] {
+        assert!(!runs("add", &format!("{made}\n{call}"), ""), "{call}");
+    }
+}

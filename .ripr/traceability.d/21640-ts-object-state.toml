@@ -1,0 +1,34 @@
+# Registers the reading of objects that change (#21640) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::the_calls_before_an_assertion_run_in_order",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::an_earlier_assertion_changes_the_object_too",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::each_test_gets_the_object_its_setup_makes",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_table_runs_the_test_once_for_each_row",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_statement_that_is_not_read_ends_the_reading",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::two_names_for_one_array_are_not_followed_through_a_write",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_change_of_the_object_that_no_assertion_reads_is_named",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::an_edit_that_changes_nothing_is_not_called_unseen",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::the_oldest_entry_of_a_map_leaves_first",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_class_may_name_its_own_push",
+  "crates/ripr/src/analysis/language/typescript/version_run/order_tests.rs::a_check_that_is_not_read_keeps_the_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/size_field_tests.rs::a_flush_that_changes_no_asserted_value_is_weakly_exposed",
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/tests.rs::a_member_of_a_built_in_field_is_not_the_owners",
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions/tests.rs::a_test_that_only_makes_an_object_runs_no_other_member",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/version_run/interpreter/order.rs",
+  "crates/ripr/src/analysis/language/typescript/version_run/unread_checks.rs",
+]
+fixtures = [
+  "fixtures/typescript_object_state_block_not_entered",
+  "fixtures/typescript_object_state_block_entered_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_object_state_block_not_entered",
+  "fixtures/typescript_object_state_block_entered_control",
+]

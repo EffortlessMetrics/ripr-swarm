@@ -37,10 +37,13 @@ mod collections;
 mod facts;
 mod interpreter;
 mod modules;
+#[cfg(test)]
+mod order_tests;
 mod pattern;
 mod test_scope;
 #[cfg(test)]
 mod tests;
+mod unread_checks;
 mod values;
 
 /// The owner before and after the change of one line.
@@ -96,6 +99,7 @@ impl BeforeEdit {
             load,
             allocator,
         )?;
+        before.runs_like(&mut after);
         for file in files {
             let test = test_scope::TestFile::read(file, named, allocator)?;
             test.link(&mut before, load, allocator)?;
@@ -198,6 +202,11 @@ pub(super) struct Unseen {
     /// Built-in globals the reading used; the caller checks that no test
     /// file replaces one.
     pub(super) globals: BTreeSet<&'static str>,
+    /// The tests leave another object behind on each version.
+    pub(super) moved: Option<bool>,
+    /// The parts of each test file that ran statement by statement, beside
+    /// the observed expressions.
+    pub(super) ran: Vec<Vec<Range<u32>>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -244,6 +253,9 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             allocator,
         )?;
         let (mut old, mut new) = (old, new);
+        old.runs_like(&mut new);
+        let mut ran = Vec::new();
+        let mut moved = false;
         if let Some(before) = &owner.before_edit
             && !before
                 .agrees(&owner, path, &files, allocator)
@@ -251,6 +263,10 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         {
             return None;
         }
+        let member = match &owner.class {
+            Some(class) if owner.name == "constructor" => class,
+            _ => &owner.name,
+        };
         for file in &files {
             let named = owner.class.as_ref().unwrap_or(&owner.name);
             let test = test_scope::TestFile::read(file, named, allocator)?;
@@ -260,6 +276,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             for observed in &file.observed {
                 let before = test.values(observed, &mut old, allocator)?;
                 let after = test.values(observed, &mut new, allocator)?;
+                moved |= !old.run.left_alike(&mut new.run);
                 let mut alike = observed.agree(&before, &after);
                 if let (false, Some(very)) = (alike, observed.very_one(&before, &after)) {
                     let before = test.values(&very, &mut old, allocator)?;
@@ -275,6 +292,12 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                     return None;
                 }
             }
+            let parts = std::mem::take(&mut new.run.order.ran).into_iter();
+            let parts: Vec<Range<u32>> = parts.map(|(start, end)| start..end).collect();
+            if new.run.order.stateful && test.may_miss_a_check(&parts, member) {
+                return None;
+            }
+            ran.push(parts);
             test.leaves_alone(&new.run, from)?;
             if !new.imported.is_empty() && !test.mocks_nothing() {
                 return None;
@@ -288,14 +311,19 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         let skipped = new.skips_the_line() && (old.skips_the_line() || old.line_is_empty);
         let example = match separating_call(&mut old, &mut new) {
             Some(example) => example,
-            None if skipped => None,
+            None if skipped || moved => None,
             None => return None,
         };
         if !budget::is_left() {
             return None;
         }
         let globals = old.run.globals.union(&new.run.globals).copied().collect();
-        Some(Unseen { example, globals })
+        Some(Unseen {
+            example,
+            globals,
+            moved: new.run.order.stateful.then_some(moved),
+            ran,
+        })
     })
     .ok()
     .flatten()
@@ -637,6 +665,13 @@ impl<'a> Version<'a> {
         })
     }
 
+    /// Both versions run the tests in order when an object changes in one.
+    fn runs_like(&mut self, other: &mut Self) {
+        let stateful = self.run.order.stateful || other.run.order.stateful;
+        self.run.order.stateful = stateful;
+        other.run.order.stateful = stateful;
+    }
+
     /// Whether the changed line is a whole statement that no call ran.
     fn skips_the_line(&self) -> bool {
         self.run.changed.is_some() && !self.run.changed_ran
@@ -793,7 +828,18 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         let (one, two) = inputs_near(before, &hints, &new.owner, missing, PROBES)?;
         let (other_one, other_two) = inputs_near(after, &hints, &new.owner, missing, PROBES)?;
         let split = move |(before, after)| (split, before, after);
-        single.push(one.into_iter().zip(other_one).map(split));
+        // The tested call itself, on a new object and once more on that one.
+        let itself = new
+            .run
+            .order
+            .stateful
+            .then(|| (before.to_vec(), after.to_vec()));
+        single.push(
+            itself
+                .into_iter()
+                .chain(one.into_iter().zip(other_one))
+                .map(split),
+        );
         if double.len() < PROBES {
             double.extend(two.into_iter().zip(other_two).map(split));
         }
@@ -811,6 +857,11 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             continue;
         };
         if before.same_content(&after) {
+            // The call may still leave another object behind.
+            unwritten |= match (&old.run.order.left, &new.run.order.left) {
+                (Some(before), Some(after)) => !before.may_be_alike(after),
+                _ => false,
+            };
             continue;
         }
         if let (Some(call), Some(before), Some(after)) = (

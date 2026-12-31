@@ -11,9 +11,11 @@ const ADDED: [&str; 4] = [
     "    }",
 ];
 
-/// The `this.flush();` finding of a `Box` whose `add` gains a guarded flush.
+/// The `this.flush();` finding of a `Box` whose `add` gains a guarded flush, for
+/// a test that adds one item.
 fn flush_finding(
     label: &str,
+    max: usize,
     member: &str,
     write: &str,
     flush: &str,
@@ -21,7 +23,7 @@ fn flush_finding(
 ) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     let source = format!(
-        "export class Box {{\n  items: number[] = [];\n  {member}\n  max = 5;\n  add(n: number) {{\n    this.items.push(n);\n{}\n    {write}\n  }}\n  flush() {{ {flush} }}\n}}\n",
+        "export class Box {{\n  items: number[] = [];\n  {member}\n  max = {max};\n  add(n: number) {{\n    this.items.push(n);\n{}\n    {write}\n  }}\n  flush() {{ {flush} }}\n}}\n",
         ADDED.join("\n")
     );
     ts_write_file(&root.join("src/box.ts"), &source)?;
@@ -67,6 +69,7 @@ fn a_field_named_size_or_length_is_not_the_whole_instance() -> Result<(), String
         ] {
             let finding = flush_finding(
                 &format!("measure-field-{name}-{label}"),
+                5,
                 &member,
                 &format!("this.{name} = this.items.length;"),
                 "this.items = [];",
@@ -147,23 +150,58 @@ fn a_flush_that_can_write_the_asserted_state_stays_exposed() -> Result<(), Strin
             "this.items = [];",
             "expect(box['items'].length).toBe(1)",
         ),
-        // No declaration: `size` may measure the instance.
-        (
-            "undeclared",
-            "count = 0;",
-            "this.items = [];",
-            "expect(box.size).toBe(1)",
-        ),
     ] {
         let write = if label == "getter" { "" } else { write };
         let finding = flush_finding(
             &format!("measure-kept-{label}"),
+            1,
             member,
             write,
             flush,
             assertion,
         )?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+    }
+    Ok(())
+}
+
+/// Without the call the assertion reads the same value: one item is below a
+/// bound of five, so the call never runs, or `add` returns before it writes
+/// `size` anyway (#21640).
+#[test]
+fn a_flush_that_changes_no_asserted_value_is_weakly_exposed() -> Result<(), String> {
+    for (label, max, member, flush, assertion) in [
+        (
+            "items",
+            5,
+            "size = 0;",
+            "this.items = [];",
+            "expect(box.items).toEqual([1])",
+        ),
+        (
+            "size",
+            5,
+            "size = 0;",
+            "this.size = 0;",
+            "expect(box.size).toBe(1)",
+        ),
+        (
+            "undeclared",
+            1,
+            "count = 0;",
+            "this.items = [];",
+            "expect(box.size).toBe(1)",
+        ),
+    ] {
+        let finding = flush_finding(
+            &format!("measure-unseen-{label}"),
+            max,
+            member,
+            "this.size = this.items.length;",
+            flush,
+            assertion,
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
     }
     Ok(())
 }
