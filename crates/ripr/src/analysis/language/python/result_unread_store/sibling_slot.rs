@@ -172,3 +172,6 @@ fn hands_itself_on(parameters: &ast::Arguments, body: &[Stmt], methods: &[String
     });
     keeps || mentions != plain_uses
 }
+
+#[cfg(test)]
+mod tests;
