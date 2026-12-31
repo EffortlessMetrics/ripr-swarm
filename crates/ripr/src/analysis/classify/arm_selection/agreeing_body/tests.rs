@@ -1,3 +1,5 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::arm_selection"))]
+
 use super::super::tests::owner;
 use super::ArmBodyChange;
 
