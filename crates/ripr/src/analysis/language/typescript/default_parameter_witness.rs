@@ -72,65 +72,6 @@ pub(crate) fn ts_changed_default_value_witness(
     if params.len() != binding.old_defaults.len() || params.len() != binding.new_defaults.len() {
         return None;
     }
-    first_exact_call(
-        owner,
-        candidates,
-        alias_map,
-        workspace_root,
-        |test, assertion, arguments, expected| {
-            if arguments.len() > binding.change.index
-                || !arguments.iter().all(|argument| {
-                    !argument.contains("...")
-                        && super::unused_default_guard::argument_evaluation_completes(argument)
-                        && is_scalar_literal(argument.trim())
-                })
-                || literal_eval::expected_literal_splits_default_versions(
-                    &owner.file,
-                    &return_expression,
-                    params,
-                    arguments,
-                    &binding.old_defaults,
-                    &binding.new_defaults,
-                    expected,
-                ) != Some(true)
-            {
-                return None;
-            }
-            Some(format!(
-                "The related test `{}` ({}:{}) calls `{}` without `{}` and compares the whole result with `{}`; under literal evaluation the old default `{}` and the new default `{}` make `{}` evaluate to different values, so the exact assertion discriminates the changed default.",
-                test.name,
-                test.file.display(),
-                assertion.line,
-                owner.name,
-                binding.change.name,
-                expected,
-                binding
-                    .old_defaults
-                    .get(binding.change.index)
-                    .and_then(|value| value.as_deref())
-                    .unwrap_or("?"),
-                binding
-                    .new_defaults
-                    .get(binding.change.index)
-                    .and_then(|value| value.as_deref())
-                    .unwrap_or("?"),
-                return_expression,
-            ))
-        },
-    )
-}
-
-/// The first `Some` of `witness` over the exact comparisons of the owner's
-/// whole result with a scalar literal. It gets the call's arguments as written
-/// and the asserted literal, and must itself refuse an argument whose
-/// evaluation can throw or run code.
-pub(super) fn first_exact_call(
-    owner: &TypeScriptOwner,
-    candidates: &[TypeScriptRelatedCandidate<'_>],
-    alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
-    witness: impl Fn(&TypeScriptTest, &TypeScriptAssertion, &[String], &str) -> Option<String>,
-) -> Option<String> {
     let separates = |assertion: &TypeScriptAssertion| {
         matches!(assertion.oracle_kind, OracleKind::ExactValue)
             && assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
@@ -177,19 +118,57 @@ pub(super) fn first_exact_call(
             else {
                 continue;
             };
-            if !observes_imported_owner_result(
-                test,
-                assertion,
-                owner,
-                &receivers,
-                bare_is_owner,
-                &aliases,
-            ) {
+            if arguments.len() > binding.change.index
+                || !arguments.iter().all(|argument| {
+                    !argument.contains("...")
+                        && super::unused_default_guard::argument_evaluation_completes(argument)
+                })
+                || !arguments
+                    .iter()
+                    .all(|argument| is_scalar_literal(argument.trim()))
+                || !observes_imported_owner_result(
+                    test,
+                    assertion,
+                    owner,
+                    &receivers,
+                    bare_is_owner,
+                    &aliases,
+                )
+            {
                 continue;
             }
-            if let Some(found) = witness(test, assertion, &arguments, expected.trim()) {
-                return Some(found);
+            if literal_eval::expected_literal_splits_default_versions(
+                &owner.file,
+                &return_expression,
+                params,
+                &arguments,
+                &binding.old_defaults,
+                &binding.new_defaults,
+                expected.trim(),
+            ) != Some(true)
+            {
+                continue;
             }
+            return Some(format!(
+                "The related test `{}` ({}:{}) calls `{}` without `{}` and compares the whole result with `{}`; under literal evaluation the old default `{}` and the new default `{}` make `{}` evaluate to different values, so the exact assertion discriminates the changed default.",
+                test.name,
+                test.file.display(),
+                assertion.line,
+                owner.name,
+                binding.change.name,
+                expected.trim(),
+                binding
+                    .old_defaults
+                    .get(binding.change.index)
+                    .and_then(|value| value.as_deref())
+                    .unwrap_or("?"),
+                binding
+                    .new_defaults
+                    .get(binding.change.index)
+                    .and_then(|value| value.as_deref())
+                    .unwrap_or("?"),
+                return_expression,
+            ));
         }
     }
     None

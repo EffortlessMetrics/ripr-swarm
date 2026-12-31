@@ -62,7 +62,7 @@ pub(super) fn ts_changed_field_default_witness(
         .iter()
         .map(|binding| binding.name.clone())
         .collect();
-    super::default_parameter_witness::first_exact_call(
+    first_exact_call(
         owner,
         candidates,
         alias_map,
@@ -90,6 +90,80 @@ pub(super) fn ts_changed_field_default_witness(
             })
         },
     )
+}
+
+/// The first `Some` of `witness` over the exact comparisons of the owner's
+/// whole result with a scalar literal. It gets the call's arguments as written
+/// and the asserted literal, and must itself refuse an argument whose
+/// evaluation can throw or run code.
+fn first_exact_call(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    witness: impl Fn(&TypeScriptTest, &TypeScriptAssertion, &[String], &str) -> Option<String>,
+) -> Option<String> {
+    candidates
+        .iter()
+        .filter(|candidate| candidate.relation.uses_oracle())
+        .find_map(|candidate| {
+            let test = candidate.test;
+            let code = ts_mask_literals_and_comments(&test.body_text);
+            if local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+                || code.contains(".resolves")
+                || code.contains(".rejects")
+            {
+                return None;
+            }
+            let receivers =
+                unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+            let bare_is_owner = test.imports_in_file.iter().any(|import| {
+                !import.namespace
+                    && import.local == owner.name
+                    && import.imported.as_deref() == Some(owner.name.as_str())
+                    && import_source_matches_owner(
+                        import,
+                        &test.file,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    )
+            });
+            let aliases = import_alias_owner_locals(test, owner, alias_map, workspace_root);
+            let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+            test.assertions.iter().find_map(|assertion| {
+                let expected = exact_literal(assertion)?;
+                let arguments =
+                    ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)?;
+                if !observes_imported_owner_result(
+                    test,
+                    assertion,
+                    owner,
+                    &receivers,
+                    bare_is_owner,
+                    &aliases,
+                ) {
+                    return None;
+                }
+                witness(test, assertion, &arguments, expected)
+            })
+        })
+}
+
+/// The scalar literal a strict equality compares with.
+fn exact_literal(assertion: &TypeScriptAssertion) -> Option<&str> {
+    let strict = matches!(
+        assertion.matcher.as_str(),
+        "toBe" | "toEqual" | "toStrictEqual"
+    ) || assertion.compares_reference_identity;
+    let expected = assertion.expected_value_or_variant.as_deref()?.trim();
+    (strict
+        && matches!(assertion.oracle_kind, OracleKind::ExactValue)
+        && assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+        && assertion.mock_payload.is_none()
+        && assertion.error_payload.is_none()
+        && is_scalar_literal(expected))
+    .then_some(expected)
 }
 
 /// The literal each name holds for a call with these arguments.
