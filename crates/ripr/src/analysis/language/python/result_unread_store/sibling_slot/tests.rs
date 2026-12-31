@@ -93,11 +93,11 @@ fn attributes_that_lead_back_to_their_object_are_named() -> Result<(), String> {
         ),
         (
             "a property set on the class later",
-            "    x = 1\n\nP.x = property(show)\n",
+            "    x = 1\n\nPart.x = property(show)\n",
             vec!["*"],
         ),
     ] {
-        let classes = module_classes(&format!("class P:\n{class}"));
+        let classes = module_classes(&format!("class Part:\n{class}"));
         let [class] = &classes[..] else {
             return Err(format!("{why}: one class expected"));
         };
