@@ -488,6 +488,19 @@ fn a_kept_result_compared_by_identity_keeps_credit() -> Result<(), String> {
             "  return last;",
             "  return Object.create(last);",
         ),
+        // The edit takes the kept object away: only the old line shows it.
+        (
+            "cache-taken-away",
+            "const cache: Record<number, object> = {};\nexport function client(id: number) {\n  return (cache[id] ??= { id });\n}\n",
+            "  return (cache[id] ??= { id });",
+            "  return { id };",
+        ),
+        (
+            "variable-taken-away",
+            "let last: object;\nexport function client(id: number) {\n  return (last = last ?? { id });\n}\n",
+            "  return (last = last ?? { id });",
+            "  return { id };",
+        ),
     ] {
         let finding = finding_for(label, owner, old, new, test)?;
         assert_eq!(

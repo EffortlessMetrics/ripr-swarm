@@ -132,26 +132,37 @@ fn held_results(body: &str, is_owner_call: impl Fn(&str) -> bool) -> Vec<(&str, 
 
 /// Whether the owner may hand out a result it kept, so that `toBe` between two
 /// of them checks more than the value: a cache, or a name outside the function
-/// that it writes (`client = new Client()`).
+/// that it writes (`client = new Client()`). The edit may be what takes the
+/// cache away, so the replaced line is asked too.
 fn remembers_results(context: &TsPostLadderContext<'_>) -> bool {
     let owner = context.owner;
     let Some(lines) = owner_source_lines(owner, context.workspace_root) else {
         return false;
     };
     let code = ts_mask_literals_and_comments(&lines.join("\n"));
-    let lower = code.to_ascii_lowercase();
+    let old_line = context.old_line_text.unwrap_or_default();
+    let old_line = ts_mask_literals_and_comments(old_line);
+    [&code, &old_line]
+        .into_iter()
+        .any(|version| keeps_a_value(version, &code, owner))
+}
+
+/// Whether `version`, the function `code` or one replaced line of it, reads a
+/// cache or writes a name that the function does not declare.
+fn keeps_a_value(version: &str, code: &str, owner: &TypeScriptOwner) -> bool {
+    let lower = version.to_ascii_lowercase();
     if ["cache", "memo", "??=", "||=", ".get(", ".has("]
         .iter()
         .any(|word| lower.contains(word))
     {
         return true;
     }
-    code.match_indices('=').any(|(at, _)| {
-        if code[at + 1..].starts_with(['=', '>']) {
+    version.match_indices('=').any(|(at, _)| {
+        if version[at + 1..].starts_with(['=', '>']) {
             return false;
         }
         // `total += n` writes `total` too.
-        let before = code[..at].trim_end_matches(['+', '-', '*', '/', '%']);
+        let before = version[..at].trim_end_matches(['+', '-', '*', '/', '%']);
         let before = before.trim_end();
         let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
         let name = before.rsplit(|ch: char| !is_word(ch)).next().unwrap_or("");
@@ -162,8 +173,9 @@ fn remembers_results(context: &TsPostLadderContext<'_>) -> bool {
                 .iter()
                 .any(|word| head.ends_with(word))
             && !owner.params.iter().any(|param| param == name)
-            && !["const ", "let ", "var "]
-                .iter()
-                .any(|word| code.contains(&format!("{word}{name}")))
+            && !["const ", "let ", "var "].iter().any(|word| {
+                let declared = format!("{word}{name}");
+                code.contains(&declared) || version.contains(&declared)
+            })
     })
 }
