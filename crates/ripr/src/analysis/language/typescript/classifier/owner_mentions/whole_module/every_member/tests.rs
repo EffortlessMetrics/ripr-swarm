@@ -101,3 +101,47 @@ fn a_helper_of_another_file_is_read_there() {
     assert!(read("export const runAll = (n: number, m: any) => Object.keys(m).length;").is_empty());
     assert!(read("export { runAll } from './other';").is_empty());
 }
+
+#[test]
+fn a_list_whose_functions_nobody_checks_is_read() {
+    for body in [
+        "expect(Object.values(lib).length).toBe(2);",
+        "expect(Object.values(lib)).toHaveLength(2);",
+        "const all = Object.values(lib);\nexpect(all.length).toBe(2);",
+        "expect(Object.entries(lib).map(([name]) => name)).toEqual(['a']);",
+        "for (const f of Object.values(lib)) expect(typeof f).toBe('function');",
+        "for (const f of Object.values(lib)) expect(f.length).toBe(1);",
+        "for (const f of Object.values(lib)) expect(f(5)).toBeDefined();",
+        "Object.values(lib).forEach((f) => f(5));",
+        "for (const k of Object.keys(lib)) expect(typeof lib[k](5)).toBe('number');",
+        "test.each(Object.values(lib))('%s', (f) => { expect(typeof f).toBe('function'); });",
+        "expect(Object.values(lib).map((f) => f(5))).toEqual([1]);",
+    ] {
+        assert!(!found(body).unread, "{body}");
+    }
+}
+
+#[test]
+fn a_use_that_is_not_followed_is_unread() {
+    for body in [
+        "expect(Object.values(lib).reduce((n, f) => n + f(5), 0)).toBe(2);",
+        "const all = Object.values(lib);\nfor (let i = 0; i < 2; i++) expect(all[i](5)).toBe(1);",
+        "const [first] = Object.values(lib);\nexpect(first(5)).toBe(1);",
+        "expect(Array.from(Object.values(lib), (f) => f(5))).toEqual([1]);",
+        "expect(Object.values(lib).filter((f) => f(5))).toHaveLength(2);",
+        "expect(Object.values(lib).find((f) => f(5))).toBeDefined();",
+        "expect(Object.values(lib).map((f) => f.call(null, 5))).toEqual([1]);",
+        "expect(Object.values(lib).map(run)).toEqual([1]);",
+        "expect(Object.values(lib).map((f, i, all) => all[i](5))).toEqual([1]);",
+        "for (const entry of Object.entries(lib)) expect(entry[1](5)).toBe(1);",
+        "for (const [k, f] of Object.entries(lib)) if (k !== 'a') expect(f(5)).toBe(1);",
+        "for (const f of Object.values(lib)) held.push(f);",
+        "for (const f of Object.values(lib)) check(f);",
+        "const names = Object.keys(lib);\nexpect(lib[names[0]](5)).toBe(1);",
+        "expect(() => { for (const f of Object.values(lib)) if (!f(5)) throw new Error(); }).not.toThrow();",
+        "expect(Object.values(lib)).toEqual([a, b]);",
+        "this is not a test",
+    ] {
+        assert!(found(body).unread, "{body}");
+    }
+}

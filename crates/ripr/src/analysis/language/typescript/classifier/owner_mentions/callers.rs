@@ -546,10 +546,14 @@ impl<'a> HandedOn<'a> {
             // What an unread file declares may be anything.
             !file.unread && names.any(|name| text.words().contains(name))
         };
-        self.files.iter().any(names_one) || calls_any_member(text.code()) || {
+        self.files.iter().any(names_one) || {
             let whole = namespace_names(text.code());
-            runs_members_unnamed(text.code(), &whole)
-                && !calls_of_members(path, text.raw, &whole).calls.is_empty()
+            let any = calls_any_member(text.code(), &[]);
+            calls_any_member(text.code(), &whole)
+                || (any || runs_members_unnamed(text.code(), &whole)) && {
+                    let found = calls_of_members(path, text.raw, &whole);
+                    any && found.unread || !found.calls.is_empty()
+                }
         }
     }
 
@@ -578,8 +582,13 @@ impl<'a> HandedOn<'a> {
             }
             if !file.names.is_empty() {
                 let whole = text.whole_module_names(&file.stems);
-                if !whole.is_empty() && calls_any_member(text.code()) {
-                    return Given::Unread;
+                if !whole.is_empty() && calls_any_member(text.code(), &[]) {
+                    let imported = namespace_names(text.code());
+                    if calls_any_member(text.code(), &imported)
+                        || calls_of_members(path, text.raw, &imported).unread
+                    {
+                        return Given::Unread;
+                    }
                 }
                 if !whole.is_empty() && runs_members_unnamed(text.code(), &whole) {
                     calls.extend(file.called_unnamed(path, text.raw, &whole, sources));
@@ -758,23 +767,25 @@ fn is_passed_on(code: &str, module: &str) -> bool {
 
 /// `code` goes through the members of a loaded module, so it can call one
 /// without its name: `Object.values(m)`, or `m[name](1)` beside
-/// `Object.keys(m)`.
-fn calls_any_member(code: &str) -> bool {
+/// `Object.keys(m)`. The parser reads the uses of the `imported` modules
+/// (`import * as m from ".."`), so they do not count here.
+fn calls_any_member(code: &str, imported: &[String]) -> bool {
     let is_loaded = |module: &str| {
         let module = module.trim_start_matches("await ").trim_start();
         module.starts_with("import(")
             || module.starts_with("require(")
             || first_word(module).is_some_and(|module| {
-                identifier_offsets(code, &module).into_iter().any(|at| {
-                    let after = code.get(at + module.len()..).unwrap_or_default();
-                    let after = after.trim_start();
-                    let statement = after.split([';', '\n']).next().unwrap_or_default();
-                    after.starts_with("from ")
-                        || after.starts_with('=')
-                            && ["import(", "require("]
-                                .iter()
-                                .any(|load| statement.contains(load))
-                })
+                !imported.contains(&module)
+                    && identifier_offsets(code, &module).into_iter().any(|at| {
+                        let after = code.get(at + module.len()..).unwrap_or_default();
+                        let after = after.trim_start();
+                        let statement = after.split([';', '\n']).next().unwrap_or_default();
+                        after.starts_with("from ")
+                            || after.starts_with('=')
+                                && ["import(", "require("]
+                                    .iter()
+                                    .any(|load| statement.contains(load))
+                    })
             })
     };
     let lists = |calls: &[&str]| {

@@ -28,8 +28,8 @@ A loop with a cast, a helper, a copy or a worked out key does not count when:
   arguments;
 - the loop or the helper cannot be read.
 
-`Object.values(lib)` and `Object.entries(lib)` on the plain name keep the older,
-wider rule: any use of them keeps the credit.
+`Object.values(lib)` and `Object.entries(lib)` on the plain name keep the credit
+unless every use of them is read (#23164).
 
 The rule credits no test. It only keeps ripr from withdrawing credit where
 another test may notice the change.
