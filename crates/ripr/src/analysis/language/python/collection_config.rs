@@ -1257,18 +1257,7 @@ impl ConfigFormat {
                 let Ok(document) = toml::from_str::<toml::Table>(text) else {
                     return ConfigCandidate::Unsure;
                 };
-                let rules: Vec<IniRules> = tables
-                    .iter()
-                    .filter_map(|path| toml_table(&document, path))
-                    .map(|table| {
-                        IniRules::from_options(
-                            table
-                                .iter()
-                                .map(|(key, value)| (key.clone(), toml_words(value)))
-                                .collect(),
-                        )
-                    })
-                    .collect();
+                let rules = toml_rules(&document, tables);
                 if rules.is_empty() && !inifile_matches_by_presence(name) {
                     ConfigCandidate::Absent
                 } else {
@@ -1294,21 +1283,29 @@ impl ConfigFormat {
                 let Ok(document) = toml::from_str::<toml::Table>(text) else {
                     return vec![IniRules::unevaluated()];
                 };
-                tables
-                    .iter()
-                    .filter_map(|path| toml_table(&document, path))
-                    .map(|table| {
-                        IniRules::from_options(
-                            table
-                                .iter()
-                                .map(|(key, value)| (key.clone(), toml_words(value)))
-                                .collect(),
-                        )
-                    })
-                    .collect()
+                toml_rules(&document, tables)
             }
         }
     }
+}
+
+/// The pytest sections a TOML document writes. `[tool.pytest.ini_options]`
+/// makes `tool.pytest` a table too: with nothing else in it, that table is not
+/// a second section that leaves `python_files` at its default (#22812).
+fn toml_rules(document: &toml::Table, tables: &[&[&str]]) -> Vec<IniRules> {
+    tables
+        .iter()
+        .filter_map(|path| toml_table(document, path))
+        .filter(|table| table.len() != 1 || !table.contains_key("ini_options"))
+        .map(|table| {
+            IniRules::from_options(
+                table
+                    .iter()
+                    .map(|(key, value)| (key.clone(), toml_words(value)))
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 fn toml_table<'a>(document: &'a toml::Table, path: &[&str]) -> Option<&'a toml::Table> {
