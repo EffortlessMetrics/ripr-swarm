@@ -48,14 +48,13 @@ fn measured_value(operand: &str) -> Option<String> {
     if read.arg_list()?.args().next().is_some() {
         return None;
     }
-    let measured = match read.name_ref()?.text().as_ref() {
+    let measured = match read.name_ref()?.text() {
         "len" | "is_empty" => read.receiver()?,
         "count" => {
             let ast::Expr::MethodCallExpr(parts) = read.receiver()? else {
                 return None;
             };
-            matches!(parts.name_ref()?.text().as_ref(), "chars" | "bytes")
-                .then(|| parts.receiver())??
+            matches!(parts.name_ref()?.text(), "chars" | "bytes").then(|| parts.receiver())??
         }
         _ => return None,
     };
@@ -101,18 +100,13 @@ fn builds_one_text(expression: &ast::Expr) -> Option<()> {
             if matches!(literal.kind(), ast::LiteralKind::String(_)))
     };
     let accepted = match expression {
-        ast::Expr::MacroExpr(call) => {
-            call.macro_call()?.path()?.syntax().text().to_string() == "format"
-        }
+        ast::Expr::MacroExpr(call) => call.macro_call()?.path()?.syntax().text() == "format",
         ast::Expr::MethodCallExpr(call) => {
             is_text(&call.receiver()?)
-                && matches!(
-                    call.name_ref()?.text().as_ref(),
-                    "to_string" | "to_owned" | "into"
-                )
+                && matches!(call.name_ref()?.text(), "to_string" | "to_owned" | "into")
         }
         ast::Expr::CallExpr(call) => {
-            call.expr()?.syntax().text().to_string() == "String::from"
+            call.expr()?.syntax().text() == "String::from"
                 && is_text(&call.arg_list()?.args().next()?)
         }
         expression => is_text(expression),
