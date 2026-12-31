@@ -63,7 +63,6 @@ mod out_parameter_oracle;
 #[path = "output_determinism.rs"]
 mod output_determinism;
 
-// Apart from the list, away from the queued entries beside its place.
 #[path = "named_scope_test_crate.rs"]
 mod named_scope_test_crate;
 
