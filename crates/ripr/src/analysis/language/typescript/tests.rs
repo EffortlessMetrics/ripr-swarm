@@ -24534,3 +24534,6 @@ fn a_long_source_line_is_cut_between_characters() {
         assert!(cut.ends_with("日...") && cut.len() <= 163, "{cut}");
     }
 }
+
+#[cfg(unix)]
+mod linked_root_tests;
