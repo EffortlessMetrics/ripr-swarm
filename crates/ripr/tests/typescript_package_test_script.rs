@@ -182,8 +182,10 @@ fn a_config_of_another_script_does_not_reach_a_node_test_file() -> Result<(), St
         "scripts": scripts,
         "devDependencies": { "vitest": "3.2.4" }
     });
+    std::fs::remove_file(package.join("src/age.test.ts")).map_err(|e| e.to_string())?;
     for (name, text) in [
         ("package.json", manifest.to_string()),
+        ("src/age.test.js", test.to_string()),
         (
             "vitest.lib.ts",
             "export default { test: { include: ['src/**/*.test.ts'] } };\n".to_string(),
@@ -192,7 +194,7 @@ fn a_config_of_another_script_does_not_reach_a_node_test_file() -> Result<(), St
         std::fs::write(package.join(name), text).map_err(|e| e.to_string())?;
     }
     let json = subject.check_json()?;
-    if !json.contains("\"node --test src/age.test.ts\"") || json.contains("vitest run") {
+    if !json.contains("\"node --test src/age.test.js\"") || json.contains("vitest run") {
         return Err(format!("expected Node's runner in: {json}"));
     }
     Ok(())
