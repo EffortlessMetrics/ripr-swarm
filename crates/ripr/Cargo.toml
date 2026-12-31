@@ -617,6 +617,7 @@ test = [
   { name = "rust_unchanged_code_line_edits", path = "tests/rust_unchanged_code_line_edits.rs", test = false },
   { name = "same_line_call_inputs", path = "tests/same_line_call_inputs.rs", test = false },
   { name = "same_name_in_two_packages", path = "tests/same_name_in_two_packages.rs", test = false },
+  { name = "same_type_name_in_two_files", path = "tests/same_type_name_in_two_files.rs", test = false },
   { name = "sarif_uri_identity", path = "tests/sarif_uri_identity.rs", test = false },
   { name = "scanner_path_states", path = "tests/scanner_path_states.rs", test = false },
   { name = "scoped_drill_in", path = "tests/scoped_drill_in.rs", test = false },

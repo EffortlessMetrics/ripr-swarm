@@ -4906,6 +4906,36 @@ owner's call counts, and so does the owner's result passed to the other type's
 method. `let got = 100;` in its place reads nothing of the owner and stays
 refused.
 
+### A type of the same name in another file (#22947)
+
+Two files may each declare a `State` with a method `step`. An assertion that
+calls `step` on the other file's `State` does not observe the changed one,
+although both names match. It is set aside like an assertion on another type
+(#17875) when all of these are read:
+
+- each `State` is a `struct`, `enum` or `union` declared in the same module as
+  its own inherent `impl`, with no `cfg` around either, and the two files differ;
+- the name in the test means the other one: its own file declares it, or one
+  plain `use` names its module path in the same crate or through the library's
+  name. `use super::*` and `use super::State` are followed; any other glob, a
+  rename and an alias are not;
+- every mention of the method name in the assertion is a call on a variant, a
+  record, a constructor that returns the type, or a chain of its methods that
+  return it. A local counts as its one immutable `let`;
+- none of those methods may run the owner, and no trait of the workspace has a
+  method of the name.
+
+A changed `match` arm that no related test enters reads as weak also when
+another function has the method's name (#22961), a method of any other type or a
+free function, provided no trait method has it. Each related test must then be
+read: it holds only plain `let`s and standard assertions, and its calls of the
+name are all on values of the changed method's own type, or all on values of
+another type. A test of the second kind is left out of the question; the inputs
+of the first kind must each select another arm.
+
+Left as before: a `mut` local, a value from a helper or a field, and two types
+of one name in two modules of one file.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
