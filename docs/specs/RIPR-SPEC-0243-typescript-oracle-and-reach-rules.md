@@ -4906,9 +4906,10 @@ recorded on the owner so a test that imports `price`, reads it as a namespace
 member or takes it from a dynamic import does not credit `function price`,
 while `import { raw }` keeps the alias paths, through a barrel too (#19408). An inline
 export (`exports.N = function ..`) is the value of its own slot, so `N` reaches
-it whatever else the file declares (#23588). Not when the file can write the slot
-again: a second `exports.N =` anywhere, `exports[key]`, `exports` handed to a
-call, or a `module.exports =` below the top level.
+it whatever else the file declares (#23588). Not when the file may write the slot
+again: `.N =` stands twice, on any object, or `exports` or `module` stands where
+it can get another name (`const e = exports`, `f(exports)`, `exports[key]`,
+`app = exports = ..`).
 
 **Rule 21. A method decorator that passes the original result through
 lends `exposed` to the decorated method's tests (design decision, #10189).**

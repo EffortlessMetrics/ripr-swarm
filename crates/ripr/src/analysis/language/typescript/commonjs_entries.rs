@@ -273,7 +273,7 @@ fn is_exports_object(object: &Expression<'_>) -> bool {
 /// the masked code (`Object.assign(exports, ...)`, `Object.assign(\n
 /// exports, ...)`, `mixin(target, exports)`), where the callee may write any
 /// slot.
-pub(super) fn exports_object_passed(code: &str) -> bool {
+fn exports_object_passed(code: &str) -> bool {
     code.match_indices("exports").any(|(at, needle)| {
         // `module.exports` is the same object; step back over `module.`.
         let start = code[..at]

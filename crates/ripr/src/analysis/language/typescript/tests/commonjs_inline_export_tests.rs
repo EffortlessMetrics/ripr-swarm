@@ -154,6 +154,24 @@ fn an_inline_export_keeps_its_tests_beside_other_declarations() -> Result<(), St
             format!("{named}\nfunction other() {{\n  return 1;\n}}\n"),
         ),
         ("cjs-slot-arrow", format!("const size = 1;\n\n{arrow}")),
+        (
+            "cjs-slot-module-mark",
+            format!(
+                "Object.defineProperty(exports, '__esModule', {{ value: true }});\nconst size = 1;\n{named}"
+            ),
+        ),
+        (
+            "cjs-slot-script",
+            format!(
+                "const size = 1;\n{named}\nif (require.main === module) {{\n  exports.wide(1);\n}}\n"
+            ),
+        ),
+        (
+            "cjs-slot-whole-before",
+            format!(
+                "function make() {{\n  return 1;\n}}\nexports = module.exports = make;\n{named}"
+            ),
+        ),
     ] {
         assert_eq!(class(label, &source)?, ExposureClass::Exposed, "{label}");
     }
@@ -174,6 +192,32 @@ fn an_inline_export_keeps_its_tests_beside_other_declarations() -> Result<(), St
         (
             "cjs-slot-assigned",
             "function other() {}\nObject.assign(exports, { wide: () => 2 });\n",
+        ),
+        ("cjs-slot-alias", "const e = exports;\ne.wide = () => 2;\n"),
+        (
+            "cjs-slot-module-alias",
+            "const m = module;\nm.exports.wide = () => 2;\n",
+        ),
+        (
+            "cjs-slot-module-taken",
+            "const { exports: e } = module;\nObject.assign(e, { wide: () => 2 });\n",
+        ),
+        ("cjs-slot-this", "this.wide = () => 2;\n"),
+        (
+            "cjs-slot-array",
+            "const other = 1;\n[exports.wide] = [() => 2];\n",
+        ),
+        (
+            "cjs-slot-loop",
+            "const other = 1;\nfor (exports.wide of [() => 2]) ;\n",
+        ),
+        (
+            "cjs-slot-getter",
+            "const get = () => exports;\nget()['wide'] = () => 2;\n",
+        ),
+        (
+            "cjs-slot-defined",
+            "const other = 1;\nObject.defineProperty(exports, 'wide', { value: () => 2 });\n",
         ),
     ] {
         let found = class(label, &format!("{named}\n{tail}"))?;

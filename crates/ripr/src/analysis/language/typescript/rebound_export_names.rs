@@ -133,26 +133,19 @@ pub(super) fn module_rebound_exports(statements: &[Statement<'_>]) -> ModuleRebo
     }
 }
 
-/// Whether one write in the whole file (`code`, masked) fills the export
-/// `slot`: the top-level one that makes its owner. A second write, wherever
-/// it stands, a computed key, `exports` handed to a call and a
-/// `module.exports =` below the top level may each put another value there.
-pub(super) fn slot_is_written_once(statements: &[Statement<'_>], code: &str, slot: &str) -> bool {
-    let named = code
-        .match_indices("exports")
-        .filter_map(|(at, word)| {
-            let rest = code[at + word.len()..].trim_start().strip_prefix('.')?;
-            let rest = rest.trim_start().strip_prefix(slot)?;
-            (!rest.starts_with(super::is_javascript_identifier_char)).then(|| rest.trim_start())
-        })
-        .filter(|rest| {
-            let operator = rest.trim_start_matches(['|', '&', '?', '+']);
-            operator.starts_with('=') && !operator.starts_with("==")
-        })
-        .count();
-    let computed = code
-        .match_indices("exports")
-        .any(|(at, word)| code[at + word.len()..].trim_start().starts_with('['));
+/// Whether one write in the whole file fills the export `slot`: the top-level
+/// one that makes its owner (#23588). `code` is `source` with its strings and
+/// comments blanked, at the same offsets.
+///
+/// Another name for the exported object could write the slot unseen, so each
+/// `exports` and `module` has to stand in a form that is known to make none,
+/// and `.slot =` may stand once, whatever is before it.
+pub(super) fn slot_is_written_once(
+    statements: &[Statement<'_>],
+    source: &str,
+    code: &str,
+    slot: &str,
+) -> bool {
     let whole = statements
         .iter()
         .filter(|statement| {
@@ -161,10 +154,83 @@ pub(super) fn slot_is_written_once(statements: &[Statement<'_>], code: &str, slo
                     if chain_writes(assign, is_module_exports_target)))
         })
         .count();
-    named == 1
-        && !computed
-        && !super::commonjs_entries::exports_object_passed(code)
+    let writes = code
+        .match_indices('.')
+        .filter_map(|(at, _)| after_word(code[at + 1..].trim_start(), slot))
+        .filter(|rest| is_assigned(rest))
+        .count();
+    writes == 1
         && super::commonjs_entries::module_exports_writes_in_text(code) == whole
+        && words(code, "exports").all(|at| exports_makes_no_alias(source, code, at, slot))
+        && words(code, "module").all(|at| {
+            code[at + "module".len()..].trim_start().starts_with('.')
+                // `require.main === module`, `typeof module`
+                || code[..at].trim_end().ends_with("==")
+                || code[..at].trim_end().ends_with("typeof")
+        })
+}
+
+/// Where `word` stands in `code` as a name of its own, not as a member; the
+/// `exports` of `module.exports` counts.
+fn words<'c>(code: &'c str, word: &'static str) -> impl Iterator<Item = usize> + 'c {
+    code.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(move |at| {
+            let before = &code[..*at];
+            let member = before.ends_with('.') && !before.ends_with("module.");
+            !member
+                && !before.ends_with(super::is_javascript_identifier_char)
+                && after_word(&code[*at..], word).is_some()
+        })
+}
+
+/// What follows `word` at the start of `text`, when the name ends there.
+fn after_word<'c>(text: &'c str, word: &str) -> Option<&'c str> {
+    text.strip_prefix(word)
+        .filter(|rest| !rest.starts_with(super::is_javascript_identifier_char))
+        .map(str::trim_start)
+}
+
+fn is_assigned(rest: &str) -> bool {
+    let operator = rest.trim_start_matches(['|', '&', '?', '+']);
+    operator.starts_with('=') && !operator.starts_with("==") && !operator.starts_with("=>")
+}
+
+/// Whether the `exports` at `at` is one of the forms that write another slot,
+/// read one, or are counted elsewhere.
+fn exports_makes_no_alias(source: &str, code: &str, at: usize, slot: &str) -> bool {
+    let rest = code[at + "exports".len()..].trim_start();
+    let before = code[..at].strip_suffix("module.").unwrap_or(&code[..at]);
+    let before = before.trim_end();
+    if let Some(member) = rest.strip_prefix('.') {
+        let Some(rest) = after_word(member.trim_start(), slot) else {
+            return true;
+        };
+        // `[exports.f] = ..` and `for (exports.f of ..)` write it too.
+        return is_assigned(rest)
+            || rest.starts_with(['(', '.'])
+            || before.ends_with('=')
+            || before.ends_with("return");
+    }
+    if is_assigned(rest) {
+        // `exports = module.exports = f`, not `app = exports = ..`.
+        return before
+            .strip_suffix('=')
+            .is_none_or(|before| before.trim_end().ends_with("exports"));
+    }
+    // `Object.defineProperty(exports, "__esModule", ..)`
+    before.ends_with("Object.defineProperty(")
+        && rest.starts_with(',')
+        && source
+            .get(code.len() - rest.len() + 1..)
+            .is_some_and(|name| {
+                let name = name.trim_start();
+                let quote = name.chars().next().filter(|it| matches!(it, '"' | '\''));
+                quote.is_some_and(|quote| {
+                    let name = name[1..].split(quote).next().unwrap_or(slot);
+                    name != slot && !name.contains('\\')
+                })
+            })
 }
 
 /// Whether `assign` or an assignment chained on its right side writes a

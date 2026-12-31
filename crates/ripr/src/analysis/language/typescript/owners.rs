@@ -459,7 +459,7 @@ fn mark_rebound_declarations(
             .filter(|slot| rebound.slots.contains(*slot))
             .filter(|slot| {
                 let code = masked.get_or_insert_with(|| ts_mask_literals_and_comments(source));
-                super::rebound_export_names::slot_is_written_once(body, code, slot)
+                super::rebound_export_names::slot_is_written_once(body, source, code, slot)
             });
         let others = rebound
             .slots
