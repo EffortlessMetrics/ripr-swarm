@@ -86,6 +86,8 @@ mod baseline_edited_by_change;
 mod baseline_owner_opt_out;
 #[path = "baseline_update_config_error.rs"]
 mod baseline_update_config_error;
+#[path = "binary_main_next_step.rs"]
+mod binary_main_next_step;
 #[path = "bitflags_trait_receiver.rs"]
 mod bitflags_trait_receiver;
 #[path = "bitwise_or_return_pin.rs"]

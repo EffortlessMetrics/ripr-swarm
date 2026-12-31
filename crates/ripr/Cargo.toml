@@ -48,6 +48,7 @@ test = [
   { name = "baseline_edited_by_change", path = "tests/baseline_edited_by_change.rs", test = false },
   { name = "baseline_owner_opt_out", path = "tests/baseline_owner_opt_out.rs", test = false },
   { name = "baseline_update_config_error", path = "tests/baseline_update_config_error.rs", test = false },
+  { name = "binary_main_next_step", path = "tests/binary_main_next_step.rs", test = false },
   { name = "bitflags_trait_receiver", path = "tests/bitflags_trait_receiver.rs", test = false },
   { name = "bitwise_or_return_pin", path = "tests/bitwise_or_return_pin.rs", test = false },
   { name = "block_on_async_block_assertions", path = "tests/block_on_async_block_assertions.rs", test = false },

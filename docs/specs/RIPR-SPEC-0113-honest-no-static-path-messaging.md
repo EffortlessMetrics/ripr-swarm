@@ -85,6 +85,16 @@ A registered harness, an evidence file, a test-like attribute, or incomplete
 source inspection withholds this suggestion. The existing classification and
 repair eligibility still govern the finding.
 
+A `no_static_path` finding with either of these two steps whose owner is the
+crate-level `main` of a binary (`src/main.rs`, `src/bin/<name>.rs` or
+`src/bin/<name>/main.rs`) gets `PROGRAM_ENTRY_NEXT_STEP` instead (#23112): a
+test runs a program, it does not call its `main`. The step names a test under
+`tests/` that runs the program, or a move of the changed code into a function.
+The hand-written step and the footer Note say the same, and `explain` prints no
+recipe that calls `main`. When a test of the package already runs the program,
+the subprocess limitation keeps its own step. A binary at another `[[bin]]`
+path keeps the ordinary words.
+
 ### All-no-path disclosure Note (human output)
 
 When all findings in a diff are `no_static_path / infection_unknown /
