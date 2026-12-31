@@ -604,6 +604,15 @@ the pre-edit comparison of the same two operands:
   argument of the call is an integer literal, or a name the test binds once to
   one. The receiver may be borrowed with `&`, not with `&mut`.
 
+The call may share its name with methods of other types (#23400): the receiver
+says which one runs. The owner must then be the one inherent method of the name
+on its type, and no trait may have a method of that name, neither in the index
+nor in a file that a narrowed index leaves out. A glob import inside the test
+keeps the name unread too, because it may bring in another type of that name.
+
+A macro that declares an item under a name it is given (`struct $name`,
+`fn $name`) puts only the names that stand in a macro call in doubt (#23414).
+
 The stored value and the boundary are the ones the new code has. So a row (the
 tuple-field ones above included) is read only when the old text of the owner's
 file, rebuilt from the diff, gives the test the same receiver and the same

@@ -14126,7 +14126,7 @@ tests = [
   "crates/ripr/tests/chain_through_caller.rs::a_package_that_declares_a_name_of_the_chain_cuts_it",
   "crates/ripr/src/analysis/facts/package_scope/tests.rs::declared_names_are_read_from_the_text",
   "crates/ripr/src/analysis/facts/package_scope/tests.rs::a_macro_under_a_standard_name_refuses_the_file",
-  "crates/ripr/src/analysis/facts/package_scope/tests.rs::a_macro_that_declares_a_given_name_refuses_the_file",
+  "crates/ripr/src/analysis/facts/package_scope/tests.rs::a_macro_that_puts_a_name_together_refuses_the_file",
   "crates/ripr/src/analysis/facts/package_scope/tests.rs::a_package_is_held_only_without_a_file_left_out",
   "crates/ripr/src/analysis/facts/package_scope/tests.rs::a_file_that_cannot_be_read_may_declare_anything",
   "crates/ripr/src/analysis/classify/helper_transfer/multi_caller_tests.rs::tests_reaching_two_callers_carry_reach_only",

@@ -1000,8 +1000,10 @@ fn a_struct_that_may_not_be_the_plain_one_is_not_read() -> Result<(), String> {
         format!("#[rewritten]\n{plain}"),
         // Either struct may be the compiled one.
         format!("#[cfg(any())]\n{plain}#[cfg(all())]\n{plain}"),
-        // A macro may declare another one of the name.
-        format!("macro_rules! named {{ ($name:ident) => {{ struct $name; }}; }}\n{plain}"),
+        // A macro declares another one of the name.
+        format!(
+            "macro_rules! named {{ ($name:ident) => {{ pub struct $name; }}; }}\n{plain}pub mod other {{\n    named!(Quota);\n}}\n"
+        ),
         format!("{plain}pub mod other {{ pub struct Quota {{ pub limit: u64 }} }}\n"),
         "pub struct Quota {\n    #[rewritten]\n    pub limit: u64,\n}\n".to_string(),
     ] {

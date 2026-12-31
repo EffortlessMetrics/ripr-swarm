@@ -7,10 +7,14 @@
 //! use, as text: a word after `fn`, `struct` and the like is taken as declared
 //! wherever it stands, which can only refuse a chain.
 
+use super::RustIndex;
 use crate::analysis::committed_source::{CommittedSourceOverlay, current_overlay, with_overlay};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+
+mod given_names;
+pub(in crate::analysis) use given_names::is_given_to_a_macro;
 
 /// Past these limits the left-out files stay unread and every chain stops, as
 /// it did before.
@@ -55,7 +59,22 @@ pub(crate) struct PackageScope {
     left_out: Vec<PathBuf>,
     /// Package roots with at least one file left out.
     partial_packages: BTreeSet<Option<String>>,
-    declared: OnceLock<Option<BTreeSet<String>>>,
+    declared: OnceLock<Option<Declared>>,
+    /// The words of the macro calls in the indexed files.
+    indexed_macro_call_words: OnceLock<BTreeSet<String>>,
+}
+
+/// The names the left-out files declare.
+#[derive(Default)]
+struct Declared {
+    names: BTreeSet<String>,
+    /// Those of a file that also holds the word `trait`: only such a name may
+    /// be a trait's method.
+    beside_a_trait: BTreeSet<String>,
+    /// Whether one has a macro that declares an item under a name it is given,
+    /// and the words of the macro calls the left-out files hold.
+    macro_takes_a_name: bool,
+    macro_call_words: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for PackageScope {
@@ -78,6 +97,7 @@ impl PackageScope {
                 .collect(),
             left_out,
             declared: OnceLock::new(),
+            indexed_macro_call_words: OnceLock::new(),
         }
     }
 
@@ -88,20 +108,45 @@ impl PackageScope {
     }
 
     /// Whether a left-out file declares `name`, or may.
-    pub(crate) fn may_declare(&self, name: &str) -> bool {
+    pub(crate) fn may_declare(&self, name: &str, index: &RustIndex) -> bool {
+        let name = name.trim_start_matches("r#");
+        self.declared().is_none_or(|declared| {
+            declared.names.contains(name) || self.may_be_given(name, declared, index)
+        })
+    }
+
+    /// Whether a left-out file may declare a trait with a method `name`.
+    pub(crate) fn may_declare_in_trait(&self, name: &str, index: &RustIndex) -> bool {
+        let name = name.trim_start_matches("r#");
+        self.declared().is_none_or(|declared| {
+            declared.beside_a_trait.contains(name) || self.may_be_given(name, declared, index)
+        })
+    }
+
+    /// Whether a call hands `name` to a macro that declares what it is given.
+    /// The call may stand in an indexed file.
+    fn may_be_given(&self, name: &str, declared: &Declared, index: &RustIndex) -> bool {
+        declared.macro_takes_a_name
+            && (declared.macro_call_words.contains(name)
+                || self
+                    .indexed_macro_call_words
+                    .get_or_init(|| given_names::indexed_macro_call_words(index))
+                    .contains(name))
+    }
+
+    fn declared(&self) -> Option<&Declared> {
         self.declared
             .get_or_init(|| with_overlay(self.overlay.clone(), || self.read_declared()))
             .as_ref()
-            .is_none_or(|declared| declared.contains(name.trim_start_matches("r#")))
     }
 
     /// `None` when a file cannot be read, when there is too much to read, or
     /// when a macro in one may declare any name or hides a standard macro.
-    fn read_declared(&self) -> Option<BTreeSet<String>> {
+    fn read_declared(&self) -> Option<Declared> {
         if self.left_out.len() > MAX_FILES {
             return None;
         }
-        let mut declared = BTreeSet::new();
+        let mut declared = Declared::default();
         let mut bytes_read = 0;
         for file in &self.left_out {
             let bytes =
@@ -113,8 +158,18 @@ impl PackageScope {
             // A comment between `fn` and the name would stand for the name.
             let source =
                 crate::analysis::language::mask_rust_comments(std::str::from_utf8(&bytes).ok()?);
-            if !collect_declared(&source, &mut declared) {
+            if !collect_declared(&source, &mut declared.names)
+                || source.contains("trait")
+                    && !collect_declared(&source, &mut declared.beside_a_trait)
+            {
                 return None;
+            }
+            declared.macro_takes_a_name |= given_names::declares_a_given_name(&source);
+            if source.contains('!') {
+                given_names::collect_macro_call_words(
+                    &crate::analysis::language::mask_rust_comments_and_strings(&source),
+                    &mut declared.macro_call_words,
+                );
             }
         }
         Some(declared)
@@ -127,9 +182,9 @@ pub(in crate::analysis) fn is_standard_macro(name: &str) -> bool {
 }
 
 /// Adds the names `source` declares; `false` when it defines a macro under a
-/// standard name, a macro that declares a name it is given (`fn $name`,
-/// ``fn [<get_ $name>]``, `fn #name`), or an `include!`, since such a file may
-/// declare anything.
+/// standard name, a macro that puts a name together (``fn [<get_ $name>]``,
+/// `fn #name`), or an `include!`, since such a file may declare anything. A
+/// name a macro is given (`fn $name`) is [`given_names`]'s.
 fn collect_declared(source: &str, declared: &mut BTreeSet<String>) -> bool {
     let mut previous = "";
     let mut before_previous = "";
@@ -151,7 +206,7 @@ fn collect_declared(source: &str, declared: &mut BTreeSet<String>) -> bool {
         let between = source.get(end..start).unwrap_or_default().trim();
         end = start + word.len();
         if DECLARING_WORDS.contains(&keyword)
-            && (between == "$" || between == "#" && previous != "r" || between.starts_with("[<"))
+            && (between == "#" && previous != "r" || between.starts_with("[<"))
             || word == "include" && source[end..].trim_start().starts_with('!')
         {
             return false;

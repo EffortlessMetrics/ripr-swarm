@@ -132,11 +132,17 @@ fn struct_declared_twice_or_shadowed_by_another_item_builds_no_cell() -> Result<
         "type ByteSize = u32;\n",
         "fn ByteSize() {}\n",
         "pub use other::ByteSize;\n",
-        "macro_rules! make { ($n:ident) => { struct $n(u64); }; }\n",
+        "macro_rules! make { ($n:ident) => { struct $n(u64); }; }\nmod other { make!(ByteSize); }\n",
     ] {
         let source = format!("{BASE}{extra}");
         assert_eq!(cell(&source, "ByteSize(1)")?, None, "{extra}");
     }
+    // A macro that nothing calls with the name declares no such type (#23414).
+    let uncalled = format!("{BASE}macro_rules! make {{ ($n:ident) => {{ struct $n(u64); }}; }}\n");
+    assert_eq!(
+        cell(&uncalled, "ByteSize(1)")?,
+        Some("ByteSize(1)".to_string())
+    );
     Ok(())
 }
 

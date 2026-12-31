@@ -64,7 +64,7 @@ fn workspace_tuple_constructor_name_is_unique_uncached(name: &str, index: &RustI
     if index
         .package_scope
         .as_deref()
-        .is_some_and(|scope| scope.may_declare(name))
+        .is_some_and(|scope| scope.may_declare(name, index))
     {
         return false;
     }
