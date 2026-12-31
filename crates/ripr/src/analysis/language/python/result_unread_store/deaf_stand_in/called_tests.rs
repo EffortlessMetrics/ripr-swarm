@@ -1,8 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A changed argument of a call on a mock (#23232; RIPR-SPEC-0238).
 
-use super::super::classify::classify_change_with_source;
-use super::super::owners_tests::{extract_owners, extract_tests};
+use crate::analysis::language::python::classify::classify_change_with_source;
+use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
 use crate::domain::ExposureClass;
 use std::path::Path;
 
@@ -128,6 +128,42 @@ fn any_other_use_of_the_mock_keeps_the_credit() -> Result<(), String> {
             ExposureClass::Exposed,
             "{head} {body}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_argument_that_raises_for_the_tested_value_keeps_the_credit() -> Result<(), String> {
+    for (old, new, passed, class) in [
+        ("n", "n + 1", "1", ExposureClass::WeaklyExposed),
+        ("n", "n + 1", "'a'", ExposureClass::Exposed),
+        ("n[\"a\"]", "n[\"b\"]", "{'a': 1}", ExposureClass::Exposed),
+        ("n", "n[0]", "1", ExposureClass::Exposed),
+        ("n", "n.name", "1", ExposureClass::Exposed),
+        ("n // 2", "n // 0", "1", ExposureClass::Exposed),
+        ("\"%s\" % n", "\"%d\" % n", "'a'", ExposureClass::Exposed),
+        ("n", "m", "1", ExposureClass::Exposed),
+        // A mock takes one more argument, or another name.
+        ("n", "n, 3", "1", ExposureClass::WeaklyExposed),
+        ("n, limit=3", "n, size=3", "1", ExposureClass::WeaklyExposed),
+    ] {
+        let line = format!("    client.send({new})");
+        let source = format!("def f(client, n):\n{line}\n    return True\n");
+        let test = format!(
+            "{MOCK}\nfrom lib import f\n\n\ndef test_a():\n    c = Mock()\n    assert f(c, {passed}) is True\n    assert c.send.called\n"
+        );
+        let found = classify_change_with_source(
+            Path::new("lib.py"),
+            2,
+            &line,
+            Some(&format!("    client.send({old})")),
+            &extract_owners(Path::new("lib.py"), &source),
+            &extract_tests(Path::new("tests/test_lib.py"), &test),
+            Some(&source),
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| "changed line should classify".to_string())?;
+        assert_eq!(found, class, "{old} to {new} with {passed}");
     }
     Ok(())
 }

@@ -1407,8 +1407,6 @@ fn classify_change_for_owner_inner<'a>(
     });
     let fields_apart =
         owner_source.and_then(|source| FieldsApart::of(source, owner, line, old_line_text));
-    let deaf_stand_in =
-        owner_source.and_then(|source| DeafStandIn::of(source, owner, line, old_line_text));
     let changed_local_unread = owner_source.is_some_and(|source| {
         super::dead_local_store::changed_local_rebound_unread(
             source,
@@ -1422,6 +1420,13 @@ fn classify_change_for_owner_inner<'a>(
         super::result_unread_store::UnreadStore::of(source, owner, line, line_text, old_line_text)
             .filter(|store| store.unseen_by(&related_candidates, all_tests, owner, source))
     });
+    let deaf_stand_in = owner_source.and_then(|source| {
+        DeafStandIn::of(source, owner, line, old_line_text)
+            .filter(|stand_in| stand_in.is_passed_by_all(&related_candidates, owner))
+    });
+    // Neither a store that nobody reads nor an argument that nobody reads
+    // moves what a test asserts of the result.
+    let unread_change = unread_store.is_some() || deaf_stand_in.is_some();
     let line_facts = ChangedLineFacts {
         equality_blind,
         guard_entered,
@@ -1483,8 +1488,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
-            deaf_stand_in: deaf_stand_in.as_ref(),
-            unread_store: unread_store.is_some(),
+            unread_store: unread_change,
         },
         SinkAlignmentChange {
             line_text,
@@ -3879,12 +3883,8 @@ fn classify_change_for_owner_inner<'a>(
                     "A strong Python oracle reaches `{}`, but the changed value is replaced before `{}` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
                     owner.name, owner.name
                 )
-            } else if let Some(deaf) = deaf_stand_in.as_ref().filter(|deaf| {
-                related_candidates
-                    .iter()
-                    .any(|candidate| deaf.is_all_of(candidate.test, owner))
-            }) {
-                deaf.missing_summary(&owner.name)
+            } else if let Some(stand_in) = &deaf_stand_in {
+                stand_in.missing_summary(&owner.name)
             } else if let Some(store) = &unread_store {
                 store.missing_summary(&owner.name)
             } else {
@@ -4017,8 +4017,7 @@ fn classify_change_for_owner_inner<'a>(
                 unreturned_field_store,
                 self_returned_fields,
                 fields_apart: fields_apart.as_ref(),
-                deaf_stand_in: deaf_stand_in.as_ref(),
-                unread_store: unread_store.is_some(),
+                unread_store: unread_change,
             },
             SinkAlignmentChange {
                 line_text,
@@ -5131,8 +5130,7 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             fields_apart: fields_apart.as_ref(),
-            deaf_stand_in: deaf_stand_in.as_ref(),
-            unread_store: unread_store.is_some(),
+            unread_store: unread_change,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

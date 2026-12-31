@@ -11,16 +11,16 @@
 //!
 //! The mock answers 5 whatever it is given, so the assertion holds on both
 //! versions. [`DeafStandIn::of`] reads from the owner's source which call
-//! takes the changed argument, and [`DeafStandIn::is_all_of`] whether every
-//! call of the owner in a test passes a stand-in that ignores it
+//! takes the changed argument, and [`DeafStandIn::is_passed_by_all`] whether
+//! every call of the owner in its tests passes a stand-in that ignores it
 //! ([`stand_in`]).
 //!
 //! The change may only be in the arguments of that call, or in a local whose
 //! every read is such an argument. The call has to be made on a parameter
 //! (`c.get(...)`, `get(...)`) or on a field that `__init__` fills from one
-//! (`self.c.get(...)`). Both versions have to pass the same number of
-//! arguments under the same names, and to raise on the same inputs. Anything
-//! else keeps the credit.
+//! (`self.c.get(...)`). Both versions have to raise on the same inputs, and to
+//! pass the same number of arguments under the same names unless a mock takes
+//! them. Anything else keeps the credit.
 
 mod stand_in;
 
@@ -32,7 +32,10 @@ use super::{
     names_in, owner_calls,
 };
 use crate::analysis::language::python::module_constants::{
-    body_bound_names, visit_exprs_in_statements, visit_statements,
+    body_bound_names, mentions_identifier, visit_exprs_in_statements, visit_statements,
+};
+use crate::analysis::language::python::related_tests::{
+    PythonRelatedCandidate, PythonRelationKind,
 };
 use crate::analysis::language::python::sink_alignment::parse_test_function_scope;
 use crate::analysis::language::python::source_facts::parse_module_result;
@@ -52,6 +55,8 @@ pub(in crate::analysis::language::python) struct DeafStandIn {
     callee: String,
     /// Parameters that must hold a number, or one version raises alone.
     numeric: Vec<String>,
+    /// Both versions pass as many arguments under the same names.
+    same_shape: bool,
     /// Functions of the owner's module that call the owner.
     callers: Vec<String>,
 }
@@ -97,13 +102,14 @@ impl DeafStandIn {
             old: &old_source,
         };
         let mut read = Vec::new();
-        let calls = versions
-            .changed_call(body, old_body, &mut read)
-            .map(|call| vec![call])
-            .or_else(|| {
+        let (calls, same_shape) = match versions.changed_call(body, old_body, &mut read) {
+            Some((call, same_shape)) => (vec![call], same_shape),
+            None => {
                 read.clear();
-                versions.calls_given_changed_local(body, old_body, &mut read)
-            })?;
+                let calls = versions.calls_given_changed_local(body, old_body, &mut read)?;
+                (calls, true)
+            }
+        };
         let is_parameter = |name: &str| {
             owner.parameters.iter().any(|p| p.name == name) && count_bindings(body, name) == 0
         };
@@ -154,29 +160,48 @@ impl DeafStandIn {
             paths,
             callee,
             numeric: numeric.into_iter().map(|(name, _)| name).collect(),
+            same_shape,
             callers: callers_of(source, owner),
         })
     }
 
-    /// Whether every call of the owner in `test` gets a stand-in that ignores
-    /// its arguments, and nothing else in the test may see the argument.
-    pub(in crate::analysis::language::python) fn is_all_of(
+    /// Whether every one of the owner's `related` tests passes such a
+    /// stand-in. One that does not may notice the argument, credited or not.
+    pub(in crate::analysis::language::python) fn is_passed_by_all(
         &self,
-        test: &PythonTest,
+        related: &[PythonRelatedCandidate<'_>],
         owner: &PythonOwner,
     ) -> bool {
-        self.ignored_in(test, owner).is_some()
+        related.iter().all(|candidate| {
+            // A test related by file or test name alone never runs the owner
+            // unless it names it.
+            (matches!(
+                candidate.relation,
+                PythonRelationKind::SameStem | PythonRelationKind::TestNameSimilarity
+            ) && !mentions_identifier(&candidate.test.body_text, &owner.name)
+                && !candidate
+                    .test
+                    .replacing_helpers
+                    .iter()
+                    .any(|helper| mentions_identifier(helper, &owner.name)))
+                || self.ignored_in(candidate.test, owner).is_some()
+        })
     }
 
+    /// `Some(())` when every call of the owner in `test` gets a stand-in that
+    /// ignores its arguments, and nothing else in the test may see the
+    /// argument.
     fn ignored_in(&self, test: &PythonTest, owner: &PythonOwner) -> Option<()> {
-        let mentions = super::super::module_constants::mentions_identifier;
         let reached_otherwise = test.replacing_helpers.iter().any(|helper| {
-            mentions(helper, &owner.name)
-                || self.callers.iter().any(|caller| mentions(helper, caller))
+            mentions_identifier(helper, &owner.name)
+                || self
+                    .callers
+                    .iter()
+                    .any(|caller| mentions_identifier(helper, caller))
         }) || self
             .callers
             .iter()
-            .any(|caller| mentions(&test.body_text, caller));
+            .any(|caller| mentions_identifier(&test.body_text, caller));
         if reached_otherwise {
             return None;
         }
@@ -186,6 +211,7 @@ impl DeafStandIn {
             parameters: &parameters,
             body: &body,
             paths: &self.paths,
+            same_shape: self.same_shape,
         };
         let (calls, given) = match &self.held_by {
             Holder::Parameter(name) => {
@@ -229,7 +255,7 @@ impl DeafStandIn {
     /// The missing-check text for tests that pass such a stand-in.
     pub(in crate::analysis::language::python) fn missing_summary(&self, owner: &str) -> String {
         format!(
-            "A strong Python oracle reaches `{owner}`, but the test passes a stand-in for `{callee}` that gives the same answer whatever it is called with, so no assertion on the result of `{owner}` can tell the two versions apart. Add an assertion on the argument `{callee}` receives (with a mock, `assert_called_once_with(...)`).",
+            "A strong Python oracle reaches `{owner}`, but its test passes a stand-in for `{callee}` that gives the same answer whatever it is called with, so no assertion on the result of `{owner}` can tell the two versions apart. Add an assertion on the argument `{callee}` receives (with a mock, `assert_called_once_with(...)`).",
             callee = self.callee
         )
     }
@@ -427,8 +453,14 @@ impl Versions<'_> {
                 == self.old.get(usize::from(old.end())..).map(str::trim_end)
     }
 
-    /// The callee of the innermost call whose arguments hold the whole change.
-    fn changed_call(&self, new: &[Stmt], old: &[Stmt], read: &mut Vec<Read>) -> Option<String> {
+    /// The callee of the innermost call whose arguments hold the whole change,
+    /// and whether both versions pass as many under the same names.
+    fn changed_call(
+        &self,
+        new: &[Stmt],
+        old: &[Stmt],
+        read: &mut Vec<Read>,
+    ) -> Option<(String, bool)> {
         let calls = |body: &[Stmt]| {
             let mut calls = Vec::new();
             visit_exprs_in_statements(body, &mut |expr| {
@@ -444,6 +476,8 @@ impl Versions<'_> {
             .filter_map(|call| {
                 let other = before.iter().find(|other| {
                     other.func.range() == call.func.range()
+                        && Self::text(self.old, other.func.range())
+                            == Self::text(self.new, call.func.range())
                         && self.same_around(call.range(), other.range())
                 })?;
                 Some((call, other))
@@ -451,37 +485,66 @@ impl Versions<'_> {
             .collect();
         pairs.sort_by_key(|(call, _)| call.range().len());
         let (call, other) = pairs.first()?;
-        self.arguments_raise_alike(call, other, read)?;
-        dotted(&call.func)
+        let same_shape = self.arguments_raise_alike(call, other, read)?;
+        Some((dotted(&call.func)?, same_shape))
     }
 
-    /// `Some(())` when both calls pass as many arguments under the same names
-    /// and evaluating them raises on the same inputs.
+    /// Whether both calls pass as many arguments under the same names; `None`
+    /// when evaluating the arguments may raise on one version alone.
     fn arguments_raise_alike(
         &self,
         new: &ast::ExprCall,
         old: &ast::ExprCall,
         read: &mut Vec<Read>,
-    ) -> Option<()> {
-        if new.args.len() != old.args.len() || new.keywords.len() != old.keywords.len() {
-            return None;
-        }
+    ) -> Option<bool> {
         for (value, before) in new.args.iter().zip(&old.args) {
             self.values_raise_alike(value, before, read)?;
         }
-        for (keyword, before) in new.keywords.iter().zip(&old.keywords) {
-            if keyword.arg != before.arg || keyword.arg.is_none() {
-                return None;
+        let mut same_shape = new.args.len() == old.args.len();
+        let mut alone: Vec<&Expr> = new.args.iter().skip(old.args.len()).collect();
+        alone.extend(old.args.iter().skip(new.args.len()));
+        let named = |call: &ast::ExprCall, name: &ast::Identifier| {
+            call.keywords
+                .iter()
+                .position(|other| other.arg.as_ref() == Some(name))
+        };
+        for (one, other, is_new) in [(new, old, true), (old, new, false)] {
+            for keyword in &one.keywords {
+                let name = keyword.arg.as_ref()?;
+                match named(other, name).and_then(|at| other.keywords.get(at)) {
+                    Some(before) if is_new => {
+                        self.values_raise_alike(&keyword.value, &before.value, read)?;
+                    }
+                    Some(_) => {}
+                    None => {
+                        same_shape = false;
+                        alone.push(&keyword.value);
+                    }
+                }
             }
-            self.values_raise_alike(&keyword.value, &before.value, read)?;
         }
-        Some(())
+        // An argument of one version only may not raise at all.
+        for value in alone {
+            let nothing = Expr::Constant(ast::ExprConstant {
+                range: value.range(),
+                value: ast::Constant::None,
+                kind: None,
+            });
+            Self::read_alike(value, &nothing, read)?;
+        }
+        Some(same_shape)
     }
 
     fn values_raise_alike(&self, new: &Expr, old: &Expr, read: &mut Vec<Read>) -> Option<()> {
         if Self::text(self.new, new.range())? == Self::text(self.old, old.range())? {
             return Some(());
         }
+        Self::read_alike(new, old, read)
+    }
+
+    /// `Some(())` when both values raise on the same inputs, once the names
+    /// added to `read` hold what it says.
+    fn read_alike(new: &Expr, old: &Expr, read: &mut Vec<Read>) -> Option<()> {
         let numeric = expressions_raise_alike(old, new)?;
         read.extend(numeric.into_iter().map(|name| (name, true)));
         let names = |expr: &Expr| {
@@ -619,5 +682,7 @@ fn function_of<'a>(
     })
 }
 
+#[cfg(test)]
+mod called_tests;
 #[cfg(test)]
 mod tests;

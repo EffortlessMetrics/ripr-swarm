@@ -1080,7 +1080,6 @@ fn build_behavior_item(
             unreturned_field_store: false,
             self_returned_fields: &[],
             fields_apart: None,
-            deaf_stand_in: None,
             unread_store: false,
         },
     );

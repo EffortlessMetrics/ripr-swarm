@@ -1170,8 +1170,6 @@ pub(super) struct AlignmentSite<'a> {
     pub(super) self_returned_fields: &'a [String],
     /// The result fields a changed constructor argument leaves alone (#21283).
     pub(super) fields_apart: Option<&'a FieldsApart>,
-    /// The call of a parameter that takes the changed argument (#23305).
-    pub(super) deaf_stand_in: Option<&'a super::result_unread_store::deaf_stand_in::DeafStandIn>,
     /// The changed line stores a value that the owner's result cannot carry
     /// and no test reads another way (#17962, [`super::result_unread_store`]).
     pub(super) unread_store: bool,
@@ -1630,7 +1628,6 @@ pub(super) fn sink_alignment_and_rows(
         unreturned_field_store,
         self_returned_fields,
         fields_apart,
-        deaf_stand_in,
         unread_store,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
@@ -2263,11 +2260,6 @@ pub(super) fn sink_alignment_and_rows(
                 || (!owner.decorators.iter().any(|name| name == "async_def")
                     && !owner.term_facts.may_yield()))
     };
-    let given_deaf_stand_in = per_related_test(|unit: &AlignmentUnit<'_>| {
-        deaf_stand_in
-            .zip(unit.test)
-            .is_some_and(|(deaf, test)| deaf.is_all_of(test, owner))
-    });
     let edit_shape = EditShape {
         chosen_lists,
         ..EditShape::of(old_line_text, line_text)
@@ -2288,7 +2280,6 @@ pub(super) fn sink_alignment_and_rows(
         !unit.effect_only
             && helper_owner_supported(unit)
             && fstring_credit_ok(unit)
-            && !given_deaf_stand_in(unit)
             && !fields_apart.is_some_and(|apart| {
                 unit.test.is_some_and(|test| {
                     apart.is_all_read_by(&unit.text, &test.body_text)

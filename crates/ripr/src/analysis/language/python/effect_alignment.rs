@@ -23,10 +23,6 @@ use rustpython_parser::text_size::TextRange;
 
 use std::rc::Rc;
 
-pub(super) mod mock_call_count;
-#[cfg(test)]
-mod mock_call_count_tests;
-
 /// The side effect a changed line writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ChangedEffect {
@@ -1049,18 +1045,7 @@ pub(super) fn test_may_read_effect(
         ChangedEffect::FileWrite { receiver } | ChangedEffect::CallOnParameter { receiver, .. } => {
             // The gate's own question, so a rebuilt receiver's calls count.
             let calls = owner_call_arguments(test, owner, receiver, true);
-            let mut rebuilt = rebuilt_receivers(test, owner);
-            // A mock of which the test reads only that it was called tells no
-            // argument of the call (#23232).
-            if matches!(effect, ChangedEffect::CallOnParameter { .. }) {
-                rebuilt.extend(
-                    calls
-                        .iter()
-                        .filter_map(|(_, argument)| *argument)
-                        .filter(|local| mock_call_count::reads_only_calls(test, owner, local))
-                        .map(str::to_string),
-                );
-            }
+            let rebuilt = rebuilt_receivers(test, owner);
             calls.is_empty()
                 || calls.iter().any(|(end, argument)| {
                     let Some(argument) = argument else {

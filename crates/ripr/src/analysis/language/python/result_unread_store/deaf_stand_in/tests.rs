@@ -103,6 +103,31 @@ fn a_test_that_may_read_the_argument_keeps_its_credit() -> Result<(), String> {
 }
 
 #[test]
+fn another_test_that_may_read_the_argument_keeps_the_credit() -> Result<(), String> {
+    let blind = "c = Mock()\nc.get.return_value = 5\nassert load(c, 1) == 5";
+    for (second, class) in [
+        ("load(Mock(), 2)", ExposureClass::WeaklyExposed),
+        (
+            "c = Mock()\nload(c, 2)\nc.get.assert_called_once_with(2)",
+            ExposureClass::Exposed,
+        ),
+        ("load(real(), 2)", ExposureClass::Exposed),
+    ] {
+        let head = format!(
+            "{MOCK}\n\n\ndef test_b():\n    {}",
+            second.replace('\n', "\n    ")
+        );
+        let source = format!("def load(c, x):\n{}\n", ON_OBJECT.1);
+        assert_eq!(
+            class_of(&source, ON_OBJECT, &head, blind)?,
+            class,
+            "{second}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn the_argument_may_pass_through_a_local_or_a_field() -> Result<(), String> {
     let test = "c = Mock()\nc.get.return_value = 5\nassert load(c, 1) == 5";
     let local = ("    key = x", "    key = x + 1");
@@ -158,6 +183,8 @@ fn a_changed_call_shape_keeps_the_credit() -> Result<(), String> {
     let test = "c = Mock()\nc.get.return_value = 5\nassert load(c, 1) == 5";
     for (old, new) in [
         ("    return c.take(x)", "    return c.get(x)"),
+        // As long as the other name.
+        ("    return c.put(x)", "    return c.get(x)"),
         ("    return c.get(x) + 1", "    return c.get(x)"),
         ("    return c.get(y)", "    return c.get(x)"),
     ] {

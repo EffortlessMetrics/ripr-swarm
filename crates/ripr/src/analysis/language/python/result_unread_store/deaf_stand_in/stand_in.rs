@@ -11,15 +11,14 @@
 //! the argument (`assert_called_with`, `call_args`, a helper that takes the
 //! mock) means it is not ignored. An unknown object is not read as one.
 
-use super::super::super::effect_alignment::mock_call_count::mock_class;
 use super::super::super::exception_variant::builtin_exception_parent;
 use super::super::dotted;
-use crate::analysis::language::python::PythonTest;
 use crate::analysis::language::python::bool_oracle::count_bindings;
 use crate::analysis::language::python::module_constants::{
     visit_exprs_in_statements, visit_statements, walk_expr,
 };
 use crate::analysis::language::python::sink_alignment::argument_names;
+use crate::analysis::language::python::{PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Constant, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 
@@ -30,6 +29,9 @@ pub(super) struct StandIns<'a> {
     /// The attributes from the object to each function that takes the changed
     /// argument.
     pub(super) paths: &'a [Vec<String>],
+    /// Both versions pass as many arguments under the same names. Only a mock
+    /// takes any.
+    pub(super) same_shape: bool,
 }
 
 /// The reads of a mock that show no argument.
@@ -46,50 +48,59 @@ impl StandIns<'_> {
     /// Whether `value`, one of the arguments `given` to the owner, ignores the
     /// arguments of the call at the end of every path.
     pub(super) fn ignore(&self, value: &Expr, given: &[Expr]) -> bool {
-        self.paths.iter().all(|path| {
-            let path: Vec<&str> = path.iter().map(String::as_str).collect();
-            let Expr::Name(local) = value else {
-                return self.ignores(value, &path);
-            };
-            let local = local.id.as_str();
-            if self.parameters.iter().any(|parameter| parameter == local)
-                || count_bindings(self.body, local) != 1
-            {
-                return false;
-            }
-            let mut ignores = false;
-            visit_statements(self.body, &mut |statement| match statement {
-                Stmt::Assign(assign) => {
-                    if let [Expr::Name(target)] = assign.targets.as_slice()
-                        && target.id.as_str() == local
-                    {
-                        ignores = match assign.value.as_ref() {
-                            value @ Expr::Lambda(_) => self.ignores(value, &path),
-                            value => {
-                                self.ignores(value, &path)
-                                    && self.shows_nothing(local, &path, given)
-                            }
-                        };
+        // A test that hands out its locals shows the mock.
+        let mut shown = false;
+        visit_exprs_in_statements(self.body, &mut |expr| {
+            shown |= matches!(expr, Expr::Name(name)
+                if matches!(name.id.as_str(), "locals" | "vars" | "eval" | "exec"));
+        });
+        !shown
+            && self.paths.iter().all(|path| {
+                let path: Vec<&str> = path.iter().map(String::as_str).collect();
+                let Expr::Name(local) = value else {
+                    return self.ignores(value, &path);
+                };
+                let local = local.id.as_str();
+                if self.parameters.iter().any(|parameter| parameter == local)
+                    || count_bindings(self.body, local) != 1
+                {
+                    return false;
+                }
+                let mut ignores = false;
+                visit_statements(self.body, &mut |statement| match statement {
+                    Stmt::Assign(assign) => {
+                        if let [Expr::Name(target)] = assign.targets.as_slice()
+                            && target.id.as_str() == local
+                        {
+                            ignores = match assign.value.as_ref() {
+                                value @ Expr::Lambda(_) => self.ignores(value, &path),
+                                value => {
+                                    self.ignores(value, &path)
+                                        && self.shows_nothing(local, &path, given)
+                                }
+                            };
+                        }
                     }
-                }
-                Stmt::FunctionDef(function) if function.name.as_str() == local => {
-                    ignores = path.is_empty()
-                        && function.decorator_list.is_empty()
-                        && names_none_of(&argument_names(&function.args), |visit| {
-                            visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
-                        });
-                }
-                Stmt::AsyncFunctionDef(function) if function.name.as_str() == local => {
-                    ignores = path.is_empty()
-                        && function.decorator_list.is_empty()
-                        && names_none_of(&argument_names(&function.args), |visit| {
-                            visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
-                        });
-                }
-                _ => {}
-            });
-            ignores
-        })
+                    Stmt::FunctionDef(function) if function.name.as_str() == local => {
+                        ignores = self.same_shape
+                            && path.is_empty()
+                            && function.decorator_list.is_empty()
+                            && names_none_of(&argument_names(&function.args), |visit| {
+                                visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
+                            });
+                    }
+                    Stmt::AsyncFunctionDef(function) if function.name.as_str() == local => {
+                        ignores = self.same_shape
+                            && path.is_empty()
+                            && function.decorator_list.is_empty()
+                            && names_none_of(&argument_names(&function.args), |visit| {
+                                visit_exprs_in_statements(&function.body, &mut |expr| visit(expr));
+                            });
+                    }
+                    _ => {}
+                });
+                ignores
+            })
     }
 
     /// The same for an expression that builds the object, `path` being what is
@@ -97,12 +108,13 @@ impl StandIns<'_> {
     fn ignores(&self, value: &Expr, path: &[&str]) -> bool {
         match value {
             Expr::Lambda(lambda) => {
-                path.is_empty()
+                self.same_shape
+                    && path.is_empty()
                     && names_none_of(&argument_names(&lambda.args), |visit| {
                         walk_expr(&lambda.body, &mut |expr| visit(expr));
                     })
             }
-            Expr::Call(call) if mock_class(self.test, &call.func).is_some() => {
+            Expr::Call(call) if is_mock_class(self.test, &call.func) => {
                 // `Mock(Client)`: the class it copies the attributes of.
                 call.args.len() <= 1
                     && call.args.iter().all(|value| dotted(value).is_some())
@@ -283,4 +295,34 @@ fn answers_from_a_list(value: &Expr) -> bool {
         Expr::Call(call) => is_exception(&call.func),
         value => is_exception(value),
     }
+}
+
+/// Whether `callee` names one of the three mock classes of `unittest.mock`.
+fn is_mock_class(test: &PythonTest, callee: &Expr) -> bool {
+    let Some(callee) = expr_full_name(callee) else {
+        return false;
+    };
+    let (module, class) = callee.rsplit_once('.').unwrap_or(("", &callee));
+    if !matches!(class, "Mock" | "MagicMock" | "AsyncMock") {
+        return false;
+    }
+    let first = callee.split('.').next().unwrap_or(&callee);
+    let mut bound = test.imports.iter().filter(|import| {
+        import.alias == first || import.alias.is_empty() && import.imported == first
+    });
+    let (Some(import), None) = (bound.next(), bound.next()) else {
+        return false;
+    };
+    !test.constant_rebinding.module_rebinds(first)
+        && match module {
+            "" => {
+                import.imported == class
+                    && matches!(import.source_module.as_str(), "unittest.mock" | "mock")
+            }
+            "mock" => {
+                import.imported == "mock"
+                    && matches!(import.source_module.as_str(), "unittest" | "")
+            }
+            _ => false,
+        }
 }

@@ -1819,17 +1819,22 @@ A test whose stand-in ignores the changed argument earns no credit either
 5`, `load(c, 1) == 5` holds whatever `load` passes to `c.get`. The change is
 in the arguments of one call, or in a local that only such calls take. The call
 is made on a parameter of the owner (`c.get(..)`, `get(..)`) or on a field that
-`__init__` fills from one (`self.c.get(..)`). Both versions pass as many
-arguments under the same names and raise on the same inputs. Every call of the
-owner in the test must get, written out in that test:
+`__init__` fills from one (`self.c.get(..)`), and it does not matter whether the
+owner returns its answer (#23232). Both versions raise on the same inputs:
+`n["a"]` made `n["b"]` keeps the credit, and `n + 1` needs a number from every
+call of the test. In every related test, each call of the owner must get,
+written out in that test:
 
 - a `Mock`, `MagicMock` or `AsyncMock` of `unittest.mock` whose called function
   has no `side_effect` but a list of answers or a built-in exception;
-- a `lambda` or local function that names none of its parameters; or
+- a `lambda` or local function that names none of its parameters, when both
+  versions pass as many arguments under the same names; or
 - a `SimpleNamespace` that holds one of these.
 
-A mock whose arguments the test may read (`assert_called_with`, `call_args`,
-`mock_calls`, a helper that takes it) keeps the credit, as does any other
+Of a mock the test may read `called`, `call_count`, `assert_called()`,
+`assert_called_once()`, `assert_not_called()` and `return_value`. One whose
+arguments it may read (`assert_called_with`, `call_args`, `mock_calls`, a helper
+that takes it) keeps the credit, as does any other
 object, a fixture, and a class of the test file.
 
 The two owner-name branches and the `alias` branch read the name only in
@@ -2474,16 +2479,6 @@ mutant calibrates the rule; ripr reports only the static shape.
       statement (it carries a comment or assigns the result) cannot be
       compared and does not credit; a call to another callee, or a line
       with no old counterpart, does.
-      A check of the call's result beside it earns no credit either
-      (`effect_alignment/mock_call_count.rs`, #23232) when the result cannot
-      carry the changed argument (#17962) and the test reads only that the
-      mock was called: `L` is bound once, to `Mock()`, `MagicMock()` or
-      `AsyncMock()` of `unittest.mock` without arguments, and is otherwise
-      only an argument of the owner's call, `L.m.assert_called_once()`,
-      `L.m.assert_called()`, `L.m.assert_not_called()`, `L.m.called`,
-      `L.m.call_count` or the target of `L.m.return_value = ..`. Any other use
-      (`call_args`, `side_effect`, `spec`, a helper `L` is handed to) keeps
-      the credit.
     - `self.a = ...` or an augmented assignment in a method owner:
       `L.a`, where `L` is a local bound to the owner's class whose
       method the test calls (rule 9's bound receiver).
