@@ -19,6 +19,9 @@
 
 use super::*;
 
+mod advice;
+pub(crate) use advice::ts_boundary_throw_argument;
+
 /// Matchers that assert only that the call throws (or rejects).
 const THROW_MATCHERS: [&str; 2] = ["toThrow", "toThrowError"];
 

@@ -16862,6 +16862,14 @@ fn classify_resolved_owner_once(
     }
     if probe_shape.family == ProbeFamily::Predicate
         && context.single_line_replacement
+        && !missing_discriminators.is_empty()
+        && let Some(argument) =
+            old_line_text.and_then(|old| ts_boundary_throw_argument(owner, line_text, (line, old)))
+    {
+        evidence.push(format!("typescript_boundary_throws: toThrow({argument})"));
+    }
+    if probe_shape.family == ProbeFamily::Predicate
+        && context.single_line_replacement
         && let [missing] = missing_discriminators.as_slice()
         && let Some(old) = old_line_text
         && let Some(keyword) = ts_boundary_keyword_for_change(

@@ -369,6 +369,33 @@ pub(super) fn is_value_comparison(shape: &str) -> bool {
     matches!(matcher_parts(shape), Some((_, Matcher::ToBe, _)))
 }
 
+/// The check that `shape`'s call throws, for a call that throws where a value
+/// comparison was planned (#21886). `argument` is what `toThrow` takes. `None`
+/// unless `shape` compares the value of one call that `is_call` accepts.
+pub(super) fn throw_check(
+    shape: &str,
+    style: AssertionStyle,
+    argument: &str,
+    is_call: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let (value, Matcher::ToBe, _) = matcher_parts(shape)? else {
+        return None;
+    };
+    let value = value.trim();
+    if !is_call(value) {
+        return None;
+    }
+    let thunk = throwing_function(value);
+    Some(match style {
+        AssertionStyle::Matcher => format!("expect({thunk}).toThrow({argument})"),
+        // AVA compares the whole message, which `argument` is.
+        AssertionStyle::Ava if is_string_literal(argument) => {
+            format!("t.throws({thunk}, {{ message: {argument} }})")
+        }
+        _ => respell(&format!("expect({value}).toThrow({argument})"), style),
+    })
+}
+
 /// The placeholder ripr writes where the reader fills in the expected value.
 const EXPECTED_PLACEHOLDER: &str = "expected";
 

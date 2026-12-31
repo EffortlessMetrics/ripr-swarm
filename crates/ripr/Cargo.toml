@@ -596,6 +596,7 @@ test = [
   { name = "typescript_block_comment_line_structure", path = "tests/typescript_block_comment_line_structure.rs", test = false },
   { name = "typescript_bom_source", path = "tests/typescript_bom_source.rs", test = false },
   { name = "typescript_boolean_projection", path = "tests/typescript_boolean_projection.rs", test = false },
+  { name = "typescript_boundary_throw_repair", path = "tests/typescript_boundary_throw_repair.rs", test = false },
   { name = "typescript_callback_argument", path = "tests/typescript_callback_argument.rs", test = false },
   { name = "typescript_class_field_initializer", path = "tests/typescript_class_field_initializer.rs", test = false },
   { name = "typescript_class_source_prototype_writes", path = "tests/typescript_class_source_prototype_writes.rs", test = false },
