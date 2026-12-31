@@ -1565,6 +1565,34 @@ fn a_stub_in_its_file_names_no_repair_start() -> Result<(), String> {
         // Control: before the write the start is named.
         let before = stub(&[])?;
         assert!(before.contains("Next repair: "), "{before}");
+        assert!(!before.contains("first: the repair starts"), "{before}");
+
+        // The start refuses uncommitted work in the code or in its test file,
+        // so the command comes with the files to commit.
+        for dirty in ["src/lib.rs", target] {
+            let text =
+                std::fs::read_to_string(root.join(dirty)).map_err(|error| error.to_string())?;
+            write(dirty, &format!("{text}\n// edited\n"))?;
+            let human = stub(&[])?;
+            let commit = format!(
+                "Commit `{dirty}` first: the repair starts only from committed files.\nNext repair: "
+            );
+            assert!(human.contains(&commit), "{human}");
+            let json: serde_json::Value =
+                serde_json::from_str(&stub(&["--json"])?).map_err(|error| error.to_string())?;
+            let next = &json["next_repair"];
+            assert_eq!(
+                next["uncommitted_files"],
+                serde_json::json!([dirty]),
+                "{json}"
+            );
+            let seam = json["seam_id"].as_str().ok_or("a seam id")?;
+            let start = run(&["repair", "--seam-id", seam, "--phase", "before"])?;
+            let refusal = String::from_utf8_lossy(&start.stderr).into_owned();
+            assert!(!start.status.success(), "{refusal}");
+            assert!(refusal.contains(dirty), "{refusal}");
+            git(&streams, &root, &["checkout", "-q", "--", dirty])?;
+        }
 
         for (pass, extra) in [("written", &["--write"][..]), ("already present", &[][..])] {
             let human = stub(extra)?;
