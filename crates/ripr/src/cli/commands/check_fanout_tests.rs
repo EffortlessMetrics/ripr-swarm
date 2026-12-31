@@ -213,6 +213,7 @@ fn fanout_refuses_input_mutations_at_the_native_analysis_boundary() -> Result<()
             &config,
             crate::app::AnalysisProgressScope::Diff,
             Some(&sink),
+            false,
         )
         .map_err(|e| e.to_string())?;
         sink.result

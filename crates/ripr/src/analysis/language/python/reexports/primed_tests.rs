@@ -41,6 +41,7 @@ fn primed_star_answers_match_the_lazy_reader() {
         source_of,
         declared: HashMap::new(),
         bodies: HashMap::new(),
+        dynamic: HashMap::new(),
         primed: HashMap::new(),
     };
     let mut lazy = fresh();

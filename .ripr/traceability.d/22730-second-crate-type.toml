@@ -1,0 +1,11 @@
+# A second workspace crate may re-export the changed method's type (#22730).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_second_crate_type.rs::a_method_of_a_type_a_second_crate_hands_on_is_credited",
+  "crates/ripr/tests/rust_second_crate_type.rs::a_type_that_may_be_another_one_gives_no_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/call_identity.rs",
+  "crates/ripr/src/analysis/classify/context.rs",
+]

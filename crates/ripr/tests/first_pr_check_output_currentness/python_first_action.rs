@@ -877,6 +877,16 @@ fn nested_python_verify_keeps_its_project_directory() -> Result<(), Box<dyn std:
 
 #[cfg(feature = "lang-typescript")]
 fn scoped_ledger(root: &Path, name: &str, file: &str) -> Result<(), Box<dyn std::error::Error>> {
+    scoped_ledger_checked_as(root, root, name, file)
+}
+/// The check names the checkout as `check_root`; the ledger names it `.`.
+#[cfg(feature = "lang-typescript")]
+fn scoped_ledger_checked_as(
+    root: &Path,
+    check_root: &Path,
+    name: &str,
+    file: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     let check = format!("target/{name}-check.json");
     fs::create_dir_all(root.join("target"))?;
     fs::write(
@@ -886,7 +896,7 @@ fn scoped_ledger(root: &Path, name: &str, file: &str) -> Result<(), Box<dyn std:
             &[
                 "check",
                 "--root",
-                text(root)?,
+                text(check_root)?,
                 "--base",
                 "HEAD~1",
                 "--committed",
@@ -933,7 +943,14 @@ fn moved_guidance(root: &Path, ledger: &str, base: &str) -> Result<(), String> {
 }
 #[cfg(feature = "lang-typescript")]
 fn mixed_fixture() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    mixed_fixture_checked_as(|root| Ok(root.to_path_buf()))
+}
+#[cfg(feature = "lang-typescript")]
+fn mixed_fixture_checked_as(
+    spell: impl Fn(&Path) -> std::io::Result<std::path::PathBuf>,
+) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let root = fixture()?;
+    let check_root = spell(&root)?;
     let package = root.join("web/packages/price app");
     let template = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/typescript_vitest_renamed_import_off_boundary/input");
@@ -958,8 +975,13 @@ fn mixed_fixture() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
         fs::read_to_string(&py)?.replace("total > 100", "total >= 100"),
     )?;
     git(&root, &["commit", "-qam", "change both boundaries"])?;
-    scoped_ledger(&root, "ts", "web/packages/price app/src/price.ts")?;
-    scoped_ledger(&root, "py", "calculator.py")?;
+    scoped_ledger_checked_as(
+        &root,
+        &check_root,
+        "ts",
+        "web/packages/price app/src/price.ts",
+    )?;
+    scoped_ledger_checked_as(&root, &check_root, "py", "calculator.py")?;
     fs::rename(package, root.join("relocated"))?;
     moved_guidance(&root, "target/ts.json", "HEAD~1")?;
     Ok(root)
@@ -1027,6 +1049,40 @@ fn moved_typescript_package_does_not_hide_current_python_gap()
     assert!(stale["commands"]["verify"].is_null());
     assert!(panel.contains("- Status: `stale`"));
     assert!(!panel.contains("pytest"));
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+/// #19665: the check and the ledger can record one checkout under two names,
+/// which is what a Windows short name such as `RUNNER~1` produces.
+#[cfg(all(feature = "lang-typescript", unix))]
+#[test]
+fn mixed_guidance_accepts_a_check_made_through_a_symlink() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = mixed_fixture_checked_as(|root| {
+        let alias = root.with_extension("alias");
+        std::os::unix::fs::symlink(root, &alias)?;
+        Ok(alias)
+    })?;
+    let ledger = read(&root, "target/ts.json")?;
+    assert_ne!(ledger["input_root"], ledger["root"], "{ledger}");
+    ripr(
+        &root,
+        &[
+            "first-action",
+            "--root",
+            ".",
+            "--pr-guidance",
+            "target/moved.json",
+            "--gap-ledger",
+            "target/py.json",
+        ],
+    )?;
+    let action = read(&root, FIRST)?;
+    assert_eq!(action["status"], "actionable", "{action}");
+    let expected = &read(&root, "target/py.json")?["records"][0]["canonical_gap_id"];
+    assert_eq!(&action["selected"]["canonical_gap_id"], expected);
+    fs::remove_file(root.with_extension("alias"))?;
     fs::remove_dir_all(root)?;
     Ok(())
 }

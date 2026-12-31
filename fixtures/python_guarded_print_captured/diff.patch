@@ -1,0 +1,12 @@
+diff --git a/app/scan.py b/app/scan.py
+index 1111111..2222222 100644
+--- a/app/scan.py
++++ b/app/scan.py
+@@ -2,6 +2,6 @@ def check(names):
+     status = 0
+     for name in names:
+         if name.endswith(".key"):
+-            print(f"Rejected {name}")
++            print(f"Refused {name}")
+             status = 1
+     return status

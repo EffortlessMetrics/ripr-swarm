@@ -53,11 +53,25 @@ pub(crate) enum Product {
     LocalAssertionPins,
     ModuleDeclarationGate,
     OwnerMatchArms,
+    /// Whole-body `match` layout for arm selection (#20763).
+    OwnerMatchLayout,
     ClosedOwnerRead,
     ExitRecordTypes,
     ScalarReturnExits,
     ReturnsLeaveTheFunction,
     ModuleStaticsByFn,
+    /// The statements a `cfg` gates inside one function (#8629).
+    CfgGatedStatements,
+    /// Keyed by the names of the helper's nested functions (#8629).
+    InertNestedFns,
+    /// Whether a helper defers code past the await that runs it (#8629).
+    HelperDefersCode,
+    /// Keyed by the helper's name beside the test's text (#8629).
+    AwaitedMentions,
+    /// The parameters a helper may call as opaque values (#8629).
+    OpaqueCallableParams,
+    /// Keyed by the helper's called parameters (#8629).
+    LendableNames,
     /// Keyed by the declaring file's directories beside its source (#20592).
     LibraryModulePaths,
     /// Whether source text may splice items the scan does not read (#22322).
@@ -97,11 +111,18 @@ impl Product {
             Self::LocalAssertionPins => "local_assertion_pins",
             Self::ModuleDeclarationGate => "module_declaration_gate",
             Self::OwnerMatchArms => "owner_match_arms",
+            Self::OwnerMatchLayout => "owner_match_layout",
             Self::ClosedOwnerRead => "closed_owner_read",
             Self::ExitRecordTypes => "exit_record_types",
             Self::ScalarReturnExits => "scalar_return_exits",
             Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
             Self::ModuleStaticsByFn => "module_statics_by_fn",
+            Self::CfgGatedStatements => "cfg_gated_statements",
+            Self::InertNestedFns => "inert_nested_fns",
+            Self::HelperDefersCode => "helper_defers_code",
+            Self::AwaitedMentions => "awaited_mentions",
+            Self::OpaqueCallableParams => "opaque_callable_params",
+            Self::LendableNames => "lendable_names",
             Self::LibraryModulePaths => "library_module_paths",
             Self::SourceMaySpliceItems => "source_may_splice_items",
             Self::CargoMetadataProbe => "cargo_metadata_probe",
