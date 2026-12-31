@@ -456,6 +456,7 @@ fn assert_tail_not_exposed(lib: &str, patch: &str, line: usize) -> Result<(), St
 /// #14815 review F1: swapping two modules that each hold a `fn f` pairs the
 /// unchanged header across them, so the removed `-x` inside the current
 /// `b::f` span came from `a::f`. `b::f` returned `x` on both sides.
+/// The old text says `x + 0`: a pure swap reports nothing.
 #[test]
 fn a_same_name_function_swapped_between_modules_is_not_exposed() -> Result<(), String> {
     let lib = "pub mod b {
@@ -495,7 +496,7 @@ index 1111111..2222222 100644
 -pub mod b {
 +pub mod a {
      pub fn f(x: i32) -> i32 {
--        x
+-        x + 0
 +        -x
      }
  }
@@ -506,6 +507,7 @@ index 1111111..2222222 100644
 
 /// Swapping which of two same-name functions is compiled (`#[cfg]` moved
 /// between them) leaves the compiled `f` returning `x` on both sides.
+/// The old text says `x + 0`: a pure swap reports nothing.
 #[test]
 fn a_cfg_swapped_same_name_function_is_not_exposed() -> Result<(), String> {
     let lib = "#[cfg(not(any()))]
@@ -542,7 +544,7 @@ index 1111111..2222222 100644
 -#[cfg(not(any()))]
 +#[cfg(any())]
  pub fn f(x: i32) -> i32 {
--    x
+-    x + 0
 +    -x
  }
 \x20
@@ -551,6 +553,7 @@ index 1111111..2222222 100644
 }
 
 /// The same swap through the enclosing module's `#[cfg]`.
+/// The old text says `x + 0`: a pure swap reports nothing.
 #[test]
 fn an_ancestor_cfg_swap_is_not_exposed() -> Result<(), String> {
     let lib = "#[cfg(not(any()))]
@@ -594,7 +597,7 @@ index 1111111..2222222 100644
 +#[cfg(any())]
  pub mod m {
      pub fn f(x: i32) -> i32 {
--        x
+-        x + 0
 +        -x
      }
  }
