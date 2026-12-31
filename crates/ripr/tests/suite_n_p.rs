@@ -28,6 +28,8 @@ mod neutral_state_operand_pin;
 mod new_test_proposal_attempt;
 #[path = "next_action_conformance.rs"]
 mod next_action_conformance;
+#[path = "no_implicit_prelude_module.rs"]
+mod no_implicit_prelude_module;
 #[path = "no_rust_diff_reads_no_rust.rs"]
 mod no_rust_diff_reads_no_rust;
 #[path = "non_ascii_called_path_check.rs"]

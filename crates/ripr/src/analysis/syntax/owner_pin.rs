@@ -1833,6 +1833,30 @@ fn macro_binding_sites_in_tree(
     // answered once per scan from the collected modules instead of a walk of
     // the whole tree per glob.
     let out_of_line_modules_resolved = std::cell::OnceCell::new();
+    // Whether every out-of-line module of this file resolves to an indexed
+    // file. `modules` holds every module of this file's tree in the same
+    // preorder.
+    let modules_resolved = || {
+        *out_of_line_modules_resolved.get_or_init(|| {
+            binding_free
+                .modules
+                .iter()
+                .cloned()
+                .filter_map(ast::Module::cast)
+                .filter(|module| module.item_list().is_none())
+                .all(|module| {
+                    module
+                        .mod_token()
+                        .zip(module.name())
+                        .is_some_and(|(token, name)| {
+                            let line = lines
+                                .get_or_init(|| LineIndex::new(source))
+                                .line(token.text_range().start());
+                            module_resolved(line, &format!("mod {};", name.text()))
+                        })
+                })
+        })
+    };
     let queries_logging = trusted
         .iter()
         .any(|name| LEVELED_LOGGING_MACROS.contains(name));
@@ -2022,11 +2046,18 @@ fn macro_binding_sites_in_tree(
                 .iter()
                 .any(|token| token.text().trim_start_matches("r#") == "no_implicit_prelude")
             {
-                ambiguous.extend(all(
-                    line_of(node),
-                    MacroBindingKind::NoImplicitPrelude,
-                    true,
-                ));
+                // It holds for the module that carries it and the modules
+                // below, all of them this file's own or its descendants
+                // (#23308).
+                let confined = modules_resolved();
+                ambiguous.extend(
+                    all(line_of(node), MacroBindingKind::NoImplicitPrelude, true)
+                        .into_iter()
+                        .map(|(name, mut site)| {
+                            site.module_local = confined;
+                            (name, site)
+                        }),
+                );
                 continue;
             }
             if words
@@ -2485,30 +2516,7 @@ fn macro_binding_sites_in_tree(
                         // every out-of-line declaration must resolve to an
                         // indexed file; one that does not may lead to a test
                         // the module edges cannot place beneath this file.
-                        let confined = private
-                            && *out_of_line_modules_resolved.get_or_init(|| {
-                                // `modules` holds every module of this
-                                // file's tree in the same preorder.
-                                binding_free
-                                    .modules
-                                    .iter()
-                                    .cloned()
-                                    .filter_map(ast::Module::cast)
-                                    .filter(|module| module.item_list().is_none())
-                                    .all(|module| {
-                                        module.mod_token().zip(module.name()).is_some_and(
-                                            |(token, name)| {
-                                                let line = lines
-                                                    .get_or_init(|| LineIndex::new(source))
-                                                    .line(token.text_range().start());
-                                                module_resolved(
-                                                    line,
-                                                    &format!("mod {};", name.text()),
-                                                )
-                                            },
-                                        )
-                                    })
-                            });
+                        let confined = private && modules_resolved();
                         ambiguous.extend(
                             all(line, MacroBindingKind::ForeignGlob(path), private)
                                 .into_iter()

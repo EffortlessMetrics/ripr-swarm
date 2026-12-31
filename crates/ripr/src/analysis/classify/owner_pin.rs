@@ -3830,7 +3830,8 @@ struct WorkspaceMacroSiteIndex {
 }
 
 /// What one file's private file-level foreign globs bind (a `use` without
-/// visibility is visible in its module and the modules declared beneath it).
+/// visibility is visible in its module and the modules declared beneath it),
+/// or its `no_implicit_prelude` takes away.
 #[derive(Clone, Debug, Default)]
 struct ModuleLocalBinding {
     /// The crate roots the file routes to as a crate-local site, or `None`
@@ -3841,6 +3842,9 @@ struct ModuleLocalBinding {
     names: BTreeSet<String>,
     /// The earliest sites per trusted name, for refusal disclosure.
     sites: BTreeMap<String, MacroSiteRank>,
+    /// Whether the file carries `no_implicit_prelude`, which holds in every
+    /// module beneath it, with or without a glob on the way (#23308).
+    whole_subtree: bool,
 }
 
 /// Whether a module-local binding in `file` reaches a test. With the test's
@@ -3878,7 +3882,10 @@ fn module_binding_reaches(
     jumps: &dyn Fn(&Path) -> bool,
 ) -> bool {
     match ancestry {
-        Some(ancestry) => glob_reaches_through_modules(file, ancestry, carries, jumps),
+        Some(ancestry) => {
+            (binding.whole_subtree && ancestry.files.contains(file))
+                || glob_reaches_through_modules(file, ancestry, carries, jumps)
+        }
         None => match (test_roots, binding.roots.as_ref()) {
             (Some(test), Some(site)) => !test.is_disjoint(site),
             _ => true,
@@ -6320,6 +6327,7 @@ fn retain_macro_sites(
         if module_confined(site, path, roots, index) {
             let binding = retained.by_module.entry(path.clone()).or_default();
             binding.roots = roots.roots(path, index);
+            binding.whole_subtree |= matches!(site.kind, MacroBindingKind::NoImplicitPrelude);
             binding
                 .sites
                 .entry(name.clone())
@@ -6469,6 +6477,7 @@ fn absorb_macro_sites(
         if module_confined(site, path, roots, index) {
             let binding = retained.by_module.entry(path.clone()).or_default();
             binding.roots = roots.roots(path, index);
+            binding.whole_subtree |= matches!(site.kind, MacroBindingKind::NoImplicitPrelude);
             binding.names.insert(name.clone());
             continue;
         }
