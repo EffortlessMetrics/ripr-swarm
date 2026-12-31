@@ -696,6 +696,7 @@ test = [
   { name = "rust_trait_default_test_double_override", path = "tests/rust_trait_default_test_double_override.rs", test = false },
   { name = "rust_two_reexports", path = "tests/rust_two_reexports.rs", test = false },
   { name = "rust_unchanged_code_line_edits", path = "tests/rust_unchanged_code_line_edits.rs", test = false },
+  { name = "rust_use_of_another_glob", path = "tests/rust_use_of_another_glob.rs", test = false },
   { name = "same_line_call_inputs", path = "tests/same_line_call_inputs.rs", test = false },
   { name = "same_name_in_two_packages", path = "tests/same_name_in_two_packages.rs", test = false },
   { name = "same_type_name_in_two_files", path = "tests/same_type_name_in_two_files.rs", test = false },

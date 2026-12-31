@@ -70,6 +70,7 @@ mod fixture_receiver;
 pub(super) mod float_tail;
 mod followed_diff;
 pub(in crate::analysis) use followed_diff::EditedFiles;
+mod foreign_glob_type;
 mod free_module_path;
 mod helper_arguments;
 mod member_type_import;
@@ -24635,6 +24636,12 @@ fn binding_type(
             && matching_close(&masked, 0, b'(', b')')
                 .is_some_and(|closing| masked[closing + 1..].trim().is_empty())
             && constructor_returns_self(type_name, &call[..call_end], unwrapped, index)
+            && !foreign_glob_type::constructor_is_out_of_reach(
+                type_name,
+                &call[..call_end],
+                test,
+                index,
+            )
     } else {
         let rest = rest.trim_start();
         let (open, close) = if rest.starts_with('{') {
@@ -25385,6 +25392,9 @@ fn named_or_slice(
         || file_aliases_type(source, base)
         || test_module_shadows_type(test, source, base, Some(owner), index)
         || parent_chain_shadows_type(test, base, owner, index)
+        // #21579: only another crate's glob can bring the name here.
+        || (!type_text.split('<').next().is_some_and(|path| path.contains("::"))
+            && foreign_glob_type::test_names_another_type(test, base, index))
     {
         return None;
     }

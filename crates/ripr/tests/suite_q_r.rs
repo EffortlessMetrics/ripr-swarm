@@ -188,3 +188,5 @@ mod rust_trait_default_test_double_override;
 mod rust_two_reexports;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;
+#[path = "rust_use_of_another_glob.rs"]
+mod rust_use_of_another_glob;
