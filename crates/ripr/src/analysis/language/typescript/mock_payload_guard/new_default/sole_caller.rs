@@ -87,6 +87,13 @@ impl Changes {
         self.0.get(module)
     }
 
+    /// Every line that the diff removes, in any of its files.
+    pub(crate) fn removed_lines(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .values()
+            .flat_map(|file| file.removed_lines.iter().map(|line| line.text.as_str()))
+    }
+
     /// The text of `module` and, when the diff changes it, its old text.
     fn versions<'s>(&self, module: &str, source: &'s str) -> Option<Vec<Cow<'s, str>>> {
         let mut versions = vec![Cow::Borrowed(source)];

@@ -183,6 +183,8 @@ pub(crate) struct CreditFacts<'a> {
     /// #17980: the old and new literal of a changed `return <literal>;`, or
     /// (#21734) of the changed fields of a returned object literal.
     pub(crate) changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
+    /// #23101: the old and new values of a changed module constant.
+    pub(crate) constant_values: Option<&'a super::credited_constant::ConstantValues>,
     /// #18007: a key-level edit of a one-line returned literal (a key added,
     /// removed or renamed, or a spread member changed) and the fields it
     /// provably leaves alone.
@@ -316,6 +318,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
         changed_fields,
         unchanged_shorthand,
         changed_return,
+        constant_values,
         key_change,
         constant_key,
     } = credits;
@@ -596,6 +599,29 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             }) {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
+            }
+            // #23101: `KEYS.A.length`, or `KEYS.A` against `KEYS.A`.
+            if constant_values.is_some_and(|change| {
+                change.rules_out(
+                    candidate.test,
+                    assertion,
+                    &owner_names,
+                    &namespace_receivers,
+                )
+            }) {
+                merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
+                continue;
+            }
+            // #23161: also under another import name, or on a namespace.
+            if constant_values.is_some_and(|change| {
+                change.tells_apart(
+                    candidate.test,
+                    assertion,
+                    &owner_names,
+                    &namespace_receivers,
+                )
+            }) {
+                return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
             }
             // #14857: when the edit moves TWO OR MORE values of the returned
             // literal, `changed_field` is `None` and the guard above is
@@ -13874,6 +13900,23 @@ fn classify_resolved_owner_once(
             })
         })
         .flatten();
+    let constant_values = sources
+        .filter(|_| context.single_line_replacement || context.single_owner_replacement)
+        .and_then(|sources| sources.get(file))
+        .and_then(|source| {
+            super::credited_constant::constant_values(owner, source, line, old_line_text)
+        })
+        .map(|values| {
+            values.with_locals(related_candidates.iter().map(|candidate| {
+                let locals = reexport_index.named_import_locals(
+                    candidate.test,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                );
+                (candidate.test.file.clone(), locals)
+            }))
+        });
     let key_change = ts_object_key_change(old_line_text, line_text);
     let constant_key = sources
         .and_then(|sources| sources.get(file))
@@ -14830,6 +14873,7 @@ fn classify_resolved_owner_once(
                     changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                     unchanged_shorthand,
                     changed_return: changed_return.as_ref(),
+                    constant_values: constant_values.as_ref(),
                     key_change: key_change.as_ref(),
                     constant_key: constant_key.as_ref(),
                 },
@@ -15447,6 +15491,11 @@ fn classify_resolved_owner_once(
         && !unrecognized_runner_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
+        constant_keeps_value: super::credited_constant::keeps_value(
+            &owner.name,
+            line_text,
+            context.changes.removed_lines(),
+        ),
         versions_separated: separating_observer.is_some(),
         single_line_replacement: context.single_line_replacement,
         owner_is_new: matches!(context.old_owner, super::old_owner::OldOwner::Absent),
@@ -15471,6 +15520,7 @@ fn classify_resolved_owner_once(
             changed_fields: changed_fields.as_deref().unwrap_or(&[]),
             unchanged_shorthand,
             changed_return: changed_return.as_ref(),
+            constant_values: constant_values.as_ref(),
             key_change: key_change.as_ref(),
             constant_key: constant_key.as_ref(),
         },
@@ -16535,6 +16585,7 @@ fn classify_resolved_owner_once(
                 changed_fields: changed_fields.as_deref().unwrap_or(&[]),
                 unchanged_shorthand,
                 changed_return: changed_return.as_ref(),
+                constant_values: constant_values.as_ref(),
                 key_change: key_change.as_ref(),
                 constant_key: constant_key.as_ref(),
             },
@@ -17751,6 +17802,9 @@ struct TsPostLadderContext<'a> {
     /// A related test records the literal default the change adds.
     new_default_seen: bool,
     single_line_replacement: bool,
+    /// #23161: the diff also removes a declaration of the changed module
+    /// constant with the value it has now.
+    constant_keeps_value: bool,
     /// #22434: the old file has no function this owner could have been, so
     /// every line of it, its guards included, is new: no old side exists on
     /// which a test could have run past an earlier exit.
@@ -17881,15 +17935,17 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
-    // A module scalar constant a test compares to the very literal the edit
-    // wrote: the test passes on the edited value, so no assertion notices it.
-    if let Some(literal) = super::probe_shape::module_scalar_constant_literal(context.line_text)
+    // #23161: a module scalar constant that only moved, or was only exported or
+    // typed, holds the value it had. A test that compares it to that literal
+    // passes on both versions. With another previous value it would not.
+    if context.constant_keeps_value
+        && let Some(literal) = super::probe_shape::module_scalar_constant_literal(context.line_text)
         && ts_candidates_expect_literal(context.candidates, &context.owner.name, literal)
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change sets `{}` to `{literal}`, and a related test already expects that value, so it passes on the edit. Assert a value the edit changes, or pin the previous value.",
+            "The change leaves `{}` at `{literal}`, the value a related test expects, so that test passes on both versions.",
             context.owner.name
         )];
         return;
@@ -22702,7 +22758,7 @@ fn ts_unquoted(text: &str) -> &str {
 
 /// Two literal texts denote one value. Quotes only drop when both sides are
 /// quoted strings, so `11` and `'11'` (number vs string) stay different.
-fn ts_same_literal(a: &str, b: &str) -> bool {
+pub(super) fn ts_same_literal(a: &str, b: &str) -> bool {
     let quoted = |text: &str| ts_unquoted(text).len() != text.len();
     quoted(a) == quoted(b) && ts_unquoted(a) == ts_unquoted(b)
 }
@@ -22805,6 +22861,7 @@ struct Rule8LadderFacts<'a> {
     changed_fields: &'a [TypeScriptChangedField],
     unchanged_shorthand: Option<&'a str>,
     changed_return: Option<&'a TypeScriptChangedReturnLiteral>,
+    constant_values: Option<&'a super::credited_constant::ConstantValues>,
     key_change: Option<&'a TypeScriptObjectKeyChange>,
     constant_key: Option<&'a super::constant_key_guard::ConstantKeyPath>,
 }
@@ -22840,6 +22897,7 @@ fn ts_rule8_mocked_changed_callee(
         changed_fields,
         unchanged_shorthand,
         changed_return,
+        constant_values,
         key_change,
         constant_key,
     } = ladder;
@@ -22908,6 +22966,7 @@ fn ts_rule8_mocked_changed_callee(
                     changed_fields,
                     unchanged_shorthand,
                     changed_return,
+                    constant_values,
                     key_change,
                     constant_key,
                 },

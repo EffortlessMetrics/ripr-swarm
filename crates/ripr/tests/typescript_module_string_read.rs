@@ -171,11 +171,10 @@ fn a_full_value_assertion_is_never_worse_than_the_weak_one_and_not_unreached() -
 }
 
 #[test]
-fn a_direct_assertion_on_the_constant_is_graded_as_before() -> Result<(), String> {
-    // `expect(GREETING).toBe('hi')` asserts the constant itself; the new read
-    // edge must not change its grading. Baseline established with the main
-    // binary on the same shape: `weakly_exposed`, with or without the weak
-    // reader call alongside.
+fn an_exact_assertion_on_the_constant_notices_its_new_value() -> Result<(), String> {
+    // `expect(GREETING).toBe('hi')` asserts the constant itself and fails on
+    // the previous value (#23161), with or without the weak reader call
+    // alongside.
     let lib = template("export const GREETING = 'hi';");
     let old = "export const GREETING = 'hello';";
     let class = classification_importing(
@@ -185,7 +184,7 @@ fn a_direct_assertion_on_the_constant_is_graded_as_before() -> Result<(), String
         "GREETING",
         "expect(GREETING).toBe('hi');",
     )?;
-    assert_eq!(class, "weakly_exposed", "direct only");
+    assert_eq!(class, "exposed", "direct only");
     let class = classification_importing(
         "direct-plus-weak",
         old,
@@ -193,7 +192,7 @@ fn a_direct_assertion_on_the_constant_is_graded_as_before() -> Result<(), String
         "GREETING, greet",
         "expect(GREETING).toBe('hi');\n  expect(greet('bob')).toContain('bob');",
     )?;
-    assert_eq!(class, "weakly_exposed", "direct plus weak reader");
+    assert_eq!(class, "exposed", "direct plus weak reader");
     Ok(())
 }
 

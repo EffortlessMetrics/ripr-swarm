@@ -138,6 +138,7 @@ mod comparison_edit_guard;
 mod computed_module_loads;
 mod constant_key_guard;
 mod constructor_message;
+mod credited_constant;
 mod custom_matcher_guard;
 mod declaration_bindings;
 mod decorated_entries;

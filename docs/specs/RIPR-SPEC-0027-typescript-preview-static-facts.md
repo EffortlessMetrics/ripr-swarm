@@ -522,9 +522,11 @@ Probes the adapter must generate (syntax-first):
   string without `${}` or a second unescaped quote). A computed, structured,
   indented or multi-declarator initializer keeps the unrecognised shape.
   Identifiers match tests by Unicode alphanumerics, not ASCII only
-  A related test whose assertion compares the bare constant to the very literal
-  the edit wrote passes on the edit, so the finding reads `weakly_exposed`
-  rather than `exposed` (quote style is ignored)
+  A related test that compares the bare constant to the literal the edit wrote
+  fails on any other previous value, so the finding can read `exposed`. When
+  the diff also removes a declaration of the constant with the same literal
+  (it moved, or was exported or typed), that test passes on both versions and
+  the finding reads `weakly_exposed` (quote style is ignored)
 - error-path probes for changed `throw` statements and `try`/`catch`/
   `Promise.reject` shapes
 - field probes for changed object-literal or class-field assignments
