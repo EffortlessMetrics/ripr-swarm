@@ -1531,27 +1531,31 @@ fn total(name: &str, values: &[Operand]) -> Option<Operand> {
     if let Some(Operand::Float(_)) = values.first() {
         return Float::total(name, values);
     }
-    let mut value: i128 = if name == "sum" { 0 } else { 1 };
+    // One element with a type gives it to all of them.
     let mut ty = None;
     for element in values {
-        let Operand::Int {
-            value: next,
-            ty: of,
-        } = element
-        else {
+        let Operand::Int { ty: of, .. } = element else {
+            return None;
+        };
+        ty = shared_type(ty, *of)?;
+    }
+    let mut value: i128 = if name == "sum" { 0 } else { 1 };
+    for element in values {
+        let Operand::Int { value: next, .. } = element else {
             return None;
         };
         // Without a type, only values that never shrink the total are certain
         // to stay in range when the total does.
-        if *next < 0 || *next == 0 && name == "product" {
+        if ty.is_none() && (*next < 0 || *next == 0 && name == "product") {
             return None;
         }
-        ty = shared_type(ty, *of)?;
         value = if name == "sum" {
             value.checked_add(*next)?
         } else {
             value.checked_mul(*next)?
         };
+        // #23612: with a type, each total on the way has to fit in it.
+        integer(value, ty)?;
     }
     integer(value, ty)
 }

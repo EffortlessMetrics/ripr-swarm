@@ -8070,6 +8070,11 @@ is left alone when the owner's file spells its name too. A `static` is not read.
 `n as f64 >= 10.0` turns at the whole number 10, so 10 is one of the inputs the
 versions are compared on, like the 10 of `n >= 10`.
 
+A sum or a product of integers with a known type is worked out with negative
+elements too, as long as each total on the way fits in the type (#23612). So
+`xs.iter().map(|x| x * 3).sum()` on `[1, -1]`, 0 on both versions of a changed
+factor, credits nothing.
+
 The tests are `crates/ripr/tests/named_input_23389.rs`.
 
 ### Sets, maps and queues (#22920)

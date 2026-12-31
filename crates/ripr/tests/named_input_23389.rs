@@ -1,8 +1,9 @@
-//! #23389, #23364: a test whose input or expected value is a constant that stands
+//! #23389, #23364, #23612: a test whose input or expected value is a constant that stands
 //! beside it (`const ZERO: u32 = 0;` in its module) read `exposed` although both
 //! versions give one value there. So did a counted filter that casts its element
 //! (`**x as f64 >= 10.0`) on a list without a 10, and a condition that a later
-//! `return` hides at the tested input.
+//! `return` hides at the tested input. #23612: so did a sum that a negative element
+//! brings to one value on both versions.
 //!
 //! Each row is one package. `cargo test` ran every row on both versions when the
 //! table was written: the `Alike` tests pass on both and the `Apart` tests fail
@@ -179,6 +180,42 @@ const ROWS: &[Row] = &[
         change: [">=", ">"],
         beside: "",
         test: "assert_eq!(owner(5, false), 1);",
+        integration: false,
+    },
+    Row {
+        reading: Alike,
+        why: "a sum that a negative element brings to zero",
+        library: "pub fn owner(v: &[i32]) -> i32 {\n    v.iter().map(|x| @).sum()\n}\n",
+        change: ["x * 2", "x * 3"],
+        beside: "",
+        test: "assert_eq!(owner(&[1, -1]), 0);",
+        integration: false,
+    },
+    Row {
+        reading: Alike,
+        why: "a sum of three that comes to zero",
+        library: "pub fn owner(v: &[i32]) -> i32 {\n    v.iter().map(|x| @).sum()\n}\n",
+        change: ["x * 2", "x * 3"],
+        beside: "",
+        test: "assert_eq!(owner(&[2, 3, -5]), 0);",
+        integration: false,
+    },
+    Row {
+        reading: Apart,
+        why: "a sum with a negative element that separates",
+        library: "pub fn owner(v: &[i32]) -> i32 {\n    v.iter().map(|x| @).sum()\n}\n",
+        change: ["x * 2", "x * 3"],
+        beside: "",
+        test: "assert_eq!(owner(&[2, -1]), 3);",
+        integration: false,
+    },
+    Row {
+        reading: Apart,
+        why: "a sum that leaves the range on the way, on the old version only",
+        library: "pub fn owner(v: &[i8]) -> i8 {\n    v.iter().map(|x| @).sum()\n}\n",
+        change: ["x * 3", "x * 2"],
+        beside: "",
+        test: "assert_eq!(owner(&[50, -50]), 0);",
         integration: false,
     },
 ];
