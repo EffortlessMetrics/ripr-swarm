@@ -13,6 +13,22 @@ fn format_template_reads_a_name_ending_in_a_multibyte_mark() {
     assert!(!super::opens_format_template("xक्format!("));
 }
 
+/// #22019: the walk back to a name's start stops at any character no name
+/// holds. It once stopped only at ASCII, so a long run of text in another
+/// script was walked again for every name in it.
+#[test]
+fn a_name_ends_at_punctuation_of_any_script() {
+    let name = |text: &'static str| super::ident_ending_at(text, text.len());
+    assert_eq!(name("日本、店舗"), Some("店舗"));
+    assert_eq!(name("日本。total "), Some("total"));
+    assert_eq!(name("a + étage"), Some("étage"));
+    assert_eq!(name("e\u{301}tage"), Some("e\u{301}tage"));
+    assert_eq!(name("日本、"), None);
+    assert_eq!(name("  "), None);
+    // An end inside a character is no place in the text.
+    assert_eq!(super::ident_ending_at("日本", 4), None);
+}
+
 /// #11738: one walk of a source answers every name inside a run memo
 /// scope, and the answers are the unscoped ones.
 #[test]
