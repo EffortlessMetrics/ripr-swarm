@@ -156,6 +156,8 @@ mod typescript_one_line_return;
 mod typescript_operand_comparison_far_input;
 #[path = "typescript_owner_first_related_tests.rs"]
 mod typescript_owner_first_related_tests;
+#[path = "typescript_package_test_script.rs"]
+mod typescript_package_test_script;
 #[path = "typescript_paths_case_variant.rs"]
 mod typescript_paths_case_variant;
 #[path = "typescript_paths_directory_target.rs"]
@@ -168,6 +170,8 @@ mod typescript_projected_read;
 mod typescript_prototype_replacement;
 #[path = "typescript_push_argument_observation.rs"]
 mod typescript_push_argument_observation;
+#[path = "typescript_push_onto_returned_array.rs"]
+mod typescript_push_onto_returned_array;
 #[path = "typescript_query_string_guard.rs"]
 mod typescript_query_string_guard;
 #[path = "typescript_read_budget.rs"]

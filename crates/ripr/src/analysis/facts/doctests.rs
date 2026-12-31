@@ -507,10 +507,36 @@ pub(crate) fn test_gate_is_default_enabled(
     let Some(defaults) = defaults else {
         return false;
     };
-    attribute_path_and_optional_args(attribute.trim())
-        .filter(|(path, _)| *path == "cfg")
-        .and_then(|(_, args)| args)
-        .is_some_and(|args| gate_is_provably_true_in(args, defaults, "test"))
+    let attribute = attribute.trim();
+    match attribute_path_and_optional_args(attribute) {
+        Some(("cfg", Some(args))) => gate_is_provably_true_in(args, defaults, "test"),
+        Some(("cfg_attr", Some(args))) => {
+            !attribute.starts_with("#!")
+                && defaults.contains(NATIVE_HOST_TEST_BUILD)
+                && cfg_attr_applies_nothing_on_native_host(args)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `cfg_attr(args)` is dropped on every native host: its predicate is
+/// one [`gate_is_false_on_native_host`] accepts (#20686). One that would make
+/// the item a test there (`cfg_attr(target_family = "wasm", test)`) answers
+/// false, because on the host that function is no test at all.
+fn cfg_attr_applies_nothing_on_native_host(args: &str) -> bool {
+    let Some(operands) = split_top_level_operands(args) else {
+        return false;
+    };
+    let Some((predicate, applied)) = operands.split_first() else {
+        return false;
+    };
+    gate_is_false_on_native_host(predicate)
+        && applied.iter().all(|attribute| {
+            let path = attribute.split(['(', '=']).next().unwrap_or(attribute);
+            path.rsplit("::")
+                .next()
+                .is_some_and(|name| name.trim().trim_start_matches("r#") != "test")
+        })
 }
 
 /// Whether a hint-only `cfg_attr` predicate is provably on in a plain `cargo

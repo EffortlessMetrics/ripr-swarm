@@ -86,6 +86,8 @@ mod loop_bound_operand_wording;
 mod loop_range_bound;
 #[path = "lossy_post_operation_pin.rs"]
 mod lossy_post_operation_pin;
+#[path = "lsp_exit_stops_git.rs"]
+mod lsp_exit_stops_git;
 #[path = "lsp_parent_death_watchdog.rs"]
 mod lsp_parent_death_watchdog;
 #[path = "lsp_seam_degradation_spawn.rs"]

@@ -50,6 +50,8 @@ mod changed_line_branch_16524;
 mod check_agent_repair_route_agree;
 #[path = "check_boundary_value_elision.rs"]
 mod check_boundary_value_elision;
+#[path = "check_cold_progress_timing.rs"]
+mod check_cold_progress_timing;
 #[path = "check_conflicted_merge.rs"]
 mod check_conflicted_merge;
 #[path = "check_dead_end_routes.rs"]
@@ -158,6 +160,10 @@ mod const_expectation_self_credit;
 mod const_initializer_depth;
 #[path = "const_reader_repair_start.rs"]
 mod const_reader_repair_start;
+#[path = "constant_body_pin.rs"]
+mod constant_body_pin;
+#[path = "constant_side_check.rs"]
+mod constant_side_check;
 #[path = "constant_tail_cfg_twin.rs"]
 mod constant_tail_cfg_twin;
 #[path = "constant_tail_propagation.rs"]

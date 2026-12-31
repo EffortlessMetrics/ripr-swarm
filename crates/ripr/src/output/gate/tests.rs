@@ -406,6 +406,72 @@ created_at = "2026-01-01"
     Ok(())
 }
 
+/// #21201: a row past its review date still applies, but the run says so, and a
+/// row that names the blocking gap without matching it is named with the reason.
+#[test]
+fn gate_acknowledgement_rows_that_need_attention_are_named_in_warnings() -> Result<(), String> {
+    let row = |extra: &str| {
+        format!(
+            r#"
+schema_version = 1
+[[acknowledgements]]
+acknowledgement_id = "ack-pricing-threshold"
+canonical_gap_id = "gap:dedf923a13a00573"
+reason = "accepted for this PR"
+actor = "reviewer"
+created_at = "2026-01-01"
+{extra}
+"#
+        )
+    };
+    let today = crate::output::suppressions::current_iso_date();
+    let run = |extra: &str| -> Result<(String, Vec<String>), String> {
+        let (_fixture, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+        let name = "rows-needing-attention-acknowledgements.toml";
+        fs::write(input.root.join(name), row(extra))
+            .map_err(|err| format!("write acknowledgements ledger: {err}"))?;
+        input.acknowledgements = Some(PathBuf::from(name));
+        let report = build_gate_decision_report(&input)?;
+        let named = report
+            .warnings
+            .into_iter()
+            .filter(|warning| warning.contains("`ack-pricing-threshold`"))
+            .collect();
+        Ok((report.status, named))
+    };
+
+    for due in ["2020-01-01", today.as_str()] {
+        let (status, named) = run(&format!("review_after = \"{due}\""))?;
+        assert_eq!(status, "acknowledged", "{named:?}");
+        assert!(
+            named.len() == 1 && named[0].contains(&format!("due for review on {due}")),
+            "{named:?}"
+        );
+    }
+    let (status, named) = run("review_after = \"2999-01-01\"")?;
+    assert_eq!(
+        (status.as_str(), named.len()),
+        ("acknowledged", 0),
+        "{named:?}"
+    );
+
+    for (extra, reason) in [
+        ("seam_id = \"deadbeef\"", "its `seam_id` is `deadbeef`"),
+        (
+            "repository = \"/elsewhere\"",
+            "its `repository` is `/elsewhere`",
+        ),
+    ] {
+        let (status, named) = run(extra)?;
+        assert_eq!(status, "blocked", "{named:?}");
+        assert!(
+            named.len() == 1 && named[0].contains("was not applied") && named[0].contains(reason),
+            "{named:?}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_malformed_structured_acknowledgement_is_config_error() -> Result<(), String> {
     let (_fixture, mut input) = fixture_input(GateMode::Acknowledgeable)?;
@@ -2587,6 +2653,41 @@ fn gate_baseline_fallback_only_match_discloses_warning_and_match_kind() -> Resul
         markdown.contains("matched baseline evidence by fallback path/line/static_class"),
         "fallback disclosure must be visible in human output"
     );
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #21195: `baseline diff` counted these entries as invalid; the gate said
+/// nothing about them.
+#[test]
+fn gate_baseline_entries_that_name_no_gap_are_warned_about() -> Result<(), String> {
+    let dir = temp_dir("gate-baseline-nameless-entries")?;
+    for (extra, expected) in [
+        (r#""junk", 1, null, {"note": "x"},"#, Some("4 of its")),
+        ("", None),
+    ] {
+        let baseline = write_temp_json(
+            &dir,
+            "baseline.json",
+            &format!(
+                r#"{{"schema_version": "0.1", "kind": "gate_baseline", "entries": [{extra}
+                  {{"identity": {{"fallback": "src/pricing.rs:88:weakly_gripped"}}}}]}}"#
+            ),
+        )?;
+        let (_fixture_input, mut input) = fixture_input(GateMode::BaselineCheck)?;
+        input.baseline = Some(baseline);
+        let report = build_gate_decision_report(&input)?;
+        // The entry that names a gap still counts.
+        assert_eq!(report.summary.blocking, 0);
+        let warning = report
+            .warnings
+            .iter()
+            .find(|warning| warning.contains("name no gap"));
+        assert_eq!(warning.is_some(), expected.is_some(), "{warning:?}");
+        if let (Some(warning), Some(expected)) = (warning, expected) {
+            assert!(warning.contains(expected), "{warning}");
+        }
+    }
     ignore_remove_dir_all(dir);
     Ok(())
 }
@@ -4775,6 +4876,7 @@ fn given_candidate_without_any_identity_then_baseline_identity_uses_path_line_cl
         suppressed: false,
         configured_off: false,
         suppression_reason: None,
+        suppression_detail: None,
         summary_reason: None,
         why_not_actionable: None,
         gap_ledger_gate_candidate: false,
@@ -4845,7 +4947,7 @@ fn given_calibrated_gate_with_mutation_keeps_advisory_then_gate_reason_cites_mut
 }
 
 #[test]
-fn given_calibrated_gate_without_any_calibration_then_gate_reason_falls_through_to_default_advisory()
+fn given_calibrated_gate_without_any_calibration_then_gate_reason_names_the_missing_input()
 -> Result<(), String> {
     let dir = temp_dir("gate-calibrated-no-calibration-default")?;
     let baseline = write_temp_json(&dir, "baseline.json", r#"{"decisions":[]}"#)?;
@@ -4855,9 +4957,13 @@ fn given_calibrated_gate_without_any_calibration_then_gate_reason_falls_through_
     let report = build_gate_decision_report(&input)?;
     assert_eq!(report.status, "advisory");
     assert_eq!(report.decisions[0].decision, "advisory");
-    assert_eq!(
-        report.decisions[0].gate_reason, "candidate remains advisory under current policy inputs",
-        "with neither calibration available the default advisory reason applies",
+    let reason = &report.decisions[0].gate_reason;
+    assert!(
+        reason.contains("no calibration result was supplied")
+            && reason.contains("`--recommendation-calibration PATH`")
+            && reason.contains("`--mutation-calibration PATH`")
+            && reason.contains("`--mode baseline-check`"),
+        "with neither calibration available the reason names both inputs, got {reason:?}",
     );
     ignore_remove_dir_all(dir);
     Ok(())

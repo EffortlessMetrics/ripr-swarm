@@ -2440,6 +2440,9 @@ fn apply_probe_and_oracle_limits(
     // RIPR-SPEC-0352: an inherent receiver blocked only by an unverifiable
     // assertion macro (target placement unavailable) is a named limit.
     classify::withhold_receiver_unestablished_gap(finding, index);
+    // RIPR-SPEC-0240 / #22603: a test that compares the object a `&mut self`
+    // method changed is not a missing assertion.
+    classify::withhold_receiver_state_gap(finding, index);
     // RIPR-SPEC-0240 / #5503: a changed arm fed by a bounded caller loop in an
     // iterator's `next`, checked by a test that collects the iterator, is a
     // selector domain ripr reads but does not run.
@@ -3656,6 +3659,7 @@ impl RustAdapter {
             enabled_languages,
             &crate::config::RustLanguageConfig::default(),
             &crate::config::LanguagesConfig::default(),
+            None,
         )
     }
 
@@ -3679,6 +3683,9 @@ impl RustAdapter {
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
+        on_workspace_index_ready: Option<
+            &mut dyn crate::analysis::workspace_prep_progress::WorkspaceIndexReadyHook,
+        >,
     ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         let _shared_parses = crate::analysis::syntax::share_parses();
@@ -4018,6 +4025,7 @@ impl RustAdapter {
         if index_files.len() > scope_limit {
             return Err(diff_scope_oversized_error(index_files.len(), scope_limit));
         }
+        crate::analysis::workspace_prep_progress::disclose_large_workspace_index(index_files.len());
         // Load files into memory and use the content-addressed per-file fact
         // cache. This avoids re-parsing unchanged files with ra_ap_syntax on
         // every ripr check / LSP save (#1912). The cache is keyed on a
@@ -4095,6 +4103,9 @@ impl RustAdapter {
             },
             main_index_started.elapsed(),
         );
+        if let Some(hook) = on_workspace_index_ready {
+            hook.emit_rust_workspace_index_ready_boundary();
+        }
         rust_consumed_sources.file_fact_cache = Some(cached.file_fact_cache.clone());
         let mut index = cached.index;
         // #14700: within one `ripr check`, this index owns each limitation
@@ -4137,7 +4148,8 @@ impl RustAdapter {
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
             &analyzable_changed_files,
             index.tests().iter(),
-        );
+        )
+        .with_helpers(&analyzable_changed_files, index.functions().iter());
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
         // #20854: what else the diff changes may be what a test expects.
         let moved_expectations = classify::MovedExpectations::new(
