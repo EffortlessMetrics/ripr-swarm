@@ -727,7 +727,16 @@ fn method_may_run_owner(
     let Some(open) = masked.find('{') else {
         return true;
     };
-    let block = &masked[open..];
+    let mut block = std::borrow::Cow::Borrowed(&masked[open..]);
+    // With no method of the name in the workspace, `text.parse()` is not the
+    // changed `State::parse(..)`. It may still get there through `from_str`.
+    let method_call = format!(".{owner_name}");
+    if block.contains(&method_call)
+        && !reaches_owner("from_str")
+        && !has_method_named(index, owner_name)
+    {
+        block = std::borrow::Cow::Owned(without_method_calls(&block, &method_call));
+    }
     let is_of_std = |type_name: &str| {
         STD_TYPES.contains(&type_name)
             && super::owner_pin::workspace_type_name_count(type_name, index) == 0
@@ -737,8 +746,37 @@ fn method_may_run_owner(
                 .is_some_and(|facts| !facts.source.contains(&format!("as {type_name}")))
     };
     block.contains('!')
-        || super::reveal::called_paths(block)
+        || super::reveal::called_paths(&block)
             .iter()
             .filter(|(called_on, _)| !called_on.as_deref().is_some_and(is_of_std))
             .any(|(_, called)| called == owner_name || reaches_owner(called))
+}
+
+/// Whether a workspace function named `name` takes `self`.
+fn has_method_named(index: &RustIndex, name: &str) -> bool {
+    let functions = index.functions();
+    index
+        .call_identity_memos
+        .function_positions_named(index, name)
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .any(|function| function.item.has_self_param)
+}
+
+/// `text` without the words that spell `.name`.
+fn without_method_calls(text: &str, method_call: &str) -> String {
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    let mut kept = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices(method_call) {
+        let end = at + method_call.len();
+        if text[end..].starts_with(is_word) {
+            continue;
+        }
+        kept.push_str(&text[from..at]);
+        kept.push(' ');
+        from = end;
+    }
+    kept.push_str(&text[from..]);
+    kept
 }

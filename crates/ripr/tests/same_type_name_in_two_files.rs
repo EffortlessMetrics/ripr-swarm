@@ -73,15 +73,6 @@ fn class_of(files: &[(&str, &str)]) -> Result<ExposureClass, String> {
     Ok(finding.class)
 }
 
-/// The class of every finding for these files, of which there is one or more.
-fn classes_of(files: &[(&str, &str)], diff: &str) -> Result<Vec<ExposureClass>, String> {
-    let findings = findings_of(files, diff)?;
-    if findings.is_empty() {
-        return Err("expected a finding".to_string());
-    }
-    Ok(findings.into_iter().map(|finding| finding.class).collect())
-}
-
 fn findings_of(files: &[(&str, &str)], diff: &str) -> Result<Vec<Finding>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
@@ -494,33 +485,47 @@ impl State {
     }
 
     pub fn parse(text: &str) -> Option<State> {
-        text.parse().ok().map(State::new)
+        let n: i32 = text.parse().ok()?;
+        Some(State {
+            base: n * 2,
+            log: Vec::new(),
+        })
     }
 }
 ";
 
-/// The class of the changed `base` in `door::State::new` for one integration
-/// test.
-fn class_of_built(library: &str, test: &str) -> Result<ExposureClass, String> {
-    let diff = "diff --git a/src/door.rs b/src/door.rs
+/// Whether one integration test credits the change of `base` in
+/// `door::State::new`, or in `door::State::parse` when the test calls that.
+fn credits_built(library: &str, test: &str) -> Result<bool, String> {
+    let (line, before, now) = if test.contains("::parse") {
+        (15, "n * 3", "n * 2")
+    } else {
+        (7, "n + 2", "n + 1")
+    };
+    let diff = format!(
+        "diff --git a/src/door.rs b/src/door.rs
 --- a/src/door.rs
 +++ b/src/door.rs
-@@ -7 +7 @@
--            base: n + 2,
-+            base: n + 1,
-";
-    classes_of(
+@@ -{line} +{line} @@
+-            base: {before},
++            base: {now},
+"
+    );
+    let findings = findings_of(
         &[
             ("src/lib.rs", library),
             ("src/door.rs", BUILT),
             ("src/lamp.rs", BUILT),
             ("tests/steps.rs", test),
         ],
-        diff,
-    )?
-    .into_iter()
-    .find(|class| *class == ExposureClass::Exposed)
-    .map_or(Ok(ExposureClass::WeaklyExposed), Ok)
+        &diff,
+    )?;
+    if findings.is_empty() {
+        return Err("expected a finding".to_string());
+    }
+    Ok(findings
+        .iter()
+        .any(|finding| finding.class == ExposureClass::Exposed))
 }
 
 /// A constructor has no receiver: the type in its path says which one runs
@@ -533,6 +538,7 @@ fn a_constructor_of_the_other_files_type_is_not_credited() -> Result<(), String>
         "assert_eq!(State::new(1).base, 2);",
         "let s = State::new(1);\n    assert_eq!(s.base, 2);",
         "let mut s = State::new(1);\n    s.base += 1;\n    assert_eq!(s.base, 3);",
+        "let s = State::parse(\"3\").unwrap();\n    assert_eq!(s.base, 6);",
     ] {
         for (module, notices) in [("lamp", false), ("door", true)] {
             let root = format!("{LIBRARY}pub use {module}::State;\n");
@@ -558,7 +564,7 @@ fn a_constructor_of_the_other_files_type_is_not_credited() -> Result<(), String>
                 ),
                 (root.as_str(), integration("use app::State;", body)),
             ] {
-                let credited = class_of_built(library, &test)? == ExposureClass::Exposed;
+                let credited = credits_built(library, &test)?;
                 match (credited, notices) {
                     (true, false) => wrong.push(test),
                     (false, true) => lost.push(test),

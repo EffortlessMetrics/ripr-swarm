@@ -4862,6 +4862,13 @@ although both names match. It is set aside like an assertion on another type
 - none of those methods may run the owner, and no trait of the workspace has a
   method of the name.
 
+A changed function without `self` (`State::new`, #23244) is called by path only
+and read the same way; no trait can take such a call from the type's own
+function. The type may also be written with its module (`lamp::State::new(1)`)
+when that path is imported or starts at the crate. A body that calls
+`Vec::new()`, or `text.parse()` when no workspace method has the name, does not
+count as one that may run the owner.
+
 A changed `match` arm that no related test enters reads as weak also when
 another function has the method's name (#22961), a method of any other type or a
 free function, provided no trait method has it. Each related test must then be
