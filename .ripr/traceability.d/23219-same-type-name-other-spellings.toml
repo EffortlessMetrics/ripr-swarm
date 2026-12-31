@@ -1,0 +1,18 @@
+# A path call, a root re-export and a glob of the other file's type (#23219).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/same_type_name_in_two_files.rs::a_path_call_a_root_export_and_a_glob_of_the_changed_type_keep_the_credit",
+  "crates/ripr/tests/same_type_name_in_two_files.rs::a_path_call_a_root_export_and_a_glob_of_the_other_type_are_not_credited",
+]
+fixtures = [
+  "fixtures/same_type_name_root_export_agreeing",
+  "fixtures/same_type_name_root_export_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/same_type_name_root_export_agreeing",
+  "fixtures/same_type_name_root_export_separating",
+]

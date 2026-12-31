@@ -1,0 +1,19 @@
+{
+  "id": "23219-rust-same-type-name-root-export-separating",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/same_type_name_root_export_separating",
+  "vector": "a_test_of_the_changed_type_through_the_crate_root",
+  "control": "must_stay_exposed",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

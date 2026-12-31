@@ -4848,9 +4848,12 @@ although both names match. It is set aside like an assertion on another type
   its own inherent `impl`, with no `cfg` around either, and the two files differ;
 - the name in the test means the other one: its own file declares it, or one
   plain `use` names its module path in the same crate or through the library's
-  name. `use super::*` and `use super::State` are followed; any other glob, a
-  rename and an alias are not;
-- every mention of the method name in the assertion is a call on a variant, a
+  name. `use super::*` and `use super::State` are followed; a rename and an
+  alias are not. A lone glob (`use app::lamp::*`) counts as an import of the
+  name, and an import from the crate root (`use app::State`) is followed
+  through the one plain `use` of the root file that binds it (#23219);
+- every mention of the method name in the assertion is a call by path
+  (`State::step(..)`, #23219), or a method call on a variant, a
   record, a constructor that returns the type, or a chain of its methods that
   return it. A local counts as its one immutable `let`;
 - none of those methods may run the owner, and no trait of the workspace has a

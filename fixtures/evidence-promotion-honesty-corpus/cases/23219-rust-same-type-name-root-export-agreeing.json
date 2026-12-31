@@ -1,0 +1,25 @@
+{
+  "id": "23219-rust-same-type-name-root-export-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/same_type_name_root_export_agreeing",
+  "vector": "a_test_of_another_files_type_through_the_crate_root",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
