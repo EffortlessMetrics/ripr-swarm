@@ -3809,7 +3809,7 @@ fn reach_evidence(
             related,
             owner_fn,
             None,
-            crate::analysis::classify::ProximityMacros(&rebound),
+            crate::analysis::classify::ProximityMacros(&rebound, Some(context.index)),
             || {
                 owner_fn.is_none_or(|owner| {
                     context
