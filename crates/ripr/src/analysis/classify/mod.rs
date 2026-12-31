@@ -68,6 +68,8 @@ mod facade_reach;
 mod implicit_call;
 mod indirect_owner;
 mod judged_uses;
+#[cfg(feature = "lang-rust")]
+mod mention_closure;
 mod sealed_assertion;
 mod unmoved_argument;
 mod unowned_literal;

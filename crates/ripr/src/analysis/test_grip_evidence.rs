@@ -1358,7 +1358,8 @@ fn credited_related_tests<'a>(
     seam_kind: SeamKind,
     seam_expression: &str,
     claims_pin: Option<&claims_payload_pin::ClaimsPayloadPin<'_>>,
-) -> Vec<std::borrow::Cow<'a, TestSummary>> {
+) -> CreditedViews<'a> {
+    let mut unrun_withheld = false;
     let owner_reach = (refuse_other_function_oracle || any_related_without_a_call(related.iter()))
         .then(|| {
             owner_fn.map(|owner| {
@@ -1437,7 +1438,7 @@ fn credited_related_tests<'a>(
     // wrapped over several lines exempts them the same way.
     .then(|| owner_fn.map(super::classifier::owner_parameter_names))
     .flatten();
-    related
+    let views = related
         .iter()
         .map(|(test, reason)| {
             let mut view = std::borrow::Cow::Borrowed(*test);
@@ -1537,18 +1538,52 @@ fn credited_related_tests<'a>(
                 view.to_mut().assertions = assertions;
             }
             // #12256: a test tied to the owner only by proximity or assertion
-            // affinity that provably cannot run it observes nothing of it,
-            // whether its assertions call another function or none.
+            // affinity that provably cannot run it observes nothing of it
+            // through an assertion that calls nothing. An assertion that calls
+            // a function is left to the other-function refusals above, so a
+            // seam with no runner keeps that credit (#12434, #12600).
             if let Some((owner, reach)) = owner_reach.as_ref()
                 && related_without_a_call(*reason)
                 && !view.assertions.is_empty()
                 && reach.test_cannot_run_owner(owner, test)
             {
-                view.to_mut().assertions.clear();
+                let calls: Vec<bool> = view
+                    .assertions
+                    .iter()
+                    .map(|oracle| {
+                        reach.text_calls_indexed_function(
+                            &super::classifier::assertion_text_with_local_initializers(
+                                context.index,
+                                test,
+                                &oracle.text,
+                                owner,
+                            ),
+                        )
+                    })
+                    .collect();
+                if calls.contains(&false) {
+                    unrun_withheld = true;
+                    let mut position = 0;
+                    view.to_mut().assertions.retain(|_| {
+                        position += 1;
+                        calls[position - 1]
+                    });
+                }
             }
             view
         })
-        .collect()
+        .collect();
+    CreditedViews {
+        views,
+        unrun_withheld,
+    }
+}
+
+/// [`credited_related_tests`]' answer: the views the stages read, and whether
+/// the no-call-path rule (#12256) removed an oracle from any of them.
+struct CreditedViews<'a> {
+    views: Vec<std::borrow::Cow<'a, TestSummary>>,
+    unrun_withheld: bool,
 }
 
 /// A relation that ties a test to the seam without any call to its owner.
@@ -1562,8 +1597,7 @@ fn any_related_without_a_call<'r>(
     related.any(|(_, reason)| related_without_a_call(*reason))
 }
 
-/// #12256: what the stages say once every oracle was withheld from tests
-/// that cannot run the owner. With reach `no` they read as they do for a
+/// #12256: what the stages say once the no-call-path rule left no oracle. With reach `no` they read as they do for a
 /// seam with no related test. Otherwise, with no related test seen running
 /// the owner, `observe` and `discriminate` are not established rather than
 /// absent: `no` would rank the seam `reachable_unrevealed`, a gap claim
@@ -1571,14 +1605,11 @@ fn any_related_without_a_call<'r>(
 fn stages_without_a_call_path(
     reasons: &[(&TestSummary, RelationReason)],
     credited: &[&TestSummary],
+    unrun_withheld: bool,
     reach: &StageEvidence,
     [propagate, observe, discriminate]: [&mut StageEvidence; 3],
 ) {
-    let withheld = reasons
-        .iter()
-        .zip(credited)
-        .any(|((test, _), view)| view.assertions.is_empty() && !test.assertions.is_empty());
-    if !withheld
+    if !unrun_withheld
         || reasons
             .iter()
             .any(|(_, reason)| !related_without_a_call(*reason))
@@ -1701,7 +1732,7 @@ fn evidence_for_seam_with_context<'a>(
         seam.expression(),
         claims_pin.as_ref(),
     );
-    let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
+    let credited: Vec<&TestSummary> = credited_views.views.iter().map(AsRef::as_ref).collect();
     let mut propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
     let mut observe = observe_evidence(&credited);
     let mut discriminate = discriminate_evidence(
@@ -1715,6 +1746,7 @@ fn evidence_for_seam_with_context<'a>(
     stages_without_a_call_path(
         &related_reasons,
         &credited,
+        credited_views.unrun_withheld,
         &reach,
         [&mut propagate, &mut observe, &mut discriminate],
     );
@@ -3623,7 +3655,7 @@ pub(crate) fn compact_evidence_for_seam(
         seam.expression(),
         claims_pin.as_ref(),
     );
-    let credited: Vec<&TestSummary> = credited_views.iter().map(AsRef::as_ref).collect();
+    let credited: Vec<&TestSummary> = credited_views.views.iter().map(AsRef::as_ref).collect();
     let mut propagate = propagate_evidence(seam, &credited, owner_fn, context.index, pin_syntax);
     let mut observe = observe_evidence(&credited);
     let mut discriminate = discriminate_evidence(
@@ -3637,6 +3669,7 @@ pub(crate) fn compact_evidence_for_seam(
     stages_without_a_call_path(
         &limited_reasons,
         &credited,
+        credited_views.unrun_withheld,
         &reach,
         [&mut propagate, &mut observe, &mut discriminate],
     );

@@ -24,12 +24,13 @@ mod isolated_calls;
 mod macro_hop;
 mod reach_kind;
 
+use super::mention_closure::{MentionGraph, OwnerMentions};
 use crate::analysis::classify::call_identity::{
     path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
 };
 use crate::analysis::classify::related_tests::DependentPackageAdmission;
 use crate::analysis::facts::{
-    CallFact, FileFactsView, FunctionContainer, FunctionSummary, OracleFact, RustIndex, TestFact,
+    CallFact, FunctionContainer, FunctionSummary, OracleFact, RustIndex, TestFact,
 };
 use crate::domain::StaticLimitKind;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -259,6 +260,8 @@ struct ReachGraph<'a> {
     tests_by_call: OnceLock<HashMap<&'a str, Vec<usize>>>,
     /// Names of functions in test code, filled on first use.
     evidence_function_names: OnceLock<HashSet<&'a str>>,
+    /// Built on first use; see [`MentionGraph`].
+    mention_graph: OnceLock<MentionGraph>,
     /// Built on first use; see [`Self::test_entered_names`].
     test_entered: OnceLock<HashSet<&'a str>>,
     /// Built on the first macro sweep; see [`Self::macro_invocations`].
@@ -615,6 +618,7 @@ impl<'a> ReachGraph<'a> {
             tests_by_call: OnceLock::new(),
             test_entered: OnceLock::new(),
             evidence_function_names: OnceLock::new(),
+            mention_graph: OnceLock::new(),
             name_graph: OnceLock::new(),
             macro_invocations: OnceLock::new(),
             macro_definitions,
@@ -1588,25 +1592,6 @@ fn closed_calls(body: &str) -> Option<Vec<(&str, bool)>> {
     Some(calls)
 }
 
-/// Whether a line outside every function of `file` writes a name `wanted`
-/// accepts. A plain `use` renames nothing, so its calls still write the name.
-fn names_outside_functions(file: FileFactsView<'_>, wanted: &dyn Fn(&str) -> bool) -> bool {
-    let masked = crate::analysis::extract::mask_comments_and_strings(&file.data().source);
-    masked.lines().zip(1usize..).any(|(text, line)| {
-        if !identifier_runs(text).any(wanted) {
-            return false;
-        }
-        let item = text.trim_start();
-        if (item.starts_with("use ") || item.starts_with("pub use ")) && !item.contains(" as ") {
-            return false;
-        }
-        !file
-            .functions
-            .iter()
-            .any(|function| (function.start_line..=function.end_line).contains(&line))
-    })
-}
-
 /// The owner and the names the bounded reverse walk says reach it (#15026).
 pub(in crate::analysis) struct OwnerCallers<'a> {
     owner_name: String,
@@ -1660,9 +1645,9 @@ struct OwnerDispatch<'a> {
     /// The part of `path_untraced` no test can be told apart by: a chain past
     /// `MAX_TRANSITIVE_DEPTH`. Any test may run the owner.
     past_depth_bound: OnceLock<bool>,
-    /// Whether a name leading to the owner is written outside every function
-    /// (#12256); see [`OwnerReach::test_cannot_run_owner`].
-    named_outside_functions: OnceLock<bool>,
+    /// The names that lead to the owner by mention (#12256); see
+    /// [`OwnerReach::test_cannot_run_owner`].
+    mentions: OnceLock<OwnerMentions>,
     /// The macro hops to the owner, built when `path_untraced` first leaves a
     /// test's reach open (#21005).
     macro_hops: OnceLock<macro_hop::MacroHops<'a>>,
@@ -2310,16 +2295,14 @@ impl OwnerReach<'_, '_> {
             || super::reach::invokes_opaque_macro(body)
     }
 
-    /// Whether `test` provably cannot run `owner` (#12256): no assertion of
-    /// such a test observes it, whatever the assertion calls. A closed
-    /// reading that answers `false` for anything it cannot read, so it only
-    /// withholds credit: the test takes no parameters (no fixture), its body
-    /// writes no name leading to the owner and no macro ripr cannot read, no
-    /// item outside a function writes such a name (a `static` initializer, a
-    /// renamed re-export), and every call in the body is a constructor, an
-    /// indexed production function with no name path to the owner, or a
-    /// method no indexed function is named after while no trait method leads
-    /// to the owner.
+    /// Whether `test` provably cannot run `owner` (#12256). A closed reading
+    /// that answers `false` for anything it cannot read, so it only withholds
+    /// credit: the test takes no parameters (no fixture), it invokes no macro
+    /// ripr cannot read, its body writes no name that leads to the owner by
+    /// any chain of mentions ([`MentionGraph`]: functions passed by value,
+    /// statics, struct fields, implicit trait impls), and every call in it is
+    /// a constructor, an indexed production function, or a method no indexed
+    /// function is named after while no trait method leads to the owner.
     pub(in crate::analysis) fn test_cannot_run_owner(
         &self,
         owner: &FunctionSummary,
@@ -2332,15 +2315,6 @@ impl OwnerReach<'_, '_> {
         let Some(calls) = closed_calls(&body) else {
             return false;
         };
-        let closure = self
-            .unbounded_reaching
-            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
-        let leads_to_owner = |name: &str| {
-            name == self.owner_name || self.reaching.contains(name) || closure.contains(name)
-        };
-        if identifier_runs(&body).any(leads_to_owner) {
-            return false;
-        }
         let test_code = self.graph.evidence_function_names.get_or_init(|| {
             self.index
                 .functions()
@@ -2349,26 +2323,34 @@ impl OwnerReach<'_, '_> {
                 .map(|function| function.name.as_str())
                 .collect()
         });
-        let every_call_is_elsewhere = calls.iter().all(|&(name, method)| {
-            if name.starts_with(char::is_uppercase) {
-                return true;
-            }
-            if test_code.contains(name) || self.graph.is_test_name(name) {
-                return false;
-            }
-            if self.graph.by_name.contains_key(name) {
-                return !self
-                    .graph
-                    .function_may_run_owner(name, &self.owner_name, closure);
-            }
-            method && !self.dispatch.trait_dispatch_reachable
+        let every_call_is_known = calls.iter().all(|&(name, method)| {
+            name.starts_with(char::is_uppercase)
+                || (!test_code.contains(name)
+                    && !self.graph.is_test_name(name)
+                    && (self.graph.by_name.contains_key(name)
+                        || (method && !self.dispatch.trait_dispatch_reachable)))
         });
-        every_call_is_elsewhere
-            && !*self.dispatch.named_outside_functions.get_or_init(|| {
-                self.index
-                    .files()
-                    .values()
-                    .any(|file| names_outside_functions(file, &leads_to_owner))
+        every_call_is_known
+            && !self
+                .dispatch
+                .mentions
+                .get_or_init(|| {
+                    self.graph
+                        .mention_graph
+                        .get_or_init(|| MentionGraph::build(self.index))
+                        .leading_to(&self.owner_name)
+                })
+                .may_run(&test.body)
+    }
+
+    /// Whether `assertion`, read with the initializers of the locals it names,
+    /// calls an indexed function. Such an assertion is the other-function
+    /// refusals' to judge (#12434, #12600); #12256 reads only the rest.
+    pub(in crate::analysis) fn text_calls_indexed_function(&self, assertion_text: &str) -> bool {
+        super::reveal::called_names(assertion_text)
+            .iter()
+            .any(|name| {
+                self.graph.by_name.contains_key(name.as_str()) || self.graph.is_test_name(name)
             })
     }
 
@@ -3455,7 +3437,7 @@ impl<'a> TransitiveReachIndex<'a> {
             // the name walk.
             path_untraced,
             past_depth_bound: OnceLock::new(),
-            named_outside_functions: OnceLock::new(),
+            mentions: OnceLock::new(),
             macro_hops: OnceLock::new(),
         }
     }

@@ -21369,7 +21369,7 @@ fn call_free_case(
 fn proximity_test_with_no_call_path_lends_no_oracle() -> Result<(), String> {
     const OWNER: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }\n\
          pub fn mask(payload: &mut [u8]) { payload.reverse(); }";
-    const PINS: [(&str, &str); 3] = [
+    const PINS: [(&str, &str); 6] = [
         ("call free", "#[test] fn pins() { assert_eq!(0, 0); }"),
         (
             "local value",
@@ -21379,11 +21379,27 @@ fn proximity_test_with_no_call_path_lends_no_oracle() -> Result<(), String> {
             "other function",
             "#[test] fn pins() { let mut p = [1u8]; mask(&mut p); assert_eq!(p.len(), 1); }",
         ),
+        (
+            "unrelated type",
+            "struct Size(u32);\n#[test] fn pins() { assert_eq!(Size(0).0, 0); }",
+        ),
+        (
+            "owner named in a comment",
+            "#[test] fn pins() { /* read_word */ assert_eq!(0, 0); }",
+        ),
+        (
+            "unmentioned helper beside one that runs the owner",
+            "fn helper() -> u32 { read_word(1) }\n\
+             #[test] fn other() { let _ = helper(); }\n\
+             #[test] fn pins() { let p = [1u8]; assert_eq!(p, [1]); }",
+        ),
     ];
     for (label, tests) in PINS {
         let (full, compact) = call_free_case(OWNER, tests, "| 256")?;
         assert!(
-            !full.related_tests.is_empty()
+            full.related_tests
+                .iter()
+                .any(|test| test.test_name == "pins")
                 && full
                     .related_tests
                     .iter()
@@ -21412,54 +21428,157 @@ fn proximity_test_with_no_call_path_lends_no_oracle() -> Result<(), String> {
 #[test]
 fn proximity_test_that_may_run_the_owner_keeps_its_oracle() -> Result<(), String> {
     const FREE: &str = "pub fn read_word(a: u8) -> u32 { u32::from(a) | 256 }";
-    // Each shape may run `read_word` without the relation seeing a call.
-    let cases: [(&str, String, &str); 7] = [
+    // Each shape may run `read_word` without the relation seeing a call:
+    // (label, production items beside the owner, test items, with `pins`).
+    let cases: [(&str, &str, &str); 24] = [
         (
             "test-module helper",
-            FREE.into(),
+            "",
             "fn helper() -> u32 { read_word(1) }\n\
              #[test] fn pins() { helper(); assert_eq!(257, 257); }",
         ),
         (
             "function value",
-            FREE.into(),
+            "",
             "#[test] fn pins() { let f = read_word; assert_eq!(f(1), 257); }",
         ),
         (
             "test-local macro",
-            FREE.into(),
+            "",
             "macro_rules! run { () => { read_word(1) } }\n\
              #[test] fn pins() { let _ = run!(); assert_eq!(257, 257); }",
         ),
         (
             "static initializer",
-            format!(
-                "{FREE}\npub static WORD: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| read_word(1));"
-            ),
+            "pub static WORD: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| read_word(1));",
             "#[test] fn pins() { assert_eq!(*WORD, 257); }",
         ),
         (
             "renamed re-export",
-            format!("{FREE}\npub use self::read_word as word;"),
+            "pub use self::read_word as word;",
             "#[test] fn pins() { assert_eq!(word(1), 257); }",
         ),
         (
             "fixture parameter",
-            FREE.into(),
+            "",
             "#[rstest] fn pins(word: u32) { assert_eq!(word, 257); }",
         ),
         (
             "parenthesized callee",
-            format!("{FREE}\npub struct Table {{ pub run: fn(u8) -> u32 }}"),
+            "pub struct Table { pub run: fn(u8) -> u32 }",
             "#[test] fn pins() { let t = table(); assert_eq!((t.run)(1), 257); }",
+        ),
+        (
+            "production function value behind an out parameter",
+            "pub fn fill(o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(read_word)); }",
+            "#[test] fn pins() { let mut o = Vec::new(); fill(&mut o); assert_eq!(o, [257]); }",
+        ),
+        (
+            "production function value behind a returned value",
+            "pub fn all(v: &[u8]) -> Vec<u32> { v.iter().copied().map(read_word).collect() }",
+            "#[test] fn pins() { let got = all(&[1]); assert_eq!(got, vec![257]); }",
+        ),
+        (
+            "Self method value",
+            "pub struct P;\nimpl P { pub fn run(&self, o: &mut Vec<u32>) { o.extend([1u8].iter().copied().map(Self::word)); }\n\
+             fn word(a: u8) -> u32 { read_word(a) } }",
+            "#[test] fn pins() { let mut o = Vec::new(); P.run(&mut o); assert_eq!(o, [257]); }",
+        ),
+        (
+            "thread worker",
+            "fn worker() -> u32 { [1u8].iter().copied().map(read_word).sum() }\n\
+             pub fn start(o: &mut u32) { *o = std::thread::spawn(worker).join().unwrap_or(0); }",
+            "#[test] fn pins() { let mut o = 0; start(&mut o); assert_eq!(o, 257); }",
+        ),
+        (
+            "function pointer stored by a constructor",
+            "pub struct Codec { f: fn(u8) -> u32 }\n\
+             impl Codec { pub fn new() -> Self { Codec { f: read_word } }\n\
+             pub fn apply(&self, x: u8, o: &mut u32) { *o = (self.f)(x); } }",
+            "#[test] fn pins() { let c = Codec::new(); let mut o = 0; c.apply(1, &mut o); assert_eq!(o, 257); }",
+        ),
+        (
+            "function pointer stored in a returned struct",
+            "pub struct Ops { pub go: fn(u8) -> u32 }\npub fn ops() -> Ops { Ops { go: read_word } }\n\
+             pub fn drive(o: &Ops, out: &mut u32) { let g = o.go; *out = g(1); }",
+            "#[test] fn pins() { let o = ops(); let mut r = 0; drive(&o, &mut r); assert_eq!(r, 257); }",
+        ),
+        (
+            "test helper passed by value",
+            "",
+            "fn helper(x: u8) -> u32 { read_word(x) }\n\
+             #[test] fn pins() { let v: Vec<u32> = [1u8].into_iter().map(helper).collect(); assert_eq!(v, vec![257]); }",
+        ),
+        (
+            "test helper passed by value beside a direct call",
+            "",
+            "#[test] fn direct() { assert!(read_word(1) > 0); }\n\
+             fn helper(x: u8) -> u32 { read_word(x) }\n\
+             #[test] fn pins() { let v: Vec<u32> = [1u8].into_iter().map(helper).collect(); assert_eq!(v, vec![257]); }",
+        ),
+        (
+            "test static built from a helper",
+            "",
+            "fn helper() -> u32 { read_word(1) }\n\
+             static W: std::sync::LazyLock<u32> = std::sync::LazyLock::new(helper);\n\
+             #[test] fn pins() { assert_eq!(*W, 257); }",
+        ),
+        (
+            "test-local Drop",
+            "",
+            "struct G<'a>(&'a mut u32);\n\
+             impl Drop for G<'_> { fn drop(&mut self) { *self.0 = read_word(1); } }\n\
+             #[test] fn pins() { let mut o = 0; { let _g = G(&mut o); } assert_eq!(o, 257); }",
+        ),
+        (
+            "test-local Add",
+            "",
+            "#[derive(PartialEq, Debug)] struct N(u32);\n\
+             impl std::ops::Add for N { type Output = N; fn add(self, b: N) -> N { N(read_word(1) + b.0 + self.0) } }\n\
+             #[test] fn pins() { assert_eq!(N(0) + N(0), N(257)); }",
+        ),
+        (
+            "test-local Display",
+            "",
+            "struct W;\n\
+             impl std::fmt::Display for W { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", read_word(1)) } }\n\
+             #[test] fn pins() { let s = format!(\"{}\", W); assert_eq!(s, \"257\"); }",
+        ),
+        (
+            "Display of an enum reached by its variant",
+            "pub enum E { A }\nuse E::A;\n\
+             impl std::fmt::Display for E { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"{}\", read_word(1)) } }",
+            "#[test] fn pins() { let s = format!(\"{}\", A); assert_eq!(s, \"257\"); }",
+        ),
+        (
+            "PartialOrd",
+            "#[derive(PartialEq)] pub struct N(pub u8);\n\
+             impl PartialOrd for N { fn partial_cmp(&self, o: &N) -> Option<std::cmp::Ordering> { read_word(self.0).partial_cmp(&read_word(o.0)) } }",
+            "#[test] fn pins() { assert!(N(1) < N(2)); }",
+        ),
+        (
+            "Deref behind a returned type",
+            "pub struct D(u32);\npub fn make() -> D { D(0) }\n\
+             impl std::ops::Deref for D { type Target = u32; fn deref(&self) -> &u32 { let _ = read_word(1); &self.0 } }",
+            "#[test] fn pins() { let d = make(); assert_eq!(*d, 0); }",
+        ),
+        (
+            "item macro that names the owner",
+            "thread_local! { static W: u32 = read_word(1); }",
+            "#[test] fn pins() { let got = W.with(|w| *w); assert_eq!(got, 257); }",
+        ),
+        (
+            "function table",
+            "pub static TABLE: [fn(u8) -> u32; 1] = [read_word];",
+            "#[test] fn pins() { for f in TABLE.iter() { assert_eq!(f(1), 257); } }",
         ),
     ];
     for (label, production, tests) in cases {
-        let (full, _) = call_free_case(&production, tests, "| 256")?;
+        let (full, _) = call_free_case(&format!("{FREE}\n{production}"), tests, "| 256")?;
         assert!(
-            full.related_tests
-                .iter()
-                .any(|test| test.oracle_strength != OracleStrength::None),
+            full.related_tests.iter().any(|test| {
+                test.test_name == "pins" && test.oracle_strength != OracleStrength::None
+            }),
             "{label}: {:?}",
             full.related_tests
         );

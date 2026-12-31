@@ -796,27 +796,45 @@ Proof: `proximity_assertion_on_a_local_bound_to_another_function_lends_no_oracle
 
 ### Tests that cannot run the owner (#12256)
 
-The repo-seam grip view publishes no oracle from a related test tied to the
-owner only by proximity or assertion affinity when ripr can show the test
-cannot run it, whether its assertions call another function or none. This
-holds with or without another test that reaches the owner. The reading is
-closed, and anything it cannot read keeps the earlier credit: the test takes
-no parameters; its body writes no name leading to the owner and no macro ripr
-cannot read; no item outside a function writes such a name (a `static`
-initializer, a renamed re-export); the name walk can follow the owner; and
-every call in the body is a constructor, an indexed production function with
-no name path to the owner, or a method no indexed function is named after
-while no trait method leads to the owner. A test-module helper, a local
-closure, a function passed by value and a parenthesized callee therefore keep
-their oracle. When the withholding leaves every related test without an oracle
-and none is seen running the owner, the stages read as follows. With `reach:
-no` they are `no`, as for a seam with no related test, so the uncalled-owner
-value start is kept. Otherwise `observe` and `discriminate` read `unknown`, not
-`no`, so no new `reachable_unrevealed` claim follows.
+The repo-seam grip view drops an assertion that calls no indexed function when
+its test is tied to the owner only by proximity or assertion affinity and ripr
+can show the test cannot run the owner. This holds with or without another test
+that reaches the owner. Locals the assertion reads count with their
+initializers.
+
+An assertion that calls an indexed function is not judged here. The
+other-function refusals above decide it, so a seam whose related tests are all
+proximity-only still keeps such an assertion's credit (#12434, #12600).
+
+"Cannot run" is read over names, not call edges. Any item that writes a marked
+name is marked, and every name that brings a marked item into use is marked in
+turn, starting from the owner's name. Items include functions (test functions
+too), statics, constants, types, traits, `macro_rules!` definitions and `use`
+renames. A trait impl is brought into use by its type's name, because `Drop`,
+`Add`, `Display` or `Deref` run with no method named. So a function passed by
+value, a function pointer held in a struct or a `static`, a helper passed to
+`map` and an implicit trait impl keep the test's credit.
+
+Anything the reading cannot close keeps the earlier credit: the test takes
+parameters; it has a macro ripr cannot read or a parenthesized callee; it makes
+a call ripr cannot place (a test helper called by name, an unindexed free
+function, or an unindexed method while a trait method leads to the owner); the
+name walk cannot follow the owner; a source file does not parse; the workspace
+has `include!` or a proc macro; or an item in use without being named (an item
+macro other than `proptest!` and `quickcheck!`, a blanket impl, a `ctor` or
+distributed-slice registration) writes a marked name. Names are bare, so a
+shared name such as `new` also keeps credit.
+
+When this rule removes an assertion, no related test calls the owner and none
+keeps an oracle, the stages read as follows. With `reach: no` they are `no`, as
+for a seam with no related test, so the uncalled-owner value start is kept.
+Otherwise `observe` and `discriminate` read `unknown`, not `no`, so no new
+`reachable_unrevealed` claim follows.
 
 Proof: `proximity_test_with_no_call_path_lends_no_oracle`,
 `proximity_test_that_may_run_the_owner_keeps_its_oracle`, and the honesty
-cases `rust_repo_exposure_call_free_proximity_lends_no_oracle` and
+cases `rust_repo_exposure_call_free_proximity_lends_no_oracle`,
+`rust_repo_exposure_call_free_proximity_keeps_a_function_value_oracle` and
 `rust_repo_exposure_uncalled_sibling_not_promoted`.
 
 ## Owner-scoped tokens and self-computed expected values (#5830)

@@ -1509,7 +1509,7 @@ pub(super) fn sort_related_tests_for_seam<'a>(
     debug_assert!(
         credited_views
             .as_ref()
-            .is_none_or(|views| views.len() == related.len())
+            .is_none_or(|credited| credited.views.len() == related.len())
     );
     // #15026: one bounded reverse name walk for the seam, and only when there
     // is an order to decide. Not `owner_reach`: its dispatch and untraced-path
@@ -1528,7 +1528,7 @@ pub(super) fn sort_related_tests_for_seam<'a>(
             // boundary (#12434).
             let credited_test = credited_views
                 .as_ref()
-                .and_then(|views| views.get(i))
+                .and_then(|credited| credited.views.get(i))
                 .map_or(indexed.test, AsRef::as_ref);
             let oracle = best_oracle(
                 credited_test,
