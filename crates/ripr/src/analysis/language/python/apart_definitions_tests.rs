@@ -20,9 +20,19 @@ const BLIND: &str = "    assert check(1, 0) is True\n";
 /// Classify the edit that adds `== 2` to a line of `module` against the test
 /// files `tests`, each a list of imported names and an indented test body.
 fn classify(module: &str, tests: &[(&str, &str)]) -> Result<ExposureClass, String> {
+    classify_edit(module, (EDIT, ""), tests)
+}
+
+/// Classify the edit that puts `new` in the place of `old` in `module`, which
+/// holds `new`.
+fn classify_edit(
+    module: &str,
+    (new, old): (&str, &str),
+    tests: &[(&str, &str)],
+) -> Result<ExposureClass, String> {
     let index = module
         .lines()
-        .position(|line| line.contains(EDIT))
+        .position(|line| line.contains(new))
         .ok_or("module has the edited line")?;
     let new_line = module.lines().nth(index).ok_or("line")?;
     let owners = extract_owners(Path::new("src/m.py"), module);
@@ -39,7 +49,7 @@ fn classify(module: &str, tests: &[(&str, &str)]) -> Result<ExposureClass, Strin
         Path::new("src/m.py"),
         index + 1,
         new_line,
-        Some(&new_line.replace(EDIT, "")),
+        Some(&new_line.replace(new, old)),
         &owners,
         &tests,
         PythonNoBehaviorContext::default(),
@@ -237,4 +247,236 @@ fn a_test_that_uses_a_reaching_definition_without_a_call_keeps_credit() -> Resul
     let body = format!("{BLIND}    assert max([5, 2], key=judge) == 2\n");
     let module = format!("{CHECK}{judge}");
     assert_class(&module, &[("check, judge", &body)], ExposureClass::Exposed)
+}
+
+/// `size % 3` to `size % 4` answers alike for 1 and 2 (#23150). The module's
+/// class and a test of another function are no way to the changed one.
+#[test]
+fn a_changed_number_is_judged_beside_a_class_and_other_tests() -> Result<(), String> {
+    const TOTAL: &str = "def total(size):\n    return size % 4\n";
+    const OTHER: &str = "\n\ndef other(n):\n    return n\n";
+    let edit = ("% 4", "% 3");
+    let blind = "    assert total(1) == 1\n";
+    let more = "    assert other(1) == 1\n    assert total(2) == 2\n";
+    let good = "    assert total(1) == 1\n    assert total(3) == 3\n";
+    let class = "\n\nclass Box:\n    def __init__(self, n):\n        self.n = n\n";
+    let reaching = "\n\nclass Box:\n    def run(self, n):\n        return total(n)\n";
+    let through = "    assert total(1) == 1\n    assert Box().run(3) == 3\n";
+    let value = "    assert total(1) == 1\n    assert list(map(total, [3])) == [3]\n";
+    let raises = "    assert total(1) == 1\n    pytest.raises(TypeError, total, None)\n";
+    let weak = ExposureClass::WeaklyExposed;
+    for (beside, names, body, expected) in [
+        ("", "total", blind, &weak),
+        (class, "total", blind, &weak),
+        (class, "total, Box", blind, &weak),
+        (OTHER, "total, other", more, &weak),
+        (class, "total", good, &ExposureClass::Exposed),
+        (OTHER, "total, other", good, &ExposureClass::Exposed),
+        (reaching, "total, Box", through, &ExposureClass::Exposed),
+        (class, "total", value, &ExposureClass::Exposed),
+        // The rows do not hold the input of a `raises` that is handed the
+        // function.
+        (class, "total", raises, &ExposureClass::Exposed),
+    ] {
+        let module = format!("{TOTAL}{beside}");
+        let class = classify_edit(&module, edit, &[(names, body)])?;
+        assert_eq!(&class, expected, "{module}\n{body}");
+    }
+    // Another file's test, through a definition that leads to the function.
+    let module = format!("{TOTAL}{reaching}");
+    let other = "    assert Box().run(3) == 3\n";
+    let class = classify_edit(&module, edit, &[("total", blind), ("Box", other)])?;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// #23136: the helper is read as the call it hands back, so it earns what the
+/// call written by hand earns, beside a class too.
+#[test]
+fn a_helper_that_hands_the_result_back_is_read_as_the_call() -> Result<(), String> {
+    let module = "def total(size):\n    return size % 4\n\n\nclass Box:\n    def left(self):\n        return 1\n";
+    let run = "\n\n\ndef run(size):\n    return total(size)\n";
+    for (body, helper, class) in [
+        ("assert total(3) == 3", "", ExposureClass::Exposed),
+        ("assert run(3) == 3", run, ExposureClass::Exposed),
+        (
+            "got = run(3)\n    assert got == 3",
+            run,
+            ExposureClass::Exposed,
+        ),
+        ("assert run(1) == 1", run, ExposureClass::WeaklyExposed),
+        (
+            "assert run(3) is not None",
+            run,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert run(3) == 1",
+            "\n\n\ndef run(size):\n    return total(1)\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert run(3) == 0",
+            "\n\n\ndef run(size):\n    return total(size) - total(size)\n",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let test = format!("    {body}{helper}\n");
+        let tests = [("total", test.as_str())];
+        let got = classify_edit(module, ("% 4", "% 3"), &tests)?;
+        assert_eq!(got, class, "{test}");
+    }
+    Ok(())
+}
+
+/// A second test without a strong assertion stands in no row. It keeps the
+/// credit unless it can be shown to pass on both versions (#23150).
+#[test]
+fn a_second_test_that_may_notice_keeps_the_credit() -> Result<(), String> {
+    const TOTAL: &str = "def total(size):\n    return size % 4\n";
+    const PARTS: &str = "def total(size):\n    return 10 // (size % 4)\n";
+    let class = "\n\nclass Box:\n    def __init__(self, n):\n        self.n = n\n";
+    let first = "    assert total(1) == 1\n";
+    let parts = "    assert total(1) == 10\n";
+    let (weak, seen) = (ExposureClass::WeaklyExposed, ExposureClass::Exposed);
+    for (module, first, second, expected) in [
+        (TOTAL, first, "    assert total(3)\n", &seen),
+        (TOTAL, first, "    assert total(3) in (3, 9)\n", &seen),
+        (TOTAL, first, "    assert total(3) > 1\n", &seen),
+        (TOTAL, first, "    assert total(3) is 3\n", &seen),
+        (
+            TOTAL,
+            first,
+            "    found = total(3)\n    assert found\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    if not total(3):\n        raise AssertionError\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    assert all(total(n) == n for n in (2, 3))\n",
+            &seen,
+        ),
+        (
+            PARTS,
+            parts,
+            "    with pytest.raises(ZeroDivisionError):\n        total(4)\n",
+            &seen,
+        ),
+        (PARTS, parts, "    total(3)\n", &seen),
+        // These pass on both versions.
+        (TOTAL, first, "    assert total(2)\n", &weak),
+        (TOTAL, first, "    total(3)\n", &weak),
+        (TOTAL, first, "    assert total(3) >= 0\n", &weak),
+        (TOTAL, first, "    assert total(3) in (0, 3)\n", &weak),
+        (TOTAL, first, "    assert abs(total(3)) < 9\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    found = total(3)\n    found = 5\n    assert found < 9\n",
+            &weak,
+        ),
+        (TOTAL, first, "    assert abs(total(3)) > 2\n", &seen),
+        (TOTAL, first, "    assert total(3) is not None\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    assert isinstance(total(3), int)\n",
+            &weak,
+        ),
+        (
+            TOTAL,
+            first,
+            "    found = total(3)\n    assert found < 9\n",
+            &weak,
+        ),
+        (
+            TOTAL,
+            first,
+            "    with pytest.raises(TypeError):\n        total(None)\n",
+            &weak,
+        ),
+        // A loop, and the methods of `unittest`.
+        (
+            TOTAL,
+            first,
+            "    for n in range(5):\n        assert total(n) >= 0\n",
+            &weak,
+        ),
+        (
+            TOTAL,
+            first,
+            "    for n in [1, 3]:\n        assert total(n) <= n\n",
+            &weak,
+        ),
+        (
+            TOTAL,
+            first,
+            "    assert all(total(n) >= 0 for n in range(5))\n",
+            &weak,
+        ),
+        (TOTAL, first, "    assert total(3) in range(9)\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    self.assertGreaterEqual(total(3), 0)\n",
+            &weak,
+        ),
+        (TOTAL, first, "    self.assertLess(total(3), 9)\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    self.assertIsInstance(total(3), int)\n",
+            &weak,
+        ),
+        (TOTAL, first, "    self.assertIsNotNone(total(3))\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    for n in range(5):\n        assert total(n) < 3\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    for n in range(3, 0, -1):\n        assert total(n)\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    assert all(total(n) < 3 for n in range(5))\n",
+            &seen,
+        ),
+        (TOTAL, first, "    assert total(3) in range(1, 9)\n", &seen),
+        (TOTAL, first, "    self.assertGreater(total(3), 0)\n", &seen),
+        (
+            TOTAL,
+            first,
+            "    self.assertLessEqual(total(3), 2)\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    for n in range(2):\n        n += 2\n        assert total(n) > 0\n",
+            &seen,
+        ),
+    ] {
+        for beside in ["", class] {
+            let module = format!("{module}{beside}");
+            let class = classify_edit(
+                &module,
+                ("% 4", "% 3"),
+                &[("total", first), ("total", second)],
+            )?;
+            assert_eq!(&class, expected, "{module}\n{second}");
+        }
+    }
+    Ok(())
 }

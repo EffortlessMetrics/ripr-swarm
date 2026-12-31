@@ -3907,6 +3907,16 @@ mutant calibrates the rule; ripr reports only the static shape.
     input, as for `a * b` made `b * a` or `sum(n)` made `sum(n, 0)`, the credit
     stays: the edit may change no result, and then no test could notice it.
 
+    A check may also hide the difference (#23177). Where a call has two answers,
+    or stands in a comprehension, ripr runs the whole condition of the `assert`,
+    or of `assertEqual`, `assertIn`, `assertTrue` and their opposites, on both
+    versions. When it holds on both, the check notices nothing:
+    `assert {"a": f(3), "b": 1}["b"] == 1` passes whatever `f` returns, and
+    `assert [f(n) for n in [2]] == [4]` only asks for `f(2)`. Methods of
+    texts, numbers, lists and dicts do not stop the reading, unless a function of the
+    project has the same name; a check with one that ripr cannot run keeps the
+    credit when a call in it has two answers.
+
     The function's assignments, `if` statements and expressions over numbers,
     ASCII text, lists, tuples and dicts are run, with calls of plain functions of
     its module, and of `floor`, `ceil`, `trunc`, `fabs` and `sqrt` of the

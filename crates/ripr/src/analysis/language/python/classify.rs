@@ -2089,56 +2089,80 @@ fn classify_change_for_owner_inner<'a>(
     // edit (#16203) differs only for an argument with whitespace on the
     // dropped side, more decimal places, two different elements, or no such
     // key. A line inside a multiline string is data, not a call.
-    let call_variant_gap = old_line_text
-        .filter(|_| !no_behavior.new_line_in_multiline_string)
-        .and_then(|old| {
-            super::call_variant::python_call_variant_evidence(
-                old,
-                line_text,
-                line,
-                owner,
-                owner_source,
-                &related_candidates,
-                &focus,
-            )
-            // A changed numeric literal inside arithmetic over stable
-            // parameters (#16973) differs only for inputs the two
-            // expressions evaluate differently.
-            .or_else(|| {
-                super::constant_arithmetic::python_constant_arithmetic_evidence(
+    let same_answer = |related: &[PythonRelatedCandidate<'_>], focus: &PythonAssertionFocus| {
+        old_line_text
+            .filter(|_| !no_behavior.new_line_in_multiline_string)
+            .and_then(|old| {
+                super::call_variant::python_call_variant_evidence(
                     old,
                     line_text,
                     line,
                     owner,
                     owner_source,
-                    &related_candidates,
-                    &focus,
+                    related,
+                    focus,
                 )
+                // A changed numeric literal inside arithmetic over stable
+                // parameters (#16973) differs only for inputs the two
+                // expressions evaluate differently.
+                .or_else(|| {
+                    super::constant_arithmetic::python_constant_arithmetic_evidence(
+                        old,
+                        line_text,
+                        line,
+                        owner,
+                        owner_source,
+                        related,
+                        focus,
+                    )
+                })
+                // An edited fallback or comprehension element that Python never
+                // evaluates for the inputs these calls pass (#17965).
+                .or_else(|| {
+                    super::unevaluated_expression::python_unevaluated_expression_evidence(
+                        old,
+                        line_text,
+                        line,
+                        owner,
+                        owner_source,
+                        related,
+                        focus,
+                    )
+                })
             })
-            // An edited fallback or comprehension element that Python never
-            // evaluates for the inputs these calls pass (#17965).
-            .or_else(|| {
-                super::unevaluated_expression::python_unevaluated_expression_evidence(
-                    old,
-                    line_text,
-                    line,
-                    owner,
-                    owner_source,
-                    &related_candidates,
-                    &focus,
-                )
-            })
-        })
+    };
+    let call_variant_gap = same_answer(&related_candidates, &focus)
         // The rows read only direct owner calls: a helper, the owner passed
         // as a value, or another call may reach it with an input no row
         // shows, so either gate holds only when every path is a direct call
         // (#16973 review). Checked last: it scans the run's tests.
         .filter(|_| {
-            super::constant_arithmetic::owner_paths_enumerated(
+            super::constant_arithmetic::rows_show_every_call(
                 owner,
                 owner_source,
                 &related_candidates,
                 (owners, all_tests),
+            )
+        })
+        // A test with a weaker assertion stands in no row, and may notice
+        // (`assert not total(3)`, #23150).
+        .filter(|_| {
+            let any_strength = focus.with_any_strength();
+            let returned = old_line_text.and_then(|old| {
+                super::constant_arithmetic::returned_values(
+                    old,
+                    line_text,
+                    line,
+                    owner,
+                    owner_source,
+                )
+            });
+            !super::weaker_checks::may_notice(
+                owner,
+                &related_candidates,
+                &focus,
+                |weaker| same_answer(std::slice::from_ref(weaker), &any_strength).is_some(),
+                returned.as_ref().map(|returned| returned as _),
             )
         })
         .or_else(|| argparse_edit::overridden_option_default(argparse_site, &focus));

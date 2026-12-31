@@ -1,0 +1,9 @@
+# A check that comes out the same on both versions (#23177).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_rebound_operand_20310.rs::a_worked_out_operand_and_a_raise_are_read_on_both_versions",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers.rs::equal_answers",
+]

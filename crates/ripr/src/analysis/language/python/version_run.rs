@@ -7,8 +7,7 @@
 //! gives it a test's calls.
 //!
 //! A `raise` that names its exception ends a run with an [`Answer`] of its own,
-//! as a return does. Everything outside the model is `None`: a loop, a
-//! comprehension, `try`, `with`, an attribute, an import other than of `math`,
+//! as a return does. Everything outside the model is `None`: a `for` loop, `try`, `with`, an attribute, an import other than of `math`,
 //! a write to anything but a local name, and any operation whose result here
 //! could differ from Python's.
 //! Values cannot be changed in place, so two names for one list are no
@@ -27,6 +26,8 @@ mod witness;
 
 pub(super) use equal_answers::{equal_answers, forwarded_answers_alike};
 use raised::{Answer, Raised};
+use telling_input::Arguments;
+use witness::Subject;
 pub(super) use witness::WitnessSite;
 
 /// Expressions and statements one version may run for one test.
@@ -325,6 +326,9 @@ struct Run<'m, 'a> {
     /// The constants, functions and built-ins read so far; the caller asks
     /// whether a test changes one.
     read: BTreeSet<String>,
+    /// The function a test's own expression calls, and the calls made of it.
+    subject: Option<Subject<'m, 'a>>,
+    asked: Vec<(Arguments, Answer)>,
 }
 
 impl<'m, 'a> Run<'m, 'a> {
@@ -337,6 +341,8 @@ impl<'m, 'a> Run<'m, 'a> {
             copied: 0,
             raised: None,
             read: BTreeSet::new(),
+            subject: None,
+            asked: Vec::new(),
         }
     }
 
@@ -577,6 +583,9 @@ impl<'m, 'a> Run<'m, 'a> {
                 builtins::arithmetic(&binary.op, left, right)
             }
             Expr::Compare(compare) => {
+                if let Some(same) = self.compare_sets(compare, names) {
+                    return same;
+                }
                 let mut left = self.value(&compare.left, names)?;
                 for (op, right) in compare.ops.iter().zip(&compare.comparators) {
                     // `in {1, 2}`: a set is read only where it is searched.
@@ -655,8 +664,96 @@ impl<'m, 'a> Run<'m, 'a> {
                 }
             }
             Expr::Call(call) => self.call_expression(call, names),
+            Expr::ListComp(each) => self
+                .items(&[&each.elt], &each.generators, names)
+                .map(|items| Value::List(items.into_iter().flatten().collect())),
+            Expr::DictComp(each) => {
+                let mut entries: Vec<(Value, Value)> = Vec::new();
+                for item in self.items(&[&each.key, &each.value], &each.generators, names)? {
+                    let [key, value] = <[Value; 2]>::try_from(item).ok()?;
+                    // A key given twice, or one Python cannot hash.
+                    if key.holds_container() || entry(&entries, &key)?.is_some() {
+                        return None;
+                    }
+                    entries.push((key, value));
+                }
+                Some(Value::Dict(entries))
+            }
             _ => None,
         }
+    }
+
+    /// What a comprehension gives for each pass of its loops.
+    fn items(
+        &mut self,
+        wanted: &[&Expr],
+        loops: &[ast::Comprehension],
+        names: &Names,
+    ) -> Option<Vec<Vec<Value>>> {
+        let Some((each, inner)) = loops.split_first() else {
+            let item = wanted.iter().map(|part| self.value(part, names));
+            return Some(vec![item.collect::<Option<_>>()?]);
+        };
+        if each.is_async {
+            return None;
+        }
+        let (Value::List(over) | Value::Tuple(over)) = self.value(&each.iter, names)? else {
+            return None;
+        };
+        let mut items = Vec::new();
+        'over: for item in over {
+            let mut names = names.clone();
+            bind(&each.target, item, &mut names)?;
+            for condition in &each.ifs {
+                if !self.value(condition, &names)?.truth() {
+                    continue 'over;
+                }
+            }
+            items.extend(self.items(wanted, inner, &names)?);
+            if items.len() > MAX_SIZE {
+                return None;
+            }
+        }
+        Some(items)
+    }
+
+    /// `{f(n) for n in (1, 2)} == {3, 4}`: two sets hold the same values.
+    /// `None` for any other comparison.
+    fn compare_sets(&mut self, compare: &ast::ExprCompare, names: &Names) -> Option<Option<Value>> {
+        let ([op @ (ast::CmpOp::Eq | ast::CmpOp::NotEq)], [right]) =
+            (compare.ops.as_slice(), compare.comparators.as_slice())
+        else {
+            return None;
+        };
+        let is_set = |side: &Expr| matches!(side, Expr::Set(_) | Expr::SetComp(_));
+        if !is_set(&compare.left) || !is_set(right) {
+            return None;
+        }
+        let mut held = |side: &Expr| match side {
+            Expr::Set(set) => self.values(&set.elts, names),
+            Expr::SetComp(each) => self
+                .items(&[&each.elt], &each.generators, names)
+                .map(|items| items.into_iter().flatten().collect()),
+            _ => None,
+        };
+        let sides = held(&compare.left).zip(held(right));
+        Some(sides.and_then(|(left, right)| {
+            let hashed = |items: &[Value]| !items.iter().any(Value::holds_container);
+            let within = |some: &[Value], all: &[Value]| {
+                let mut every = true;
+                for item in some {
+                    let mut found = false;
+                    for other in all {
+                        found |= item.equals(other)?;
+                    }
+                    every &= found;
+                }
+                Some(every)
+            };
+            let same = (hashed(&left) && hashed(&right))
+                .then(|| Some(within(&left, &right)? && within(&right, &left)?))??;
+            Some(Value::Bool(same == matches!(op, ast::CmpOp::Eq)))
+        }))
     }
 
     fn values(&mut self, expressions: &[Expr], names: &Names) -> Option<Vec<Value>> {
@@ -679,6 +776,34 @@ impl<'m, 'a> Run<'m, 'a> {
     }
 
     fn call_expression(&mut self, call: &ast::ExprCall, names: &Names) -> Option<Value> {
+        if let Some(subject) = self.subject
+            && subject.is_called(call, names)
+        {
+            let arguments = (self.values(&call.args, names)?, self.keywords(call, names)?);
+            let (answer, read) = subject.answer(arguments.0.clone(), arguments.1.clone())?;
+            self.read.extend(read);
+            self.asked.push((arguments, answer.clone()));
+            return match answer {
+                Answer::Returned(value) => Some(value),
+                Answer::Raised(_) => None,
+            };
+        }
+        if let (Expr::Name(name), [Expr::GeneratorExp(each)]) =
+            (call.func.as_ref(), call.args.as_slice())
+            && matches!(
+                name.id.as_str(),
+                "all" | "any" | "list" | "max" | "min" | "sorted" | "sum" | "tuple"
+            )
+        {
+            // These read the items in order and nothing else of it.
+            let mut call = call.clone();
+            call.args = vec![Expr::ListComp(ast::ExprListComp {
+                range: each.range,
+                elt: each.elt.clone(),
+                generators: each.generators.clone(),
+            })];
+            return self.call_expression(&call, names);
+        }
         match call.func.as_ref() {
             Expr::Name(name) => {
                 let name = name.id.as_str();
@@ -698,7 +823,21 @@ impl<'m, 'a> Run<'m, 'a> {
                     self.read.insert((*function).to_string());
                     return builtins::math(function, &arguments);
                 }
-                if !self.module.names.unbound(name) || !call.keywords.is_empty() {
+                if !self.module.names.unbound(name) {
+                    return None;
+                }
+                // `dict(a=1, b=2)`.
+                if name == "dict" && call.args.is_empty() {
+                    let entries = self.keywords(call, names)?;
+                    self.read.insert(name.to_string());
+                    return Some(Value::Dict(
+                        entries
+                            .into_iter()
+                            .map(|(key, value)| (Value::Str(key), value))
+                            .collect(),
+                    ));
+                }
+                if !call.keywords.is_empty() {
                     return None;
                 }
                 self.read.insert(name.to_string());
