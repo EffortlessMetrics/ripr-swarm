@@ -19,14 +19,15 @@
 
 use super::*;
 
-mod advice;
 mod plain_code;
 
-pub(crate) use advice::ts_boundary_throw_argument;
 use plain_code::{Kind, Module, Rest, argument_is, read_rest};
 
 /// Matchers that assert only that the call throws (or rejects).
 const THROW_MATCHERS: [&str; 2] = ["toThrow", "toThrowError"];
+
+mod advice;
+pub(crate) use advice::ts_boundary_throw_argument;
 
 fn is_identifier_char(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '_' | '$')
