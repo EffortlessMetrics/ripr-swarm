@@ -17,9 +17,9 @@ use super::super::constant_arithmetic::{RunOwnersAndTests, names_outside};
 use super::super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, fixture_owner_call, helper_owner_call_candidates,
 };
+use super::super::source_facts::parse_module_result;
 use super::super::{PythonOwner, PythonTest};
 use crate::domain::{OracleStrength, OwnerKind};
-use rustpython_parser::{Mode, parse};
 
 /// A description of the first related test file whose code outside the test
 /// functions names the owner, or of a related test that requests a fixture
@@ -144,7 +144,7 @@ pub(in super::super) fn another_route(
 /// `short = partial(total, limit=2)` or a dispatch table: a test may then run
 /// it with inputs that no call in a test shows.
 pub(in super::super) fn used_by_its_module(owner: &PythonOwner, source: &str) -> Option<String> {
-    let module = parse(source, Mode::Module, "<owner>").ok()?;
+    let module = parse_module_result(&owner.file, source).ok()?;
     let names = names_outside(source, &module.module()?.body, |_| true)?;
     names.contains(&owner.name).then(|| {
         format!(
