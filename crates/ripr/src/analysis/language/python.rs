@@ -3048,6 +3048,7 @@ impl PythonAdapter {
                 continue;
             }
             any_non_evidence_file = true;
+            let file_owners = workspace::owners_around(&changed.path, &all_owners);
             let new_docstring_ranges = docstring_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
@@ -3441,7 +3442,7 @@ impl PythonAdapter {
                             .zip(owner_for_changed_line(
                                 &changed.path,
                                 added.line,
-                                &all_owners,
+                                file_owners,
                             ))
                     })
                     .flatten()
@@ -3496,7 +3497,7 @@ impl PythonAdapter {
                             old_line_text,
                             new_source: workspace_read.sources.get(&changed.path)?,
                         },
-                        owner_for_changed_line(&changed.path, added.line, &all_owners)?,
+                        owner_for_changed_line(&changed.path, added.line, file_owners)?,
                         &all_owners,
                         &workspace_read.sources,
                     )
@@ -3570,7 +3571,7 @@ impl PythonAdapter {
                     opens_owner_with_added_body: owner_for_changed_line(
                         &changed.path,
                         added.line,
-                        &all_owners,
+                        file_owners,
                     )
                     .is_some_and(|owner| {
                         owner.start_line == added.line
@@ -3643,7 +3644,7 @@ impl PythonAdapter {
                     in_added_function: owner_for_changed_line(
                         &changed.path,
                         added.line,
-                        &all_owners,
+                        file_owners,
                     )
                     .is_some_and(|owner| {
                         let is_def = |text: &str| {
@@ -3671,7 +3672,7 @@ impl PythonAdapter {
                     imported_raise_class_sole_site: pytest_import_unshadowed
                         && unshadowed_modules.contains(&changed.path)
                         && added.text.trim_start().starts_with("raise ")
-                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                        && owner_for_changed_line(&changed.path, added.line, file_owners)
                             .is_some_and(|owner| {
                                 exception_variant::imported_raise_class_sole_site(
                                     &added.text,
@@ -3699,7 +3700,7 @@ impl PythonAdapter {
                             }),
                     imported_raise_class_distinct: unshadowed_modules.contains(&changed.path)
                         && added.text.trim_start().starts_with("raise ")
-                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                        && owner_for_changed_line(&changed.path, added.line, file_owners)
                             .is_some_and(|owner| {
                                 exception_variant::imported_raise_class_distinct(
                                     &added.text,
@@ -3726,7 +3727,7 @@ impl PythonAdapter {
                                     },
                                 )
                             }),
-                    loop_edit: owner_for_changed_line(&changed.path, added.line, &all_owners)
+                    loop_edit: owner_for_changed_line(&changed.path, added.line, file_owners)
                         .and_then(|owner| compound_loop_owners.get(&owner.symbol_id()).copied())
                         .unwrap_or_default(),
                     removed_decorator: false,
@@ -3836,7 +3837,7 @@ impl PythonAdapter {
                     .added_lines
                     .partition_point(|added| added.line < line);
                 if let Some(added) = changed.added_lines.get(index)
-                    && let Some(owner) = owner_for_changed_line(&changed.path, line, &all_owners)
+                    && let Some(owner) = owner_for_changed_line(&changed.path, line, file_owners)
                 {
                     new_error_test::place_beside_related_test(
                         &mut finding,

@@ -417,7 +417,7 @@ fn classify_change_full<'a>(
     no_behavior: PythonNoBehaviorContext<'_>,
     owner_source: Option<&str>,
     value_origins: Option<&mut crate::value_origins::ValueOrigins>,
-    related: Option<&mut RelatedCandidateMemo<'a>>,
+    mut related: Option<&mut RelatedCandidateMemo<'a>>,
 ) -> Option<Finding> {
     let _relation_scope = super::related_tests::install_classify_relation_scope_if_needed(
         no_behavior.workspace_sources,
@@ -538,7 +538,11 @@ fn classify_change_full<'a>(
     {
         return None;
     }
-    let owner = owner_for_changed_line(file, line, owners)?;
+    let file_owners = match related.as_deref_mut() {
+        Some(memo) => memo.owners_around(file, owners),
+        None => owners,
+    };
+    let owner = owner_for_changed_line(file, line, file_owners)?;
     // A comprehension with a literal false filter or empty iterable
     // never evaluates its element, regardless of which callable it binds.
     if no_behavior.sole_line_replacement
