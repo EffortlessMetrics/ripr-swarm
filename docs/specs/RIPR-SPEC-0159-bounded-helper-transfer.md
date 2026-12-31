@@ -1127,7 +1127,10 @@ stages are `unknown`, and the evidence says that the delegating call in the
 method may not run. So the finding reads an unknown class
 (`propagation_unknown`, or `infection_unknown` or `static_unknown` where an
 earlier rule of the class decision applies): never `exposed`, `weakly_exposed`,
-`reachable_unrevealed` or `no_static_path`, whatever the test asserts.
+`reachable_unrevealed` or `no_static_path`, whatever the test asserts. An
+infection stage that reads `yes` says "only if the delegating call runs". A
+call that can never run still declines: one after a `return` that is a
+statement of the body itself, and one whose argument is a `return`.
 
 **Read only when nothing else reaches.** The edge is added only when no test
 reaches the changed function without it. Where a test does, the finding is

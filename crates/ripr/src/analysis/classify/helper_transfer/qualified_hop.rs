@@ -294,8 +294,26 @@ fn delegation_call(body: &str, name: &str) -> Option<Delegation> {
             if !leaves_the_method(&node, statements.syntax()) {
                 return None;
             }
+            // A `return` that is a statement of the body itself ends every
+            // run: the call after it is dead code, not one that may run.
+            if ast::ReturnExpr::can_cast(node.kind())
+                && node.parent().is_some_and(|holder| {
+                    ast::ExprStmt::can_cast(holder.kind())
+                        && holder.parent().as_ref() == Some(statements.syntax())
+                })
+            {
+                return None;
+            }
             may_not_run = true;
         }
+    }
+    // So does an argument that is itself a `return` (`f(return None)`).
+    if call.arg_list().is_some_and(|arguments| {
+        arguments
+            .args()
+            .any(|arg| matches!(arg, ast::Expr::ReturnExpr(_)))
+    }) {
+        return None;
     }
     // An argument that leaves the method first (`f(self.guard()?)`, a
     // `return` in an `if` argument) means the callee may not run (#23032).

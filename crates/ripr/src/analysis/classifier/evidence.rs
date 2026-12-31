@@ -4299,6 +4299,18 @@ impl ClassifiedProbeEvidence {
             _ => (reach, propagate),
         };
 
+        // Infection is then conditional on the call running; a bare "reachable
+        // tests can activate" line would contradict the unknown reach.
+        let infect = if context.namesake_delegation_may_not_run && infect.state == StageState::Yes {
+            StageEvidence::new(
+                infect.state,
+                infect.confidence,
+                format!("{} (only if the delegating call runs)", infect.summary),
+            )
+        } else {
+            infect
+        };
+
         let ripr = RiprEvidence {
             reach: reach.clone(),
             infect: infect.clone(),

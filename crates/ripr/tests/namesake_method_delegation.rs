@@ -394,6 +394,10 @@ fn a_call_the_method_may_never_make_relates_nothing() -> Result<(), String> {
         "todo!();\n        eval::lowest(self)",
         "Some(0).or_else(|| eval::lowest(self))",
         "let out = eval::lowest(self);\n        None",
+        // A call after an unconditional `return`, or one whose argument is a
+        // `return`, never runs.
+        "return Some(4);\n        eval::lowest(self)",
+        "eval::lowest(return None)",
         // An exit that leaves only a closure before the call is not read.
         "let _f = || -> Option<u64> { Some(self.n.checked_add(1)?) };\n        eval::lowest(self)",
     ] {
@@ -444,6 +448,16 @@ fn assert_may_not_run(findings: &[Finding], control: &str) {
                 .evidence
                 .iter()
                 .any(|line| line.contains(MAY_NOT_RUN_REASON)),
+            "{control}: {finding:?}"
+        );
+        // No line states activation without the condition.
+        assert!(
+            finding.ripr.infect.state != StageState::Yes
+                || finding
+                    .ripr
+                    .infect
+                    .summary
+                    .ends_with("(only if the delegating call runs)"),
             "{control}: {finding:?}"
         );
     }
