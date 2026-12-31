@@ -1742,6 +1742,9 @@ fn unreadable_skipped_sources_refuse_valid_full_cache_payloads() -> Result<(), S
     let root = isolated_dir("skipped-unknown");
     std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     std::fs::write(root.join("src/generated.rs"), "").map_err(|error| error.to_string())?;
+    write_own_workspace(&root)?;
+    // Without the fault there is an identity, so the refusal below is its own.
+    assert!(portable_workspace_identity(&root, &Default::default()).is_some());
     let _fault = crate::analysis::facts::skipped_sources::faults::error(
         root.join("src/generated.rs"),
         std::io::ErrorKind::Other,
@@ -1776,6 +1779,18 @@ fn unreadable_skipped_sources_refuse_valid_full_cache_payloads() -> Result<(), S
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
 
+/// A package that takes no Cargo input from a parent directory, so it has a
+/// portable identity even when `TMPDIR` lies inside another workspace (the
+/// repository's `.cargo/config.toml` default is `target`).
+fn write_own_workspace(root: &Path) -> Result<(), String> {
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .and_then(|()| std::fs::write(root.join("Cargo.lock"), "version = 4\n"))
+    .map_err(|error| error.to_string())
+}
+
 /// #12256: the portable identity follows the sources discovery skips.
 #[test]
 fn portable_identity_follows_a_skipped_source() -> Result<(), String> {
@@ -1784,10 +1799,7 @@ fn portable_identity_follows_a_skipped_source() -> Result<(), String> {
         std::fs::write(root.join(name), text).map_err(|error| error.to_string())
     };
     std::fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
-    write(
-        "Cargo.toml",
-        "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
-    )?;
+    write_own_workspace(&root)?;
     write("src/lib.rs", "mod generated;\n")?;
     let identity = || portable_workspace_identity(&root, &Default::default());
     let without = identity();

@@ -127,12 +127,18 @@ fn handwritten_files_corpus_identity_tracks_included_bytes_and_restores_exclusio
     }
     fixture.write("src/schema.rs", "pub fn schema() -> i32 { 99 }\n")?;
     assert_ne!(included_key, content_key(&corpus(&include))?);
-    assert_eq!(before_key, content_key(&corpus(&default))?);
+    // #12256: the mention reading consults the text of files discovery skips,
+    // so an edit to the excluded file moves the cache key too. The corpus
+    // fingerprint below still follows the analyzable selection only.
+    assert_ne!(before_key, content_key(&corpus(&default))?);
     #[cfg(unix)]
     {
         assert_ne!(included.fingerprint, corpus(&include).fingerprint);
         assert_eq!(before.fingerprint, corpus(&default).fingerprint);
     }
+    // Restoring the excluded text restores the excluded corpus's key.
+    fixture.write("src/schema.rs", "pub fn schema() -> i32 { 4 }\n")?;
+    assert_eq!(before_key, content_key(&corpus(&default))?);
     Ok(())
 }
 
