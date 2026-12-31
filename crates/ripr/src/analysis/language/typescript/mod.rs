@@ -135,6 +135,7 @@ mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
 mod computed_module_loads;
+mod constant_key_guard;
 mod constructor_message;
 mod custom_matcher_guard;
 mod declaration_bindings;
