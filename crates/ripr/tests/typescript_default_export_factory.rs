@@ -188,7 +188,17 @@ fn a_module_that_can_hand_back_something_else_stays_unreached() -> Result<(), St
     ];
     for module in commonjs {
         let (class, related) = read("js", &module, &test_file(REQUIRE, CALL))?;
-        assert_eq!((class.as_str(), related), ("no_static_path", 0), "{module}");
+        // The whole export is `box` before another statement may replace it, so
+        // the test may run `Box.toJSON` (#23638).
+        let replaced_later = ["process.env.X) {", "m.exports", "defineProperty"]
+            .iter()
+            .any(|later| module.contains(later));
+        let expected = if replaced_later {
+            "static_unknown"
+        } else {
+            "no_static_path"
+        };
+        assert_eq!((class.as_str(), related), (expected, 0), "{module}");
     }
     let export_equals = [
         format!("{CLASS}{other}const box = v => new Other(v)\nexport = box\n"),
@@ -311,12 +321,19 @@ fn a_named_load_over_a_default_or_aliased_import_stays_unreached() -> Result<(),
 fn a_factory_named_like_the_class_stays_unreached() -> Result<(), String> {
     let inline = "function Box(v) { return new Box(v) }";
     let modules = [
-        format!("module.exports = {inline}\n{CLASS}"),
-        format!("{CLASS}const box = {inline}\nmodule.exports = box\n"),
+        (
+            format!("module.exports = {inline}\n{CLASS}"),
+            "no_static_path",
+        ),
+        // The caller walk reads `Box` in `box` by name only (#23638).
+        (
+            format!("{CLASS}const box = {inline}\nmodule.exports = box\n"),
+            "static_unknown",
+        ),
     ];
-    for module in modules {
+    for (module, expected) in modules {
         let (class, related) = read("js", &module, &test_file(REQUIRE, CALL))?;
-        assert_eq!((class.as_str(), related), ("no_static_path", 0), "{module}");
+        assert_eq!((class.as_str(), related), (expected, 0), "{module}");
     }
     Ok(())
 }
