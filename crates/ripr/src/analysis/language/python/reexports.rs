@@ -1298,6 +1298,18 @@ fn is_package_init(file: &Path) -> bool {
     file.file_name().and_then(|name| name.to_str()) == Some("__init__.py")
 }
 
+/// Whether a module's star import would bind `name` under its `__all__` rule.
+pub(in crate::analysis::language::python) fn star_declares_name(
+    file: &Path,
+    source: &str,
+    name: &str,
+) -> bool {
+    let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
+        return false;
+    };
+    declares(&all_declaration_of(&module.body), name)
+}
+
 #[cfg(test)]
 thread_local! {
     /// Whole-source scans on this thread: dynamic writers and rebound classes.
