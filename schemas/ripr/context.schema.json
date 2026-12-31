@@ -46,9 +46,14 @@
       }
     },
     "base_line": {
-      "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position. In a renamed file the line counts in the base revision at its old path, which the packet does not carry.",
+      "description": "Old-file (base revision) line number of the removed source, on a finding whose source the diff removed. Present only when the producer named exactly one removed line; `probe.line` remains the current-file position. In a renamed file the line counts in the base revision at its old path, which `base_file` names when the diff states the rename.",
       "type": "integer",
       "minimum": 1
+    },
+    "base_file": {
+      "description": "Old path of the file `base_line` counts in, relative to the analysis root. Present only beside `base_line` and only when the diff states that the file was renamed; `probe.file` remains the current path.",
+      "type": "string",
+      "minLength": 1
     },
     "classification": {
       "enum": [

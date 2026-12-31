@@ -127,7 +127,7 @@ pub(super) fn setup_receivers(
 }
 
 fn is_dotted_identifier_char(ch: char) -> bool {
-    ch == '_' || ch == '.' || ch.is_ascii_alphanumeric()
+    ch == '_' || ch == '.' || crate::analysis::is_name_letter(ch)
 }
 
 /// Whether `text` rebinds `path` on any line: a plain, augmented, annotated or
@@ -176,11 +176,11 @@ fn occurrences<'a>(text: &'a str, path: &'a str) -> impl Iterator<Item = usize> 
         let before_ok = text[..idx]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch == '_' || ch == '.' || ch.is_ascii_alphanumeric()));
+            .is_none_or(|ch| !(ch == '_' || ch == '.' || crate::analysis::is_name_letter(ch)));
         let after_ok = text[idx + path.len()..]
             .chars()
             .next()
-            .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+            .is_none_or(|ch| !(ch == '_' || crate::analysis::is_name_letter(ch)));
         (before_ok && after_ok).then_some(idx)
     })
 }

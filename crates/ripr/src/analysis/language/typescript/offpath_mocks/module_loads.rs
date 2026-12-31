@@ -12,6 +12,7 @@ use super::super::discovery::is_test_file;
 use super::super::returned_member_effect::is_test_library;
 use super::super::types::TypeScriptTest;
 use super::*;
+use crate::analysis::committed_source::read_dir_at;
 use std::borrow::Cow;
 
 /// Imports that a bundler turns into a value, never into code of the project.
@@ -504,7 +505,7 @@ fn component_files(root: &Path) -> Option<Vec<PathBuf>> {
     let mut folders = vec![PathBuf::new()];
     let mut entries = 0;
     while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(root.join(&folder)).ok()? {
+        for entry in read_dir_at(&root.join(&folder)).ok()? {
             let entry = entry.ok()?;
             entries += 1;
             if entries > MAX_ENTRIES {
