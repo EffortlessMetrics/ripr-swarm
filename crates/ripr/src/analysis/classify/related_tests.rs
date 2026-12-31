@@ -8860,6 +8860,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             .external_import(&test.file, impl_type, || {
                 file_imports_name_from_external_crate(index, &test.file, impl_type)
             })
+        // #23399: `use meter::Cap;` in a package that renames the owner's
+        // crate names the owner's library under its key in the manifest.
+        && owner.is_none_or(|owner| {
+            let names = super::owner_pin::member_library_names(&test.file, &owner.file, index);
+            names.is_empty()
+                || file_imports_name_from_external_crate_but(index, &test.file, impl_type, &names)
+        })
     {
         return false;
     }
@@ -12223,6 +12230,17 @@ pub(in crate::analysis::classify) fn file_imports_name_from_external_crate(
     file: &Path,
     name: &str,
 ) -> bool {
+    file_imports_name_from_external_crate_but(index, file, name, &[])
+}
+
+/// [`file_imports_name_from_external_crate`] with the crate names `known`
+/// counted as the workspace's own.
+fn file_imports_name_from_external_crate_but(
+    index: &RustIndex,
+    file: &Path,
+    name: &str,
+    known: &[String],
+) -> bool {
     let Some(tree) = index.source_syntax.get(index, file).and_then(|s| s.tree()) else {
         return false;
     };
@@ -12269,6 +12287,7 @@ pub(in crate::analysis::classify) fn file_imports_name_from_external_crate(
                         && bound == name
                         && !matches!(root, "crate" | "self" | "super" | "")
                         && !local_items.contains(root)
+                        && !known.iter().any(|known| known == root)
                         && !members
                             .iter()
                             .any(|member| member.replace('-', "_") == root)

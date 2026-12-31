@@ -132,6 +132,8 @@ mod rstest_string_case_columns;
 mod rust_assertion_provider_macro_inventory;
 #[path = "rust_discovery_comments.rs"]
 mod rust_discovery_comments;
+#[path = "rust_function_through_a_facade_crate.rs"]
+mod rust_function_through_a_facade_crate;
 #[path = "rust_generic_instantiation_receiver.rs"]
 mod rust_generic_instantiation_receiver;
 #[path = "rust_include_compilation_unit.rs"]
@@ -146,6 +148,8 @@ mod rust_macro_use_audited_crate;
 mod rust_moved_item;
 #[path = "rust_named_scope_literal_mount.rs"]
 mod rust_named_scope_literal_mount;
+#[path = "rust_names_a_member_type.rs"]
+mod rust_names_a_member_type;
 #[path = "rust_only_pipeline_outcome.rs"]
 mod rust_only_pipeline_outcome;
 #[path = "rust_owner_named_like_its_method.rs"]
@@ -158,5 +162,9 @@ mod rust_second_crate_type;
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]
 mod rust_trait_default_test_double_override;
+#[path = "rust_type_through_a_facade_crate.rs"]
+mod rust_type_through_a_facade_crate;
+#[path = "rust_two_reexports.rs"]
+mod rust_two_reexports;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;

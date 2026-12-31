@@ -66,7 +66,13 @@ pub(super) mod float_tail;
 mod followed_diff;
 pub(in crate::analysis) use followed_diff::EditedFiles;
 mod free_module_path;
+mod handed_on_type;
 mod helper_arguments;
+mod member_type_import;
+pub(super) use handed_on_type::function_is_handed_on;
+pub(super) use member_type_import::{
+    libraries_handing_on, library_names as member_library_names,
+};
 mod parent_declared_type;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -12369,27 +12375,6 @@ impl FreeOwnerBinding<'_> {
         self.resolved_module_delivers_owner(target_file, target_stack, owner_inline, index, syntax)
     }
 
-    /// #7097: whether the binding `use_path` resolves exactly to the
-    /// owner's module from `scope`: no re-export hop, so one-hop
-    /// transport and twin checks end here and import cycles cannot
-    /// recurse.
-    fn use_resolves_to_owner_module(
-        &self,
-        use_path: &UsePath,
-        scope: ScopeContext<'_>,
-        owner_inline: &[String],
-        index: &RustIndex,
-        syntax: &OwnerPinSyntax,
-    ) -> bool {
-        let Some((first, middle)) = split_binding_use(use_path, self.name) else {
-            return false;
-        };
-        self.resolve_written_use(&use_path.path, first, &middle, scope, index, syntax, 0)
-            .is_some_and(|(file, stack)| {
-                file == *self.owner_file && stack.as_slice() == owner_inline
-            })
-    }
-
     /// #7097: resolve a `use` path's module prefix to its (file, inline
     /// stack): `self`/`super` walk from the scope, `crate` and the
     /// owner's library crate name walk from the owner's crate root, each
@@ -12424,16 +12409,35 @@ impl FreeOwnerBinding<'_> {
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
             _ => {
+                if self.follow
+                    && let Some(facade) = self.facade_crate_root(first, scope, index, syntax)
+                {
+                    self.note_name(first);
+                    return self.resolve_module_path(
+                        index,
+                        syntax,
+                        scope,
+                        &facade,
+                        &[],
+                        segments,
+                        reexport_hops,
+                    );
+                }
                 // #21350: the local-module route below belongs to the first
                 // reading; the followed one reads it in `resolve_written_use`.
                 if self.follow
-                    && (self.crate_name_may_be_rebound(first, scope.file, index, syntax)
-                        || !self.krate_root_names_owner_crate(
-                            first,
-                            scope.file,
-                            scope.source,
-                            index,
-                        ))
+                    && (self.crate_name_may_be_rebound(
+                        first,
+                        scope.file,
+                        &composed_root(self.owner_file, index),
+                        index,
+                        syntax,
+                    ) || !self.krate_root_names_owner_crate(
+                        first,
+                        scope.file,
+                        scope.source,
+                        index,
+                    ))
                 {
                     return None;
                 }
@@ -12688,7 +12692,9 @@ impl FreeOwnerBinding<'_> {
 
     /// #7097: whether a resolved module delivers the owner: it holds no
     /// twin of the name, and either is the owner's own module or
-    /// transports one `use` resolving exactly to it.
+    /// transports one `use` resolving exactly to it. The followed reading
+    /// also takes a `use` of a module that itself delivers the owner
+    /// (#22700).
     fn resolved_module_delivers_owner(
         &self,
         target_file: PathBuf,
@@ -12696,6 +12702,31 @@ impl FreeOwnerBinding<'_> {
         owner_inline: &[String],
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let further_steps = if self.follow {
+            free_module_path::FURTHER_REEXPORTS
+        } else {
+            0
+        };
+        self.module_delivers_owner_within(
+            (target_file, target_stack),
+            owner_inline,
+            index,
+            syntax,
+            further_steps,
+        )
+    }
+
+    /// [`Self::resolved_module_delivers_owner`] through at most
+    /// `further_steps` re-exports before the one that names the owner's
+    /// module.
+    fn module_delivers_owner_within(
+        &self,
+        (target_file, target_stack): (PathBuf, Vec<String>),
+        owner_inline: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        further_steps: u8,
     ) -> bool {
         let Some(target_source) = index
             .files()
@@ -12710,14 +12741,13 @@ impl FreeOwnerBinding<'_> {
         let Some(target) = target_scopes.scope_with_stack(&target_stack) else {
             return false;
         };
-        if self.scope_has_twin_binding(
-            target,
-            &target_file,
-            &target_source,
-            owner_inline,
-            index,
-            syntax,
-        ) {
+        let context = ScopeContext {
+            file: &target_file,
+            source: &target_source,
+            stack: &target.stack,
+        };
+        if self.scope_has_twin_binding(target, context, owner_inline, index, syntax, further_steps)
+        {
             return false;
         }
         if self.follow && !self.followed_module_is_plain(&target_file, &target_stack, index, syntax)
@@ -12727,24 +12757,27 @@ impl FreeOwnerBinding<'_> {
         if target_file == *self.owner_file && target_stack.as_slice() == owner_inline {
             return true;
         }
-        let context = ScopeContext {
-            file: &target_file,
-            source: &target_source,
-            stack: &target.stack,
-        };
         let (transports, _) = partition_name_uses(&target.uses, self.name);
         transports.iter().any(|transport| {
             // #21350: the followed reading does not trust a re-export a
             // build may drop.
             !(self.follow && target.conditional_uses.contains(transport))
-                && self.use_resolves_to_owner_module(
+                && self.use_leads_to_owner(
                     transport,
                     context,
                     owner_inline,
                     index,
                     syntax,
+                    further_steps,
                 )
-        }) || self.sole_glob_names_owner_module(target, context, owner_inline, index, syntax)
+        }) || self.sole_glob_leads_to_owner(
+            target,
+            context,
+            owner_inline,
+            index,
+            syntax,
+            further_steps,
+        )
     }
 
     /// #7097: whether the glob `use_path` (`*`-terminated) delivers
@@ -12805,23 +12838,18 @@ impl FreeOwnerBinding<'_> {
     fn scope_has_twin_binding(
         &self,
         scope: &ModuleScope,
-        scope_file: &Path,
-        scope_source: &str,
+        context: ScopeContext<'_>,
         owner_inline: &[String],
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
+        further_steps: u8,
     ) -> bool {
-        if self.scope_has_owner_twin(scope, scope_file, index) {
+        if self.scope_has_owner_twin(scope, context.file, index) {
             return true;
         }
-        let context = ScopeContext {
-            file: scope_file,
-            source: scope_source,
-            stack: &scope.stack,
-        };
         let (bindings, _) = partition_name_uses(&scope.uses, self.name);
         bindings.iter().any(|binding| {
-            !self.use_resolves_to_owner_module(binding, context, owner_inline, index, syntax)
+            !self.use_leads_to_owner(binding, context, owner_inline, index, syntax, further_steps)
         })
     }
 }
@@ -18975,6 +19003,29 @@ pub(in crate::analysis) fn targeted_free_call_reaches_owner(
     free_call_reaches_definition(test, owner, prefix, index, syntax, false)
 }
 
+/// Whether every bare call of the free `owner`'s name in `test` reaches it by
+/// the imports as written, also through a re-export in a second workspace
+/// crate (#22716). No macro of the test's file may write another import or
+/// item of the name.
+pub(in crate::analysis) fn written_imports_reach_owner(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    FreeOwnerBinding {
+        follow: false,
+        route: Default::default(),
+        body_binds_head: false,
+        doctest: index.doctest_source(test).is_some(),
+        name: &owner.name,
+        owner_file: &owner.file,
+        owner_start_line: owner.start_line,
+    }
+    .followed_reading_admits(test, index, syntax)
+        && targeted_free_call_reaches_owner(test, owner, None, index, syntax)
+}
+
 /// A polling helper is available in the test build, unlike the production
 /// owner admitted by the targeted-call API. Its closed source reader checks
 /// supported_targeted_item_context; all binding/competition gates are shared.
@@ -24903,12 +24954,7 @@ pub(in crate::analysis) fn test_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         test_source.is_none_or(|source| {
-            super::reveal::indexed_file_imports_foreign_callee_name(
-                &test.file,
-                source,
-                name,
-                &index.package_names,
-            )
+            member_type_import::is_foreign(&test.file, source, name, owner, index)
         })
     };
     let syntax = OwnerPinSyntax::default();
@@ -24989,12 +25035,7 @@ pub(in crate::analysis) fn helper_receiver_named_type(
         .map(|facts| facts.data().source.as_ref());
     let imports_foreign = |_: &Path, name: &str| {
         source.is_none_or(|source| {
-            super::reveal::indexed_file_imports_foreign_callee_name(
-                &helper.file,
-                source,
-                name,
-                &index.package_names,
-            )
+            member_type_import::is_foreign(&helper.file, source, name, owner, index)
         })
     };
     match named_or_slice(bare, helper, source, index, &imports_foreign, owner)? {

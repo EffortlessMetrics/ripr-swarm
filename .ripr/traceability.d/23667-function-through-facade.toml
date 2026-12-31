@@ -1,0 +1,10 @@
+# A free function that a second workspace crate hands on (#23667), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_function_through_a_facade_crate.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/handed_on_type.rs",
+  "crates/ripr/src/analysis/classify/call_identity.rs",
+]
