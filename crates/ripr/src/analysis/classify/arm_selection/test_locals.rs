@@ -15,8 +15,11 @@ impl ArmSelector {
         tests: impl IntoIterator<Item = &'a TestSummary>,
         syntax: &OwnerPinSyntax,
         index: &RustIndex,
-        owner: &FunctionSummary,
+        owner: Option<&FunctionSummary>,
     ) -> Self {
+        let Some(owner) = owner else {
+            return self;
+        };
         let receiver_is_input = matches!(self.binding, ScrutineeBinding::Receiver);
         for test in tests {
             for assertion in &test.assertions {

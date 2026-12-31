@@ -1874,13 +1874,8 @@ impl ClassifiedProbeEvidence {
                     && context.workspace_complete
                     && crate::analysis::classify::owner_is_unique_beside_tests(owner, context.index)
             })
-            .and_then(|owner| {
-                Some((
-                    ArmSelector::establish(selector_probe.as_ref()?, owner)?,
-                    owner,
-                ))
-            })
-            .map(|(selector, owner)| {
+            .and_then(|owner| ArmSelector::establish(selector_probe.as_ref()?, owner))
+            .map(|selector| {
                 selector
                     .in_workspace(
                         context.index,
@@ -1915,7 +1910,7 @@ impl ClassifiedProbeEvidence {
                         context.related_tests.iter().map(|(test, _)| *test),
                         pin_syntax,
                         context.index,
-                        owner,
+                        context.owner_fn,
                     )
             });
         let field_oracle_needs_admission = arm_selector
