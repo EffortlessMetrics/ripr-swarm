@@ -5560,6 +5560,15 @@ fn lsp_severity(severity: ConfigSeverity) -> Option<DiagnosticSeverity> {
     }
 }
 
+/// Where a Problems row without a next step sends the reader. The hover shows
+/// the same message without it (#20306).
+const HOVER_POINTER: &str = " Hover the highlighted code to inspect the static evidence.";
+
+/// The diagnostic's message as the hover shows it: the reader is there already.
+pub(super) fn message_in_hover(message: &str) -> String {
+    message.replacen(HOVER_POINTER, "", 1)
+}
+
 fn lsp_message(finding: &Finding) -> String {
     let reconciled = reconcile_next_step(finding);
     let base = if reconciled.is_empty() {
@@ -5586,7 +5595,7 @@ fn lsp_message(finding: &Finding) -> String {
                 "Static analysis could not classify this change"
             }
         };
-        format!("{explanation}. Hover the highlighted code to inspect the static evidence.")
+        format!("{explanation}.{HOVER_POINTER}")
     } else {
         reconciled
     };
