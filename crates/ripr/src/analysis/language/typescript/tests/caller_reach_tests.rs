@@ -821,6 +821,14 @@ fn a_method_called_on_an_object_that_is_not_followed_is_named() -> Result<(), St
             "object-literal",
             "it(\"grows\", () => {\n  const all = { s: new Size(1) };\n  expect(all.s.of(5)).toBe(6);\n});",
         ),
+        (
+            "object-handed",
+            "const run = (use: (s: Size) => number) => {\n  const s = new Size(1);\n  return use(s);\n};\nit(\"grows\", () => {\n  expect(run((s) => s.of(5))).toBe(6);\n});",
+        ),
+        (
+            "object-handed-inside",
+            "function withSize(use: (s: Size) => void) {\n  use(new Size(1));\n}\nit(\"grows\", () => {\n  withSize((s) => {\n    expect(s.of(5)).toBe(6);\n  });\n});",
+        ),
     ] {
         let test = file(body);
         let files = [
@@ -842,6 +850,10 @@ fn a_method_called_on_an_object_that_is_not_followed_is_named() -> Result<(), St
         (
             "object-own-member",
             "class Mine extends Size {\n  of() {\n    return 6;\n  }\n}\nit(\"grows\", () => {\n  let s = new Mine(0);\n  s = new Mine(1);\n  expect(s.of()).toBe(6);\n});",
+        ),
+        (
+            "object-handed-other",
+            "const run = (use: (s: { of(n: number): number }) => number) => use({ of: () => 6 });\nconst size = () => new Size(1);\nit(\"grows\", () => {\n  expect(run((s) => s.of(5))).toBe(6);\n});",
         ),
         // The test does not call it, or checks nothing.
         (

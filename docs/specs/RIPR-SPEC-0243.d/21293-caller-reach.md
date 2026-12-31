@@ -95,7 +95,8 @@ that name.
 A test that calls the changed method itself, on an object that no other rule
 follows, is named in the same way (#22994): a variable that gets a second object
 (`a = new A(1)`), one that a hook sets again or clears, a property of an object
-literal (`s.a.m(5)`), an element of a list. The words are "through an object ripr
+literal (`s.a.m(5)`), an element of a list, the parameter of a callback given to
+a function of the test file that makes the object (`run((s) => s.m(5))`). The words are "through an object ripr
 does not follow". For a getter or setter, `x.member = ..`, its partner in the
 class and a key of `new Known({ member: .. })` put nothing in its place, and
 `expect(x.member)` runs the getter.

@@ -1256,6 +1256,15 @@ impl ModuleNames {
             true => self.made_from(locals, around),
             false => BTreeSet::new(),
         };
+        // `run((s) => s.m(5))` with `const run = (use) => use(new Service())`:
+        // a function of this file that makes the object gives it to the
+        // callback.
+        let hands_over = |uses: &Uses| {
+            self.declarations.iter().any(|it| {
+                let called = uses.names.get(&it.name).is_some_and(|used| used.called);
+                called && names(&it.uses)
+            })
+        };
         let has = |uses: &Uses| {
             member.map_or_else(
                 || names(uses),
@@ -1265,7 +1274,7 @@ impl ModuleNames {
                         locals,
                         &made,
                         place.function,
-                        instance && (around || names(uses)),
+                        instance && (around || names(uses) || hands_over(uses)),
                     )
                 },
             )
