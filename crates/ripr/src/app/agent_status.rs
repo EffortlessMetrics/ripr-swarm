@@ -2710,12 +2710,15 @@ fn legacy_next_command(
                     .map(|route| PilotGapStart::from_route(root_display, &route))
                     .as_ref(),
             );
-            // #17514: a command that holds a line break or other control
-            // character is not printed; JSON keeps it.
+            // #17514: a command the printed row could not keep as it must
+            // be typed is not printed; JSON keeps it.
             let prose_message = card
                 .verify_command
                 .as_ref()
-                .filter(|command| command.chars().any(char::is_control))
+                .filter(|command| {
+                    crate::output::python_repair_card::one_line_command((*command).clone())
+                        .is_none()
+                })
                 .map(|command| {
                     message.replace(
                         &format!("(`{command}`)"),

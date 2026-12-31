@@ -5227,6 +5227,7 @@ mod line_break_names {
         for (dir, directory, spelled) in [
             ("middle", "a\nZZMARK", "a\\nZZMARK"),
             ("first", "\nZZMARK", "\\nZZMARK"),
+            ("tab", "\tZZMARK", "\\tZZMARK"),
         ] {
             let root = scratch.path.join(dir);
             let module = format!("{directory}/pricing.ts");
@@ -5252,6 +5253,14 @@ mod line_break_names {
                 &["check", "--format", "human-full"],
             ] {
                 let ran = run(&root, args)?;
+                // The safe next action on the same screen quotes the same site.
+                if let Some(action) = terminal_rows(&ran.stdout)
+                    .find(|row| row.trim_start().starts_with("Safe next action:"))
+                {
+                    assert!(action.contains(&site), "{dir} {args:?}: {action:?}");
+                } else {
+                    assert_eq!(args.len(), 3, "{dir} {args:?}\n{}", ran.stdout);
+                }
                 // The next step is the row, or wrapped rows, after its label.
                 let mut rows = terminal_rows(&ran.stdout)
                     .skip_while(|row| !row.trim_start().starts_with("Next step"));
@@ -5351,6 +5360,81 @@ mod line_break_names {
                 test_file.as_str(),
                 "{dir}"
             );
+        }
+        Ok(())
+    }
+
+    /// A character that a report respells, though it is not a control
+    /// character, leaves no command to type: `status` and the written pilot
+    /// summary say so.
+    #[test]
+    fn hand_command_holding_a_control_character_or_format_character_is_withheld()
+    -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-format")?;
+        for (dir, character) in [("override", "\u{202e}"), ("zero-width", "\u{200b}")] {
+            let root = scratch.path.join(dir);
+            let test_file = format!("tests/test_a{character}ZZMARK.py");
+            let (terminal, summary) = piloted_python_repo(&root, &test_file)?;
+            let none = "no verified command; select and run a project test from the selected root";
+            assert!(
+                summary.contains(&format!("Verify: {none}")),
+                "{dir}\n{summary}"
+            );
+            let status = run(&root, &["status"])?;
+            assert!(
+                status.stdout.contains(&format!("by hand ({none})")),
+                "{dir}\n{}",
+                status.stdout
+            );
+            for report in [&terminal, &summary, &status.stdout] {
+                assert!(!report.contains("-m pytest"), "{dir}\n{report}");
+            }
+            let json = run(&root, &["status", "--json"])?;
+            assert!(json.stdout.contains("-m pytest"), "{}", json.stdout);
+        }
+        Ok(())
+    }
+
+    /// The reason an assertion was not credited keeps the test's path on one
+    /// line where it is collapsed.
+    #[test]
+    fn path_line_breaks_stay_inside_not_credited_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-notcredited")?;
+        let module = "pub fn cap(a: u32) -> u32 { if a > 3 { 10 } else { a } }\n";
+        for (dir, name, spelled) in [
+            ("middle", "a\nZZMARK.rs", "tests/a\\nZZMARK.rs:2"),
+            ("first", "\nZZMARK.rs", "tests/\\nZZMARK.rs:2"),
+        ] {
+            let root = scratch.path.join(dir);
+            preview_repo(
+                &root,
+                "rust",
+                &[
+                    ("Cargo.toml", MANIFEST),
+                    ("src/lib.rs", "pub mod m;\n"),
+                    ("src/m.rs", module),
+                    (
+                        &format!("tests/{name}"),
+                        "#[test]\nfn t() { assert_eq!(hx::m::cap(3), todo!()); }\n",
+                    ),
+                ],
+                &[("src/m.rs", &module.replace('>', ">="))],
+            )?;
+            for (args, label) in [
+                (&["check"][..], "Not credited:"),
+                (
+                    &["check", "--format", "human-full"],
+                    "assertion not credited:",
+                ),
+            ] {
+                let ran = run(&root, args)?;
+                assert!(
+                    terminal_rows(&ran.stdout)
+                        .any(|row| row.contains(label) && row.contains(spelled)),
+                    "{dir} {args:?}\n{}",
+                    ran.stdout
+                );
+            }
         }
         Ok(())
     }

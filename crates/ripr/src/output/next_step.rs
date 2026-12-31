@@ -14,7 +14,7 @@ use std::path::Path;
 
 use crate::domain::{ExposureClass, Finding};
 use crate::output::gap_vocabulary::unresolved_expected_value_site;
-use crate::output::path::LineBreakNames;
+use crate::output::path::{LineBreakNames, prose_path_text};
 use crate::output::preview_actionability::preview_actionability_for;
 
 /// Opening of the TypeScript producer's generic "add an assertion" step.
@@ -93,13 +93,20 @@ pub(crate) fn reconcile_next_step(finding: &Finding) -> String {
 /// calls this before it collapses or wraps the sentence, which would otherwise
 /// take the name apart. JSON and SARIF keep the raw sentence.
 pub(crate) fn with_names_on_one_line(root: &Path, finding: &Finding, text: &str) -> String {
-    let mut names = LineBreakNames::of_findings(root, [finding]);
-    if let Some((file, _line)) =
-        unresolved_expected_value_site(finding).and_then(|site| site.rsplit_once(':'))
-    {
-        names.add_path(Path::new(""), Path::new(file));
+    let mut text = text.to_string();
+    // Some producers trim a quoted site, `file:line`, and so drop the start of
+    // a name that begins with a line break or tab. Put it back, spelled.
+    for test in &finding.related_tests {
+        let file = crate::output::path::display_path(&test.file);
+        let kept = file.trim_start();
+        if file[..file.len() - kept.len()].contains(['\r', '\n', '\t']) {
+            text = text.replace(
+                &format!("`{kept}:"),
+                &format!("`{}:", prose_path_text(&file)),
+            );
+        }
     }
-    names.spell_in(text)
+    LineBreakNames::of_findings(root, [finding]).spell_in(&text)
 }
 
 /// Evidence-specific guidance for a named unresolved edge. This changes only
