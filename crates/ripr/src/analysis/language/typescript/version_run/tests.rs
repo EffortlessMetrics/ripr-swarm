@@ -225,8 +225,11 @@ fn a_rewrite_that_keeps_the_result_is_not_called_unseen() {
 fn a_hidden_literal_needs_results_that_can_be_compared() {
     // Nobody knows what the returned function gives.
     let source = "export function f(n: number) {\n  const k = n * @@;\n  return [n, () => k];\n}\n";
+    let test = "import { f } from \"./m\";\nit(\"t\", () => { expect(f(1)).toEqual([1, g]); });\n";
+    assert!(unseen(source, "2", "3", test, &["f(1)"]).is_none());
+    // The number beside it is the same with both.
     let test = "import { f } from \"./m\";\nit(\"t\", () => { expect(f(1)[0]).toBe(1); });\n";
-    assert!(unseen(source, "2", "3", test, &["f(1)[0]"]).is_none());
+    assert!(unseen(source, "2", "3", test, &["f(1)[0]"]).is_some());
 }
 
 #[test]
