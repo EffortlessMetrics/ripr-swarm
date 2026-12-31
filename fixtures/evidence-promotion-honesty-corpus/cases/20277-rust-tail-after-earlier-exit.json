@@ -1,0 +1,20 @@
+{
+  "id": "rust_tail_after_earlier_exit_return_value",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_tail_after_earlier_exit",
+  "vector": "a_pin_whose_call_takes_an_earlier_return_cannot_confirm_a_later_changed_return_line",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

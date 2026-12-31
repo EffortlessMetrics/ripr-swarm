@@ -88,7 +88,9 @@ fn mint_rust_gap_id(
     probe_kind: &str,
     normalized_discriminator: &str,
 ) -> String {
-    format!("gap:rust:{file}:{owner}:{behavior_kind}:{probe_kind}:{normalized_discriminator}")
+    crate::analysis::escape_id_controls(&format!(
+        "gap:rust:{file}:{owner}:{behavior_kind}:{probe_kind}:{normalized_discriminator}"
+    ))
 }
 
 /// The probe family a seam kind is produced from, when it has one.

@@ -72,6 +72,7 @@ pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
 pub(super) use persisted_macro_scan::stored_macro_binding_sites;
 mod refusal_memo;
+mod relative_reexport;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
 mod scalar_exits;
@@ -102,6 +103,7 @@ use super::reveal::{
 };
 use super::tolerance_macro::ToleranceReading;
 use super::{ChangedLineCounts, ChangedRustFiles};
+use crate::analysis::committed_source::{current_overlay, with_overlay};
 use crate::analysis::extract::{
     err_return_guard_twin, fact_body_defines_callee_fn, fact_body_let_shadow_line,
     mask_comments_and_strings, outer_assertion_condition, test_body_defines_callee_fn,
@@ -328,7 +330,7 @@ struct StdRootedCalls {
 /// `debug_` twin. `assert_ne!` and the `debug_` spellings run the same
 /// argument-evaluating, early-diverging expansion as `assert_eq!`/`assert!`,
 /// so a context that never runs one never runs the others.
-const ADMITTED_ASSERTION_MACROS: [&str; 6] = [
+pub(super) const ADMITTED_ASSERTION_MACROS: [&str; 6] = [
     "assert_eq",
     "assert_ne",
     "debug_assert_eq",
@@ -2137,13 +2139,7 @@ impl OwnerPinSyntax {
         related_tests: &[&TestSummary],
     ) -> super::infection::InputAssertionRebinding {
         // The invisible-change reading also reads nested literal `matches!` (#15414).
-        let names = [
-            "assert",
-            "debug_assert",
-            "assert_eq",
-            "assert_ne",
-            "matches",
-        ];
+        let names = super::activation::INPUT_ASSERTION_MACROS;
         let reaches = |resolve| {
             super::activation::names_rebound_sites(index, &names, resolve)
                 .reach_any(index, related_tests.iter().copied())
@@ -6134,10 +6130,18 @@ pub(super) fn rebound_scan_through_modules(
     index: &RustIndex,
     names: &[&str],
 ) -> super::activation::ReboundSites {
+    super::activation::rebound_scan(index, names, &module_resolver(index))
+}
+
+/// Reads each out-of-line module declaration the composition resolved in its
+/// own indexed file (#17911), for the rebound scans.
+pub(super) fn module_resolver(
+    index: &RustIndex,
+) -> impl Fn(&Path, usize, &str) -> bool + Sync + '_ {
     let resolved = resolved_module_edges(index);
-    super::activation::rebound_scan(index, names, &|path, line, declaration| {
+    move |path, line, declaration| {
         module_declaration_resolved(&resolved, index, path, line, declaration)
-    })
+    }
 }
 
 /// Every out-of-line `mod name;` the module composition resolved to an
@@ -6169,7 +6173,8 @@ fn resolved_module_edges(index: &RustIndex) -> BTreeSet<(PathBuf, usize, String)
 ///    the recursion limit). A macro whose arguments may hold the test itself
 ///    has no such exception, and neither reading clears it;
 /// 2. the test file is another file, compiled through an ordinary module path
-///    from a library root whose unit tests `cargo test` runs. That copy is
+///    from a library root whose unit tests `cargo test` runs, or from an
+///    integration-test root Cargo discovers (#22563). That copy is
 ///    compiled outside every expansion, so it keeps the standard macro and
 ///    stays a running discriminator, whatever else the site mounts.
 ///
@@ -6191,7 +6196,8 @@ pub(super) fn expansion_site_reaches(
 
 /// #16197: whether `file` is compiled through established module edges from a
 /// library root whose unit tests `cargo test` runs
-/// (`MemberCrates::library_root_runs_unit_tests`), and composition did not
+/// (`MemberCrates::library_root_runs_unit_tests`) or an integration-test root
+/// Cargo discovers and runs (#22563), and composition did not
 /// withhold it as compiled only into skipped targets.
 fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
     if index.cargo_test_skipped_files.contains(file) {
@@ -6206,12 +6212,23 @@ fn ordinarily_tested(file: &Path, index: &RustIndex) -> bool {
         roots
             .iter()
             .any(|root| index.member_crates.library_root_runs_unit_tests(root))
-    });
+    }) || compiled_from_a_discovered_test_root(file, index);
     memos
         .ordinarily_tested
         .borrow_mut()
         .insert(file.to_path_buf(), tested);
     tested
+}
+
+/// Whether established module edges compile `file` from an integration-test
+/// root Cargo discovers and runs (#22563). That target is its own crate, so
+/// the file is compiled there outside every expansion.
+fn compiled_from_a_discovered_test_root(file: &Path, index: &RustIndex) -> bool {
+    index.execution_context(file).is_some_and(|context| {
+        context.roots.iter().any(|root| {
+            crate::analysis::facts::discovered_test_root_directory(index, root).is_some()
+        })
+    })
 }
 
 /// Every indexed `<package>/src` directory.
@@ -6310,11 +6327,20 @@ thread_local! {
 /// [`nested_parallelism_allowed`]. Every production scan that can be reached
 /// from classification goes through here, so that guard has one seam (the
 /// `#[cfg(test)]` oracle `workspace_macro_binding_site` keeps its own copy).
-fn map_scans<T: Sync, R: Send>(items: &[T], scan: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
+pub(super) fn map_scans<T: Sync, R: Send>(
+    items: &[T],
+    scan: impl Fn(&T) -> R + Sync + Send,
+) -> Vec<R> {
     if scan_fans_out() {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(true)));
-        items.par_iter().map(scan).collect()
+        // A scan may ask whether a file or a dependency is audited, and that
+        // answer is kept for the run: it must come from the run's snapshot.
+        let overlay = current_overlay();
+        items
+            .par_iter()
+            .map(|item| with_overlay(overlay.clone(), || scan(item)))
+            .collect()
     } else {
         #[cfg(test)]
         LAST_SCAN_FAN_OUT.with(|last| last.set(Some(false)));
@@ -16919,7 +16945,8 @@ fn library_import_statements(source: &str) -> Vec<String> {
 /// - a library file uses `include!`, or declares a `const` or `static` named
 ///   `name`;
 /// - a `pub use` in a library file names `name` or globs, and its path is
-///   rooted outside `crate`, `self` and `super` (`pub use fastscore::score;`)
+///   rooted outside `crate`, `self`, `super` and the modules its own scope
+///   declares (`pub use fastscore::score;`, [`relative_reexport`])
 ///   or passes through a segment that is not a `mod` the library declares
 ///   (`use fastscore as fs; pub use self::fs::score;`).
 pub(super) fn library_may_export_other(index: &RustIndex, owner_root: &Path, name: &str) -> bool {
@@ -16989,11 +17016,11 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
         // Public re-exports are read from every file of the owner's crate
         // root, as before, not only those under its source directory.
         if root.as_deref() == Some(owner_root) {
-            public_uses.extend(
-                public_use_statements(&facts.source)
-                    .into_iter()
-                    .map(String::from),
-            );
+            public_uses.extend(relative_reexport::library_public_uses(
+                &facts.source,
+                path == owner_root,
+                || index.member_crates.use_paths_start_at_the_root(path),
+            ));
         }
     }
     // A module name some `use` or `extern crate` also binds may name that
@@ -17211,10 +17238,10 @@ fn library_declares_value_named(summary: &LibraryExportSummary, name: &str) -> b
         .any(|masked| declares_value_named(masked, name))
 }
 
-/// The `use ..;` text of every `pub use` declaration in `source` (plain
+/// The byte range of the `use ..` text of every `pub use` declaration in `source` (plain
 /// `pub` only: a `pub(crate)` or `pub(in ..)` import is not visible to
 /// another crate).
-fn public_use_statements(source: &str) -> Vec<&str> {
+fn public_use_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
     let masked = mask_comments_and_strings(source);
     let bytes = masked.as_bytes();
     let word = |at: usize, text: &str| {
@@ -17239,7 +17266,7 @@ fn public_use_statements(source: &str) -> Vec<&str> {
         let Some(end) = masked[use_at..].find(';') else {
             break;
         };
-        statements.push(&source[use_at..use_at + end]);
+        statements.push(use_at..use_at + end);
         at = use_at + end;
     }
     statements

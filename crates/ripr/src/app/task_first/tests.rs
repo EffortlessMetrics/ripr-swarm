@@ -1700,6 +1700,7 @@ fn seam_commit_step_refuses_when_the_run_did_not_analyze_the_dirt() {
         loaded_diff_origin: None,
         head_commit: Some("b".repeat(40)),
         working_tree,
+        ..Default::default()
     };
     let output = |analyzed_revisions, unanalyzed_working_tree| crate::app::CheckOutput {
         value_origins: Default::default(),
@@ -4099,6 +4100,7 @@ fn dirty_origin_requires_captured_revisions_and_resolvable_git() -> Result<(), S
         loaded_diff_origin: None,
         head_commit: Some("b".repeat(40)),
         working_tree: true,
+        ..Default::default()
     };
     let Err(_error) = resolved_dirty_origin(Path::new("."), Some(&revisions)) else {
         return Err("missing origin was accepted".to_string());

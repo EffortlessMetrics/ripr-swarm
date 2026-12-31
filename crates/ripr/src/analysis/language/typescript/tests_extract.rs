@@ -153,9 +153,12 @@ pub(crate) fn try_extract_tests_with_expansion(
     // the tests that read it, on the line that opens each test.
     // #21890: a tagged-template table and a `describe.each` table become the
     // array table of the tests they run.
+    // #22426: a callback inside Angular's `fakeAsync(..)` or `waitForAsync(..)`
+    // becomes the test's own.
     let table_forms = super::table_forms::may_hold_table_form(source);
     let suite_values = super::suite_value::may_bind_suite_value(source);
-    let hoisted = if table_forms || suite_values || source.contains("require(") {
+    let wrapped = super::zone_callbacks::may_wrap_callbacks(source);
+    let hoisted = if table_forms || wrapped || suite_values || source.contains("require(") {
         match parse_on_worker(file, source, move |file, source, allocator| {
             // A rewrite that fails to parse degrades to the source before it.
             let parses = |text: &String| {
@@ -165,24 +168,24 @@ pub(crate) fn try_extract_tests_with_expansion(
                     .is_empty()
             };
             let mut tabled: Option<super::table_forms::Rewritten> = None;
-            if table_forms {
-                for step in [
-                    super::table_forms::tagged_tables_as_arrays,
-                    super::table_forms::suite_tables_as_test_tables,
-                ] {
-                    let text = tabled
-                        .as_ref()
-                        .map_or(source, |tabled| tabled.text.as_str());
-                    let ret = Parser::new(allocator, text, source_type_for(file)).parse();
-                    if !ret.errors.is_empty() {
-                        return None;
-                    }
-                    let next = step(&ret.program, text).filter(|next| parses(&next.text));
-                    tabled = match (tabled, next) {
-                        (Some(tabled), Some(next)) => Some(tabled.then(next)),
-                        (tabled, next) => next.or(tabled),
-                    };
+            let steps: [(bool, RewriteStep); 3] = [
+                (wrapped, super::zone_callbacks::unwrapped_callbacks),
+                (table_forms, super::table_forms::tagged_tables_as_arrays),
+                (table_forms, super::table_forms::suite_tables_as_test_tables),
+            ];
+            for (_, step) in steps.into_iter().filter(|(applies, _)| *applies) {
+                let text = tabled
+                    .as_ref()
+                    .map_or(source, |tabled| tabled.text.as_str());
+                let ret = Parser::new(allocator, text, source_type_for(file)).parse();
+                if !ret.errors.is_empty() {
+                    return None;
                 }
+                let next = step(&ret.program, text).filter(|next| parses(&next.text));
+                tabled = match (tabled, next) {
+                    (Some(tabled), Some(next)) => Some(tabled.then(next)),
+                    (tabled, next) => next.or(tabled),
+                };
             }
             let source = tabled
                 .as_ref()
@@ -231,6 +234,9 @@ pub(crate) fn try_extract_tests_with_expansion(
     }
     Ok(extraction)
 }
+
+/// One rewrite of a parsed file, or `None` when nothing in it applies.
+type RewriteStep = fn(&oxc_ast::ast::Program<'_>, &str) -> Option<super::table_forms::Rewritten>;
 
 /// `source` with suite values copied into their tests and in-body `require`
 /// calls hoisted, when either applies.
@@ -291,6 +297,23 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
                 let unwrapped =
                     super::rethrow_wrapper::expand_rethrow_wrappers(&ret.program.body, source);
                 let Some(unwrapped) = unwrapped else {
+                    if let Some(expanded) =
+                        super::generator_yield_forward::expand_generator_yield_for_of(
+                            &ret.program.body,
+                            source,
+                        )
+                    {
+                        let reparsed =
+                            Parser::new(allocator, &expanded, source_type_for(file)).parse();
+                        if reparsed.errors.is_empty() {
+                            return super::assertion_helper::expand_assertion_helpers(
+                                &reparsed.program.body,
+                                &expanded,
+                            )
+                            .or(Some(expanded));
+                        }
+                        return Some(expanded);
+                    }
                     return super::assertion_helper::expand_assertion_helpers(
                         &ret.program.body,
                         source,
@@ -300,12 +323,21 @@ fn try_extract_tests_without_hoisting(file: &Path, source: &str) -> Result<Extra
                 if !reparsed.errors.is_empty() {
                     return Some(unwrapped);
                 }
+                let expanded = super::generator_yield_forward::expand_generator_yield_for_of(
+                    &reparsed.program.body,
+                    &unwrapped,
+                )
+                .unwrap_or(unwrapped);
+                let reparsed = Parser::new(allocator, &expanded, source_type_for(file)).parse();
+                if !reparsed.errors.is_empty() {
+                    return Some(expanded);
+                }
                 Some(
                     super::assertion_helper::expand_assertion_helpers(
                         &reparsed.program.body,
-                        &unwrapped,
+                        &expanded,
                     )
-                    .unwrap_or(unwrapped),
+                    .unwrap_or(expanded),
                 )
             },
         ))
@@ -378,6 +410,24 @@ fn extract_tests_expanding_suite_factories(
         }
         if expand {
             let source_type = source_type_for(file);
+            if let Some(expanded) = super::generator_yield_forward::expand_generator_yield_for_of(
+                &ret.program.body,
+                source,
+            ) {
+                let reparsed = Parser::new(allocator, &expanded, source_type).parse();
+                if reparsed.errors.is_empty() {
+                    return (
+                        Vec::new(),
+                        None,
+                        Some(super::suite_factory::SuiteFactoryExpansion {
+                            source: expanded,
+                            call_lines: Vec::new(),
+                            covered: Vec::new(),
+                            reach_only_starts: Vec::new(),
+                        }),
+                    );
+                }
+            }
             if let Some(inlined) =
                 super::helper_inline::inline_test_helpers(&ret.program.body, source)
             {
@@ -569,6 +619,10 @@ fn extract_tests_expanding_suite_factories(
             test.imports_in_file = shared_imports.clone();
         }
         let code = blank_ranges(source, &masked);
+        let masked_file_text: Shared<String> = Shared::from(vec![code.clone()]);
+        for test in &mut tests {
+            test.masked_file_text = masked_file_text.clone();
+        }
         let enum_use = (!imports.is_empty())
             .then(|| enum_member_guard::EnumMemberUse::new(&ret.program.body, source));
         let unstable_member_roots: Vec<String> = imports
@@ -1439,7 +1493,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
     let mut registration_scope: Option<RegistrationScope> = None;
     for stmt in statements {
         if !returned {
-            collect_const_iterables(stmt, &mut iterables);
+            collect_literal_iterables(stmt, declares_block_name, &mut iterables);
         }
         let start = level.len();
         collect_scope_bindings(
@@ -1595,7 +1649,17 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
         if let Some(declared) = index.checked_sub(1).and_then(|at| statements.get(at))
             && let Some(tables) = scope.tables.last_mut()
         {
-            collect_const_tables(declared, tables);
+            collect_literal_tables(declared, tables);
+            // Before its initializer runs a `var` reads as `undefined`, and
+            // `for (const key in undefined)` runs no pass, so a `var` counts
+            // only for the statements after it.
+            if let Some(iterables) = scope.iterables.last_mut() {
+                collect_literal_iterables(
+                    declared,
+                    |kind| kind == oxc_ast::ast::VariableDeclarationKind::Var,
+                    iterables,
+                );
+            }
         }
         if !exit_guarded
             && let Some(exit) = first_exit.filter(|exit| index > *exit)
@@ -1681,13 +1745,19 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             // #10629: a `describe.skipIf(cond)` / `describe.runIf(cond)` suite
             // is indexed under its factory call as the guard, like an `if`.
             // #21749: so is a `describe.each(table)` suite without a known row.
-            let guard = guard.or_else(|| {
-                super::runtime_skip::rowless_table(
-                    statement_call(stmt)?,
-                    &scope.rowless_tables,
-                    source.text(),
-                )
-            });
+            let guard = guard
+                .or_else(|| {
+                    statement_call(stmt).and_then(|call| {
+                        registration_option_skip_condition(call, source, unshadowed_undefined)
+                    })
+                })
+                .or_else(|| {
+                    super::runtime_skip::rowless_table(
+                        statement_call(stmt)?,
+                        &scope.rowless_tables,
+                        source.text(),
+                    )
+                });
             let guarded = guard.is_some();
             if let Some(guard) = guard {
                 scope.guards.push(guard);
@@ -1919,6 +1989,9 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                                 |function| super::runtime_skip::function_skip_calls(function).any(),
                             );
                         skips.then(|| super::runtime_skip::SKIPPED_IN_BODY.to_string())
+                    })
+                    .or_else(|| {
+                        registration_option_skip_condition(call, source, unshadowed_undefined)
                     });
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
@@ -4791,6 +4864,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         type_only_import_locals: Default::default(),
         mocks_in_file: Default::default(),
         imports_in_file: Default::default(),
+        masked_file_text: Default::default(),
         unstable_member_roots_in_file: Default::default(),
         stable_static_class_imports: Default::default(),
         scope_bindings: Default::default(),
@@ -5964,11 +6038,11 @@ fn call_callee_is_active_declaration(
 /// it (`it(name, fn, opts)`), and `node:test` also accepts it in place of
 /// the name (`test(opts, fn)`); all three positions are checked.
 ///
-/// Fail-closed (#4638 / #5433): a `skip` / `todo` / `fails` / `expectFailure` key whose value is
-/// anything but literal `false` / `undefined`, a spread, a computed key, or a
-/// method/accessor makes the registration inactive — it is then handled
-/// exactly like `.skip` (no test, no describe walk, not a dropped
-/// registration).
+/// Fail-closed (#4638 / #5433): a `skip` / `todo` / `fails` / `expectFailure` key
+/// whose value is a spread, computed key, method/accessor, literal `true`, or a
+/// string reason makes the registration inactive — handled like `.skip`. A
+/// dynamic `skip` / `todo` expression keeps the registration indexed under a
+/// condition (#21705) instead of dropping it as `no_static_path`.
 fn declaration_options_are_active(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
     declaration_options_are_active_with_undefined(call, true)
 }
@@ -5984,7 +6058,7 @@ fn declaration_options_are_active_with_undefined(
         {
             Some(Expression::ObjectExpression(options)) => {
                 options.properties.iter().all(|property| {
-                    declaration_option_property_is_active(property, unshadowed_undefined)
+                    declaration_option_property_is_active(property, unshadowed_undefined, true)
                 })
             }
             _ => true,
@@ -5992,10 +6066,14 @@ fn declaration_options_are_active_with_undefined(
     })
 }
 
-/// Also the reader of an assertion's own `{ skip, todo }` options (#21841).
+/// Whether a `{ skip, todo, fails, expectFailure }` property leaves an options
+/// object "running". Registration callers pass `registration_options: true`
+/// so dynamic `skip`/`todo` values stay indexed (#21705). Assertion options
+/// (#21841) pass `false` and keep fail-closed admission.
 pub(super) fn declaration_option_property_is_active(
     property: &ObjectPropertyKind<'_>,
     unshadowed_undefined: bool,
+    registration_options: bool,
 ) -> bool {
     let ObjectPropertyKind::ObjectProperty(property) = property else {
         // `{ ...opts }` may carry `skip: true`.
@@ -6019,13 +6097,72 @@ pub(super) fn declaration_option_property_is_active(
     if property.method || property.kind != oxc_ast::ast::PropertyKind::Init {
         return false;
     }
-    match &property.value {
-        Expression::BooleanLiteral(literal) => !literal.value,
-        Expression::Identifier(ident) => {
-            unshadowed_undefined && !property.shorthand && ident.name == "undefined"
-        }
-        _ => false,
+    match key {
+        "skip" | "todo" => match &property.value {
+            Expression::BooleanLiteral(literal) => !literal.value,
+            Expression::StringLiteral(_) => false,
+            Expression::Identifier(ident) if ident.name == "undefined" => {
+                unshadowed_undefined && !property.shorthand
+            }
+            Expression::Identifier(_) => registration_options && !property.shorthand,
+            _ => registration_options,
+        },
+        _ => match &property.value {
+            Expression::BooleanLiteral(literal) => !literal.value,
+            Expression::Identifier(ident) => {
+                unshadowed_undefined && !property.shorthand && ident.name == "undefined"
+            }
+            _ => false,
+        },
     }
+}
+
+/// A `node:test` / Vitest options object whose `skip` / `todo` value is not
+/// provably on registers the test for reach and withholds assertion credit
+/// (#21705).
+pub(super) fn registration_option_skip_condition(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    source: &SourceText<'_>,
+    unshadowed_undefined: bool,
+) -> Option<String> {
+    for argument in call.arguments.iter().take(3) {
+        let Expression::ObjectExpression(options) = argument
+            .as_expression()
+            .map(Expression::get_inner_expression)?
+        else {
+            continue;
+        };
+        for property in &options.properties {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                continue;
+            };
+            if property.computed {
+                continue;
+            }
+            if !matches!(
+                property.key.static_name().as_deref(),
+                Some("skip") | Some("todo")
+            ) {
+                continue;
+            }
+            match &property.value {
+                Expression::BooleanLiteral(literal) if !literal.value => continue,
+                Expression::Identifier(ident)
+                    if !property.shorthand && ident.name == "undefined" && unshadowed_undefined =>
+                {
+                    continue;
+                }
+                Expression::BooleanLiteral(_) | Expression::StringLiteral(_) => return None,
+                _ => {}
+            }
+            return Some(snippet_for_span(
+                source.text(),
+                property.span.start as usize,
+                property.span.end as usize,
+            ));
+        }
+    }
+    None
 }
 
 fn call_callee_is_active_each_declaration(
@@ -6048,9 +6185,40 @@ fn call_callee_is_active_for_declaration(
     })
 }
 
+fn registration_object_is_active(
+    expression: &Expression<'_>,
+    root: TestDeclarationRoot,
+    admission: Option<&super::admission::TypeScriptAdmissionContext>,
+    bindings: Option<&DeclarationBindings>,
+) -> bool {
+    if let Some(admission) = admission
+        && let Expression::Identifier(ident) = expression.get_inner_expression()
+        // An import under its own name (`test`) is not an alias: the plain
+        // reading below keeps naming it when the file reassigns `test.for`.
+        && !root.matches_identifier(ident.name.as_str())
+        && admission.binds_renamed_registration_root(ident.name.as_str(), |member| {
+            root.matches_identifier(member)
+        })
+    {
+        let shadowed =
+            bindings.is_some_and(|bindings| !bindings.active_file_binding(expression, root));
+        return !shadowed;
+    }
+    expression_is_active_declaration(expression, root)
+}
+
 fn each_declaration_callee<'a, 'b>(
     call: &'b oxc_ast::ast::CallExpression<'a>,
     root: TestDeclarationRoot,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    each_declaration_callee_with_admission(call, root, None, None)
+}
+
+fn each_declaration_callee_with_admission<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    root: TestDeclarationRoot,
+    admission: Option<&super::admission::TypeScriptAdmissionContext>,
+    bindings: Option<&DeclarationBindings>,
 ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
     let Expression::CallExpression(each_call) = &call.callee else {
         return None;
@@ -6059,7 +6227,7 @@ fn each_declaration_callee<'a, 'b>(
         return None;
     };
     (member.property.name.as_str() == "each"
-        && expression_is_active_declaration(&member.object, root))
+        && registration_object_is_active(&member.object, root, admission, bindings))
     .then_some(each_call)
 }
 
@@ -6067,8 +6235,17 @@ fn for_declaration_callee<'a, 'b>(
     call: &'b oxc_ast::ast::CallExpression<'a>,
     root: TestDeclarationRoot,
 ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
+    for_declaration_callee_with_admission(call, root, None, None)
+}
+
+fn for_declaration_callee_with_admission<'a, 'b>(
+    call: &'b oxc_ast::ast::CallExpression<'a>,
+    root: TestDeclarationRoot,
+    admission: Option<&super::admission::TypeScriptAdmissionContext>,
+    bindings: Option<&DeclarationBindings>,
+) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
     for_factory_with_root(call, |receiver| {
-        expression_is_active_declaration(receiver, root)
+        registration_object_is_active(receiver, root, admission, bindings)
     })
 }
 
@@ -6427,7 +6604,7 @@ fn declaration_binding_names(declaration: &oxc_ast::ast::VariableDeclaration<'_>
         .collect()
 }
 
-/// A literal a `const` is bound to, when it has at least one element or
+/// A literal a declared name is bound to, when it has at least one element or
 /// property that is not a spread.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum IterableLiteral {
@@ -6435,12 +6612,28 @@ pub(crate) enum IterableLiteral {
     Object,
 }
 
-/// Record `const name = <non-empty array or object literal>` declarations.
-fn collect_const_iterables(stmt: &Statement<'_>, out: &mut Vec<(String, IterableLiteral)>) {
+/// `const` or `let`: one binding per block, which throws when it is read
+/// before its declaration has run. Whether a `let` is ever assigned again is
+/// [`TableUses::container_is_stable`]'s to say: it counts every write.
+fn declares_block_name(kind: oxc_ast::ast::VariableDeclarationKind) -> bool {
+    use oxc_ast::ast::VariableDeclarationKind;
+    matches!(
+        kind,
+        VariableDeclarationKind::Const | VariableDeclarationKind::Let
+    )
+}
+
+/// Record `name = <non-empty array or object literal>` declarations whose
+/// keyword `accepts` takes.
+fn collect_literal_iterables(
+    stmt: &Statement<'_>,
+    accepts: impl Fn(oxc_ast::ast::VariableDeclarationKind) -> bool,
+    out: &mut Vec<(String, IterableLiteral)>,
+) {
     let Statement::VariableDeclaration(declaration) = stmt else {
         return;
     };
-    if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+    if !accepts(declaration.kind) {
         return;
     }
     for declarator in &declaration.declarations {
@@ -6456,13 +6649,15 @@ fn collect_const_iterables(stmt: &Statement<'_>, out: &mut Vec<(String, Iterable
 /// The literal tables one scope binds, by name.
 type TableScope = Vec<(String, Vec<TableValue>)>;
 
-/// Record `const name = <array or object literal>` declarations with the
-/// literal's shape (#18939).
-fn collect_const_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableValue>)>) {
+/// Record `name = <array or object literal>` declarations with the literal's
+/// shape (#18939).
+fn collect_literal_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableValue>)>) {
     let Statement::VariableDeclaration(declaration) = stmt else {
         return;
     };
-    if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const {
+    if !declares_block_name(declaration.kind)
+        && declaration.kind != oxc_ast::ast::VariableDeclarationKind::Var
+    {
         return;
     }
     for declarator in &declaration.declarations {
@@ -6479,7 +6674,7 @@ fn collect_const_tables(stmt: &Statement<'_>, out: &mut Vec<(String, Vec<TableVa
 
 impl TestScope {
     /// The values `name` takes, when its innermost binding is literal table
-    /// data the file leaves as written: one value for a `const` literal, one
+    /// data the file leaves as written: one value for a declared literal, one
     /// per iteration for a loop binding. Every value listed does occur: a
     /// loop whose body can end it early binds nothing here
     /// ([`may_leave_loop`]), and a statement after a possible `continue` is
@@ -6758,8 +6953,8 @@ fn nonempty_literal(expression: &Expression<'_>) -> Option<IterableLiteral> {
 }
 
 /// The literal `expression` is known to evaluate to: a literal itself, or an
-/// identifier whose innermost binding in scope is a single `const`
-/// declaration of one (a hook write, a parameter, a loop variable or any
+/// identifier whose innermost binding in scope is a single declaration
+/// of one (a hook write, a parameter, a loop variable or any
 /// second binding of the name at that level makes it unknown).
 fn known_literal(expression: &Expression<'_>, scope: &TestScope) -> Option<IterableLiteral> {
     let expression = runtime_expression(expression);
@@ -7370,7 +7565,13 @@ impl UnextractedTestFinder<'_> {
         call: &oxc_ast::ast::CallExpression<'_>,
         root: TestDeclarationRoot,
     ) -> bool {
-        each_declaration_callee(call, root).is_some_and(|each_call| {
+        each_declaration_callee_with_admission(
+            call,
+            root,
+            Some(&self.admission),
+            Some(&self.bindings),
+        )
+        .is_some_and(|each_call| {
             !each_table_is_empty(each_call)
                 && declaration_options_are_active_with_undefined(call, self.unshadowed_undefined())
         })
@@ -7392,7 +7593,13 @@ impl UnextractedTestFinder<'_> {
         call: &'b oxc_ast::ast::CallExpression<'a>,
         root: TestDeclarationRoot,
     ) -> Option<&'b oxc_ast::ast::CallExpression<'a>> {
-        for_declaration_callee(call, root).or_else(|| {
+        for_declaration_callee_with_admission(
+            call,
+            root,
+            Some(&self.admission),
+            Some(&self.bindings),
+        )
+        .or_else(|| {
             if root == TestDeclarationRoot::Test {
                 bound_vitest_for(call, &self.admission, &self.bindings)
             } else {
@@ -7710,7 +7917,13 @@ impl UnextractedTestFinder<'_> {
         if [TestDeclarationRoot::Test, TestDeclarationRoot::Describe]
             .into_iter()
             .any(|root| {
-                each_declaration_callee(call, root).is_some_and(each_table_is_empty)
+                each_declaration_callee_with_admission(
+                    call,
+                    root,
+                    Some(&self.admission),
+                    Some(&self.bindings),
+                )
+                .is_some_and(each_table_is_empty)
                     || self.for_factory(call, root).is_some_and(for_table_is_empty)
             })
         {

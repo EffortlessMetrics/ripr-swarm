@@ -284,6 +284,18 @@ fn the_broad_error_next_step_names_the_runner_form() -> Result<(), String> {
             "assert.throws(() => parse(\"\"))",
             ThrowsAdviceForm::Other,
         ),
+        (
+            "node value only",
+            NODE_IMPORTS,
+            "assert.ok(parse(\"ok\"))",
+            ThrowsAdviceForm::NodeAssert,
+        ),
+        (
+            "ava value only",
+            AVA_IMPORTS,
+            "t.is(parse(\"ok\"), \"ok\")",
+            ThrowsAdviceForm::Ava,
+        ),
     ] {
         let tests = parsed_tests(label, imports, call)?;
         assert_eq!(throws_advice_form(&tests), form, "{label}");
