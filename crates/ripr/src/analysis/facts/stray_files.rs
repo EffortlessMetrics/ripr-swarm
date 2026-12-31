@@ -336,7 +336,9 @@ fn spells_a_module_file(source: &str, stem: &str, beside: bool) -> bool {
     whole_words(source, stem).any(|at| {
         let after = &source[at + stem.len()..];
         let ends_a_path = after.starts_with('"') && source[..at].ends_with(['/', '\\']);
-        after.starts_with(".rs") || !keyword && (beside || ends_a_path)
+        // `no-case.rs` and `no.case.rs` are other files.
+        let whole_name = !source[..at].ends_with(['-', '.']);
+        after.starts_with(".rs") && whole_name || !keyword && (beside || ends_a_path)
     })
 }
 

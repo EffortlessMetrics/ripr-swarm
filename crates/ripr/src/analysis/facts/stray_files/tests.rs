@@ -120,6 +120,7 @@ fn a_module_file_is_spelled_beside_it_or_by_its_file_name() {
         ("let cases = lower_case();", "case", true),
         ("#[ignore]\nfn slow() {}", "ignore", false),
         ("token == \"ignore\"", "ignore", false),
+        ("// like `no-case.rs`", "case", false),
     ] {
         assert!(!spells_a_module_file(source, stem, beside), "{source}");
     }
