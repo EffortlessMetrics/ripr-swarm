@@ -26,6 +26,7 @@
 
 use super::super::collection_item_keywords::Carriers;
 use super::super::{PythonTest, expr_full_name};
+use super::option_default::OffOptions;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -736,6 +737,8 @@ fn mark_names(text: &str) -> Vec<String> {
 pub(super) struct ChainFacts<'a> {
     /// Mark names a chain `conftest.py` that calls `add_marker` spells.
     pub(super) added_marks: Vec<&'a str>,
+    /// The `--name` options the chain's `addopts` give.
+    pub(super) flags: Vec<&'a str>,
 }
 
 /// Evaluate a `-m` expression for `test`.
@@ -822,6 +825,10 @@ pub(super) struct ModifyItems {
     /// or when any part of it is not read, so every test below the conftest
     /// may be affected.
     selectors: Vec<Selector>,
+    /// The hook is read whole and singles out nothing in the default run.
+    spares_all: bool,
+    /// Options the reading takes to be off (`--integration`).
+    off: BTreeSet<String>,
 }
 
 /// One string a hook's item guard reads.
@@ -873,6 +880,8 @@ impl ModifyItems {
         }
         let every_test = Some(Self {
             selectors: Vec::new(),
+            spares_all: false,
+            off: BTreeSet::new(),
         });
         let Ok(Mod::Module(module)) =
             super::super::source_facts::parse_module_result(Path::new("conftest.py"), source)
@@ -908,18 +917,35 @@ impl ModifyItems {
         }
         let mut read = HookSelectors {
             source,
+            options: OffOptions::read(&module.body, body),
             ..HookSelectors::default()
         };
         read.block(body, 0, Scope::default());
         // An unread part leaves every test below the conftest affected.
+        let off = read.options.used;
+        let spares_all = !read.unread && read.found.is_empty() && !off.is_empty();
         let selectors = if read.unread { Vec::new() } else { read.found };
-        Some(Self { selectors })
+        Some(Self {
+            selectors,
+            spares_all,
+            off,
+        })
     }
 
     /// Whether the hook may deselect or skip `test`.
-    pub(super) fn affects(&self, test: &PythonTest, relative: &str, file: &FileMarks) -> bool {
-        if self.selectors.is_empty() {
+    pub(super) fn affects(
+        &self,
+        test: &PythonTest,
+        relative: &str,
+        file: &FileMarks,
+        chain: &ChainFacts<'_>,
+    ) -> bool {
+        // `addopts = --integration` turns the option on.
+        if chain.flags.iter().any(|flag| self.off.contains(*flag)) {
             return true;
+        }
+        if self.selectors.is_empty() {
+            return !self.spares_all;
         }
         let Some(marks) = file.marks(test) else {
             return true;
@@ -1302,7 +1328,7 @@ fn ordinary_mark_literal(argument: &str) -> bool {
 }
 
 /// Deepest statement or expression nesting read in a hook body.
-const MAX_HOOK_DEPTH: usize = 48;
+pub(super) const MAX_HOOK_DEPTH: usize = 48;
 
 /// Where a statement sits in the hook body.
 #[derive(Clone, Copy, Default)]
@@ -1320,7 +1346,8 @@ struct Scope {
 /// `get_closest_marker("x")`, or an `or` of those), or after an `if` on the
 /// opposite whose body is `continue`. A run-level condition (`if not
 /// config.getoption("--runslow"):`) can only leave actions out, so both its
-/// branches are read as if they ran. The collected list may be replaced only
+/// branches are read as if they ran, except the branch that needs an option
+/// which is off in the default run ([`OffOptions`], #23303). The collected list may be replaced only
 /// by a comprehension or a local list that keeps every other item
 /// ([`HookSelectors::keeps`]). Anything else (an action on the complement, an
 /// item method this reader does not know, a second unguarded action) may
@@ -1334,6 +1361,7 @@ struct HookSelectors<'a> {
     item_names: Vec<String>,
     /// Local lists that hold every item the hook does not single out.
     kept_lists: Vec<String>,
+    options: OffOptions,
 }
 
 impl HookSelectors<'_> {
@@ -1350,6 +1378,14 @@ impl HookSelectors<'_> {
                 && self.negative(&node.test, depth)
             {
                 scope.guarded = true;
+            }
+            // `if not config.getoption("--only-slow"): return`
+            if depth == 0
+                && let Stmt::If(node) = stmt
+                && matches!(node.body.last(), Some(Stmt::Return(_)))
+                && self.options.value(&node.test, depth) == Some(true)
+            {
+                return;
             }
         }
     }
@@ -1375,22 +1411,27 @@ impl HookSelectors<'_> {
                 let on_item = self.mentions_item(&node.test, next);
                 let picked = on_item && scope.in_loop && self.positive(&node.test, next);
                 let rest = on_item && scope.in_loop && self.negative(&node.test, next);
-                self.block(
-                    &node.body,
-                    next,
-                    Scope {
-                        guarded: scope.guarded || picked,
-                        ..scope
-                    },
-                );
-                self.block(
-                    &node.orelse,
-                    next,
-                    Scope {
-                        guarded: scope.guarded || rest,
-                        ..scope
-                    },
-                );
+                let runs = self.options.value(&node.test, next);
+                if runs != Some(false) {
+                    self.block(
+                        &node.body,
+                        next,
+                        Scope {
+                            guarded: scope.guarded || picked,
+                            ..scope
+                        },
+                    );
+                }
+                if runs != Some(true) {
+                    self.block(
+                        &node.orelse,
+                        next,
+                        Scope {
+                            guarded: scope.guarded || rest,
+                            ..scope
+                        },
+                    );
+                }
             }
             Stmt::For(node) if !scope.guarded && node.orelse.is_empty() => {
                 let Expr::Name(target) = node.target.as_ref() else {

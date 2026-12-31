@@ -3025,6 +3025,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     project's own files, and only a sign of the name found there leaves the
     answer unevaluated; a library's decorator or base class
     (`unittest.skipIf`, `IsolatedAsyncioTestCase`) counts as carrying none.
+    Under `-m`, a row that calls a project class builds an object without a
+    mark, however many bases the class has, unless the class or a project
+    base has a `__new__`, or a metaclass or decorator of the project (#23303).
     An answer that depends on a mark a conftest adds, or on an expression
     longer than 256 tokens, is unevaluated, and so is a test inherited from
     another module (#17852), whose marks two files state. A later `pytestmark` assignment
@@ -3040,6 +3043,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     one), or after an `if` on the opposite whose body is `continue`. A
     condition on the run (`config.getoption`, `os.environ.get`), around the
     loop or inside it, can only leave actions out and changes nothing here.
+    The one exception is an option the same conftest declares with
+    `addoption("--x", action="store_true")` and a default that is absent,
+    `False` or `None`: a branch or a loop that needs it is not run by default
+    and is left out, unless an `addopts` on the chain gives the option or the
+    conftest may set it (#23303).
     The collected list may be replaced by a comprehension or a local list
     that keeps every other item (the keep and drop split of the pytest
     documentation). An action on the opposite items, an item method such as

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a good test keeps its credit in two common pytest setups that skip marked tests by default. A `pytest_collection_modifyitems` hook that skips the other tests only when an option such as `--integration` is given no longer puts every test in doubt, as long as the option is off by default and `addopts` does not name it. With `addopts = "-m 'not slow'"`, a parametrize row that builds an object of a project class no longer counts as a row that may carry the mark (#23303).

@@ -69,6 +69,7 @@ use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+mod option_default;
 mod runxfail_option;
 use std::sync::Arc;
 
@@ -194,6 +195,11 @@ pub(super) fn apply_collection_config(
                         .iter()
                         .filter_map(|(_, rules)| rules.conftest.as_ref())
                         .flat_map(|conftest| conftest.added_marks.iter().map(String::as_str))
+                        .collect(),
+                    flags: chain
+                        .iter()
+                        .flat_map(|(_, rules)| &rules.configs)
+                        .flat_map(|config| config.flags.iter().map(String::as_str))
                         .collect(),
                 };
                 chain.iter().find_map(|(dir, rules)| {
@@ -767,7 +773,7 @@ impl DirRules {
         facts: &ChainFacts<'_>,
     ) -> Option<&'static str> {
         if let Some(hook) = self.conftest.as_ref().and_then(|c| c.modify_items.as_ref())
-            && hook.affects(test, relative, marks)
+            && hook.affects(test, relative, marks, facts)
         {
             return Some(selection::MODIFY_ITEMS);
         }
@@ -1440,6 +1446,8 @@ struct IniRules {
     marker_expression: Option<Expression>,
     /// The last `-k` expression of `addopts`.
     keyword_expression: Option<Expression>,
+    /// The `--name` options of `addopts`, without their values.
+    flags: Vec<String>,
     unevaluated: bool,
     /// `addopts` contains `-c` / `--rootdir` / `--config-file`, so pytest may
     /// not be using this file as the inifile.
@@ -1578,6 +1586,7 @@ impl IniRules {
                     Some((name, value)) => (format!("--{name}"), Some(value.to_string())),
                     None => (word.clone(), None),
                 };
+                self.flags.push(name.clone());
                 if name == "--runxfail" {
                     self.runxfail = true;
                 }
