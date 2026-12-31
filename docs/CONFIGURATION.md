@@ -1634,6 +1634,12 @@ test, fixture, example, benchmark, template, documentation or `third_party`
 directory does not count. A change that touches no Python file does not run the
 Python analysis.
 
+A TypeScript project file (`tsconfig.json`, `jsconfig.json`, `deno.json` or
+`deno.jsonc`) counts in the same way: up to three directories below the root, as
+in `bindings/node/tsconfig.json` or `web/packages/app/tsconfig.json`, outside test,
+fixture, example, benchmark, template, documentation and `third_party`
+directories. A directory directly below the root counts whatever its name.
+
 `[languages.rust]` configures the stable Rust adapter:
 
 | Key | Type | Default | Effect |

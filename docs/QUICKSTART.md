@@ -580,7 +580,8 @@ TypeScript analysis is `preview`: its evidence is advisory. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
 has a `tsconfig.json`, `jsconfig.json`, `deno.json` or `deno.jsonc` (or TypeScript source under `src/` or
 `tests/`), or a package one level down or under `packages/*`, `apps/*`, `libs/*`
-or `libraries/*` has one. JavaScript-led repositories can also qualify through a
+or `libraries/*` has one, or a package up to three directories down has one of
+those project files. JavaScript-led repositories can also qualify through a
 `package.json` with eligible JavaScript or TypeScript source, at the root or in
 one of those workspace packages; see
 [language configuration](CONFIGURATION.md#languages) for the full detection

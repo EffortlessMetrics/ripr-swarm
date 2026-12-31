@@ -670,6 +670,28 @@ fn nested_packages_select_the_adapter_only_at_the_documented_depths() -> Result<
     std::fs::remove_dir_all(&root).map_err(|err| err.to_string())
 }
 
+/// A package anywhere up to three directories down selects the adapter by its
+/// own project marker (#23646), unless a sample, test or documentation
+/// directory holds it.
+#[test]
+fn a_deeper_project_marker_selects_the_adapter() -> Result<(), String> {
+    for (marker, selects) in [
+        ("bindings/node/tsconfig.json", true),
+        ("web/packages/x/tsconfig.json", true),
+        ("a/b/c/d/tsconfig.json", false),
+        ("bindings/node/package.json", false),
+        ("examples/app/tsconfig.json", false),
+        ("crates/core/Tests/tsconfig.json", false),
+        ("bindings/node_modules/tsconfig.json", false),
+    ] {
+        let root = detection_root("deeper-marker")?;
+        write(&root, marker)?;
+        assert_eq!(detect_typescript_project(&root), selects, "{marker}");
+        std::fs::remove_dir_all(&root).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 /// A JavaScript-only workspace: the root manifest holds no source, each
 /// package is a package-led root. Only a workspace container's package
 /// counts, and only with source beside its manifest.
@@ -685,6 +707,9 @@ fn nested_detection_inputs_classify_like_the_detector() {
         "packages/app/tsconfig.json",
         "apps/web/jsconfig.json",
         "src/tsconfig.json",
+        "packages/scope/app/tsconfig.json",
+        "bindings/node/tsconfig.json",
+        "web/packages/app/deno.json",
     ] {
         assert_eq!(
             kind(marker),
@@ -738,8 +763,12 @@ fn nested_detection_inputs_classify_like_the_detector() {
         // One package level only.
         "packages/app/nested/package.json",
         "packages/app/nested/src/index.ts",
-        "packages/scope/app/tsconfig.json",
         "library/deep/src/index.ts",
+        // A deeper project marker counts for the repository's own packages.
+        "docs/site/tsconfig.json",
+        "Examples/app/tsconfig.json",
+        "crates/core/tests/tsconfig.json",
+        "a/b/c/d/tsconfig.json",
         // Hidden and excluded directories are never entered.
         ".github/src/index.ts",
         "node_modules/pkg/tsconfig.json",
@@ -766,6 +795,8 @@ fn each_nested_detection_input_alone_selects_the_adapter() -> Result<(), String>
         &["library/tsconfig.json"][..],
         &["library/src/index.ts"],
         &["packages/app/src/index.ts"],
+        &["bindings/node/tsconfig.json"],
+        &["web/packages/app/tsconfig.json"],
         &["packages/app/package.json", "packages/app/index.js"],
         &[
             "packages/app/package.json",
