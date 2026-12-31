@@ -717,12 +717,16 @@ fn placed_file_is_edition_2015(root: &Path, file: &Path) -> bool {
     package_edition(root, &manifest, &package) == Some(2015)
 }
 
-/// Whether every target of the package that owns `file` (relative to `root`)
-/// is positively on edition 2018 or later (#21740). The owner is the nearest
-/// manifest with a `[package]` table at or above the file. A manifest on the
-/// way that cannot be read or parsed, no such package, an edition that does
-/// not resolve, or a target with an older `edition` of its own is `false`.
+/// Whether the package that compiles `file` (relative to `root`) is
+/// positively on edition 2018 or later, whichever manifest above the file
+/// owns it (#21740). Every manifest at or above the file that declares a
+/// package must agree, because the nearest one need not be the one that
+/// compiles the file: a nested manifest may belong to a directory the outer
+/// crate mounts as a module. A legacy `[project]` table, a manifest that
+/// cannot be read or parsed, no package at all, an edition that does not
+/// resolve, or a target with an older `edition` of its own is `false`.
 pub(crate) fn owning_package_is_2018_or_later(root: &Path, file: &Path) -> bool {
+    let mut found_package = false;
     for dir in file.ancestors().skip(1) {
         let manifest = dir.join("Cargo.toml");
         if !root.join(&manifest).exists() {
@@ -734,6 +738,9 @@ pub(crate) fn owning_package_is_2018_or_later(root: &Path, file: &Path) -> bool 
         else {
             return false;
         };
+        if parsed.contains_key("project") {
+            return false;
+        }
         let Some(package) = parsed.get("package").and_then(toml::Value::as_table) else {
             continue;
         };
@@ -751,10 +758,14 @@ pub(crate) fn owning_package_is_2018_or_later(root: &Path, file: &Path) -> bool 
                     .and_then(|year| year.parse::<u32>().ok())
                     .is_some_and(|year| year >= 2018)
             });
-        return targets_are_modern
-            && package_edition(root, &manifest, package).is_some_and(|year| year >= 2018);
+        if !targets_are_modern
+            || !package_edition(root, &manifest, package).is_some_and(|year| year >= 2018)
+        {
+            return false;
+        }
+        found_package = true;
     }
-    false
+    found_package
 }
 
 /// Whether the uniqueness scope already holds an actual `#[test]` function

@@ -6578,9 +6578,11 @@ unmet condition keeps today's reading:
    same file (`self::`, `super::`, or a `mod` of the block, the test's module,
    or the file through its one `use super::*;`). Edition 2015, the default
    when a manifest names none, starts a path such as `use k::x;` at the crate
-   root, so a path that starts with a plain name is read only when the
-   package that owns the file is positively on edition 2018 or later, with no
-   target of an older edition. A name an `extern crate` binds in a block or
+   root, so a path that starts with a plain name is read only when every
+   manifest at or above the file that declares a package is positively on
+   edition 2018 or later, with no target of an older edition and no legacy
+   `[project]` table, because the nearest manifest need not be the one that
+   compiles the file. A name an `extern crate` binds in a block or
    module on the way is not read as a module. The innermost block that
    binds the name wins, an explicit item or import over a glob. The `const`
    must be an unattributed decimal literal that fits its type, every read of

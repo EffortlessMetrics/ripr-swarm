@@ -57,8 +57,11 @@ fn finding_under(manifest: &str, rest: &str, others: &[(&str, &str)]) -> Result<
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
     for (name, text) in others {
-        std::fs::write(scratch.0.join("src").join(name), text)
-            .map_err(|error| error.to_string())?;
+        let path = scratch.0.join("src").join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())?;
     }
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,1 +2,1 @@\n-    q * r + 1\n+    q + r + 1\n";
     let diff_file = scratch.0.join("change.diff");
@@ -584,6 +587,25 @@ fn a_use_path_from_a_plain_name_needs_edition_2018_or_later() -> Result<(), Stri
                 wrong.push(format!("found {class} under {manifest} for {rest}"));
             }
         }
+    }
+    // A manifest nearer the file need not be the package that compiles it:
+    // the 2015 crate mounts `src/vendor/` as a module, and the 2021 manifest
+    // lying in that directory says nothing about the edition in force.
+    let mounted = format!("{file_k}\n#[cfg(test)]\nmod vendor;\n");
+    let vendor = format!(
+        "use super::*;\n{}\n#[test]\nfn t() {{\n    {{ use k::x; assert_eq!(price(x, x), 7); }}\n}}\n",
+        "mod k {\n    pub const x: u32 = 2;\n}"
+    );
+    let nested = finding_under(
+        package,
+        &mounted,
+        &[("vendor/Cargo.toml", MANIFEST), ("vendor/mod.rs", &vendor)],
+    )?;
+    if classification(&nested) != "exposed" {
+        wrong.push(format!(
+            "found {} under a nested manifest",
+            classification(&nested)
+        ));
     }
     // Under 2018 and later the same path names the module's own `k`, 2.
     let agree = rooted("{ use k::x; assert_eq!(price(x, x), 5); }");
