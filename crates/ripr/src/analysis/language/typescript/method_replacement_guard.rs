@@ -73,11 +73,20 @@ pub(crate) fn method_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool
         || replacement_call_names_member(&test.body_text, name, spies_are_harmless)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often this thread searched a test for a replaced sibling entry.
+    pub(super) static ENTRY_REPLACEMENT_SCANS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// An indirect same-class call keeps a call-through spy (#9942). Use the
 /// file's known substitutions, which include fabrications in setup hooks,
 /// instead of the broader list of every spied member. As with assignments
 /// in the body, the receiver may be the instance or its prototype.
 pub(super) fn class_entry_replaced_in_test(test: &TypeScriptTest, name: &str) -> bool {
+    #[cfg(test)]
+    ENTRY_REPLACEMENT_SCANS.with(|count| count.set(count.get() + 1));
     class_entries::assigns_member_named(&test.body_text, name)
         || bracket_assigns_member_named(&test.body_text, name)
         || test.function_replacements_in_file.iter().any(|entry| {
