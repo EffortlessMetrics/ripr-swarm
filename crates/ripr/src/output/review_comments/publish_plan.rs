@@ -61,6 +61,10 @@ pub(super) fn suppressed_json(
         "reason": reason,
         "message": message,
     });
+    // #21201: a policy hides the gap, not what it is.
+    if reason == super::SUPPRESSED_BY_POLICY_REASON {
+        record["class"] = json!(selected.seam.class.as_str());
+    }
     // #13895: keep the domain-owned canonical gap identity, which survives
     // source movement, so a suppressed gap still matches its reviewed
     // baseline entry instead of reading as resolved.

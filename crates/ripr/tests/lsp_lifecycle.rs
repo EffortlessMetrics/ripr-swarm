@@ -55,6 +55,10 @@ mod gap_corpus_currentness;
 #[path = "lsp_lifecycle/configuration_permutation.rs"]
 mod configuration_permutation;
 
+#[cfg(feature = "lang-rust")]
+#[path = "lsp_lifecycle/workspace_folder_reselection.rs"]
+mod workspace_folder_reselection;
+
 #[path = "common/printed_words.rs"]
 mod printed_words;
 

@@ -69,3 +69,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — guard_operand_added_deciding_row (7)
+
+Reason:
+RIPR-SPEC-0001: the added guard operand is read, so the call is known to reach the change and only the result stays open (#21394)
+
+Command:
+`cargo xtask goldens bless guard_operand_added_deciding_row --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

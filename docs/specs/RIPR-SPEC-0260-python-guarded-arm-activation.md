@@ -137,6 +137,11 @@ bind:
   `with` body, and an exit nested deeper (a `return` under an `if` inside a
   loop) are not read and keep the existing verdict, as does a run with no
   readable call row.
+- Changed `elif` (#21441): its condition is tested only for inputs that no
+  earlier arm of the chain takes, so those arms are read as the chain
+  conditions of an `else` arm are. In `if x > 1: ... elif x in (1, 3):` the
+  call `f(3)` never makes the changed comparison, and the reason says that the
+  line is reached only when no earlier arm is taken.
 - Else arm (#9184): a changed line inside the `else:` of an `if`/`elif`
   chain runs only for inputs that fail every chain condition. When every
   strong related call provably satisfies at least one condition of that chain
@@ -203,9 +208,10 @@ bind:
   `import` statement that binds the name. Before, the guard was evaluated
   against the call-time argument although the statement had replaced it, and
   a test that enters the branch read as excluded. `owner_binding_lines`,
-  which the gap-reporting readers use, is unchanged. Still missed: a capture
-  or `for` target on a continuation line of a multi-line header
-  (`case (` / `    name,` / `):`), and an import line with a trailing
+  which the gap-reporting readers use, is unchanged. Multi-line `for` and
+  `case` headers read their full joined target list, including a target split
+  across lines (`for (` / `    num,` / `) in`) and bare continuation target
+  lines ending in a comma. Still missed: an import line with a trailing
   comment (`from m import name  # note`).
 - Equality follows Python semantics for scalar literals: `True == 1` and
   `False == 0` hold, and `2 == True` does not, so a bool call argument is
