@@ -4806,7 +4806,9 @@ fn macro_body_bindings(
     trusted: &dyn Fn(&str) -> bool,
     drop_in_ok: &dyn Fn(&str, &str, bool) -> bool,
 ) -> Option<MacroBodyBindings> {
-    use ra_ap_syntax::SyntaxKind::{BANG, COLON, COLON2, COMMA, DOLLAR, R_CURLY, SEMICOLON, STAR};
+    use ra_ap_syntax::SyntaxKind::{
+        BANG, COLON, COLON2, COMMA, DOLLAR, L_ANGLE, R_CURLY, SEMICOLON, STAR,
+    };
     if !ast::MacroRules::can_cast(definition.kind()) && !ast::MacroDef::can_cast(definition.kind())
     {
         return None;
@@ -4857,6 +4859,8 @@ fn macro_body_bindings(
                     add(name);
                 }
             }
+            // `impl Trait + use<'a, T>` lists captured parameters and imports nothing.
+            "use" if kind(index + 1) == Some(L_ANGLE) => {}
             "use" => {
                 let end = (index + 1..tokens.len())
                     .find(|&at| kind(at) == Some(SEMICOLON))

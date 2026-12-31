@@ -5373,6 +5373,10 @@ file has the same limit. This is a recorded limit. The rows are in
   refusal. The narrowed dependent-scope scan applies the same boundary only
   when the withheld file itself is that binary root. This exception does not
   establish positive owner-call identity for custom binary paths.
+- The `use<..>` of a return type in a macro's body lists captured parameters
+  (`impl Iterator<Item = u32> + use<$($name,)*>`). It is no import and rebinds no
+  macro (#23584, `a_capture_list_in_a_macro_body_leaves_the_credit`,
+  `an_import_beside_a_capture_list_is_still_read`).
 - A private file-level foreign glob (`use rayon::prelude::*;` with no
   visibility, outside any inline module or block) is visible only in its own
   module and the modules declared beneath it, so it reaches a test only when
