@@ -254,11 +254,7 @@ index 1111111..2222222 100644
      }
  }
 ";
-    let rows = multi_arm_hunk_findings(
-        OWNER,
-        DIFF,
-        "        assert_eq!(f(\"c\"), Err(E::Bad));",
-    )?;
+    let rows = multi_arm_hunk_findings(OWNER, DIFF, "        assert_eq!(f(\"c\"), Err(E::Bad));")?;
     assert_eq!(
         class_of(ProbeFamily::ErrorPath, &rows)?,
         ExposureClass::Exposed,

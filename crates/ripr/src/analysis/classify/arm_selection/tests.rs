@@ -358,7 +358,8 @@ index 1111111..2222222 100644
         .iter()
         .find(|probe| probe.family == ProbeFamily::ErrorPath)
         .ok_or("missing error_path probe")?;
-    let owner = find_owner_function(&index, &path, error_path.location.line).ok_or("missing owner")?;
+    let owner =
+        find_owner_function(&index, &path, error_path.location.line).ok_or("missing owner")?;
     assert!(
         !sole_match_arm_line_diff(&changed, owner, error_path.location.line),
         "merging a neighbour arm must not count as a sole-line match edit"

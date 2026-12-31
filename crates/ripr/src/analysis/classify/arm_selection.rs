@@ -1299,8 +1299,7 @@ pub(in crate::analysis) fn error_path_selector_probe(
     removed_line: Option<&crate::analysis::diff::ChangedLine>,
     changed: Option<&crate::analysis::diff::ChangedFile>,
 ) -> Option<Probe> {
-    let pattern_only_allowed =
-        pattern_only_error_path_allowed(changed, owner, probe.location.line);
+    let pattern_only_allowed = pattern_only_error_path_allowed(changed, owner, probe.location.line);
     if pattern_only_allowed
         && probe
             .before
@@ -1422,9 +1421,8 @@ impl ArmSelector {
         if owner.name.is_empty() {
             return None;
         }
-        let pattern_only_sole_match_diff = changed.is_none_or(|changed| {
-            sole_match_arm_line_diff(changed, owner, probe.location.line)
-        });
+        let pattern_only_sole_match_diff = changed
+            .is_none_or(|changed| sole_match_arm_line_diff(changed, owner, probe.location.line));
         let pattern_text = arm_pattern_text(&probe.expression)?;
         let alternatives = top_level_alternatives(&pattern_text)?
             .into_iter()
@@ -2510,10 +2508,7 @@ impl ArmSelector {
         let Some(Some(_)) = self.changed_from.as_ref() else {
             return false;
         };
-        if !self.pattern_only_sole_match_diff
-            || !self.original_same_body
-            || !self.match_is_tail
-        {
+        if !self.pattern_only_sole_match_diff || !self.original_same_body || !self.match_is_tail {
             return false;
         }
         let Some(later_arms) = self.later.as_ref() else {
