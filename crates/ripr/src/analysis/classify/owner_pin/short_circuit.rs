@@ -127,11 +127,8 @@ impl GuardedReturnChange<'_> {
         let Some(after) = self.after_tail.operands.get(self.changed_operand) else {
             return false;
         };
-        if !integer_compare_membership_equivalent(
-            before,
-            after,
-            self.before_tail.parameters.len(),
-        ) {
+        if !integer_compare_membership_equivalent(before, after, self.before_tail.parameters.len())
+        {
             return false;
         }
         let Some((parameter, limit)) = integer_compare_threshold(before) else {
@@ -141,13 +138,11 @@ impl GuardedReturnChange<'_> {
             return false;
         };
         runs.iter().any(|row| {
-            self.after_tail
-                .operands_reach(self.changed_operand, row)
+            self.after_tail.operands_reach(self.changed_operand, row)
                 && row.get(parameter).is_some_and(|value| {
-                    value
-                        .as_deref()
-                        .and_then(|text| Value::read(text))
-                        .is_some_and(|parsed| matches!(parsed, Value::Integer(integer) if integer == limit))
+                    value.as_deref().and_then(Value::read).is_some_and(
+                        |parsed| matches!(parsed, Value::Integer(integer) if integer == limit),
+                    )
                 })
         })
     }
@@ -960,11 +955,16 @@ fn integer_compare_membership_equivalent(
     if integer_compare_threshold(after) != Some((parameter, limit)) {
         return false;
     }
-  let probes = [limit.saturating_sub(1), limit, limit.saturating_add(1), limit.saturating_add(2)];
-  probes.iter().all(|probe| {
-    evaluate_compare_operand(before, parameter, parameter_count, *probe)
-      == evaluate_compare_operand(after, parameter, parameter_count, *probe)
-  })
+    let probes = [
+        limit.saturating_sub(1),
+        limit,
+        limit.saturating_add(1),
+        limit.saturating_add(2),
+    ];
+    probes.iter().all(|probe| {
+        evaluate_compare_operand(before, parameter, parameter_count, *probe)
+            == evaluate_compare_operand(after, parameter, parameter_count, *probe)
+    })
 }
 
 fn evaluate_compare_operand(
