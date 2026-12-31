@@ -7,6 +7,7 @@
 //! [`DEPTH`] steps. A method call names no type here and is not followed, so
 //! it keeps today's reading, as do a literal and a name that did not move.
 
+use super::super::owner_value::ClosedChange;
 use super::{calls_owner, equality_operands};
 use crate::analysis::classify::owner_pin::{
     constant_scope, expected_operand_value, receiver_let_bindings, single_constant_value,
@@ -19,6 +20,15 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 const DEPTH: usize = 4;
+
+/// The owner's guard-line change used to test whether an `Err(CONST)` expected
+/// side still discriminates an `Ok`/`Err` flip at the probe.
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct OwnerGuardChange<'a> {
+    pub sole_line: Option<&'a str>,
+    pub line: usize,
+    pub old_body: Option<&'a str>,
+}
 
 /// Same-named functions followed for one call; past it the name is unread.
 const CANDIDATES: usize = 4;
@@ -37,6 +47,7 @@ struct Reader<'a> {
     index: &'a RustIndex,
     test: &'a TestSummary,
     owner: &'a FunctionSummary,
+    guard_change: OwnerGuardChange<'a>,
     /// The names already read, each with its `in_test` and steps left. Steps
     /// only go down, so a repeat has its answer and the answer was no.
     seen: BTreeSet<(Mention, bool, usize)>,
@@ -76,6 +87,7 @@ impl MovedExpectations {
         test: &TestSummary,
         text: &str,
         owner: &FunctionSummary,
+        guard_change: OwnerGuardChange<'_>,
     ) -> bool {
         if self.moved.is_empty() {
             return false;
@@ -93,29 +105,40 @@ impl MovedExpectations {
                 || expected_operand_value(index, test, operand, owner)
                     .is_some_and(|value| calls_owner(&value, &owner.name, free_owner))
         };
-        let moves = |operand: &str| {
-            Reader {
-                shared: self,
-                index,
-                test,
-                owner,
-                seen: BTreeSet::new(),
+        let mut reader = Reader {
+            shared: self,
+            index,
+            test,
+            owner,
+            guard_change,
+            seen: BTreeSet::new(),
+        };
+        let moves =
+            |reader: &mut Reader<'_>, operand: &str| reader.moves(operand, None, true, DEPTH);
+        let expected_moves = |reader: &mut Reader<'_>, expected: &str, owner_operand: &str| {
+            if !moves(reader, expected) {
+                return false;
             }
-            .moves(operand, None, true, DEPTH)
+            !reader.moved_err_payload_exempt(expected, owner_operand)
         };
         match (holds_owner(&left), holds_owner(&right)) {
-            (true, false) => moves(&right),
-            (false, true) => moves(&left),
+            (true, false) => expected_moves(&mut reader, &right, &left),
+            (false, true) => expected_moves(&mut reader, &left, &right),
             (true, true) => false,
             // Neither names the owner. A side that moves may be the one that
             // observes it (`shipping(20)`, a caller), so the other side must
             // move too or read an effect (`cart.total`).
-            (false, false) => match (moves(&left), moves(&right)) {
-                (true, true) => true,
-                (true, false) => reads_effect(&right),
-                (false, true) => reads_effect(&left),
-                (false, false) => false,
-            },
+            (false, false) => {
+                let left_moves = moves(&mut reader, &left);
+                reader.seen.clear();
+                let right_moves = moves(&mut reader, &right);
+                match (left_moves, right_moves) {
+                    (true, true) => true,
+                    (true, false) => reads_effect(&right),
+                    (false, true) => reads_effect(&left),
+                    (false, false) => false,
+                }
+            }
         }
     }
 
@@ -135,6 +158,120 @@ impl MovedExpectations {
 
 /// Whether `operand` is read off a value the test holds: `cart.total`,
 /// `log.len()`, never a literal or a bare name.
+/// The `const` name when `text` is only `Err(name)` or `Err::<..>(name)`.
+fn bare_err_const_name(text: &str) -> Option<String> {
+    let masked = mask_comments_and_strings(text);
+    let trimmed = masked.trim();
+    let rest = trimmed.strip_prefix("Err")?;
+    let rest = rest.trim_start();
+    let after_turbofish = if let Some(after_type) = rest.strip_prefix("::<") {
+        after_type
+            .split_once('>')
+            .map(|(_, tail)| tail.trim_start())?
+    } else {
+        rest
+    };
+    let inner = after_turbofish.strip_prefix('(')?.strip_suffix(')')?.trim();
+    if inner.is_empty()
+        || !inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        || inner.contains("::")
+    {
+        return None;
+    }
+    Some(inner.to_string())
+}
+
+/// Whether `text` mentions no item names other than `only`.
+#[cfg(test)]
+fn expected_depends_only_on_item(only: &str, text: &str) -> bool {
+    mentions(text)
+        .into_iter()
+        .all(|mention| mention.name == only || result_wrapper(&mention.name))
+}
+
+/// No moved declaration in `text` other than the bare constant `name`.
+fn only_moved_name_is_const(name: &str, text: &str, moved: &MovedDeclarations) -> bool {
+    !mentions(text).into_iter().any(|mention| {
+        if mention.name == name || result_wrapper(&mention.name) {
+            return false;
+        }
+        if let Some(ty) = mention.qualifier.as_deref().filter(|id| is_type(id)) {
+            moved.associated(ty, &mention.name)
+        } else if mention.name.starts_with(|c: char| c.is_ascii_uppercase()) {
+            moved.item(&mention.name)
+        } else {
+            false
+        }
+    })
+}
+
+fn result_wrapper(name: &str) -> bool {
+    matches!(name, "Ok" | "Err" | "Some" | "None")
+}
+
+/// A call of `owner` inside `operand`, when it is the call ripr reads.
+fn owner_call_expression(operand: &str, owner: &str) -> Option<String> {
+    let masked = mask_comments_and_strings(operand);
+    let place = strip_outer_parens(masked.trim());
+    let rest = place.strip_prefix(owner)?;
+    if !rest.starts_with('(') {
+        return None;
+    }
+    let close = parenthesis_span(rest)?;
+    if close + 1 != rest.len() || owner.len() + rest.len() != place.len() {
+        return None;
+    }
+    Some(place.to_string())
+}
+
+fn strip_outer_parens(text: &str) -> &str {
+    let mut current = text.trim();
+    while let Some(inner) = peel_one_paren_pair(current) {
+        current = inner.trim();
+    }
+    current
+}
+
+/// The inside of `text` when it is a single `(...)` group, else `None`.
+fn peel_one_paren_pair(text: &str) -> Option<&str> {
+    if !text.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0i32;
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    let ends = at + ch.len_utf8() == text.len();
+                    let inner: &str = text.get(1..at).unwrap_or_default();
+                    return ends.then_some(inner);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parenthesis_span(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    for (idx, ch) in text.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn reads_effect(operand: &str) -> bool {
     let masked = mask_comments_and_strings(operand);
     let place = masked.trim_start_matches(['&', '*', '(', ' ']);
@@ -142,6 +279,36 @@ fn reads_effect(operand: &str) -> bool {
 }
 
 impl Reader<'_> {
+    /// A moved `const` inside bare `Err(CONST)` does not move the expected side
+    /// when the owner call's result flips between `Ok` and `Err` at the test.
+    fn moved_err_payload_exempt(&self, expected: &str, owner_operand: &str) -> bool {
+        let Some(const_name) = bare_err_const_name(expected) else {
+            return false;
+        };
+        if !self.shared.moved.item(&const_name) {
+            return false;
+        }
+        if !only_moved_name_is_const(&const_name, expected, &self.shared.moved) {
+            return false;
+        }
+        let Some(owner_call) = owner_call_expression(owner_operand, &self.owner.name) else {
+            return false;
+        };
+        self.err_boundary_closed_change()
+            .is_some_and(|change| change.ok_err_discriminant_flips(&self.owner.name, &owner_call))
+    }
+
+    fn err_boundary_closed_change(&self) -> Option<ClosedChange> {
+        if let Some(old_body) = self.guard_change.old_body {
+            return ClosedChange::from_owner_versions(old_body, &self.owner.body, &self.owner.name);
+        }
+        let old_line = self.guard_change.sole_line?;
+        let line_idx = self.guard_change.line.checked_sub(self.owner.start_line)?;
+        let mut lines: Vec<&str> = self.owner.body.lines().collect();
+        *lines.get_mut(line_idx)? = old_line;
+        ClosedChange::from_owner_versions(&lines.join("\n"), &self.owner.body, &self.owner.name)
+    }
+
     /// Whether `text` depends on a moved name. `own_type` is what `Self`
     /// stands for; `in_test` texts may name the test's bindings and imports.
     fn moves(&mut self, text: &str, own_type: Option<&str>, in_test: bool, depth: usize) -> bool {

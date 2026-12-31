@@ -219,7 +219,7 @@ pub(in crate::analysis) fn test_calls_the_readers(
 /// `demo::name(..)`, `None` for a bare call. No answer for a path written with
 /// a space or a comment in it.
 fn call_prefixes(text: &str, name: &str) -> Option<Vec<Option<String>>> {
-    let in_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
+    let in_path = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':';
     let masked = mask_comments_and_strings(text);
     let mut prefixes = Vec::new();
     for (at, _) in masked.match_indices(name) {

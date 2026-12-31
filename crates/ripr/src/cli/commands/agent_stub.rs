@@ -71,6 +71,10 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
                 // A JSON document, not report text: keep it parseable (#6309).
                 write_stdout_refusal_json(rendered).map_err(CommandError::Failure)?;
             }
+            // The refusal echoes the typed selector and names files; the
+            // printed sentence keeps them on its one line. The JSON document
+            // above carries the message as produced.
+            let message = crate::terminal_text::prose_path_text(&message);
             let message = if list_selectors {
                 let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
                 format!(
@@ -247,6 +251,24 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         })
     });
 
+    // #20912: a repair starts from the committed test file and adds the test
+    // itself. Once the stub is in that file, the start refuses it as an
+    // uncommitted change, and after a commit it finds the suggested test
+    // already there. No start is named then.
+    let in_file = written.is_some() || stub.already_present;
+    let next_repair = resolution.next_repair.as_ref().filter(|_| !in_file);
+    // The start also refuses changes that were not committed before the stub,
+    // so they are named beside it. A state git cannot tell names nothing.
+    let to_commit = next_repair
+        .and_then(|next| {
+            crate::app::repair_attempt::start_files_to_commit(
+                &options.root,
+                &next.allowed_edit_surface,
+            )
+            .ok()
+        })
+        .unwrap_or_default();
+
     if options.json {
         let mut document = serde_json::json!({
             "schema_version": RUST_TEST_STUB_SCHEMA_VERSION,
@@ -274,8 +296,8 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         // #8727: the repair journey this stub feeds. The block is present
         // only when the classified seam also establishes the repair route;
         // otherwise the key stays absent rather than inventing a route.
-        if let Some(next_repair) = &resolution.next_repair {
-            document["next_repair"] = next_repair_json(next_repair);
+        if let Some(next_repair) = next_repair {
+            document["next_repair"] = next_repair_json(next_repair, &to_commit);
         }
         println!("{}", render(&document)?);
         return Ok(());
@@ -331,7 +353,16 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     // stub's placement and the repair packet's admitted surface disagree,
     // name both files here instead of letting the before phase refuse the
     // edit later at the dirty-premise gate.
-    if let Some(next_repair) = &resolution.next_repair {
+    if in_file {
+        println!(
+            "Then: fill it in, run it, and rerun `{}`.",
+            single_line(&check_command(&options))
+        );
+    }
+    if let Some(next_repair) = next_repair {
+        if !to_commit.is_empty() {
+            println!("{}", single_line(&commit_first_line(&to_commit)));
+        }
         println!("Next repair: {}", single_line(&next_repair.start_command));
         if let Some(divergence) = &next_repair.placement_divergence {
             println!("{}", single_line(&divergence_warning_line(divergence)));
@@ -414,7 +445,8 @@ fn run_line(
 /// `placement_divergence` is inserted only when the placements disagree:
 /// absence, not a JSON null — consumers branch on field presence, and an
 /// agreeing stub must not read as divergent.
-fn next_repair_json(next_repair: &StubNextRepair) -> serde_json::Value {
+/// `uncommitted_files` is present only when the start would refuse them.
+fn next_repair_json(next_repair: &StubNextRepair, to_commit: &[String]) -> serde_json::Value {
     let mut block = serde_json::json!({
         "start_command": next_repair.start_command,
         "allowed_edit_surface": next_repair.allowed_edit_surface,
@@ -425,7 +457,28 @@ fn next_repair_json(next_repair: &StubNextRepair) -> serde_json::Value {
             "packet_file": divergence.packet_file,
         });
     }
+    if !to_commit.is_empty() {
+        block["uncommitted_files"] = serde_json::json!(to_commit);
+    }
     block
+}
+
+/// The commit the named repair start needs (#20912).
+fn commit_first_line(files: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let named: Vec<String> = files
+        .iter()
+        .take(SHOWN)
+        .map(|file| format!("`{file}`"))
+        .collect();
+    let more = match files.len().saturating_sub(SHOWN) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    format!(
+        "Commit {}{more} first: the repair starts only from committed files.",
+        named.join(", ")
+    )
 }
 
 /// The plain-language divergence warning: both files named, and the
@@ -457,6 +510,13 @@ fn divergent_write_refusal(seam_id: &str, next_repair: &StubNextRepair) -> Optio
 #[cfg(test)]
 #[path = "agent_stub_run_line_tests.rs"]
 mod run_line_tests;
+
+/// The check to rerun after the stub is filled in. It names the root, so it
+/// reads the stubbed project from any directory.
+fn check_command(options: &AgentStubOptions) -> String {
+    let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
+    format!("ripr check --root {root}")
+}
 
 fn write_command(options: &AgentStubOptions) -> String {
     let root = shell_arg(&bound_root(&options.root.to_string_lossy()));

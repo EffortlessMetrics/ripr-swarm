@@ -5,6 +5,7 @@ use crate::analysis::seams::{SeamGripClass, SeamKind};
 use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};
 use crate::analysis::{ClassifiedSeam, RepoSeam};
 use crate::config::{ConfigSeverity, RiprConfig};
+use crate::output::review_comments::is_test_like_path;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -398,9 +399,10 @@ pub(crate) const WITHHELD_CHANGED_GAP_REASON: &str = "static_limitation";
 /// Reason for one that severity settings switched off (#21216).
 pub(crate) const SEVERITY_OFF_CHANGED_GAP_REASON: &str = "severity_off";
 
-/// A gap-class seam on a changed line or in a changed owner that selection
-/// withheld as a static limitation (#13892) or because severity settings
-/// switched its class off (#21216).
+/// A gap-class or static-limitation-class seam on a changed line or in a
+/// changed owner that selection withheld as a static limitation (#13892,
+/// #20315), or a gap-class one whose class severity settings switched off
+/// (#21216).
 ///
 /// `ripr check` can still list the changed behavior (for example an owner no
 /// test calls whose boundary operand is computed), so PR guidance must not
@@ -414,6 +416,9 @@ pub(crate) struct AgentBriefWithheldChangedGap {
     pub(crate) seam_id: String,
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
+    /// The seam's source expression, which may run past `line`. Read to
+    /// match a `ripr check` finding on a later line of it; not rendered.
+    pub(crate) expression: String,
     /// The seam's grip class (`ungripped`, `weakly_gripped`, ...), the
     /// vocabulary the gate's policy eligibility reads. User-facing text maps
     /// it to exposure words through `gap_vocabulary::present_exposure_class`.
@@ -431,7 +436,15 @@ impl AgentBriefWithheldChangedGap {
         // Membership is checked directly, not through the ranked why-now
         // reason: a changed related-test line outranks a changed owner there,
         // and must not hide a changed owner's withheld gap.
-        let on_changed_line = matching_changed_line(&entry.seam, working_set).is_some();
+        let file = normalized_path(entry.seam.file());
+        let on_changed_line = working_set.changed_lines.iter().any(|(changed, line)| {
+            changed == &file
+                && seam_span_contains(
+                    entry.seam.display_line(),
+                    entry.seam.expression(),
+                    line.line,
+                )
+        });
         if !on_changed_line && matching_changed_owner(&entry.seam, working_set).is_none() {
             return None;
         }
@@ -441,6 +454,7 @@ impl AgentBriefWithheldChangedGap {
             seam_id: entry.seam.id().as_str().to_string(),
             file: entry.seam.file().to_path_buf(),
             line: entry.seam.display_line(),
+            expression: entry.seam.expression().to_string(),
             class: class.as_str().to_string(),
             reason,
             message,
@@ -467,6 +481,10 @@ impl AgentBriefWithheldChangedGap {
             AgentBriefOmission::EvidenceLimited(class)
             | AgentBriefOmission::PanicOutcomeUnresolved(class)
             | AgentBriefOmission::FrameworkOracleUnresolved(class) => class,
+            // `*_unknown` and `opaque` classes are static limitations by
+            // name: ripr could not judge the seam, so its absence must be
+            // disclosed like any other withheld changed gap (#20315).
+            AgentBriefOmission::NotActionable(class) if class.is_static_limitation() => class,
             AgentBriefOmission::ConfiguredOff(_) | AgentBriefOmission::NotActionable(_) => {
                 return None;
             }
@@ -493,6 +511,11 @@ impl AgentBriefWithheldChangedGap {
             ),
         ))
     }
+}
+
+/// Whether `line` falls inside a seam expression that starts on `start`.
+pub(crate) fn seam_span_contains(start: usize, expression: &str, line: usize) -> bool {
+    line >= start && line - start <= expression.matches('\n').count()
 }
 
 fn sort_withheld_changed_gaps(gaps: &mut [AgentBriefWithheldChangedGap]) {
@@ -955,6 +978,7 @@ impl<'a> AgentBriefChangedScope<'a> {
     pub(crate) fn contains(&self, seam: &RepoSeam) -> bool {
         matching_changed_line(seam, &self.working_set).is_some()
             || matching_changed_owner(seam, &self.working_set).is_some()
+            || matching_enclosing_outer_changed_owner(seam, &self.working_set).is_some()
     }
 
     /// True when a test whose header is `start_line` in `file` could raise
@@ -1038,6 +1062,9 @@ impl<'a> AgentBriefChangedScope<'a> {
 struct NormalizedAgentBriefWorkingSet<'a> {
     changed_lines: Vec<(String, &'a AgentBriefLine)>,
     changed_owners: Vec<(String, &'a AgentBriefChangedOwner)>,
+    /// Enclosing owners whose span contains a changed line but that are not
+    /// the innermost changed owner for any line (#21632).
+    enclosing_outer_owners: Vec<(String, &'a AgentBriefChangedOwner)>,
     files: Vec<String>,
     edited_test_headers: Option<BTreeSet<(String, usize)>>,
 }
@@ -1076,9 +1103,21 @@ impl<'a> NormalizedAgentBriefWorkingSet<'a> {
             .iter()
             .map(|file| normalized_path(file))
             .collect();
-        let changed_owners = working_set
+        let changed_owners: Vec<(String, &'a AgentBriefChangedOwner)> = working_set
             .changed_owners
             .iter()
+            .map(|owner| (normalized_path(&owner.file), owner))
+            .collect();
+        let enclosing_outer_owners = working_set
+            .enclosing_owners
+            .iter()
+            .filter(|enclosing| {
+                let enclosing_file = normalized_path(&enclosing.file);
+                !is_test_like_path(&enclosing.file)
+                    && !changed_owners.iter().any(|(owner_file, owner)| {
+                        owner_file == &enclosing_file && owner.owner == enclosing.owner
+                    })
+            })
             .map(|owner| (normalized_path(&owner.file), owner))
             .collect();
         let edited_test_headers = working_set.edited_function_headers.as_ref().map(|headers| {
@@ -1091,6 +1130,7 @@ impl<'a> NormalizedAgentBriefWorkingSet<'a> {
         Self {
             changed_lines,
             changed_owners,
+            enclosing_outer_owners,
             files,
             edited_test_headers,
         }
@@ -1193,6 +1233,19 @@ fn matching_changed_owner<'a>(
     let seam_file = normalized_path(seam.file());
     working_set
         .changed_owners
+        .iter()
+        .find_map(|(owner_file, owner)| {
+            (owner_file == &seam_file && owner.owner == seam.owner()).then_some(*owner)
+        })
+}
+
+fn matching_enclosing_outer_changed_owner<'a>(
+    seam: &RepoSeam,
+    working_set: &'a NormalizedAgentBriefWorkingSet<'a>,
+) -> Option<&'a AgentBriefChangedOwner> {
+    let seam_file = normalized_path(seam.file());
+    working_set
+        .enclosing_outer_owners
         .iter()
         .find_map(|(owner_file, owner)| {
             (owner_file == &seam_file && owner.owner == seam.owner()).then_some(*owner)
@@ -1626,5 +1679,7 @@ fn display_path(path: &Path) -> String {
     normalized_path(path)
 }
 
+#[cfg(test)]
+mod enclosing_outer_first_stage_tests;
 #[cfg(test)]
 mod tests;

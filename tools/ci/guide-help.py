@@ -34,6 +34,7 @@ PROFILE = {
 IDENTITY_ENV = (
     "GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
     "GITHUB_JOB", "GITHUB_SHA", "CARGO_PROFILE_DEV_DEBUG",
+    "CARGO_PROFILE_DEV_STRIP",
 )
 INDIRECT_COMPILER = (
     "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTC_BOOTSTRAP",
@@ -123,7 +124,8 @@ def source_context(root):
     root = root.resolve(strict=True)
     require(Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True) == root,
             "foreign workspace")
-    require(os.environ.get("CARGO_PROFILE_DEV_DEBUG") == "0", "wrong dev profile")
+    require(os.environ.get("CARGO_PROFILE_DEV_DEBUG") == "0"
+            and os.environ.get("CARGO_PROFILE_DEV_STRIP") == "symbols", "wrong dev profile")
     require(not any(os.environ.get(key) for key in INDIRECT_COMPILER),
             "indirect compiler is outside prepared-help scope")
     require(not any(os.environ.get(key) for key in FLAGS), "custom Rust flags")
@@ -136,7 +138,8 @@ def source_context(root):
         target = root / target
     require(target.resolve() == root / "target", "foreign target directory")
     require(not any(key.startswith("CARGO_PROFILE_") and key not in
-                    ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG")
+                    ("CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_DEV_STRIP",
+                     "CARGO_PROFILE_TEST_DEBUG")
                     for key in os.environ), "custom Cargo profile")
     require(os.environ.get("CARGO_PROFILE_TEST_DEBUG", "0") == "0", "wrong test profile")
     head = command(root, "git", "--no-optional-locks", "rev-parse", "HEAD").decode().strip()
@@ -255,6 +258,8 @@ def completed_artifact(root, phase, capture):
                  and record.get("target", {}).get("name") == "ripr"
                  and record.get("target", {}).get("kind") == ["bin"]
                  and record.get("profile", {}).get("test") is False]
+    if not artifacts and phase == "without-xtask":
+        return None
     require(len(artifacts) == 1, "missing or ambiguous normal product artifact")
     artifact = artifacts[0]
     validate_artifact(root, artifact)
@@ -267,8 +272,11 @@ def freeze(root, directory, captures):
     require(state.get("schema") == SCHEMA and state["context"] == source_context(root),
             "source changed during native preparation")
     require(len(captures) == 2, "missing native capture pair")
+    # The first phase may leave the normal program to the last one: Cargo builds
+    # it only beside an integration target of the `ripr` package (#20418).
     artifacts = [completed_artifact(root, phase, capture) for phase, capture in
                  zip(("without-xtask", "workspace"), captures)]
+    artifacts = [artifact for artifact in artifacts if artifact is not None]
     require(any(artifact["fresh"] is False for artifact in artifacts),
             "product was not rebuilt in this native preparation")
     artifact = artifacts[-1]
@@ -308,7 +316,7 @@ def verify(root, directory):
     require(manifest.get("context") == context == state.get("context"),
             "stale or foreign preparation context")
     artifacts = manifest["artifacts"]
-    require(len(artifacts) == 2, "missing native artifact pair")
+    require(len(artifacts) in (1, 2), "missing native product artifact")
     for artifact in artifacts:
         validate_artifact(root, artifact)
         require(type(artifact.get("fresh")) is bool, "missing Cargo freshness observation")

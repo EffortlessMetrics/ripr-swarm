@@ -1,0 +1,10 @@
+# RIPR-SPEC-0238: a Python text that ends inside an open bracket is read to its end (#22134).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/collection_item_keywords.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/collection_config_tests.rs::a_module_with_an_open_bracket_may_add_the_keyword",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_line_that_ends_in_an_open_bracket_is_read_to_its_end",
+]

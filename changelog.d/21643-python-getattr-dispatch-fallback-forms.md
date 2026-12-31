@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a same-class `getattr` name dispatch is now read in the forms visitor and command classes write: the name held in a local (`name = "visit_" + kind`), a fallback after the lookup (`if led is None: led = self.generic`, `try`/`except AttributeError`, `or self.generic`), and the two-letter `do_` and `on_` prefixes. The tests that call the dispatching method relate as weak `helper_owner_call` reach instead of `no_static_path`; the reading never becomes `exposed` (#21643).

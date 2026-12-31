@@ -90,6 +90,7 @@ thread_local! {
 #[cfg(test)]
 mod json_eligibility_tests;
 
+use crate::analysis::committed_source::{CargoMetadataRoot, cargo_metadata_root};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -115,6 +116,12 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn read_optional(path: &Path) -> Option<Option<Vec<u8>>> {
+    match crate::analysis::committed_source::committed_bytes_at(path) {
+        Some(Ok(bytes)) => return (bytes.len() as u64 <= BUDGET).then_some(Some(bytes)),
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Some(Err(_)) => return None,
+        None => {}
+    }
     match std::fs::symlink_metadata(path) {
         Ok(_) => {
             let meta = std::fs::metadata(path).ok()?;
@@ -132,6 +139,15 @@ fn read_optional(path: &Path) -> Option<Option<Vec<u8>>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(None),
         _ => None,
     }
+}
+
+/// The real path of an input [`read_optional`] found. A committed file may be
+/// gone from the working tree; it then resolves where `HEAD` holds it.
+fn resolved_input(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok().or_else(|| {
+        crate::analysis::committed_source::committed_bytes_at(path)?.ok()?;
+        Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+    })
 }
 
 fn directory_identity(path: &Path) -> Option<String> {
@@ -381,7 +397,7 @@ fn snapshot_with_environment(
         if let Some(ref bytes) = bytes {
             identities.insert(
                 format!("resolved:{}", path.to_str()?),
-                path.canonicalize().ok()?.to_str()?.into(),
+                resolved_input(&path)?.to_str()?.into(),
             );
             let value = parse(bytes)?;
             if !config_allowed(&value) || (discovered && !discovered_config_allowed(&value)) {
@@ -400,7 +416,7 @@ fn snapshot_with_environment(
         if bytes.is_some() {
             identities.insert(
                 format!("resolved:{}", path.to_str()?),
-                path.canonicalize().ok()?.to_str()?.into(),
+                resolved_input(&path)?.to_str()?.into(),
             );
         }
         if path.file_name()? == "Cargo.toml"
@@ -690,7 +706,7 @@ fn metadata_probe_answer(root: &Path) -> Result<MetadataAnswer, MetadataProbeFai
     metadata_with_host_fallback(
         |platform| platform_metadata_probe(root, platform),
         || {
-            let version = cargo_probe(root, |output| {
+            let version = cargo_probe(root, |root, output| {
                 let mut command = cargo_command(root, output);
                 command.arg("-vV");
                 command
@@ -707,13 +723,13 @@ fn platform_metadata_probe(
     root: &Path,
     platform: Option<&str>,
 ) -> Result<Vec<u8>, MetadataProbeFailure> {
-    cargo_probe(root, |output| metadata_command(root, platform, output))
+    cargo_probe(root, |at, out| metadata_command(at, platform, out))
 }
 
 /// The workspace members alone: their manifests, read by Cargo, with no
 /// resolved graph and so no need for any downloaded package.
 fn workspace_metadata_probe(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
-    cargo_probe(root, |output| {
+    cargo_probe(root, |root, output| {
         let mut command = metadata_command(root, None, output);
         command.arg("--no-deps");
         command
@@ -767,14 +783,24 @@ fn host_platform(version: &[u8]) -> Option<String> {
     .then(|| host.to_string())
 }
 
-/// Run one bounded Cargo query and return its captured stdout.
+/// Run one bounded Cargo query for `root` and return its captured stdout. The
+/// query runs where the manifests of the analysed snapshot are.
 fn cargo_probe(
     root: &Path,
-    command: impl FnOnce(std::fs::File) -> std::process::Command,
+    command: impl FnOnce(&Path, std::fs::File) -> std::process::Command,
 ) -> Result<Vec<u8>, MetadataProbeFailure> {
-    if crate::config::repository_toolchain_path_pin(root).is_some() {
-        return Err(MetadataProbeFailure::ToolchainPathPin);
-    }
+    use std::io::ErrorKind::Unsupported;
+    let head = match cargo_metadata_root(root) {
+        CargoMetadataRoot::Worktree
+            if crate::config::repository_toolchain_path_pin(root).is_some() =>
+        {
+            return Err(MetadataProbeFailure::ToolchainPathPin);
+        }
+        CargoMetadataRoot::Worktree => None,
+        CargoMetadataRoot::Head(head) => Some(head),
+        CargoMetadataRoot::Unknown => return Err(MetadataProbeFailure::Launch(Unsupported)),
+    };
+    let probed = head.as_ref().map_or(root, |head| head.path());
     let path = std::env::temp_dir().join(format!(
         "ripr-assertion-metadata-{}-{}.json",
         std::process::id(),
@@ -786,7 +812,7 @@ fn cargo_probe(
         .open(&path)
         .map_err(|error| MetadataProbeFailure::CaptureCreate(error.kind()))?;
     let result = (|| {
-        let mut child = crate::process_owner::OwnedProcess::spawn(command(output))
+        let mut child = crate::process_owner::OwnedProcess::spawn(command(probed, output))
             .map_err(|error| MetadataProbeFailure::Launch(error.kind()))?;
         let start = std::time::Instant::now();
         loop {
@@ -809,7 +835,14 @@ fn cargo_probe(
         read_metadata_probe_output(&path)
     })();
     let _ = std::fs::remove_file(path);
-    result
+    let bytes = result?;
+    // Cargo's version text is not JSON and names no path.
+    let Some((head, mut value)) = head.zip(serde_json::from_slice(&bytes).ok()) else {
+        return Ok(bytes);
+    };
+    head.relocate(&mut value);
+    serde_json::to_vec(&value)
+        .map_err(|error| MetadataProbeFailure::CaptureRead(std::io::Error::from(error).kind()))
 }
 
 #[cfg(test)]
