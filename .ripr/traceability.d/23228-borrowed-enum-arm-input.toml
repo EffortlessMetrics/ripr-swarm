@@ -1,0 +1,9 @@
+# A match on a shared-reference parameter reads `&Kind::Beta` as `Kind::Beta` (#23228), and an arm whose two bodies give one number is not credited (#21959).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_shared_parameter_keeps_credit_for_the_selecting_input",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::a_shared_parameter_does_not_credit_an_input_selecting_another_arm",
+  "crates/ripr/tests/match_arm_deref_scrutinee.rs::an_arm_body_that_gives_one_number_on_both_versions_is_not_credited",
+]
+code = ["crates/ripr/src/analysis/classify/arm_selection/agreeing_body.rs"]
