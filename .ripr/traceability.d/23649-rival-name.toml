@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/rival_name_tests.rs::an_assertion_on_another_function_of_the_name_earns_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/rival_name.rs",
+]

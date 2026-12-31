@@ -425,6 +425,7 @@ mod registration_tables;
 mod result_reach;
 mod rethrow_wrapper;
 mod returned_value_witness;
+mod rival_name;
 #[cfg(test)]
 #[path = "tests/snapshot_subject_binding_tests.rs"]
 mod snapshot_subject_binding_tests;
@@ -632,6 +633,7 @@ struct OwnerReachLimits<'r> {
     /// The workspace's test files that may skip a test, read to name a call
     /// that sits only in a skipped one (#20706).
     skipping_tests: &'r skipped_calls::SkippingTests<'r>,
+    renamed_tests: &'r rival_name::RenamedTests,
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -642,7 +644,7 @@ fn changed_owner_line_context<'a>(
     workspace_root: &Path,
     reexport_index: &related_tests::ReExportIndex,
     relation_index: &relation_index::RelationIndex,
-    reach_limits: OwnerReachLimits<'_>,
+    reach_limits: OwnerReachLimits<'a>,
     module_graph: &offpath_mocks::ModuleGraphInputs<'_>,
 ) -> OwnerLineContext<'a> {
     let OwnerReachLimits {
@@ -653,6 +655,7 @@ fn changed_owner_line_context<'a>(
         untied_build_loads,
         math_patched_elsewhere,
         skipping_tests,
+        renamed_tests,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -661,6 +664,13 @@ fn changed_owner_line_context<'a>(
         reexport_index,
         relation_index,
         module_graph.alias_map,
+    );
+    rival_name::set_rivals_apart(
+        &mut context.related_candidates,
+        owner,
+        reexport_index,
+        module_graph,
+        renamed_tests,
     );
     context.math_patched_elsewhere = math_patched_elsewhere;
     context.cross_module_fan_in_limited =
@@ -1864,6 +1874,7 @@ impl TypeScriptAdapter {
                 && !gap_reach::has_hidden_resolution(&options.root, alias_map_ref),
         };
         let caller_reach = caller_reach::CallerReachIndex::for_tests(&module_graph, &all_tests);
+        let renamed_tests = rival_name::RenamedTests::default();
         // #21469: a file no test names (a setup file, a helper, a module the
         // owner calls) may replace `Math.floor` for the whole run. Each file
         // with tests of its own is read where its assertion is.
@@ -2613,6 +2624,7 @@ impl TypeScriptAdapter {
                                     untied_build_loads: &untied_build_loads,
                                     math_patched_elsewhere,
                                     skipping_tests: &skipping_tests,
+                                    renamed_tests: &renamed_tests,
                                 },
                                 &module_graph,
                             );
@@ -3050,6 +3062,7 @@ impl TypeScriptAdapter {
                                 untied_build_loads: &untied_build_loads,
                                 math_patched_elsewhere,
                                 skipping_tests: &skipping_tests,
+                                renamed_tests: &renamed_tests,
                             },
                             &module_graph,
                         );
