@@ -272,7 +272,7 @@ pub(crate) fn is_name_only_runtime_test_file(file: &Path) -> bool {
 /// A `tsd`/`vitest --typecheck` type test (`*.test-d.ts`). Its assertions
 /// are type-level calls `looks_like_test_source` does not read, and Jest's
 /// config never decides whether it is a test, so it is never reclassified.
-fn is_type_test_file(file: &Path) -> bool {
+pub(crate) fn is_type_test_file(file: &Path) -> bool {
     file.file_stem()
         .and_then(|stem| stem.to_str())
         .is_some_and(|stem| stem.ends_with(".test-d") || stem.ends_with(".spec-d"))

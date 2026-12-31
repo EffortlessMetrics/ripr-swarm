@@ -10,7 +10,6 @@ use std::path::Path;
 
 /// Directory-name markers that commonly identify fixture, golden, or data trees
 /// rather than hand-written production source (#5380).
-#[cfg(any(test, feature = "lang-python"))]
 const FIXTURE_DIRECTORY_MARKERS: &[&str] = &[
     "__snapshots__",
     "cassettes",
@@ -32,7 +31,6 @@ const FIXTURE_DIRECTORY_MARKERS: &[&str] = &[
 
 /// Whether `path` lies under a directory component that usually denotes
 /// fixture or checked-in data rather than authored production code.
-#[cfg(any(test, feature = "lang-python"))]
 pub(crate) fn is_probable_fixture_or_data_path(path: &Path) -> bool {
     path.components().any(|component| {
         let std::path::Component::Normal(name) = component else {

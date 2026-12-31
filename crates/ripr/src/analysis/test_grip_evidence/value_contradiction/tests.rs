@@ -895,9 +895,12 @@ fn integer_methods_fold_on_integer_receivers() {
 
 #[test]
 fn unsupported_methods_floats_and_overflow_stay_not_evaluable() {
-    // Only pow/min/max fold; any other method, a float literal and a
-    // `pow` that overflows the declared width fail the whole fold.
-    assert_eq!(fold_text("fn f(a: u32) -> u32 { a.abs() }", &[1]), None);
+    // A method that the fold does not know, a float literal and a `pow` that
+    // overflows the declared width fail the whole fold.
+    assert_eq!(
+        fold_text("fn f(a: u32) -> u32 { a.count_ones() }", &[1]),
+        None
+    );
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a.pow(-1) }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a * 0.85 }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u8 { 3u8.pow(a) }", &[9]), None);
@@ -927,6 +930,37 @@ fn bitwise_shift_clamp_and_saturating_forms_fold_with_rust_precedence() {
     assert_eq!(fold("a.clamp(2, 5)", 0), Some(2));
     assert_eq!(fold("a.saturating_sub(10)", 4), Some(0));
     assert_eq!(fold("a.saturating_add(10)", 4), Some(14));
+}
+
+#[test]
+fn sign_and_remainder_methods_fold_where_they_cannot_overflow() {
+    let fold = |expression: &str, argument: i128| {
+        fold_text(
+            &format!("fn f(a: i8) -> i8 {{ {expression} }}"),
+            &[argument],
+        )
+    };
+    assert_eq!(fold("(a - 5).abs()", 3), Some(2));
+    assert_eq!(fold("(a - 5).abs()", 7), Some(2));
+    assert_eq!(fold("(a - 5).signum()", 3), Some(-1));
+    assert_eq!(fold("a.rem_euclid(4)", -3), Some(1));
+    assert_eq!(
+        fold_text("fn f(a: i8, b: i8) -> u8 { a.abs_diff(b) }", &[-128, 127]),
+        Some(255)
+    );
+    // `i8::MIN.abs()` and `i8::MIN.rem_euclid(-1)` panic, as a zero divisor
+    // does.
+    assert_eq!(fold("a.abs()", -128), None);
+    assert_eq!(fold("a.rem_euclid(-1)", -128), None);
+    assert_eq!(fold("a.rem_euclid(0)", 4), None);
+    // The receiver's own width is not known here.
+    assert_eq!(
+        fold_text(
+            "fn f(a: i8) -> i32 { if a.abs() > 0 { 1 } else { 0 } }",
+            &[-128]
+        ),
+        None
+    );
 }
 
 #[test]
@@ -2061,7 +2095,7 @@ fn invisible_with_constants_changing(
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_with_module_constants(
         function,
-        (before, after),
+        (before, after, None),
         &tests,
         || Some(source.as_str()),
         changed_new_lines,
@@ -2156,6 +2190,7 @@ fn clamp_comparisons(
             &index,
             || Some(source.as_str()),
             changed_new_lines,
+            None,
         ),
     ))
 }
@@ -2429,4 +2464,39 @@ fn a_const_generic_parameter_of_the_const_name_stays_unread() -> Result<(), Stri
         None
     );
     Ok(())
+}
+
+#[test]
+fn immutable_let_before_the_tail_folds_at_literal_inputs() -> Result<(), String> {
+    let after = "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 6400;\n    (100 + offset + n).min(5100)\n}\n";
+    let before =
+        "pub fn delay_ms(n: u64) -> u64 {\n    let offset = 5000;\n    100 + offset + n\n}\n";
+    assert_eq!(fold_owner_body_at(after, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 0), Some(5100));
+    assert_eq!(fold_owner_body_at(after, 50), Some(5100));
+    assert_eq!(fold_owner_body_at(before, 50), Some(5150));
+    Ok(())
+}
+
+#[test]
+fn a_let_the_fold_cannot_type_stays_unread() {
+    for body in [
+        // A narrower annotation, a cast and a suffixed literal each give the
+        // binding a type the return range does not hold.
+        "pub fn f(n: u64) -> u64 { let k: u8 = 5; k as u64 + n }",
+        "pub fn f(n: u64) -> u64 { let k = n as u8; k as u64 + 1 }",
+        "pub fn f(n: u64) -> u64 { let k = 5u8; k as u64 + n }",
+        "pub fn f(n: u64) -> bool { let k = 5; n > k }",
+        // The bound value may change before the tail reads it.
+        "pub fn f(n: u64) -> u64 { let mut k = 5; k += 1; k + n }",
+        "pub fn f(n: u64) -> u64 { let n = n + 1; n * 2 }",
+        "pub fn f(n: u64) -> u64 { let k = 5; if n > 3 { return 0; } k + n }",
+        "pub fn f(n: u64) -> u64 { #[cfg(test)] let k = 5; k + n }",
+        "pub fn f(n: u64) -> u64 { let Some(k) = Some(5) else { return 0 }; k + n }",
+        "pub fn f(n: u64) -> u64 { let k = read(n); k + n }",
+    ] {
+        assert_eq!(fold_owner_body_at(body, 1), None, "{body}");
+    }
+    let typed = "pub fn f(n: u64) -> u64 { let k: u64 = n * 2; let j = k + 1; j * 3 }";
+    assert_eq!(fold_owner_body_at(typed, 2), Some(15));
 }
