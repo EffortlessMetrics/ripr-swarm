@@ -260,6 +260,12 @@ pub(in crate::analysis) fn may_be_compiled_unseen(index: &RustIndex, file: &Path
         return true;
     }
     let stem = stem.to_ascii_lowercase();
+    // A macro that names the directory may be called from anywhere (#23307).
+    let joined = index.files().iter().any(|(path, facts)| {
+        path != file
+            && may_build_mount_operands(&facts.source)
+            && names_directory(&facts.source.to_ascii_lowercase(), file.parent())
+    });
     let mut spelled = false;
     for (path, facts) in index.files().iter() {
         let source: &str = &facts.source;
@@ -267,7 +273,7 @@ pub(in crate::analysis) fn may_be_compiled_unseen(index: &RustIndex, file: &Path
             continue;
         }
         let source_text = source.to_ascii_lowercase();
-        let beside = may_declare_modules_in(path, &source_text, file.parent());
+        let beside = joined || may_declare_modules_in(path, &source_text, file.parent());
         if !spells_a_module_file(&source_text, &stem, beside) {
             continue;
         }
@@ -294,25 +300,43 @@ fn may_declare_modules_in(path: &Path, source: &str, directory: Option<&Path>) -
     };
     path.parent() == Some(directory)
         || path.with_extension("") == directory
-        || directory
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_none_or(|name| source.contains(&name.to_ascii_lowercase()))
+        || names_directory(source, Some(directory))
+}
+
+/// Whether the lower-case `source` holds the last name of `directory` as a
+/// word. `true` when there is no such name to look for.
+fn names_directory(source: &str, directory: Option<&Path>) -> bool {
+    directory
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .is_none_or(|name| whole_words(source, &name.to_ascii_lowercase()).count() > 0)
+}
+
+/// Each place in `source` where `word` stands, with no letter, digit or
+/// underscore on either side.
+fn whole_words<'a>(source: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let part_of_a_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    source
+        .match_indices(word)
+        .map(|(at, _)| at)
+        .filter(move |&at| {
+            !source[..at].ends_with(part_of_a_word)
+                && !source[at + word.len()..].starts_with(part_of_a_word)
+        })
 }
 
 /// Whether `source` holds `stem`, both in lower case, in a way that may name
-/// the module file `stem.rs`: before `.rs`, at the end of a string, or, when
-/// `beside` says a module declared there lies in the file's directory, as a word
-/// of its own. A `crate::` spells no `ui-tests/crate.rs`, and an `#[ignore]`
-/// elsewhere no `ui-tests/ignore.rs` (#23307).
+/// the module file `stem.rs`: before `.rs`, at the end of a string that names a
+/// path, or, when `beside` says that what is declared there may lie in the
+/// file's directory, as a word of its own. A `crate::` spells no
+/// `ui-tests/crate.rs`, and an `#[ignore]` or `"ignore"` elsewhere no
+/// `ui-tests/ignore.rs` (#23307).
 fn spells_a_module_file(source: &str, stem: &str, beside: bool) -> bool {
-    let part_of_a_word = |ch: char| ch.is_alphanumeric() || ch == '_';
     let keyword = ["crate", "self", "super"].contains(&stem);
-    source.match_indices(stem).any(|(at, _)| {
+    whole_words(source, stem).any(|at| {
         let after = &source[at + stem.len()..];
-        !source[..at].ends_with(part_of_a_word)
-            && !after.starts_with(part_of_a_word)
-            && (after.starts_with(".rs") || !keyword && (beside || after.starts_with('"')))
+        let ends_a_path = after.starts_with('"') && source[..at].ends_with(['/', '\\']);
+        after.starts_with(".rs") || !keyword && (beside || ends_a_path)
     })
 }
 

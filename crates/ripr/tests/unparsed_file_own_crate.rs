@@ -179,8 +179,7 @@ fn a_case_that_no_crate_compiles_is_no_crate_of_the_file_it_loads() -> Result<()
     assert_eq!(class("", "bench/tests/ui/case.rs", own)?, "exposed");
     // wasm-bindgen's `ui-tests/crate.rs` and `ui-tests/ignore.rs`, beside a
     // macro that may load files.
-    let macros =
-        "macro_rules! load { ($n:ident) => { mod $n {} } }\npub use crate::rate as ignore;\n";
+    let macros = "macro_rules! load { ($n:ident) => { mod $n {} } }\npub use crate::rate as ignore;\npub const WORD: &str = \"ignore\";\n";
     for case in ["bench/tests/ui/crate.rs", "bench/tests/ui/ignore.rs"] {
         assert_eq!(class(macros, case, own)?, "exposed", "{case}");
     }
@@ -191,5 +190,9 @@ fn a_case_that_no_crate_compiles_is_no_crate_of_the_file_it_loads() -> Result<()
     let unseen = [bare, ("app/src/unnamed.rs", loads)];
     assert_ne!(class_with(mounts, &unseen)?, "exposed");
     assert_ne!(class(mounts, "app/src/unnamed.rs", own)?, "exposed");
+    // A macro that names the directory itself, called from another file.
+    let joins = "#[macro_export]\nmacro_rules! load { ($n:literal) => { include!(concat!(\"held/\", $n, \".rs\")); } }\n";
+    let joined = [(SSR, joins), ("app/src/held/case.rs", own)];
+    assert_ne!(class_with("bench::load!(\"case\");\n", &joined)?, "exposed");
     Ok(())
 }

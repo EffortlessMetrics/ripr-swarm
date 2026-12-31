@@ -119,6 +119,7 @@ fn a_module_file_is_spelled_beside_it_or_by_its_file_name() {
         ("path.is_ident(\"crate\")", "crate", true),
         ("let cases = lower_case();", "case", true),
         ("#[ignore]\nfn slow() {}", "ignore", false),
+        ("token == \"ignore\"", "ignore", false),
     ] {
         assert!(!spells_a_module_file(source, stem, beside), "{source}");
     }
@@ -131,9 +132,7 @@ fn a_module_file_is_spelled_beside_it_or_by_its_file_name() {
         assert!(may_declare_modules_in(Path::new(path), source, directory));
     }
     let elsewhere = Path::new("a/src/lib.rs");
-    assert!(!may_declare_modules_in(
-        elsewhere,
-        "load!(case);",
-        directory
-    ));
+    for source in ["load!(case);", "fn build() { require(guide); }"] {
+        assert!(!may_declare_modules_in(elsewhere, source, directory));
+    }
 }
