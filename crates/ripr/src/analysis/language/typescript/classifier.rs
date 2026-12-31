@@ -15,6 +15,7 @@ use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receive
 use super::local_constant::{
     BodyConstant, test_body_integer_constant, test_body_string_constant, test_file_integer_constant,
 };
+use super::parameter_field::{may_hold_accessors, ts_changed_parameter_field};
 use super::version_run::{PrimitiveMatch, ReturnsExpected};
 use super::whole_owner_value::{CallResult, observed_without_comments, whole_owner_call};
 use super::*;
@@ -13607,6 +13608,20 @@ fn classify_resolved_owner_once(
             old_line_text,
             line_text,
         )
+    });
+    // #23224: `o.limit = 3` in a function that hands `o` back.
+    let changed_fields = changed_fields.or_else(|| {
+        ts_changed_parameter_field(
+            owner.source_text.as_deref(),
+            &owner.params,
+            old_line_text,
+            line_text,
+        )
+        .filter(|_| {
+            !related_candidates
+                .iter()
+                .any(|candidate| may_hold_accessors(&candidate.test.body_text))
+        })
     });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
     // #17980 reads the old and the new literal as the whole change, which
