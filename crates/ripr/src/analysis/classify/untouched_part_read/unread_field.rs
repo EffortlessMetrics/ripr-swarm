@@ -27,7 +27,10 @@ use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, TextRange, TextSize,
     ast::{self, HasName},
 };
+use spelling::spelling;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod spelling;
 
 /// More methods that only make a value.
 const QUIET_METHODS: [&str; 5] = ["as_str", "clone", "into", "to_owned", "to_string"];
@@ -153,7 +156,7 @@ fn named_outside(owner: &FunctionSummary, tests: &[&TestSummary], index: &RustIn
     })
 }
 
-/// The fields whose text differs between the old and the new literal that
+/// The fields whose value is written differently in the old and the new literal that
 /// `line` of `body` belongs to, when everything around it is the same.
 fn changed_fields(body: &str, line: usize, old_line: &str) -> Option<(Vec<ChangedField>, Wrapper)> {
     let start = body
@@ -177,12 +180,12 @@ fn changed_fields(body: &str, line: usize, old_line: &str) -> Option<(Vec<Change
     let changed = new
         .fields
         .iter()
-        .filter_map(|(name, text)| {
-            let old = old.fields.get(name).filter(|old| *old != text)?;
-            Some(ChangedField {
+        .filter_map(|(name, new)| {
+            let old = old.fields.get(name)?;
+            (old.spelling != new.spelling).then(|| ChangedField {
                 name: name.clone(),
-                old: old.clone(),
-                new: text.clone(),
+                old: old.text.clone(),
+                new: new.text.clone(),
             })
         })
         .collect();
@@ -194,7 +197,13 @@ struct Literal {
     end: usize,
     /// The struct's path and its `..base`.
     head: (String, Option<String>),
-    fields: BTreeMap<String, String>,
+    fields: BTreeMap<String, Written>,
+}
+
+/// The value of one field, as the literal writes it.
+struct Written {
+    text: String,
+    spelling: String,
 }
 
 /// The outermost returned struct literal that touches the line at `start`.
@@ -229,8 +238,12 @@ fn literal_at(body: &str, start: usize, length: usize) -> Option<(Literal, Wrapp
     let mut fields = BTreeMap::new();
     for field in list.fields() {
         let name = field.field_name()?.text().to_string();
-        let text = field.expr()?.syntax().text().to_string();
-        if fields.insert(name, text).is_some() {
+        let value = field.expr()?;
+        let written = Written {
+            text: value.syntax().text().to_string(),
+            spelling: spelling(value.syntax()),
+        };
+        if fields.insert(name, written).is_some() {
             return None;
         }
     }

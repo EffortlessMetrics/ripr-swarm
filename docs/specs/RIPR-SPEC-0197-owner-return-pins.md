@@ -4805,6 +4805,10 @@ The rule applies when all of these are read:
   `Result`, is dropped, or goes to an immutable local used that way;
 - nothing but those tests names the owner.
 
+A field that is only written in another way is not a changed field: other
+spaces, comments or parentheses, `1_000` for `1000`, `String::from("x")` or
+`"x".into()` for `"x".to_string()`, and the two sides of `+` or `*` swapped.
+
 Any other use keeps the earlier reading: a comparison of the whole value, a
 pattern, a getter, a helper and a format string may read every field.
 

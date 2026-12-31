@@ -26,6 +26,21 @@ const PLAIN: Shape = ("Er", "", "");
 /// The classes of the value findings on the changed line. `code` changed from
 /// `n` to `n + n`, and `m` from `bad` to `a longer comment`.
 fn classes(shape: Shape, tests: &str) -> Result<Vec<(ProbeFamily, ExposureClass)>, String> {
+    classes_of(
+        shape,
+        ["n", "\"bad\".to_string()"],
+        ["n + n", "\"a longer comment\".to_string()"],
+        tests,
+    )
+}
+
+/// The same for the old and the new text of `code` and `m`.
+fn classes_of(
+    shape: Shape,
+    old: [&str; 2],
+    new: [&str; 2],
+    tests: &str,
+) -> Result<Vec<(ProbeFamily, ExposureClass)>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-changed-field-{}-{}",
@@ -33,10 +48,9 @@ fn classes(shape: Shape, tests: &str) -> Result<Vec<(ProbeFamily, ExposureClass)
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     )));
     let (returned, before, after) = shape;
-    let line = |code: &str, text: &str| {
-        format!("    {before}Er {{ code: {code}, m: \"{text}\".to_string() }}{after}")
-    };
-    let (old, new) = (line("n", "bad"), line("n + n", "a longer comment"));
+    let line =
+        |[code, text]: [&str; 2]| format!("    {before}Er {{ code: {code}, m: {text} }}{after}");
+    let (old, new) = (line(old), line(new));
     let library = format!(
         "#[derive(Debug, Clone, PartialEq)]
 pub struct Er {{ pub code: u32, pub m: String }}
@@ -216,5 +230,46 @@ fn a_line_whose_changed_fields_are_all_read_keeps_its_credit() -> Result<(), Str
         }
     }
     assert!(lost.is_empty(), "lost its credit: {lost:#?}");
+    Ok(())
+}
+
+/// Only one field gets another value; the other is written differently. A test
+/// of the field that changed notices all of the change.
+#[test]
+fn a_field_that_is_only_written_differently_is_not_a_changed_field() -> Result<(), String> {
+    const BAD: &str = "\"bad\".to_string()";
+    const LONGER: &str = "\"a longer comment\".to_string()";
+    let text = format!("assert_eq!(run(\"long\").unwrap_err().m, {TEXT});");
+    let code = "assert_eq!(run(\"long\").unwrap_err().code, 5);";
+    let mut wrong = Vec::new();
+    for (old, new, body, expected) in [
+        (["n+1", BAD], ["n + 1", LONGER], text.as_str(), true),
+        (["(n+1)*2", BAD], ["(n + 1) * 2", LONGER], &text, true),
+        (["(n)", BAD], ["n", LONGER], &text, true),
+        (["1000", BAD], ["1_000", LONGER], &text, true),
+        (["1 + n", BAD], ["n + 1", LONGER], &text, true),
+        (
+            ["n", "\"bad\".into()"],
+            ["n + 1", "\"bad\".to_string()"],
+            code,
+            true,
+        ),
+        (["n", "String::from(\"bad\")"], ["n + 1", BAD], code, true),
+        // Here the field that no test reads holds another value.
+        (["1000", BAD], ["1_001", LONGER], &text, false),
+        (["n + 1 * 2", BAD], ["(n + 1) * 2", LONGER], &text, false),
+        (
+            ["n", "\"bad\".into()"],
+            ["n + 1", "\"worse\".to_string()"],
+            code,
+            false,
+        ),
+    ] {
+        let found = classes_of(ERROR, old, new, &test("reads", body))?;
+        if found.contains(&(ProbeFamily::ReturnValue, ExposureClass::Exposed)) != expected {
+            wrong.push(format!("{old:?} -> {new:?}: {found:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "wrong credit: {wrong:#?}");
     Ok(())
 }
