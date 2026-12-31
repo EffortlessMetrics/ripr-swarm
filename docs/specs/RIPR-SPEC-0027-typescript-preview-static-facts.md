@@ -319,6 +319,11 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- a `*.test-d.*` or `*.spec-d.*` type test (`tsd`, Vitest `--typecheck`) is a
+  test file, so an edit inside one gives no finding (#8536). It is compiled and
+  never run, so it is not a related test of a runtime change (#21818): with a
+  running test beside it only that test is named, and with type tests alone the
+  finding is `no_static_path`.
 - files that only a type checker reads (#21412) are not test files, and a
   change in one gets no finding because nothing runs it. They are sources under
   tsd's default directory `test-d/` and the common variants (`test-dts/`,
@@ -593,6 +598,23 @@ probe. The same holds for a signature wrapped over several added lines
 holds, and a line that is a whole parameter with a default value
 (`limit = 10,`) keeps its probe while the other lines lose theirs (#21212). A
 default value that spans lines keeps every line of the signature probed.
+
+An added line that replaced nothing gets no finding of its own when all it
+holds is one of these (#21212):
+
+- type syntax: an annotation, a type parameter list, a type alias, an
+  interface, or a function without a body. A file with a decorator keeps
+  these findings, because decorator metadata can emit types;
+- static JSX (tags, text and literal attributes) below the first line of an
+  element whose first line is also new;
+- the opening of a statement whose content starts on a later line, when the
+  next line that still holds code is new too: `return (`, `const total =`,
+  `} else {`, `=> {`. When that code is old, the new line moved it, and keeps
+  its finding. An empty value (`[]`, `{}`, `() => []`) is not an opening.
+
+The first line of a new element, every line with an expression or a spread
+attribute, and every added parameter keep their finding. A file that does not
+parse, or whose line differs from the diff, keeps all of them.
 
 A changed predicate is `exposed` only when a strong, family-matching
 assertion's observed expression (`expect(<expr>)`) calls the owner at the
@@ -941,6 +963,26 @@ gives the input the same result on both versions
 (`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
 `crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.
 
+Two parameters compared with each other (#22428) are read by a separate rule,
+since "two values that both come from the call" name no boundary above. When
+the changed line is the whole returned expression `a == b` of two parameters
+and the edit only makes it strict or loose (either direction, `!=` too), an
+`exposed` reading needs an observed call whose two literal arguments are
+loosely and not strictly equal: `null` and `undefined`, or a number, a string
+and a boolean whose plain-decimal values agree (`1` and `"1"`, `0` and `""`,
+`true` and `"1"`). Two values of the same kind (`f(1, 1)`, `f("x", "x")`)
+answer alike on both versions, so the reading is `weakly_exposed` and the
+finding names such a pair. Parentheses and a cast around a literal
+(`"1" as any`, `<any>"1"`, `x satisfies T`, `x!`) are read through. A hex,
+octal, `Infinity` or escaped spelling, a non-literal or missing argument and a
+spread are not read and earn no credit, and no call is a witness when the
+function writes either parameter (`a = String(a);`), since the comparison then
+reads other values than the call passes.
+`crates/ripr/tests/typescript_strictness_pair.rs` checks these readings, with
+the fixtures `typescript_strictness_pair_equal_values` (weak) and
+`typescript_uvu_suite_runs` (`dequal(1, "1")`, exposed; its #11137 corpus row
+is the stay-exposed control).
+
 A test can also observe a changed comparison through a mutable argument
 (#18988). A synchronous, directly imported function with plain parameters
 must start with the changed guard and return its first argument. All edits
@@ -1071,7 +1113,9 @@ boundary without changing the guards (#4104 E):
   the bare name and `(` must fit in 512 bytes and contain only
   `<number>` and ordinary whitespace. The call must have one safe
   decimal integer literal, optionally asserted as `number` below.
-  The general generic call scan retains its single-line restriction.
+  The general generic call scan reads a wrapped argument list like one on
+  a single line (#23023); the name, the type arguments and the opening
+  parenthesis must still share a line there.
   Parentheses may group the whole generic call, as in
   `const r = (pick<number>(2))`. The bounded scan and the parser must
   agree on where the value arguments start. The parser must confirm

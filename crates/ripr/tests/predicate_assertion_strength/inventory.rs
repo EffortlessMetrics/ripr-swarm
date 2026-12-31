@@ -10,6 +10,15 @@ const ORIGINAL_CASES: &[&str] = &[
     "matches_or_pattern_strength::an_or_pattern_of_values_reads_like_a_disjunction_not_an_exact_pin",
 ];
 
+/// Cases added after the baseline.
+const LATER_CASES: &[&str] = &[
+    "lone_equality_twin::a_comparison_that_passes_on_both_versions_is_not_credited",
+    "lone_equality_twin::a_lone_equality_is_credited_like_its_assert_eq_twin",
+    "lone_equality_twin::a_terminal_error_guard_is_credited_like_its_twin",
+    "lone_equality_twin::a_test_that_expects_the_old_branch_notices_another_value",
+    "lone_equality_twin::an_unread_condition_does_not_raise_the_grade",
+];
+
 fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let mut command = Command::new(std::env::current_exe()?);
     command.args(["--list", "--format=terse"]);
@@ -39,6 +48,7 @@ fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::E
 #[test]
 fn native_inventory_matches_baseline() -> Result<(), Box<dyn std::error::Error>> {
     let mut expected = ORIGINAL_CASES.to_vec();
+    expected.extend(LATER_CASES);
     expected.push("inventory::native_inventory_matches_baseline");
     // Added after the baseline (#21376).
     expected.push(

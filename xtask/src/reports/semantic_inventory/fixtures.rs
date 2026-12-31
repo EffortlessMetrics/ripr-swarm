@@ -178,11 +178,11 @@ fn fixture_family(path: &str, dir: &std::path::Path) -> &'static str {
     }
 }
 
-fn promotion(c: &mut Collector<'_>) -> Checked<()> {
+pub(super) fn promotion(c: &mut Collector<'_>) -> Checked<()> {
     let file = EVIDENCE_PROMOTION_HONESTY_CORPUS;
     let path = c.require(file)?;
     let mut split = std::collections::BTreeMap::new();
-    for path in c.children("fixtures/evidence-promotion-honesty-corpus/cases")? {
+    for path in c.children_if_present("fixtures/evidence-promotion-honesty-corpus/cases")? {
         if path.ends_with(".json") {
             let doc = c.json(&path)?;
             let id = field(&doc, "id", &path)?;

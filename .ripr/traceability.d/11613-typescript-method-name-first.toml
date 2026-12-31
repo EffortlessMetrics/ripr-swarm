@@ -1,0 +1,6 @@
+# A test that never spells the changed method costs one text search (#11613).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/related_tests/method_name_first_tests.rs::a_test_that_never_spells_the_method_resolves_no_import",
+]

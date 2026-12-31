@@ -371,6 +371,12 @@ pub(crate) const PYTHON_REQUEST_EXEMPTION_LIMIT: (&str, &str) = (
     "The changed owner is a view behind a decorator that relaxes a request check, whose behavior only a request through the framework observes.",
     "Send a request through the framework's test client that the relaxed check would otherwise reject (for example a POST without a CSRF token, or no login), and assert the exact status code or response.",
 );
+/// A builtin `@property` getter is read through an attribute access, not a call
+/// (#21864).
+pub(crate) const PYTHON_PROPERTY_LIMIT: (&str, &str) = (
+    "Reading the property runs the decorated getter; calling the undecorated function directly would not exercise the property read the test performs.",
+    "Assert the property with an exact comparison on a receiver ripr can read (for example `assert Box(12).<name> == <literal>`, or the same through a literal fixture or parametrized row).",
+);
 
 pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
     "Static analysis could not establish that pytest collects the related test.",
@@ -408,6 +414,7 @@ pub(crate) fn python_static_limit_guidance(
             PYTHON_MODEL_VALIDATOR_LIMIT,
             PYTHON_REQUEST_GUARD_LIMIT,
             PYTHON_REQUEST_EXEMPTION_LIMIT,
+            PYTHON_PROPERTY_LIMIT,
         ]
         .into_iter()
         .find(|(cause, _)| missing.iter().any(|line| line.contains(cause)))

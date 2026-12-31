@@ -3435,8 +3435,16 @@ pub(crate) fn run_check_cancellable(
         super::repair_card::bind_snapshot_card_producers(root, inventory, &mut snapshot)?;
         snapshot.preview_sources = preview_sources;
         if output.findings.iter().any(|finding| {
-            finding.language == Some(crate::domain::LanguageId::Python)
-                && finding.canonical_gap.is_some()
+            (finding.language == Some(crate::domain::LanguageId::Python)
+                && finding.canonical_gap.is_some())
+                || (matches!(
+                    finding.language,
+                    Some(
+                        crate::domain::LanguageId::TypeScript
+                            | crate::domain::LanguageId::JavaScript
+                    )
+                ) && crate::app::gap_bound_repair::startable_typescript_gap_record(finding)
+                    .is_some())
         }) {
             snapshot.gap_repair_output = Some(output);
         }
@@ -3468,7 +3476,6 @@ pub(crate) fn run_check_cancellable(
     let Some(token) = explicit_token.or(own_token.as_ref()) else {
         return attempt();
     };
-    let result = cancellation::with_token(token, attempt);
     let cancelled = || {
         check_failure(
             &AnalysisCancellation {
@@ -3479,6 +3486,14 @@ pub(crate) fn run_check_cancellable(
             base,
             source,
         )
+    };
+    // A cancel during the default-source probe (#20782) comes before the
+    // attempt starts. Run under a spent token, its first Git call fails and
+    // the failure names a missing base instead of the cancel.
+    let result = if token.abort_kind() == Some(AnalysisAbortKind::Cancelled) {
+        Err(cancelled())
+    } else {
+        cancellation::with_token(token, attempt)
     };
     // This exchange is the terminal boundary. A signal observed even after
     // the final child/checkpoint refuses success; a later signal remains
