@@ -65,6 +65,7 @@ fn snapshot_for_identity(
         root: PathBuf::from(root),
         rust_consumed_sources: Default::default(),
         input_identity: None,
+        analyzed_head: None,
         base: Some("origin/main".to_string()),
         mode: crate::app::Mode::Draft,
         refresh: RefreshMetadata::default(),

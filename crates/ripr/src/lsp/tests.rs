@@ -1210,6 +1210,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         root: std::path::PathBuf::from(root),
         rust_consumed_sources: Default::default(),
         input_identity: None,
+        analyzed_head: None,
         base: None,
         mode: crate::app::Mode::Draft,
         refresh: RefreshMetadata::default(),
@@ -5874,6 +5875,7 @@ fn seam_code_actions_include_the_assembled_repair_card_in_a_git_workspace() -> R
         vec![diagnostic.clone()],
         Vec::new(),
     );
+    snapshot.analyzed_head = crate::analysis::resolve_base_commit(root.path(), Some("HEAD"), None);
     snapshot.classified_seams = vec![seam.clone()];
     snapshot.repair_card_candidate_seams = Some(vec![seam.clone()]);
     let actions = code_action_response(
@@ -6006,6 +6008,7 @@ fn seam_repair_card_binds_a_finding_witness_in_a_git_workspace() -> Result<(), S
         vec![diagnostic.clone()],
         vec![finding.clone()],
     );
+    snapshot.analyzed_head = crate::analysis::resolve_base_commit(root.path(), Some("HEAD"), None);
     snapshot.classified_seams = vec![seam.clone()];
     snapshot.repair_card_candidate_seams = Some(vec![seam.clone()]);
     let actions = code_action_response(
@@ -6051,6 +6054,139 @@ fn seam_repair_card_binds_a_finding_witness_in_a_git_workspace() -> Result<(), S
     );
     if wire.next_action.is_some() != route_open {
         return Err("the editor card must not re-decide the next-action gate".to_string());
+    }
+    Ok(())
+}
+
+/// #4668: a card must not bind a commit the snapshot never analyzed. The
+/// snapshot comes from the real refresh producer; the commit that follows is
+/// deliberately not refreshed, so the card is withheld rather than joining
+/// older evidence to the newer head.
+#[test]
+fn seam_repair_card_is_withheld_after_head_moves_without_a_refresh() -> Result<(), String> {
+    let fixture = boundary_gap_git_fixture_root("repair-card-head-moved")?;
+    let root = fixture.path();
+    let config = boundary_gap_lsp_config(crate::config::RiprConfig::default());
+    let diagnostics = workspace_diagnostics_with_config(root, &config, false)?;
+    let snapshot = &diagnostics.snapshot;
+    let seam = snapshot
+        .classified_seams
+        .first()
+        .ok_or_else(|| "expected a classified seam".to_string())?;
+    let analyzed = super::repair_card::seam_repair_card(seam, snapshot)
+        .ok_or_else(|| "expected a card while HEAD is unchanged".to_string())?;
+    if snapshot.analyzed_head.as_deref() != Some(analyzed.snapshot.repository_head.as_str()) {
+        return Err("the card must bind the snapshot's analyzed head".to_string());
+    }
+    let mut unrecorded = snapshot.clone();
+    unrecorded.analyzed_head = None;
+    if super::repair_card::seam_repair_card(seam, &unrecorded).is_some() {
+        return Err("an unrecorded analyzed head must withhold the card".to_string());
+    }
+    // Detaching at the analyzed commit is not a move: same card identity.
+    run_lsp_scope_git(root, &["checkout", "-q", "--detach"])?;
+    let detached = super::repair_card::seam_repair_card(seam, snapshot)
+        .ok_or_else(|| "expected a card on the detached analyzed head".to_string())?;
+    if detached.repair_card_id != analyzed.repair_card_id {
+        return Err("detaching at the analyzed head changed the card identity".to_string());
+    }
+
+    run_lsp_scope_git(
+        root,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "head moves without a refresh",
+        ],
+    )?;
+
+    if let Some(card) = super::repair_card::seam_repair_card(seam, snapshot) {
+        return Err(format!(
+            "card bound head {} to a snapshot analyzed at {}",
+            card.snapshot.repository_head, analyzed.snapshot.repository_head
+        ));
+    }
+    Ok(())
+}
+
+/// #4668: the analyzed head is read when the run starts. A commit that lands
+/// while the analysis is running leaves the snapshot naming the older head,
+/// so its cards are withheld.
+#[test]
+fn analyzed_head_is_the_head_at_the_start_of_the_analysis_run() -> Result<(), String> {
+    struct CommitDuringRun {
+        root: PathBuf,
+        outcome: std::sync::OnceLock<Result<(), String>>,
+    }
+    impl crate::app::AnalysisProgressSink for CommitDuringRun {
+        fn emit(&self, _event: crate::app::AnalysisProgressEvent) {
+            self.outcome.get_or_init(|| {
+                run_lsp_scope_git(
+                    &self.root,
+                    &[
+                        "-c",
+                        "user.email=ripr-test@example.com",
+                        "-c",
+                        "user.name=ripr-test",
+                        "-c",
+                        "commit.gpgSign=false",
+                        "commit",
+                        "--allow-empty",
+                        "-qm",
+                        "head moves during the run",
+                    ],
+                )
+            });
+        }
+    }
+
+    let fixture = boundary_gap_git_fixture_root("repair-card-head-during-run")?;
+    let root = fixture.path();
+    let head = || -> Result<String, String> {
+        let output = lsp_scope_git_output(root, &["rev-parse", "HEAD"])?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let started_at = head()?;
+    let sink = CommitDuringRun {
+        root: root.to_path_buf(),
+        outcome: std::sync::OnceLock::new(),
+    };
+    let diagnostics =
+        super::diagnostics::workspace_diagnostics_with_config_and_open_rust_paths_and_progress(
+            root,
+            &boundary_gap_lsp_config(crate::config::RiprConfig::default()),
+            false,
+            &Default::default(),
+            Some(&sink),
+        )
+        .map_err(String::from)?;
+    sink.outcome
+        .get()
+        .cloned()
+        .ok_or_else(|| "the run emitted no progress event".to_string())??;
+    if head()? == started_at {
+        return Err("HEAD did not move during the run".to_string());
+    }
+    let snapshot = &diagnostics.snapshot;
+    if snapshot.analyzed_head.as_deref() != Some(started_at.as_str()) {
+        return Err(format!(
+            "analyzed head {:?} is not the head the run started at ({started_at})",
+            snapshot.analyzed_head
+        ));
+    }
+    let seam = snapshot
+        .classified_seams
+        .first()
+        .ok_or_else(|| "expected a classified seam".to_string())?;
+    if super::repair_card::seam_repair_card(seam, snapshot).is_some() {
+        return Err("a head that moved during the run must withhold the card".to_string());
     }
     Ok(())
 }
@@ -6208,6 +6344,7 @@ fn seam_repair_card_binds_only_through_the_complete_raw_candidates() -> Result<(
     );
     // The diagnostic projection hid the inner seam (its grip class is not
     // surfaced); only the outer remained.
+    snapshot.analyzed_head = crate::analysis::resolve_base_commit(root.path(), Some("HEAD"), None);
     snapshot.classified_seams = vec![outer.clone()];
     snapshot.repair_card_candidate_seams = Some(vec![outer.clone(), inner.clone()]);
 
@@ -6330,6 +6467,7 @@ fn seam_hover_projects_bounded_repair_card_section_in_a_git_workspace() -> Resul
         vec![diagnostic.clone()],
         Vec::new(),
     );
+    snapshot.analyzed_head = crate::analysis::resolve_base_commit(root.path(), Some("HEAD"), None);
     snapshot.classified_seams = vec![seam.clone()];
     snapshot.repair_card_candidate_seams = Some(vec![seam.clone()]);
     let markdown =
@@ -12253,6 +12391,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         root: root.path().to_path_buf(),
         rust_consumed_sources,
         input_identity: None,
+        analyzed_head: None,
         base: None,
         mode: Mode::Draft,
         refresh: RefreshMetadata::generated_now(),
@@ -18223,6 +18362,7 @@ fn sample_analysis_snapshot(
         root,
         rust_consumed_sources: Default::default(),
         input_identity: Some(input_identity),
+        analyzed_head: None,
         base: Some("origin/main".to_string()),
         mode: Mode::Draft,
         refresh: RefreshMetadata::generated_now(),
@@ -18670,6 +18810,9 @@ fn lsp_fixture_render_unpinned(
         Vec::new(),
     );
     snapshot.mode = Mode::Fast;
+    // What a refresh of this checkout records, so the card is admitted.
+    snapshot.analyzed_head =
+        crate::analysis::resolve_base_commit(&fixture_root, Some("HEAD"), None);
     snapshot.classified_seams = vec![seam.clone()];
     // The fixture inventory is complete (one seam, no cap), so the raw
     // candidate list equals the projection and the repair-card action keeps
@@ -26729,6 +26872,7 @@ fn quarantine_workspace_diagnostics(
         root: fixture.root.clone(),
         rust_consumed_sources,
         input_identity: Some(input_identity),
+        analyzed_head: None,
         base: Some("origin/main".to_string()),
         mode: Mode::Draft,
         refresh: RefreshMetadata::generated_now(),
@@ -27775,6 +27919,7 @@ fn partition_workspace_diagnostics(
         root: fixture.root.clone(),
         rust_consumed_sources,
         input_identity: Some(input_identity),
+        analyzed_head: None,
         base: Some("origin/main".to_string()),
         mode: Mode::Draft,
         refresh: RefreshMetadata::generated_now(),
@@ -28144,6 +28289,7 @@ fn disabled_language_workspace_diagnostics(
         root: fixture.root.clone(),
         rust_consumed_sources,
         input_identity: Some(input_identity),
+        analyzed_head: None,
         base: Some("origin/main".to_string()),
         mode: Mode::Draft,
         refresh: RefreshMetadata::generated_now(),
@@ -28550,6 +28696,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
             1,
             &LspAnalysisConfig::default(),
         )),
+        analyzed_head: None,
         base: Some("origin/main".to_string()),
         mode: Mode::Draft,
         refresh: RefreshMetadata::generated_now(),

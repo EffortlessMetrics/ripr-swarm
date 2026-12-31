@@ -1123,6 +1123,12 @@ pub(super) struct AnalysisSnapshot {
     /// The exact input identity that produced this completed snapshot. This
     /// is producer-owned provenance, not a renderer-derived summary.
     pub(super) input_identity: Option<LspAnalysisInputIdentity>,
+    /// The commit `HEAD` named when the analysis run that produced this
+    /// snapshot started (#4668, RIPR-SPEC-0198). `None` when it could not be
+    /// resolved, and on limited snapshots that carry no evidence. Consumers
+    /// that name a head beside this evidence must match it, never adopt a
+    /// newer live head.
+    pub(super) analyzed_head: Option<String>,
     pub(super) base: Option<String>,
     pub(super) mode: Mode,
     pub(super) refresh: RefreshMetadata,
