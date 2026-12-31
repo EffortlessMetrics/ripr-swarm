@@ -15,14 +15,17 @@
 //! another package than the changed file, unless a branch beside it, or a line
 //! above, holds the changed module: which of the two runs is then not known.
 
-use super::module_constants::{collect_global_declarations, visit_statement_exprs};
+use super::module_constants::{
+    collect_global_declarations, visit_exprs_in_statements, visit_statement_exprs,
+    visit_statements, walk_expr,
+};
 use super::reexports::{
     import_binding, literal_all_names, stmt_binds, writes_namespace_dynamically,
 };
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonTest};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -210,14 +213,13 @@ impl Reader<'_> {
             Stmt::AnnAssign(assign) if assign.value.is_none() => None,
             // `core = importlib.reload(core)`
             Stmt::Assign(assign) if names(&assign.value, name) => None,
-            Stmt::Assign(assign)
-                if assign
-                    .targets
-                    .iter()
-                    .any(|target| matches!(target, Expr::Name(id) if id.id.as_str() == name)) =>
-            {
-                Some(self.assigned(&assign.value, file, changed))
+            Stmt::Assign(assign) if stmt_binds(statement, name, true) => {
+                Some(self.assigned(&assign.value, file, changed, depth))
             }
+            Stmt::AnnAssign(assign) if stmt_binds(statement, name, true) => assign
+                .value
+                .as_ref()
+                .map(|value| self.assigned(value, file, changed, depth)),
             Stmt::If(branch) if is_type_checking(&branch.test) => None,
             Stmt::Try(tried) => self.after_try(
                 (
@@ -270,7 +272,13 @@ impl Reader<'_> {
                 Held::in_any(&paths)
             }
             Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {
-                stmt_binds(statement, name, true).then_some(Held::Other)
+                stmt_binds(statement, name, true).then(|| {
+                    if self.is_own_object(statement, file, changed, depth) {
+                        Held::Other
+                    } else {
+                        Held::Changed
+                    }
+                })
             }
             other => (stmt_binds(other, name, true) || binds_by_walrus(other, name))
                 .then_some(Held::Other),
@@ -321,39 +329,182 @@ impl Reader<'_> {
         }
     }
 
-    /// What `core = <value>` stores: the changed module again when the value
-    /// imports it by its path (`import_module("pkg.core")`) or reads it from
-    /// its package (`pkg.core`).
-    fn assigned(&mut self, value: &Expr, file: &Path, changed: &Path) -> Held {
-        if let Expr::Call(call) = value
-            && super::expr_full_name(&call.func)
-                .is_some_and(|name| name.ends_with("import_module") || name == "__import__")
-        {
-            return match call.args.first() {
-                Some(Expr::Constant(ast::ExprConstant {
-                    value: ast::Constant::Str(path),
-                    ..
-                })) => {
-                    let module = path.trim_start_matches('.');
-                    self.module(file, path.len() - module.len(), module, changed)
-                }
-                // A computed path.
-                _ => Held::Changed,
-            };
-        }
-        let Some(path) = super::expr_full_name(value).filter(|path| path.contains('.')) else {
-            return Held::Other;
+    /// What `core = <value>` stores: the changed module when the value imports
+    /// it by its path or reads it from its package. A value that may still lead
+    /// to the changed module (a loader, a lazy wrapper, an unread call) counts
+    /// as the changed module, which leaves the question open.
+    fn assigned(&mut self, value: &Expr, file: &Path, changed: &Path, depth: usize) -> Held {
+        let known = match value {
+            Expr::Name(_) | Expr::Attribute(_) => super::result_unread_store::dotted(value)
+                .is_some_and(|path| self.is_another(&path, file, changed, depth)),
+            Expr::Call(call) => {
+                super::result_unread_store::dotted(&call.func)
+                    .is_some_and(|callee| self.is_read_definition(&callee, file, changed, depth))
+                    && self.is_apart(&[], &[value], file, changed, depth)
+            }
+            other => self.is_apart(&[], &[other], file, changed, depth),
         };
-        let (root, rest) = path.split_once('.').unwrap_or((&path, ""));
-        let root = self
-            .body(file)
-            .and_then(|body| imported_path(&body, root))
-            .unwrap_or_else(|| root.to_string());
-        if names_module(changed, &format!("{root}.{rest}")) {
-            Held::Changed
-        } else {
-            Held::Other
+        if known { Held::Other } else { Held::Changed }
+    }
+
+    /// Whether the dotted name `path` of `file` is known to be another object
+    /// than the changed module or one of its members.
+    fn is_another(&mut self, path: &str, file: &Path, changed: &Path, depth: usize) -> bool {
+        let (root, rest) = path.split_once('.').unwrap_or((path, ""));
+        let body = self.body(file);
+        let import = body.as_ref().and_then(|body| imported_path(body, root));
+        let whole = match &import {
+            Some(import) if rest.is_empty() => import.clone(),
+            Some(import) => format!("{import}.{rest}"),
+            None => path.to_string(),
+        };
+        if depth >= MAX_DEPTH || names_module(changed, &whole) {
+            return false;
         }
+        // The longest part of the path that is a file, and the name read there.
+        let parts: Vec<_> = whole.split('.').collect();
+        let member = (1..parts.len()).rev().find_map(|end| {
+            self.resolve(file, 0, &parts[..end].join("."), changed)
+                .map(|found| (found, parts[end]))
+        });
+        match member {
+            Some((found, _)) if found == changed => false,
+            Some((found, member)) if found != file => {
+                match self.held(&found, member, changed, depth + 1) {
+                    Some(held) => held != Held::Changed,
+                    None => self.resolve(file, 0, &whole, changed).is_some(),
+                }
+            }
+            _ => matches!(
+                self.held(file, root, changed, depth + 1),
+                Some(Held::Other | Held::Outside)
+            ),
+        }
+    }
+
+    /// Whether `callee` is one class or function of the workspace whose body
+    /// does not lead to the changed module.
+    fn is_read_definition(
+        &mut self,
+        callee: &str,
+        file: &Path,
+        changed: &Path,
+        depth: usize,
+    ) -> bool {
+        let Some(body) = self.body(file).filter(|_| depth < MAX_DEPTH) else {
+            return false;
+        };
+        let (root, rest) = callee.split_once('.').unwrap_or((callee, ""));
+        let mut binding = body
+            .iter()
+            .filter(|statement| stmt_binds(statement, root, true));
+        match (binding.next(), binding.next()) {
+            (Some(definition), None) if is_definition(definition) => {
+                rest.is_empty() && self.is_own_object(definition, file, changed, depth)
+            }
+            (Some(Stmt::Import(_) | Stmt::ImportFrom(_)), None) => {
+                let Some(path) = imported_path(&body, root) else {
+                    return false;
+                };
+                let path = if rest.is_empty() {
+                    path
+                } else {
+                    format!("{path}.{rest}")
+                };
+                path.rsplit_once('.').is_some_and(|(module, member)| {
+                    self.resolve(file, 0, module, changed)
+                        .filter(|found| found != changed && found != file)
+                        .is_some_and(|found| {
+                            self.is_read_definition(member, &found, changed, depth + 1)
+                        })
+                })
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a class or function is an object of its own, and not a way to
+    /// the changed module: it imports nothing, looks nothing up by name, and
+    /// what it names is another object.
+    fn is_own_object(
+        &mut self,
+        definition: &Stmt,
+        file: &Path,
+        changed: &Path,
+        depth: usize,
+    ) -> bool {
+        let mut looks_up = false;
+        visit_statements(std::slice::from_ref(definition), &mut |statement| {
+            looks_up |= match statement {
+                Stmt::Import(_) | Stmt::ImportFrom(_) => true,
+                Stmt::FunctionDef(function) => {
+                    matches!(function.name.as_str(), "__getattr__" | "__getattribute__")
+                }
+                _ => false,
+            };
+        });
+        !looks_up && self.is_apart(std::slice::from_ref(definition), &[], file, changed, depth)
+    }
+
+    /// Whether nothing that `statements` and `values` name leads to the changed
+    /// module.
+    fn is_apart(
+        &mut self,
+        statements: &[Stmt],
+        values: &[&Expr],
+        file: &Path,
+        changed: &Path,
+        depth: usize,
+    ) -> bool {
+        const LOOKUPS: [&str; 11] = [
+            "__import__",
+            "eval",
+            "exec",
+            "getattr",
+            "globals",
+            "import_module",
+            "importorskip",
+            "locals",
+            "modules",
+            "reload",
+            "vars",
+        ];
+        if depth >= MAX_DEPTH {
+            return false;
+        }
+        let mut paths = BTreeSet::new();
+        let mut looks_up = false;
+        let mut read = |expr: &Expr| match expr {
+            Expr::Name(name) => {
+                looks_up |= LOOKUPS.contains(&name.id.as_str());
+                paths.insert(name.id.to_string());
+            }
+            Expr::Attribute(attribute) => {
+                looks_up |= LOOKUPS.contains(&attribute.attr.as_str());
+                paths.extend(super::result_unread_store::dotted(expr));
+            }
+            _ => {}
+        };
+        visit_exprs_in_statements(statements, &mut read);
+        for value in values {
+            walk_expr(value, &mut read);
+        }
+        let Some(body) = self.body(file).filter(|_| !looks_up) else {
+            return false;
+        };
+        paths.iter().all(|path| {
+            let root = path.split('.').next().unwrap_or(path);
+            let mut binding = body
+                .iter()
+                .filter(|statement| stmt_binds(statement, root, true));
+            match (binding.next(), binding.next()) {
+                // A builtin, a parameter or a local of the function.
+                (None, _) => true,
+                // The definition may name itself.
+                (Some(definition), None) if statements.contains(definition) => true,
+                _ => self.is_another(path, file, changed, depth),
+            }
+        })
     }
 
     /// What `from <module> import <member>` returns.
@@ -470,6 +621,13 @@ impl Reader<'_> {
     }
 }
 
+fn is_definition(statement: &Stmt) -> bool {
+    matches!(
+        statement,
+        Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+    )
+}
+
 /// Whether `module` is a dotted path of the file `changed`, whole or from one
 /// of its packages on.
 fn names_module(changed: &Path, module: &str) -> bool {
@@ -546,7 +704,7 @@ fn same_root(module: &str, file: &Path) -> bool {
 
 fn names(expr: &Expr, name: &str) -> bool {
     let mut found = false;
-    super::module_constants::walk_expr(expr, &mut |part| {
+    walk_expr(expr, &mut |part| {
         found |= matches!(part, Expr::Name(id) if id.id.as_str() == name);
     });
     found
