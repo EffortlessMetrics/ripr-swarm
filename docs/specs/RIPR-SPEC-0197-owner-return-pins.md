@@ -1318,6 +1318,16 @@ wrong credits.
      crate; and a crate bound to itself (`extern crate alloc;`,
      `use std::{self};`) is not shown foreign and keeps the last-segment
      reading.
+     A name that only another crate can supply is not the workspace type
+     either (#21579): the test's module declares no item of the name, imports
+     it nowhere, calls no macro at item level, and its globs all name crates
+     whose library is not indexed (`use dep::prelude::*;`). A glob of `crate`,
+     `self`, `super` or a module written in the file, an indexed workspace
+     library, or an import inside the test's body keeps the reading; one plain
+     `use super::*;` in an inline module is followed to the module around it.
+     A module of that name in the test's module refuses, and so does
+     `T::new(..)` in an integration test when the inherent `new` is not `pub`:
+     the call can only be a trait's.
      The test's file must not import it from outside the workspace,
      rename another item to it, or declare a `type` alias of it. A rename
      refuses in either spelling: `r#Window` denotes `Window`, so a
