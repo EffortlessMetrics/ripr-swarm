@@ -5188,7 +5188,9 @@ file has the same limit. This is a recorded limit. The rows are in
   (`a_file_that_does_not_parse_keeps_the_doubt_in_its_crate`,
   `an_unread_module_and_an_own_pin_macro_stay_in_their_crate`). Such a file
   leaves the placement of every other file alone unless it spells a `mod name;`,
-  an `include!` or a `#[path]`, whose target ripr then cannot place. Workspace-wide
+  an `include!` or a `#[path]`, whose target ripr then cannot place.
+  A narrowed run indexes a dependent's file that does not parse, so its crate is
+  known there too. Workspace-wide
   too is any file another crate can also compile: an `include!` fragment or a module below one (a
   recorded include target, include edge, or include target as a module
   parent), a non-root file under a flat `tests/*.rs` root (a shared

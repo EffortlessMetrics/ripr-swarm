@@ -6,21 +6,23 @@
 //! recovered from withheld bytes and from the same lexical superset the full
 //! index uses for `include!` / `#[path]` / `#[cfg_attr]` composition.
 
-use std::path::Path;
-
 use crate::analysis::syntax::parse_clean_source_file;
 
-/// Whether `bytes` would land in the main index with `used_lexical_fallback`
-/// if summarized now, and may mount a file ripr then cannot place
-/// ([`unparsed_file_may_mount`]). Invalid UTF-8 and parser rejection match [`crate::analysis::facts::build`]'s
-/// adapter summarize path without extracting file facts.
-pub(crate) fn withheld_source_disables_crate_root_routing(_path: &Path, bytes: &[u8]) -> bool {
+/// For `bytes` that would land in the main index with `used_lexical_fallback`,
+/// whether they may mount a file ripr then cannot place
+/// ([`unparsed_file_may_mount`]); `None` for a file that parses. Invalid UTF-8
+/// and parser rejection match [`crate::analysis::facts::build`]'s adapter
+/// summarize path without extracting file facts.
+pub(crate) fn unparsed_source_may_mount(bytes: &[u8]) -> Option<bool> {
     // Read the file as the index and rustc do: a leading byte-order mark is
     // dropped, so it is not a parse error that disables routing.
     let source = crate::analysis::facts::rust_source_text(bytes);
-    source.not_utf8
-        || (parse_clean_source_file(&source.text).is_none()
-            && unparsed_file_may_mount(&source.text))
+    if source.not_utf8 {
+        return Some(true);
+    }
+    parse_clean_source_file(&source.text)
+        .is_none()
+        .then(|| unparsed_file_may_mount(&source.text))
 }
 
 /// Whether a file that did not parse may mount another one (#23182): it

@@ -34,7 +34,8 @@ mod tests {
 const BROKEN: &str = "static LazyCell<TERA>: Tera = 1;\nfn check() { assert_eq!(1, 1); }\n";
 
 /// The class of `n > 5` to `n >= 5` in the package `app`, whose library ends
-/// with `tail`, beside the package `bench`, when the file `path` holds `held`.
+/// with `tail`, beside the package `bench` that depends on it, when the file
+/// `path` holds `held`.
 fn class(tail: &str, path: &str, held: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
@@ -55,7 +56,7 @@ fn class(tail: &str, path: &str, held: &str) -> Result<String, String> {
         ("app/src/lib.rs", library.as_str()),
         (
             "bench/Cargo.toml",
-            "[package]\nname = 'bench'\nversion = '0.0.0'\nedition = '2021'\n",
+            "[package]\nname = 'bench'\nversion = '0.0.0'\nedition = '2021'\n[dependencies]\napp = { path = '../app' }\n",
         ),
         ("bench/src/lib.rs", "mod ssr;\n"),
         ("bench/src/ssr.rs", "\n"),
