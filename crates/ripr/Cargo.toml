@@ -471,6 +471,7 @@ test = [
   { name = "other_receiver_method", path = "tests/other_receiver_method.rs", test = false },
   { name = "out_parameter_oracle", path = "tests/out_parameter_oracle.rs", test = false },
   { name = "output_determinism", path = "tests/output_determinism.rs", test = false },
+  { name = "output_for_named_scope_test_crate", path = "tests/output_for_named_scope_test_crate.rs", test = false },
   { name = "output_names_input_refusal", path = "tests/output_names_input_refusal.rs", test = false },
   { name = "output_profile_properties", path = "tests/output_profile_properties.rs", test = false },
   { name = "outside_target_haystack", path = "tests/outside_target_haystack.rs", test = false },
