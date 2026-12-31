@@ -543,7 +543,7 @@ or that enters a block ripr reports nothing about keeps its finding.
 - `crates/ripr/src/analysis/language/python/restyled_lines/tests.rs`,
   `crates/ripr/src/analysis/language/typescript/restyled_lines/tests.rs`,
   `crates/ripr/tests/python_formatter_only_lines.rs` and
-  `crates/ripr/tests/typescript_formatter_only_lines.rs` (Rule 11): spellings
+  `crates/ripr/tests/typescript_rewritten_by_formatter.rs` (Rule 11): spellings
   that are one, changes that only look like them, and an edit beside a rewrite.
 - `crates/ripr/src/analysis/language/python/reindented_lines/tests.rs` and
   `crates/ripr/tests/python_reindented_lines.rs` (Rule 8): wrapped and
