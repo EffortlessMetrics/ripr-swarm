@@ -166,6 +166,38 @@ fn the_config_that_runs_the_test_is_the_one_in_the_command() -> Result<(), Strin
     Ok(())
 }
 
+/// Vitest is installed in the package itself and only `test:lib` names a
+/// config, while `scripts.test` runs Node's own runner (#22346, #22942).
+#[test]
+fn a_config_of_another_script_does_not_reach_a_node_test_file() -> Result<(), String> {
+    let test = "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport { isAdult } from './age.ts';\ntest('adult', () => { assert.equal(isAdult(30), true); });\n";
+    let scripts = json!({
+        "test": "node --test",
+        "test:lib": "vitest run --config vitest.lib.ts"
+    });
+    let subject = Subject::with_test(&scripts, test)?;
+    let package = subject.0.join("packages/a");
+    let manifest = json!({
+        "name": "a",
+        "scripts": scripts,
+        "devDependencies": { "vitest": "3.2.4" }
+    });
+    for (name, text) in [
+        ("package.json", manifest.to_string()),
+        (
+            "vitest.lib.ts",
+            "export default { test: { include: ['src/**/*.test.ts'] } };\n".to_string(),
+        ),
+    ] {
+        std::fs::write(package.join(name), text).map_err(|e| e.to_string())?;
+    }
+    let json = subject.check_json()?;
+    if !json.contains("\"node --test src/age.test.ts\"") || json.contains("vitest run") {
+        return Err(format!("expected Node's runner in: {json}"));
+    }
+    Ok(())
+}
+
 #[test]
 fn a_script_that_does_more_than_start_the_runner_names_no_command() -> Result<(), String> {
     for scripts in [
