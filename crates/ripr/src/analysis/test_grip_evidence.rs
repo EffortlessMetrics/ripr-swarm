@@ -5477,6 +5477,7 @@ fn boundary_constant_operand(
         super::value_resolution::NamedConstant::Undeclared,
         |facts| {
             super::value_resolution::owner_scoped_constant(
+                &owner_fn.file,
                 &facts.source,
                 name,
                 owner_fn.start_line,

@@ -24,17 +24,15 @@ Start here:
   Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
   File: ./src/lib.rs:9
   Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but no assertion tells the old and new behavior apart
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Buffer::wrapping_add:predicate_boundary:predicate:x==5
   Changed behavior: x >= 5
-  Missing check: Check unconfirmed: no supported assertion that distinguishes the changed behavior
-    is paired with the owner's boundary call (same_test_pairing_missing); a boundary input and a
-    separate exact assertion do not establish that pairing
-  Related test: tests/it.rs:4 far_owner_call_beside_a_number_method_at_the_boundary
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+  Missing check: x == 5
+  Related test: tests/it.rs:4 far_owner_call_beside_a_number_method_at_the_boundary (no test input reaches `x == 5`)
+  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion missing
     - reach yes: Related tests appear to reach wrapping_add: far_owner_call_beside_a_number_method_at_the_boundary
-    - infection yes: Detected related test input at the changed boundary
-    - 9 more detail line(s) in --format human-full
+    - infection weak: Related tests contain input values, but the equality-boundary check is missing
+    - 8 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

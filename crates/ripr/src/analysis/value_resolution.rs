@@ -1079,7 +1079,7 @@ impl NamedConstant {
             NamedConstant::Ambiguous => "the owner's file declares it more than once",
             NamedConstant::Undeclared => "it is not declared in the owner's file",
             NamedConstant::OtherModule => {
-                "the owner's file declares it outside the owner's own module, so it may not be the one the owner reads"
+                "the owner's file declares it, but the analysis cannot show that the owner reads that declaration"
             }
         }
     }

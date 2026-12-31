@@ -25,7 +25,7 @@
       },
       "classification": "reachable_unrevealed",
       "severity": "warning",
-      "confidence": 0.79,
+      "confidence": 0.71,
       "probe": {
         "id": "probe:src_lib.rs:predicate:41124a22",
         "family": "predicate",
@@ -36,24 +36,24 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach discount: method_call"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
+        "infect": {"state":"weak","confidence":"medium","summary":"Related tests contain input values, but the equality-boundary check is missing"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: price - 10"},
         "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
         "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
         {"stage":"propagate","state":"yes","confidence":"medium"},
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach discount: method_call", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: price - 10", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: price - 10 (line 12)", "related test tests/it.rs:4 method_call uses no oracle: assert_eq!(f.discount(100), 100);", "source function argument value price = 5 at line 7", "source assertion argument value 100 at line 8", "source function argument value price = 100 at line 8", "source function argument value price == 100 at line 8"],
+      "evidence_path": ["reach yes: Related tests appear to reach discount: method_call", "infection weak: Related tests contain input values, but the equality-boundary check is missing", "propagation yes: Changed behavior appears to influence returned value: price - 10", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: price - 10 (line 12)", "related test tests/it.rs:4 method_call uses no oracle: assert_eq!(f.discount(100), 100);", "source function argument value price = 5 at line 7", "source assertion argument value 100 at line 8", "missing discriminator price == 100: No related test call uses price equal to 100; observed price values: 5; target 100 value: 100"],
       "flow_sinks": [
         {"kind":"return_value","text":"price - 10","line":12}
       ],
-      "evidence": ["Changed behavior appears to influence returned value: price - 10", "Detected related test input at the changed boundary", "Related tests appear to reach discount: method_call", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
-      "missing": ["No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
+      "evidence": ["Changed behavior appears to influence returned value: price - 10", "Related tests appear to reach discount: method_call", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests contain input values, but the equality-boundary check is missing", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
+      "missing": ["Missing check value: price == 100", "No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
       "assertion_texts": {
         "7": "m.discount(5);",
         "8": "assert_eq!(f.discount(100), 100);"
@@ -69,20 +69,14 @@
             "line": 8,
             "value": "100",
             "context": "assertion_argument"
-          },
-          {
-            "line": 8,
-            "value": "price = 100",
-            "context": "function_argument"
-          },
-          {
-            "line": 8,
-            "value": "price == 100",
-            "context": "function_argument",
-            "provenance": "assert_eq!(f.discount(100), 100); | exact input price = 100; literal operand 100 = 100"
           }
         ],
         "missing_discriminators": [
+          {
+            "value": "price == 100",
+            "reason": "No related test call uses price equal to 100; observed price values: 5; target 100 value: 100",
+            "flow_sink": {"kind":"return_value","text":"price - 10","line":12}
+          }
         ]
       },
       "observed_values": [
@@ -95,20 +89,14 @@
           "line": 8,
           "value": "100",
           "context": "assertion_argument"
-        },
-        {
-          "line": 8,
-          "value": "price = 100",
-          "context": "function_argument"
-        },
-        {
-          "line": 8,
-          "value": "price == 100",
-          "context": "function_argument",
-          "provenance": "assert_eq!(f.discount(100), 100); | exact input price = 100; literal operand 100 = 100"
         }
       ],
       "missing_discriminators": [
+        {
+          "value": "price == 100",
+          "reason": "No related test call uses price equal to 100; observed price values: 5; target 100 value: 100",
+          "flow_sink": {"kind":"return_value","text":"price - 10","line":12}
+        }
       ],
       "related_tests_total": 1,
       "related_tests": [

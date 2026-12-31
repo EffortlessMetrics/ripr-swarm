@@ -4,7 +4,8 @@
 //! `Meta::discount` but pins `Flag::discount`, which the change does not
 //! touch, so the test passes on both sides of the change.
 
-use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
+use ripr::domain::StageState;
+use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,6 +28,16 @@ fn class_of(
     test: &str,
     family: ProbeFamily,
 ) -> Result<ExposureClass, String> {
+    Ok(finding_of(library, diff, test, family)?.class)
+}
+
+/// The one changed-line finding [`class_of`] reads.
+fn finding_of(
+    library: &str,
+    diff: &str,
+    test: &str,
+    family: ProbeFamily,
+) -> Result<Finding, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-other-receiver-method-{}-{}",
@@ -60,7 +71,7 @@ fn class_of(
     let (Some(finding), None) = (findings.next(), findings.next()) else {
         return Err(format!("expected one {family:?} finding for:\n{test}"));
     };
-    Ok(finding.class)
+    Ok(finding)
 }
 
 /// `Meta::discount` is the changed owner; `Flag::discount` spells the old
@@ -363,6 +374,75 @@ fn an_assertion_on_another_receiver_raises_nothing_without_an_owner_observer() -
                 "nothing observes the owner's result:\n{body}"
             );
         }
+    }
+    Ok(())
+}
+
+/// #22871: whether the infection stage says that a test gives the changed
+/// comparison its boundary input.
+#[test]
+fn only_a_call_on_the_owners_type_gives_the_boundary_input() -> Result<(), String> {
+    let meta = "    let m = Meta::new(1);\n    let f = Flag::new(1);\n";
+    for (body, given) in [
+        (
+            "    assert_eq!(m.discount(5), 5);\n    assert_eq!(f.discount(100), 100);\n",
+            false,
+        ),
+        (
+            "    assert_eq!(m.discount(5), 5);\n    let got = f.discount(100);\n    assert_eq!(got, 100);\n",
+            false,
+        ),
+        (
+            "    assert_eq!(m.discount(5), 5);\n    assert_eq!(Flag::new(1).discount(100), 100);\n",
+            false,
+        ),
+        (
+            "    assert_eq!(m.discount(100), 91);\n    assert_eq!(f.discount(5), 5);\n",
+            true,
+        ),
+        (
+            "    let got = m.discount(100);\n    assert_eq!(got, 91);\n    assert_eq!(f.discount(100), 100);\n",
+            true,
+        ),
+        (
+            "    assert_eq!(Meta::new(1).discount(100), 91);\n    assert_eq!(f.discount(5), 5);\n",
+            true,
+        ),
+        // The closure gives the owner a value its call does not show.
+        (
+            "    let run = |x| m.discount(x);\n    assert_eq!(run(100), 91);\n    assert_eq!(f.discount(100), 100);\n",
+            true,
+        ),
+        // One line that calls both keeps its arguments.
+        (
+            "    assert_eq!((m.discount(100), f.discount(5)), (91, 5));\n",
+            true,
+        ),
+    ] {
+        let test =
+            format!("use chan::{{Flag, Meta}};\n\n#[test]\nfn method_call() {{\n{meta}{body}}}\n");
+        let finding = finding_of(LIBRARY, DIFF, &test, ProbeFamily::Predicate)?;
+        assert_eq!(
+            finding.ripr.infect.state == StageState::Yes,
+            given,
+            "{}:\n{body}",
+            finding.ripr.infect.summary
+        );
+    }
+    for (call, given) in [
+        ("5u32.wrapping_add(5)", false),
+        ("real.wrapping_add(5)", true),
+    ] {
+        let test = format!(
+            "use chan::Buffer;\n\n#[test]\nfn method_call() {{\n    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(9), 10);\n    assert_eq!({call}, 10);\n}}\n"
+        );
+        let finding = finding_of(NUMBER_LIBRARY, NUMBER_DIFF, &test, ProbeFamily::Predicate)?;
+        assert_eq!(
+            finding.ripr.infect.state == StageState::Yes,
+            given,
+            "{call}: {}",
+            finding.ripr.infect.summary
+        );
     }
     Ok(())
 }

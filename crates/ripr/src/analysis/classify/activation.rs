@@ -167,7 +167,8 @@ pub(in crate::analysis) fn activation_and_boundary_input(
 /// ([`text_calls_only_owner`](super::call_identity::text_calls_only_owner):
 /// a method call, or a type path that names the owner's self type). A bare `check(10)` of the test file's own `fn check`,
 /// or `L::check(10)` on another type, names another function, so its
-/// arguments are no input of the owner. Such calls are dropped from that
+/// arguments are no input of the owner. Neither are those of `flag.check(10)`,
+/// where the test built `flag` as another type (#22871). Such calls are dropped from that
 /// test's view; a test with none is borrowed unchanged. Free and local owners
 /// keep today's reading (their bare and module-qualified spellings have their
 /// own identity rules), as does an owner whose container is not established.
@@ -198,6 +199,8 @@ fn settled_owner_call_views<'t>(
                         index, owner, test, &call.text,
                     ) || super::related_tests::method_calls_name_a_rival_receiver(
                         index, owner, &call.text,
+                    ) || super::other_receiver_method::line_calls_only_other_receivers(
+                        index, test, owner, &call.text,
                     ))
             };
             // #19634: a test whose every owner-named call goes through one
@@ -3138,6 +3141,7 @@ pub(super) fn initializer_constants(
         })
         .filter_map(|name| {
             let constant = crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 &name,
                 owner.start_line,
@@ -14490,6 +14494,7 @@ fn boundary_constant(
         crate::analysis::value_resolution::NamedConstant::Undeclared,
         |facts| {
             crate::analysis::value_resolution::owner_scoped_constant(
+                &owner.file,
                 &facts.source,
                 name,
                 owner.start_line,
@@ -14517,20 +14522,22 @@ pub(super) fn constant_boundary_literals(
     [left, right]
         .iter()
         .filter_map(|operand| {
-            let constant = boundary_constant(owner, operand, index);
-            let own = constant.as_ref().is_none_or(|constant| {
-                index.files().get(&owner.file).is_some_and(|file| {
-                    super::argument_fold::declared_beside(
-                        &file.data().source,
-                        owner,
-                        &constant.name,
-                    )
-                })
-            });
-            visible_operand(operand, constant.as_ref()).filter(|_| own)
+            constant_operand_literal(operand, owner, index).or_else(|| {
+                visible_operand(operand, None).map(|operand| operand.value.replace('_', ""))
+            })
         })
-        .map(|operand| operand.value.replace('_', ""))
         .collect()
+}
+
+/// The integer of the constant that one compared operand names, when the
+/// owner's own module or `impl` declares it.
+pub(super) fn constant_operand_literal(
+    operand: &str,
+    owner: &FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let constant = boundary_constant(owner, operand, index)?;
+    visible_operand(operand, Some(&constant)).map(|operand| operand.value.replace('_', ""))
 }
 
 /// The statically visible value of the right-hand boundary operand: its
