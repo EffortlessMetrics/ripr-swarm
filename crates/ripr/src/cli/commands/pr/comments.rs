@@ -40,6 +40,25 @@ pub(super) fn pr_comments(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Reads one plan input as typed. The plan's text is posted on the pull
+/// request, so a relative path that a link takes outside both the project and
+/// the current directory is refused (#17514).
+fn read_plan_input(root: &Path, label: &str, path: &Path) -> Result<String, String> {
+    if let Err(reason) = output::gate::contained_input_path(Path::new("."), path) {
+        let inside_root = match (root.canonicalize(), path.canonicalize()) {
+            (Ok(root), Ok(path)) => path.starts_with(&root),
+            _ => false,
+        };
+        if !inside_root {
+            return Err(format!(
+                "read {label} {} failed: it {reason}",
+                output::path::human_path(path)
+            ));
+        }
+    }
+    read_optional_text_for_report(label, path)
+}
+
 fn plan(args: &[String]) -> Result<(), String> {
     let mut options = parse_pr_comments_plan_options(args)?;
     // #18181: `--root` anchors the default and relative plan paths; the
@@ -78,12 +97,12 @@ fn plan(args: &[String]) -> Result<(), String> {
         pr_guidance_json: options
             .pr_guidance
             .as_ref()
-            .map(|path| read_optional_text_for_report("PR guidance", path)),
+            .map(|path| read_plan_input(&resolved_root, "PR guidance", path)),
         existing_comments_path,
         existing_comments_json: options
             .existing_comments
             .as_ref()
-            .map(|path| read_optional_text_for_report("existing comments", path)),
+            .map(|path| read_plan_input(&resolved_root, "existing comments", path)),
         permission: output::pr_inline_comment_publish_plan::CommentPermissionContext {
             pull_request: options.pull_request,
             event_name: options.event_name,

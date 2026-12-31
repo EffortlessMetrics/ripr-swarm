@@ -528,6 +528,64 @@ fn pr_comments_summary_says_a_linked_gate_decision_was_not_read() -> Result<(), 
     Ok(())
 }
 
+/// The plan's text is posted on the pull request, so guidance that a link
+/// takes outside the project is not planned from. The same guidance inside the
+/// project is, also when the command runs in a subdirectory and the link stays
+/// in the project.
+#[test]
+fn pr_comments_plan_does_not_read_guidance_linked_from_outside() -> Result<(), String> {
+    let guidance = format!(
+        r#"{{"comments":[{{"id":"a","dedupe_key":"ripr:a","gap_state":"actionable","placement":{{"path":"src/lib.rs","line":7,"side":"RIGHT","mode":"exact_seam_line"}},"reason":"{OUTSIDE_MARKER}"}}],"summary_only":[],"suppressed":[]}}"#
+    );
+    let args = [
+        "pr-comments",
+        "plan",
+        "--root",
+        ".",
+        "--pr-guidance",
+        "linked.json",
+        "--mode",
+        "plan",
+    ];
+    for inside in [true, false] {
+        let project = Project::new("comments-plan")?;
+        let home = if inside {
+            &project.repo
+        } else {
+            &project.outside
+        };
+        let file = home.join("data/guidance.json");
+        Project::write(&file, &guidance)?;
+        project.link(&file, "linked.json")?;
+        project.link(&file, "sub/linked.json")?;
+
+        let (_, text) = project.ripr(&args)?;
+        let plan = fs::read_to_string(project.repo.join(PLAN_JSON)).unwrap_or_default();
+        ensure_that(plan.contains(OUTSIDE_MARKER) == inside, "plan", &plan)?;
+        ensure_that(
+            format!("{text}{plan}").contains("resolves outside the repository root") != inside,
+            "refusal",
+            &format!("{text}{plan}"),
+        )?;
+
+        let mut from_subdirectory = args.to_vec();
+        from_subdirectory[3] = "..";
+        let output = spawn(
+            env!("CARGO_BIN_EXE_ripr"),
+            &from_subdirectory,
+            &project.repo.join("sub"),
+            &[],
+        )?;
+        let plan = fs::read_to_string(project.repo.join(PLAN_JSON)).unwrap_or_default();
+        ensure_that(
+            plan.contains(OUTSIDE_MARKER) == inside,
+            "plan from a subdirectory",
+            &format!("{plan}{}", String::from_utf8_lossy(&output.stderr)),
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn gate_reports_a_ledger_parse_error_without_the_source_line() -> Result<(), String> {
     for flag in ["--exception-policy", "--acknowledgements"] {

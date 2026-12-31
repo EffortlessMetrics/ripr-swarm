@@ -13,6 +13,7 @@ use super::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
 use crate::domain::DeltaAttribution;
 use baseline_match::{BaselineIndex, BaselineMatch, match_baseline};
 use causal::CausalDeltaAuthority;
+pub(crate) use input::contained_input_path;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
 pub(crate) use presentation::{

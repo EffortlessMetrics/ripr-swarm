@@ -1,7 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::{
     is_request_file, parse_pr_comments_existing_options, parse_pr_comments_requests_options,
-    pr_comments_existing, pr_comments_requests, validate_out_dir, validate_out_file,
+    pr_comments_existing, pr_comments_requests, pr_comments_summary, validate_out_dir,
+    validate_out_file,
 };
 // Only the unix planted-leaf-link test calls this; importing it
 // unconditionally is an unused import on Windows.
@@ -691,5 +692,86 @@ fn summary_refuses_a_target_ripr_review_link() -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&base);
     assert!(result.is_err_and(|err| err.contains("refusing to write ripr output")));
     assert_eq!(leaked, 0);
+    Ok(())
+}
+
+/// What the `pr-comments` inputs hold is posted on the pull request, so a
+/// relative input that a link takes outside `--root` is refused and nothing is
+/// written. A link that stays inside the root is read (#17514).
+#[cfg(unix)]
+#[test]
+fn inputs_linked_outside_the_root_are_refused() -> Result<(), String> {
+    type Command = fn(&[String]) -> Result<(), String>;
+    let cases: [(&str, Command, &[&str], &str); 4] = [
+        (
+            "existing",
+            pr_comments_existing,
+            &["--raw", "linked.json", "--out", "out/existing.json"],
+            "--raw",
+        ),
+        (
+            "requests",
+            pr_comments_requests,
+            &["--plan", "linked.json", "--output-dir", "out"],
+            "--plan",
+        ),
+        (
+            "summary guidance",
+            pr_comments_summary,
+            &["--pr-guidance", "linked.json", "--output-dir", "out"],
+            "--pr-guidance",
+        ),
+        (
+            "summary raw",
+            pr_comments_summary,
+            &[
+                "--pr-guidance",
+                "inside.json",
+                "--raw",
+                "linked.json",
+                "--output-dir",
+                "out",
+            ],
+            "--raw",
+        ),
+    ];
+    for (name, command, inputs, flag) in cases {
+        for outside in [true, false] {
+            let base = scratch("linked-input");
+            let root = base.join("root");
+            std::fs::create_dir_all(&root).map_err(|err| err.to_string())?;
+            std::fs::write(root.join("inside.json"), "{}").map_err(|err| err.to_string())?;
+            std::fs::write(base.join("outside.json"), "{}").map_err(|err| err.to_string())?;
+            let target = if outside {
+                base.join("outside.json")
+            } else {
+                root.join("inside.json")
+            };
+            std::os::unix::fs::symlink(target, root.join("linked.json"))
+                .map_err(|err| err.to_string())?;
+
+            let mut args = vec!["--root".to_string(), root.display().to_string()];
+            args.extend(strings(inputs));
+            if name != "existing" {
+                args.extend(strings(&["--pull-request", "7", "--head-sha", "abc"]));
+            }
+            let result = command(&args);
+            let wrote = root.join("out").exists();
+            let _ = std::fs::remove_dir_all(&base);
+            match result {
+                Err(err) if outside => {
+                    assert!(
+                        err.contains(&format!(
+                            "{flag} linked.json resolves outside the repository root"
+                        )),
+                        "{name}: {err}"
+                    );
+                    assert!(!wrote, "{name} wrote output for a refused input");
+                }
+                Ok(()) if !outside => assert!(wrote, "{name} wrote nothing"),
+                other => return Err(format!("{name}, outside: {outside}: {other:?}")),
+            }
+        }
+    }
     Ok(())
 }

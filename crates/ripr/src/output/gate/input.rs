@@ -110,8 +110,8 @@ fn caller_left_root(requested: &Path) -> bool {
 /// Where the gate input named by `requested` is read from. A relative path
 /// that stays inside `root` names a repository file, and a committed link
 /// there can point anywhere, so one that resolves outside is refused (#17514).
-/// Every gate input read goes through this.
-pub(super) fn contained_input_path(root: &Path, requested: &Path) -> Result<PathBuf, &'static str> {
+/// Every gate input read goes through this, and so do the `pr-comments` ones.
+pub(crate) fn contained_input_path(root: &Path, requested: &Path) -> Result<PathBuf, &'static str> {
     let resolved = super::resolve_root_path(root, requested);
     if caller_left_root(requested) {
         return Ok(resolved);
