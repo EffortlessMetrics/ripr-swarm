@@ -871,6 +871,11 @@
           "type": "string",
           "minLength": 1
         },
+        "analyzer_version": {
+          "description": "Build identity of the binary that wrote the guidance (version plus commit or source digest; same stamp as gate-decision.subject.analyzer_version). Absent on documents written before issue #21666.",
+          "type": "string",
+          "minLength": 1
+        },
         "configured_timeout_ms": {
           "type": "integer",
           "minimum": 1

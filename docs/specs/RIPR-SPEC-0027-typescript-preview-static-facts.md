@@ -594,6 +594,23 @@ holds, and a line that is a whole parameter with a default value
 (`limit = 10,`) keeps its probe while the other lines lose theirs (#21212). A
 default value that spans lines keeps every line of the signature probed.
 
+An added line that replaced nothing gets no finding of its own when all it
+holds is one of these (#21212):
+
+- type syntax: an annotation, a type parameter list, a type alias, an
+  interface, or a function without a body. A file with a decorator keeps
+  these findings, because decorator metadata can emit types;
+- static JSX (tags, text and literal attributes) below the first line of an
+  element whose first line is also new;
+- the opening of a statement whose content starts on a later line, when the
+  next line that still holds code is new too: `return (`, `const total =`,
+  `} else {`, `=> {`. When that code is old, the new line moved it, and keeps
+  its finding. An empty value (`[]`, `{}`, `() => []`) is not an opening.
+
+The first line of a new element, every line with an expression or a spread
+attribute, and every added parameter keep their finding. A file that does not
+parse, or whose line differs from the diff, keeps all of them.
+
 A changed predicate is `exposed` only when a strong, family-matching
 assertion's observed expression (`expect(<expr>)`) calls the owner at the
 changed boundary: an argument carries the literal operand (`total >= 50` needs
@@ -889,13 +906,54 @@ A destructured parameter (`f({ d })`) is not read, so a test that passes the
 input through one still reads weak.
 The boundary is withheld, and the change reads weak, when no input is left, for
 a `.length`, for two values that both come from the call, and when another line
-of the file was also edited. A `typeof` comparison, a returned equality
-(`return a == null`), one inside a larger returned value
-(`return a ?? (b == null ? 1 : 2)`, also when it spans lines) and one in the
-value of an assignment or a parameter default (`r = d == null ? 1 : 2`) keep
-the reading they have without this rule, so a test at the written constant can
-still earn credit there.
-As for every other boundary, code after the comparison is not read: when it
+of the file was also edited. A `typeof` comparison keeps the reading it has
+without this rule.
+
+The rule holds wherever the compared value goes (#22229): a condition, a
+returned value (`return d == null`, `` return `${d == null ? 1 : 2}` ``) and an
+assigned value or object property (`r = d == null ? 1 : 2`, also when the
+comparison stands on a line of its own). A test may read the property the value is
+returned in (`expect(f(undefined).kind)`) in place of the whole result, and the same
+property of a local that holds the result, where the reading without this rule
+credits that local; a sibling property (`f(undefined).other`) earns nothing.
+The property is known for object and array literals and for a write such as
+`r.kind = d == null` with a later `return r`. These earn no credit there, also when
+a test passes the input:
+
+- a read of the property when the object is returned inside a call, a spread or
+  `?:` (`Object.freeze({ kind: d == null })`, `{ ...r, a: 1 }`), when a return below
+  the comparison gives anything else but a plain value such as `null`, or as part
+  of a larger asserted expression (`f(undefined).kind + 1`);
+- an array element after a spread, a property of a returned part of the object
+  (`r.a.b = d == null; return r.a;`), the outer target of a chained write
+  (`q.z = r.kind = ..`), and a property of what a returned function returns;
+- a function with another parameter that is destructured with a default inside;
+- a declaration of a local by a comparison (`const r = d == null;`), which reads weak
+  as before, and one with `let` or `var` whose comparison stands on its own line;
+- a value joined with `&&` or `||`, except when the equality is itself a
+  clause of the whole returned value or arrow body, on one line
+  (`return e || d == null;`); a clause that wraps it (`e || (d == null ? 1 : 2)`),
+  a group of clauses, a call or a template around it is not read;
+- a method or getter of an object literal;
+- a comparison after a `?.` in the same chain (`y?.f(d == null)`), or in the default of a destructured name;
+- the default of a parameter (for an inner function, its call can replace it);
+- a comparison in an inner function (`rows.filter((r) => r.v == null)`,
+  `new Promise((done) => done(d == null))`) or a class field, of a local or of a destructured
+  parameter;
+- a value or a constant that the condition rule does not read either (`d.a.b`,
+  `d[key]`, `-1`);
+- a compared value under a cast, `!` or parentheses (`(d as any) == null`), and an
+  equality that is itself split over two lines;
+- a template inside a template, a generator, and a line on which two equalities
+  changed.
+
+A returned equality of two values and no constant (`return a == b`) keeps the
+reading it has without this rule; an assigned one is withheld, as in a condition.
+An equality in the argument of a call that is only made for its effect
+(`log(d == null)`) keeps the reading it has without this rule.
+
+As for every other boundary, code after the comparison is not read, also in the
+same expression (a comma, an index, a later spread): when it
 gives the input the same result on both versions
 (`if (d === null) return 0; return d ? 1 : 0;`), the edit still reads exposed.
 `crates/ripr/tests/typescript_strictness_edit.rs` checks these readings.

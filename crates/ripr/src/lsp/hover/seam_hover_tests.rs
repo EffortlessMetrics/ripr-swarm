@@ -298,6 +298,7 @@ fn sample_snapshot(mode: Mode) -> AnalysisSnapshot {
         owner_opt_out_findings: 0,
         unavailable_adapter: super::super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -834,6 +835,9 @@ fn given_seam_hover_with_snapshot_when_rendered_then_verify_and_receipt_commands
         "## Handoff, verify, and receipt commands".to_string(),
         format!("- packet: `ripr agent packet --root {root} --seam-id"),
         format!("- brief: `ripr agent brief --root {root} --seam-id"),
+        format!(
+            "- before snapshot (run before adding the test): `ripr pilot --root {root} --mode ready`"
+        ),
         format!(
             "- after snapshot: `ripr check --root {root} --mode ready --format repo-exposure-json > "
         ),

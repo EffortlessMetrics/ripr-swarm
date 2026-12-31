@@ -166,12 +166,12 @@ fn item_parts<'a>(source: &'a str, name: &str) -> Option<ItemParts<'a>> {
             let before_ok = source[..at]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
             let after = &source[at + needle.len()..];
             let after_ok = after
                 .chars()
                 .next()
-                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
             if !before_ok || !after_ok {
                 return None;
             }
@@ -225,7 +225,7 @@ fn generic_parameters(generics: &str) -> Vec<String> {
     let mut word = String::new();
     let mut previous = ' ';
     for ch in inner.chars() {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             if segment_start {
                 word.push(ch);
             }
@@ -269,7 +269,7 @@ fn field_type_paths(item: &ItemParts<'_>) -> Vec<String> {
             let entry = entry.trim_start();
             // The variant name is the entry's first identifier.
             let payload = entry
-                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .map_or("", |end| &entry[end..]);
             // `= DISCRIMINANT` follows any payload, outside its delimiters.
             let mut depth = 0usize;
@@ -386,7 +386,7 @@ fn type_paths(text: &str) -> Vec<String> {
     };
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             word.push(ch);
             continue;
         }
@@ -452,14 +452,14 @@ fn import_shadows(index: &RustIndex, name: &str) -> bool {
             let starts_word = masked[..at]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
             if !starts_word {
                 return false;
             }
             let statement = masked[at + 4..].split(';').next().unwrap_or("");
             use_leaves(statement).iter().any(|leaf| {
                 let root = leaf
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                     .find(|word| !word.is_empty())
                     .unwrap_or("");
                 let aliased_to_name = leaf
@@ -578,7 +578,7 @@ fn skip_generics(text: &str) -> &str {
 }
 
 fn identifiers(text: &str) -> impl Iterator<Item = String> + '_ {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .map(str::to_string)
 }

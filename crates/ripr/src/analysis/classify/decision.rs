@@ -223,7 +223,7 @@ pub(super) fn is_compile_time_assertion(expression: &str) -> bool {
     }
     let name = text.strip_prefix("static_assertions::").unwrap_or(text);
     let ident_end = name
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(name.len());
     matches!(
         &name[..ident_end],
@@ -328,7 +328,7 @@ impl AssertKind {
     fn matches_in_expression(expression: &str) -> bool {
         let masked = crate::analysis::extract::mask_comments_and_strings(expression);
         masked
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .flat_map(name_segments)
             .any(|segment| {
                 segment.eq_ignore_ascii_case("asyncio")
@@ -437,7 +437,7 @@ fn contains_macro_invocation(expression: &str) -> bool {
         if before_bang
             .chars()
             .last()
-            .is_some_and(|ch| ch == '_' || ch == ')' || ch.is_ascii_alphanumeric())
+            .is_some_and(|ch| ch == '_' || ch == ')' || crate::analysis::is_name_letter(ch))
         {
             return true;
         }
@@ -794,7 +794,7 @@ fn whole_path_call(operand: &str, owner: &str) -> Option<Vec<String>> {
             !segment.is_empty()
                 && segment
                     .chars()
-                    .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+                    .all(|ch| ch == '_' || crate::analysis::name_letter::is_settled_name_letter(ch))
         })
         // The call's own parenthesis closes the operand, so
         // `owner(a) && other` or `owner(a).not()` is not this shape.

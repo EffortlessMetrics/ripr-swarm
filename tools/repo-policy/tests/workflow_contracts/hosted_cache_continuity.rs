@@ -11,7 +11,7 @@ const GATES: &str = include_str!("../../../../.github/workflows/rust-gates.yml")
 const SHARDS: &str = include_str!("../../../../.github/workflows/rust-test-shards.yml");
 const REQUIRED_TEST_COMMAND: &str = concat!(
     "          cargo nextest --tool-config-file \"ripr-ci:$tool_config\"",
-    " run --workspace --profile ci --partition hash:${{ matrix.shard }}/2\n",
+    " run --workspace \"${test_targets[@]}\" --profile ci\n",
 );
 
 fn block<'a>(source: &'a str, name: &str, indent: usize) -> Option<&'a str> {
@@ -330,7 +330,7 @@ fn supervised_test_selection_remains_mandatory() {
         ),
         REQUIRED_TEST_COMMAND.replace("--workspace", "-p ripr"),
         REQUIRED_TEST_COMMAND.replace("--profile ci", "--profile default"),
-        REQUIRED_TEST_COMMAND.replace("hash:${{ matrix.shard }}/2", "hash:1/4"),
+        REQUIRED_TEST_COMMAND.replace(" \"${test_targets[@]}\"", " --lib"),
         REQUIRED_TEST_COMMAND.replace("--tool-config-file \"ripr-ci:$tool_config\" ", ""),
         REQUIRED_TEST_COMMAND.replace("ripr-ci:$tool_config", "other:$tool_config"),
     ] {

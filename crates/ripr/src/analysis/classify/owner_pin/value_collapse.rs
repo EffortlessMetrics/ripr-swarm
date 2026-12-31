@@ -81,6 +81,7 @@ pub(super) fn both_versions_change(
     owner: &FunctionSummary,
     index: &RustIndex,
     owner_file_changed_lines: Option<&[usize]>,
+    old_owner: Option<&str>,
 ) -> Option<PointerReturnChange> {
     let integer_names_trusted = super::owner_file_keeps_integer_names(owner, index);
     let plain = PointerReturnChange::new(
@@ -88,7 +89,8 @@ pub(super) fn both_versions_change(
         probe.before.as_deref(),
         &probe.expression,
         integer_names_trusted,
-    );
+    )
+    .map(|change| change.against_old_owner(old_owner));
     if plain
         .as_ref()
         .is_some_and(PointerReturnChange::folds_both_versions)
@@ -107,6 +109,7 @@ pub(super) fn both_versions_change(
                     Some(&*file.data().source)
                 },
                 changed_lines,
+                old_owner,
             )
         })
         .filter(PointerReturnChange::folds_both_versions)
@@ -145,9 +148,9 @@ pub(super) fn bare_owner_call<'a>(operand: &'a str, name: &str) -> Option<&'a st
     let qualifier = path.strip_suffix(name)?;
     let path_only = qualifier.is_empty()
         || (qualifier.ends_with("::")
-            && qualifier
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'));
+            && qualifier.chars().all(|ch| {
+                crate::analysis::name_letter::is_settled_name_letter(ch) || ch == '_' || ch == ':'
+            }));
     operand.get(qualifier.len()..).filter(|_| path_only)
 }
 
@@ -221,7 +224,7 @@ fn names_collapsing_call(masked: &str) -> bool {
     let bytes = masked.as_bytes();
     let mut start = None;
     for (index, byte) in bytes.iter().enumerate() {
-        let word = byte.is_ascii_alphanumeric() || *byte == b'_';
+        let word = (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_';
         match (start, word) {
             (None, true) => start = Some(index),
             (Some(from), false) => {
