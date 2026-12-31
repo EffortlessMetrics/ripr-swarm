@@ -159,14 +159,66 @@ fn turbofish_err_open(text: &str) -> Option<usize> {
 /// Type arguments of other names stay too (`"x".parse::<Error>()` picks the
 /// compared value's type), as do const arguments in braces.
 pub(in crate::analysis) fn compared_value_text(text: &str) -> Option<String> {
+    // One mask for the whole rewrite: every removed or replaced range is
+    // balanced code, so editing the mask alongside the text keeps it the mask
+    // of the text. Each scan resumes where the last rewrite happened instead
+    // of at the start, which kept a long assertion's cost quadratic (#23363).
     let mut current = text.to_string();
-    while let Some((start, end)) = annotation_type_arguments(&current) {
-        current.replace_range(start..end, "");
+    let mut masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let mut from = 0;
+    while let Some(found) = annotation_type_arguments(&current, &masked, from) {
+        count_scanned(found.end.saturating_sub(from));
+        current.replace_range(found.start..found.end, "");
+        masked.replace_range(found.start..found.end, "");
+        from = found.resume();
     }
-    while let Some((start, end, element)) = discarding_projection(&current) {
-        current.replace_range(start..end, &element);
+    count_scanned(masked.len().saturating_sub(from));
+    let mut from = 0;
+    while let Some(found) = discarding_projection(&current, &masked, from) {
+        count_scanned(found.end.saturating_sub(from));
+        let kept = crate::analysis::extract::mask_comments_and_strings(&found.replacement);
+        masked.replace_range(found.start..found.end, &kept);
+        current.replace_range(found.start..found.end, &found.replacement);
+        from = found.resume();
     }
+    count_scanned(masked.len().saturating_sub(from));
     (current != text).then_some(current)
+}
+
+/// One rewrite a scan found: replace `start..end` with `replacement`.
+struct Rewrite {
+    start: usize,
+    end: usize,
+    replacement: String,
+    /// The earliest candidate before `start` that was read and refused for a
+    /// reason this rewrite may change (its own text holds the rewritten
+    /// range). Every other refusal depends only on text the rewrite leaves
+    /// alone, so the next scan need not read it again.
+    retry: Option<usize>,
+}
+
+impl Rewrite {
+    /// Where the next scan starts so that it finds what a scan from the start
+    /// of the rewritten text would find.
+    fn resume(&self) -> usize {
+        self.retry.map_or(self.start, |retry| retry.min(self.start))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes the scans were asked to read on this thread (#23363 work-unit
+    /// regression pin): from each scan's start to the rewrite it found, or to
+    /// the end of the text when it found none.
+    pub(super) static BYTES_SCANNED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+fn count_scanned(bytes: usize) {
+    #[cfg(test)]
+    BYTES_SCANNED.with(|count| count.set(count.get() + bytes));
+    #[cfg(not(test))]
+    let _ = bytes;
 }
 
 /// The byte range (`::<..>` or `<..>`) of the first type argument list that
@@ -174,9 +226,12 @@ pub(in crate::analysis) fn compared_value_text(text: &str) -> Option<String> {
 /// A bare `<` may compare (`Kind::Vec < k`), so it counts only where it
 /// touches a type name that no non-std path qualifies. Either way the list
 /// must read as types.
-fn annotation_type_arguments(text: &str) -> Option<(usize, usize)> {
-    let masked = crate::analysis::extract::mask_comments_and_strings(text);
-    let mut chars = masked.char_indices().peekable();
+fn annotation_type_arguments(text: &str, masked: &str, from: usize) -> Option<Rewrite> {
+    let mut retry = None;
+    let mut chars = masked[from..]
+        .char_indices()
+        .map(|(at, ch)| (from + at, ch))
+        .peekable();
     while let Some((start, ch)) = chars.next() {
         if !continues_identifier(ch) {
             continue;
@@ -209,8 +264,10 @@ fn annotation_type_arguments(text: &str) -> Option<(usize, usize)> {
         let Some(length) = type_argument_length(arguments) else {
             continue;
         };
-        let from = masked.len() - arguments.len();
-        if !reads_as_type_arguments(&text[from..from + length]) {
+        let list = masked.len() - arguments.len();
+        if !reads_as_type_arguments(&text[list..list + length]) {
+            // A list nested in this one may be removed later.
+            retry = retry.or(Some(start));
             continue;
         }
         let after = arguments[length..].trim_start();
@@ -225,7 +282,13 @@ fn annotation_type_arguments(text: &str) -> Option<(usize, usize)> {
             })
         });
         if !constructs_error {
-            return Some((end, masked.len() - after.len()));
+            return Some(Rewrite {
+                start: end,
+                end: masked.len() - after.len(),
+                replacement: String::new(),
+                // The name is read again: what follows it has changed.
+                retry: retry.or(Some(start)),
+            });
         }
     }
     None
@@ -289,12 +352,28 @@ fn type_argument_length(text: &str) -> Option<usize> {
 /// an integer suffix on the index (`[a, b][1usize]`). `S { f: a, g: b }.f`
 /// keeps the named field (#23363). `[a, b].len()` and `.is_empty()` read no
 /// element at all, so the count stands for the literal.
-fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
-    let masked = crate::analysis::extract::mask_comments_and_strings(text);
-    for (open, ch) in masked.char_indices() {
+fn discarding_projection(text: &str, masked: &str, from: usize) -> Option<Rewrite> {
+    // A candidate that has its projection but could not be read (its literal
+    // does not parse as one, or its index is not a number yet) may read once
+    // a projection inside it is rewritten: `[a, b][[c].len()]`.
+    let mut retry: Option<usize> = None;
+    let rewrite = |start, end, replacement, retry| {
+        Some(Rewrite {
+            start,
+            end,
+            replacement,
+            retry,
+        })
+    };
+    for (open, ch) in masked[from..]
+        .char_indices()
+        .map(|(at, ch)| (from + at, ch))
+    {
         if ch == '{' {
-            if let Some(found) = record_field_projection(text, &masked, open) {
-                return Some(found);
+            match record_field_projection(text, masked, open) {
+                RecordField::Kept(start, end, value) => return rewrite(start, end, value, retry),
+                RecordField::Unread(start) => retry = retry.or(Some(start)),
+                RecordField::None => {}
             }
             continue;
         }
@@ -311,7 +390,7 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         if !macro_array && continues_an_expression(before) {
             continue;
         }
-        let Some(close) = closing_bracket(&masked, open) else {
+        let Some(close) = closing_bracket(masked, open) else {
             continue;
         };
         let rest = &masked[close + 1..];
@@ -321,10 +400,12 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
         } else {
             open
         };
-        if ch == '['
-            && let Some((count, used)) = literal_length(text, &masked, open, close)
-        {
-            return Some((start, used, count));
+        if ch == '[' {
+            match literal_length(text, masked, open, close) {
+                Some(Some((count, used))) => return rewrite(start, used, count, retry),
+                Some(None) => retry = retry.or(Some(start)),
+                None => {}
+            }
         }
         let (index, used) = if ch == '(' {
             let Some(field) = trimmed.strip_prefix('.') else {
@@ -345,13 +426,17 @@ fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
                 masked.len() - inner.len() + stop + 1,
             )
         };
-        let Ok(index) = index.parse::<usize>() else {
-            continue;
-        };
-        let Some(element) = literal_element(&text[open..=close], index) else {
-            continue;
-        };
-        return Some((start, used, element));
+        let element = index
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| literal_element(&text[open..=close], index));
+        match element {
+            Some(element) => return rewrite(start, used, element, retry),
+            // A tuple field must be digits to be a projection at all; an
+            // array index may still become a number.
+            None if ch == '[' || !index.is_empty() => retry = retry.or(Some(start)),
+            None => {}
+        }
     }
     None
 }
@@ -386,8 +471,15 @@ fn unsuffixed_index(index: &str) -> &str {
 /// #23363: the element count of the array literal at `open..=close` when
 /// `.len()` or `.is_empty()` is called on it, and the byte offset after that
 /// call. The call reads how many elements there are, never one of them, so
-/// `[Error::Empty].len()` compares `1`. `None` for a repeat (`[x; n]`).
-fn literal_length(text: &str, masked: &str, open: usize, close: usize) -> Option<(String, usize)> {
+/// `[Error::Empty].len()` compares `1`. `None` without the call, and
+/// `Some(None)` when the call is there but the literal is not read (a repeat,
+/// `[x; n]`).
+fn literal_length(
+    text: &str,
+    masked: &str,
+    open: usize,
+    close: usize,
+) -> Option<Option<(String, usize)>> {
     let after = masked[close + 1..]
         .trim_start()
         .strip_prefix('.')?
@@ -401,13 +493,27 @@ fn literal_length(text: &str, masked: &str, open: usize, close: usize) -> Option
         .strip_prefix('(')?
         .trim_start()
         .strip_prefix(')')?;
-    let count = literal_elements(&text[open..=close])?.len();
+    let Some(elements) = literal_elements(&text[open..=close]) else {
+        return Some(None);
+    };
+    let count = elements.len();
     let value = if is_empty {
         (count == 0).to_string()
     } else {
         count.to_string()
     };
-    Some((value, masked.len() - rest.len()))
+    Some(Some((value, masked.len() - rest.len())))
+}
+
+/// What [`record_field_projection`] read at one brace.
+enum RecordField {
+    /// No struct literal with a field read here.
+    None,
+    /// A `Path { .. }.field` spelling starting at this offset that could not
+    /// be read as written.
+    Unread(usize),
+    /// The byte range of the projection and the field value it keeps.
+    Kept(usize, usize, String),
 }
 
 /// #23363: the `Path { f: a, g: b }.f` projection whose brace opens at
@@ -415,13 +521,20 @@ fn literal_length(text: &str, masked: &str, open: usize, close: usize) -> Option
 /// value it keeps. The parser reads the literal, so a block (`else { b }.n`)
 /// or a match body is never one. `None` when the field is not written out
 /// (a `..base` supplies it), or when `.f(` calls a method.
-fn record_field_projection(
-    text: &str,
-    masked: &str,
-    open: usize,
-) -> Option<(usize, usize, String)> {
-    use ra_ap_syntax::{AstNode, ast};
+fn record_field_projection(text: &str, masked: &str, open: usize) -> RecordField {
+    let Some((start, close, end, name)) = record_field_spelling(masked, open) else {
+        return RecordField::None;
+    };
+    match record_field_value(&text[start..=close], name) {
+        Some(value) => RecordField::Kept(start, end, value),
+        None => RecordField::Unread(start),
+    }
+}
 
+/// The spelling half of [`record_field_projection`]: the start of the struct
+/// path, the closing brace, the end of the field name and the name, read from
+/// the mask alone.
+fn record_field_spelling(masked: &str, open: usize) -> Option<(usize, usize, usize, &str)> {
     let before = masked[..open].trim_end();
     if !before.ends_with(continues_identifier) {
         return None;
@@ -457,7 +570,14 @@ fn record_field_projection(
     if name.is_empty() || after.starts_with('#') || after.trim_start().starts_with(['(', ':']) {
         return None;
     }
-    let literal = &text[start..=close];
+    Some((start, close, masked.len() - after.len(), name))
+}
+
+/// The value half of [`record_field_projection`]: the written value of field
+/// `name` in the struct literal `literal`, as the parser reads it.
+fn record_field_value(literal: &str, name: &str) -> Option<String> {
+    use ra_ap_syntax::{AstNode, ast};
+
     if literal.contains("#[") {
         return None;
     }
@@ -473,13 +593,12 @@ fn record_field_projection(
         return None;
     };
     let mut fields = record.record_expr_field_list()?.fields();
-    let value = fields.find_map(|field| {
+    fields.find_map(|field| {
         (field.field_name()?.text() == name).then(|| match field.expr() {
             Some(expr) => expr.syntax().text().to_string(),
             None => name.to_string(),
         })
-    })?;
-    Some((start, masked.len() - after.len(), value))
+    })
 }
 
 /// The byte offset of the bracket that closes the one at `open`.
