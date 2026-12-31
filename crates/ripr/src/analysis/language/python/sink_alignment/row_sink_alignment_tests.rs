@@ -27,7 +27,6 @@ fn row_align_owner(name: &str) -> PythonOwner {
         star_exported: false,
         ambiguous_src_modules: Vec::new(),
         test_local_shadows: Vec::new(),
-        quiet_imports: Vec::new(),
         rival_definition_modules: Default::default(),
         used_otherwise: false,
         used_beyond_raises: false,

@@ -1830,18 +1830,12 @@ literals: `[SHARED]` may be an object of the changed class. The credit stays,
 too, when running the other class's method may run code of another file of the
 project that may lead to the changed class. That is a name such a file supplies,
 used by the method, by what it calls in its class or file, by a dunder method or
-by a decorator or metaclass. An imported function is no such name when it, and
-all it calls through further imports, can be read and uses no name of the changed
-file, no method of the changed name and no value that another place may supply
-(`format_filename` of click's `utils.py`). Such a value is a module or class name
-bound to `None`, a list, dict or set, empty or not, or the result of a call other
-than a known fixed one (`CURRENT = ContextVar("current")`, but not
+by a decorator or metaclass. So is
+a module or class name that another place may supply a value for: one bound to
+`None`, a list, dict or set, empty or not, or the result of a call other than a
+known fixed one (`CURRENT = ContextVar("current")`, but not
 `WORD = re.compile("q")`), a name some function rebinds with `global`, and a
-function under `@singledispatch`. A field that is set to a call of a plain name
-with no argument but literals
-(`self.show_color = resolve_color_default()`) does not count when nothing the
-method runs reads the field, and every base of the class is in the file or a
-builtin without fields of its own (`Exception`, not `OSError`).
+function under `@singledispatch`.
 The credit stays as well when the file writes the method as an attribute.
 
 The two owner-name branches and the `alias` branch read the name only in

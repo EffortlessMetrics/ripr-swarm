@@ -40,7 +40,6 @@ pub(super) use raise_arguments::same_class_raise_argument_edit;
 mod route_json;
 use route_json::{ResponseRead, json_equivalent_keys, reads_response_json};
 mod stranger_method;
-pub(super) use stranger_method::mark_quiet_imports;
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
 /// coverage is that a strong oracle credits `exposed` only when it *observes the
 /// changed sink*, not merely reaches the owner. This carries which token

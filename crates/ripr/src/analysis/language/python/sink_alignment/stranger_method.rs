@@ -20,7 +20,7 @@
 //!   not descend from the changed one, and neither its body nor its bases lead
 //!   to the changed class, to a table the file puts it in, or hand the call on
 //!   to an object they were given; nor does the method run code of another
-//!   file that may lead there ([`way_out`], [`quiet_imports`]);
+//!   file that may lead there ([`way_out`]);
 //! - in the test, every use of the method's name runs on such a class, the
 //!   assertion reads nothing but those results and literals, and the changed
 //!   class, a subclass of it or a function that uses it is not named. The other
@@ -39,14 +39,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 mod handed_later;
-mod quiet_imports;
-#[cfg(test)]
-mod quiet_imports_tests;
 mod refilled;
-mod unread_field;
 mod way_out;
-
-pub(in crate::analysis::language::python) use quiet_imports::mark_quiet_imports;
 
 /// Builtins that may run any method by name.
 const DISPATCHES: [&str; 9] = [
@@ -191,9 +185,7 @@ impl OwnerFile {
             })
             .filter(|name| {
                 let chain = chain_of(name, &ancestors, &classes);
-                way_out.of_class(&chain).is_some_and(|names| {
-                    names.iter().all(|name| owner.quiet_imports.contains(name))
-                })
+                !way_out.may_leave(&chain)
             })
             .map(|name| (*name).to_string())
             .collect();

@@ -8,16 +8,13 @@
 //!         return src.other.legacy()     # runs `NoOption(..).format_message()`
 //! ```
 //!
-//! A name an import binds may run the changed method, unless
-//! [`super::quiet_imports`] has read the function it stands for. Neither is it
-//! known which method runs once something replaces it on the object or on the
-//! class.
+//! A name an import binds may run the changed method. Neither is it known which
+//! method runs once something replaces it on the object or on the class.
 
 use super::super::super::call_failure::builtin;
 use super::super::super::module_constants::{visit_statement_exprs, visit_statements, walk_expr};
 use super::super::super::module_value::names_stdlib_module;
 use super::refilled::may_be_refilled;
-use super::unread_field::{FieldReads, all_readers_show, is_loaded, locals_of, stored_field};
 use super::{defined, methods_named};
 use rustpython_parser::ast::{self, Expr, ExprContext, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
@@ -133,19 +130,27 @@ impl<'a> WayOut<'a> {
         }
     }
 
-    /// The imported names that running the method on an object of the class may
-    /// use, or `None` when it may run code that no name leads to. `chain` is the
-    /// class and those of its bases the file has.
-    pub(super) fn of_class(&self, chain: &[&'a ast::StmtClassDef]) -> Option<BTreeSet<String>> {
-        // What a field is set to counts once something reads the field.
-        let mut read = FieldReads::default();
-        loop {
-            let walk = self.finish(self.class_walk(chain), chain, &read)?;
-            if !walk.skipped.iter().any(|field| walk.reads.hold(field)) {
-                return Some(walk.foreign);
+    /// Whether running the method on an object of the class may run code of
+    /// another file, or code that no name leads to. `chain` is the class and
+    /// those of its bases the file has.
+    pub(super) fn may_leave(&self, chain: &[&'a ast::StmtClassDef]) -> bool {
+        let mut walk = self.class_walk(chain);
+        while let Some(statement) = walk.pending.pop() {
+            if walk.lost {
+                return true;
             }
-            read = walk.reads;
+            running_exprs(std::slice::from_ref(statement), &mut |expr| {
+                self.expr(expr, &mut walk, chain);
+            });
         }
+        // `views = {}` in the class body, read as `self.views[name]`.
+        let refilled = chain.iter().flat_map(|class| &class.body).any(|part| {
+            may_be_refilled(part)
+                && defined(part)
+                    .iter()
+                    .any(|name| walk.attributes.contains(name))
+        });
+        walk.lost || self.lost || refilled
     }
 
     fn class_walk(&self, chain: &[&'a ast::StmtClassDef]) -> Walk<'a> {
@@ -188,76 +193,15 @@ impl<'a> WayOut<'a> {
         walk
     }
 
-    /// The same for a call of the file's function `name`; `None` as well when
-    /// the name is no plain function, or runs the method on any object.
-    pub(super) fn of_function(&self, name: &str) -> Option<BTreeSet<String>> {
-        let parts = self.parts.get(name)?;
-        let functions = parts
-            .iter()
-            .all(|part| matches!(part, Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_)));
-        if !functions {
-            return None;
-        }
-        let mut walk = Walk::default();
-        self.name(name, &mut walk);
-        let walk = self.finish(walk, &[], &FieldReads::default())?;
-        Some(walk.foreign)
-    }
-
-    fn finish(
-        &self,
-        mut walk: Walk<'a>,
-        chain: &[&'a ast::StmtClassDef],
-        read: &FieldReads,
-    ) -> Option<Walk<'a>> {
-        let shown = all_readers_show(chain, |name| self.parts.contains_key(name));
-        while let Some(statement) = walk.pending.pop() {
-            if walk.lost {
-                return None;
-            }
-            let mut skipped = BTreeSet::new();
-            // An object of another class may be handed on, and read elsewhere.
-            let mut locals = match statement {
-                Stmt::FunctionDef(function) if shown => Some(locals_of(function)),
-                _ => None,
-            };
-            let statement = std::slice::from_ref(statement);
-            visit_statements(statement, &mut |inner| {
-                if matches!(inner, Stmt::ClassDef(_)) {
-                    locals = None;
-                }
-            });
-            let mut skip = |inner: &Stmt| {
-                let field = locals
-                    .as_ref()
-                    .and_then(|locals| stored_field(inner, chain, locals))
-                    .filter(|field| !read.hold(field));
-                skipped.extend(field.map(str::to_string));
-                field.is_some()
-            };
-            running_exprs_but(statement, &mut skip, &mut |expr| {
-                walk.reads.note(expr);
-                self.expr(expr, &mut walk, chain);
-            });
-            walk.skipped.append(&mut skipped);
-        }
-        // `views = {}` in the class body, read as `self.views[name]`.
-        let refilled = chain.iter().flat_map(|class| &class.body).any(|part| {
-            may_be_refilled(part)
-                && defined(part)
-                    .iter()
-                    .any(|name| walk.attributes.contains(name))
-        });
-        (!walk.lost && !self.lost && !refilled).then_some(walk)
-    }
-
     fn expr(&self, expr: &Expr, walk: &mut Walk<'a>, chain: &[&'a ast::StmtClassDef]) {
         match expr {
             // `INT = IntParamType()` binds `INT` and reads nothing of it.
-            Expr::Name(name) if is_loaded(name) => self.name(name.id.as_str(), walk),
+            Expr::Name(name) if matches!(name.ctx, ExprContext::Load) => {
+                self.name(name.id.as_str(), walk);
+            }
             Expr::Attribute(attribute) => {
                 let name = attribute.attr.as_str();
-                walk.lost |= HIDDEN.contains(&name) || chain.is_empty() && name == self.method;
+                walk.lost |= HIDDEN.contains(&name);
                 if walk.attributes.insert(name.to_string()) {
                     walk.pending
                         .extend(chain.iter().flat_map(|class| methods_named(class, name)));
@@ -271,9 +215,7 @@ impl<'a> WayOut<'a> {
         if !walk.names.insert(name.to_string()) {
             return;
         }
-        if self.foreign.contains(name) {
-            walk.foreign.insert(name.to_string());
-        }
+        walk.lost |= self.foreign.contains(name);
         match self.parts.get(name) {
             Some(parts) => {
                 walk.lost |=
@@ -291,15 +233,11 @@ struct Walk<'a> {
     pending: Vec<&'a Stmt>,
     names: BTreeSet<String>,
     attributes: BTreeSet<String>,
-    foreign: BTreeSet<String>,
-    reads: FieldReads,
-    /// Fields whose value is not looked at, because nothing read them so far.
-    skipped: BTreeSet<String>,
     lost: bool,
 }
 
 /// Whether `module` is a standard module that leads nowhere else.
-pub(super) fn standard(module: &str) -> bool {
+fn standard(module: &str) -> bool {
     names_stdlib_module(module) && !FINDERS.contains(&module.split('.').next().unwrap_or_default())
 }
 
@@ -328,17 +266,7 @@ fn text(expr: &Expr) -> Option<&str> {
 /// Every expression that running the statements may read: annotations are left
 /// out, and the class an `except` names is read.
 fn running_exprs(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
-    running_exprs_but(statements, &mut |_| false, visit);
-}
-
-/// The same without the statements that `skip` names.
-fn running_exprs_but(
-    statements: &[Stmt],
-    skip: &mut impl FnMut(&Stmt) -> bool,
-    visit: &mut impl FnMut(&Expr),
-) {
     visit_statements(statements, &mut |statement| match statement {
-        skipped if skip(skipped) => {}
         Stmt::FunctionDef(function) => {
             heads(&function.decorator_list, &function.args, visit);
         }
