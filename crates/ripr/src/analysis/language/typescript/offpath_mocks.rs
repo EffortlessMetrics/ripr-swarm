@@ -190,6 +190,70 @@ pub(crate) fn add_inherited_owner_mocks(
     }
 }
 
+/// The import specifiers of the owner's file that can bring one of the mocked
+/// modules in `mock_paths` with them (#21731), or `None` when that cannot be
+/// told: a specifier that is unread or not resolved, the owner's own module, or
+/// a module that imports it, which is then the test's route to the owner.
+///
+/// A mocked package can sit below any import, so every specifier carries it. A
+/// mocked workspace module is carried by an import that is it, that reaches
+/// it, or whose closure cannot be read; a package cannot reach it.
+pub(crate) fn mock_carriers(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    mock_paths: &[String],
+    inputs: &ModuleGraphInputs<'_>,
+) -> Option<Vec<String>> {
+    let graph = ModuleGraph::new(inputs);
+    let owner_module = normalized_module_path(&owner.file);
+    let source = graph.sources.get(&normalized_path(&owner.file))?;
+    if has_computed_module_load(source) {
+        return None;
+    }
+    let specifiers = import_specifiers(source);
+    let mut mocks: HashSet<(&Path, &str)> = HashSet::new();
+    for candidate in candidates {
+        for mock in &candidate.test.mocks_in_file {
+            if mock_paths.iter().any(|kept| kept == mock.specifier()) {
+                mocks.insert((candidate.test.file.as_path(), mock.specifier()));
+            }
+        }
+    }
+    let mut carriers: Vec<String> = Vec::new();
+    for (test_file, mock) in mocks {
+        if mock == UNRESOLVED_MOCK_SPECIFIER {
+            return None;
+        }
+        let mocked = match graph.resolve(test_file, mock) {
+            Edge::Module(mocked) => mocked,
+            // A relative path that names no file this run read.
+            Edge::Outside if is_relative_specifier(mock) => return None,
+            Edge::Outside => return Some(specifiers),
+            Edge::Opaque(text) if graph.may_be_workspace(&text) => return None,
+            Edge::Opaque(_) => return Some(specifiers),
+        };
+        if mocked == owner_module || graph.reaches(&mocked, &owner_module) != Reach::No {
+            return None;
+        }
+        for specifier in &specifiers {
+            let carries = match graph.resolve(&owner.file, specifier) {
+                Edge::Module(module) => {
+                    module == mocked || graph.reaches(&module, &mocked) != Reach::No
+                }
+                Edge::Outside => false,
+                Edge::Opaque(text) => {
+                    graph.may_be_workspace(&text)
+                        || unresolved_specifier_tail_matches(&text, &mocked)
+                }
+            };
+            if carries && !carriers.contains(specifier) {
+                carriers.push(specifier.clone());
+            }
+        }
+    }
+    Some(carriers)
+}
+
 /// `true` only when `mock`, declared in `test_file`, is shown to name a
 /// workspace module off the owner's path or a marker package.
 fn mock_is_off_owner_path(
@@ -325,6 +389,15 @@ impl<'a> ModuleGraph<'a> {
             && !matches!(self.resolve(importer, specifier), Edge::Module(_))
     }
 
+    /// An unresolved specifier that may still name workspace code, not a
+    /// package.
+    fn may_be_workspace(&self, specifier: &str) -> bool {
+        is_relative_specifier(specifier)
+            || specifier.contains('*')
+            || alias_like(specifier)
+            || !self.inputs.aliases_modeled
+    }
+
     /// Whether `from`'s import closure reaches `target`.
     fn reaches(&self, from: &str, target: &str) -> Reach {
         let mut seen: HashSet<String> = HashSet::from([from.to_string()]);
@@ -354,10 +427,7 @@ impl<'a> ModuleGraph<'a> {
                     }
                     Edge::Outside => {}
                     Edge::Opaque(text) => {
-                        if is_relative_specifier(&text)
-                            || text.contains('*')
-                            || alias_like(&text)
-                            || !self.inputs.aliases_modeled
+                        if self.may_be_workspace(&text)
                             || unresolved_specifier_tail_matches(&text, target)
                         {
                             return Reach::Unknown;

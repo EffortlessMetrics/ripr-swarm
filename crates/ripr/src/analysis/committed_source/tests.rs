@@ -120,10 +120,16 @@ fn clean_tree_needs_no_overlay() -> Result<(), String> {
     let repo = fixture_root("clean")?;
     write(&repo.0, "src/lib.rs", "pub fn one() -> u8 { 1 }\n")?;
     commit_all(&repo.0, "base")?;
-    // An untracked file no adapter reads cannot change the analysis.
-    write(&repo.0, "notes.txt", "scratch\n")?;
     let overlay = probe(&repo.0, DEADLINE)?;
     assert!(overlay.is_none(), "clean tree: {overlay:?}");
+    // An untracked file no adapter reads changes the analysis only as the
+    // target of an `include!` (#21828), so the overlay keeps its name and
+    // nothing else.
+    write(&repo.0, "notes.txt", "scratch\n")?;
+    let overlay = probe(&repo.0, DEADLINE)?.ok_or("the untracked name is kept")?;
+    assert!(!overlay.differs_in_analyzed_inputs(), "{overlay:?}");
+    assert_eq!(overlay.unrouted.keys().collect::<Vec<_>>(), ["notes.txt"]);
+    assert_eq!(overlay.dirty_paths().count(), 0, "{overlay:?}");
     Ok(())
 }
 
@@ -1927,6 +1933,61 @@ fn head_presence_of_unchanged_paths_reads_the_committed_listing() -> Result<(), 
             }
         });
     }
+    Ok(())
+}
+
+/// #21828: an unrouted dirty path is known by name, read at `HEAD` on
+/// demand, and kept out of the disclosed dirty set.
+#[test]
+fn unrouted_dirty_paths_read_head_without_being_disclosed() -> Result<(), String> {
+    let repo = fixture_root("unrouted")?;
+    let root = &repo.0;
+    write(root, "src/tw.in", "head")?;
+    commit_all(root, "fragment")?;
+    write(root, "src/tw.in", "edited")?;
+    write(root, "src/new.in", "untracked")?;
+    let overlay = probe(root, DEADLINE)
+        .map_err(|error| error.to_string())?
+        .ok_or("an edited fragment must install an overlay")?;
+    assert_eq!(overlay.dirty_paths().count(), 0);
+    assert!(overlay.untracked_source_paths().is_empty());
+    assert!(!overlay.differs_in_analyzed_inputs());
+    with_overlay(Some(Arc::new(overlay)), || {
+        let read = |path: &str| read_include_fragment(root, Path::new(path), 64);
+        assert_eq!(read("src/tw.in"), FragmentRead::Bytes(b"head".to_vec()));
+        assert_eq!(read("src/new.in"), FragmentRead::RefusedAtHead);
+        assert_eq!(read("src/missing.in"), FragmentRead::Unread);
+        assert_eq!(
+            read_include_fragment(root, Path::new("src/tw.in"), 3),
+            FragmentRead::Unread
+        );
+        assert!(!unsupported_head_object(root, Path::new("src/new.in")));
+    });
+    Ok(())
+}
+
+/// #21828: when git cannot read `HEAD`, the path is refused with the reason,
+/// never read from the working tree or reported absent.
+#[test]
+fn an_unreadable_unrouted_head_is_an_error() -> Result<(), String> {
+    let repo = fixture_root("unrouted-unread")?;
+    let root = &repo.0;
+    write(root, "src/tw.in", "edited")?;
+    let mut overlay = CommittedSourceOverlay::from_entries(root, []);
+    let unread = OnceLock::new();
+    unread
+        .set(UnroutedHead::Unread("no answer".to_string()))
+        .map_err(|_already_set| "fresh cell".to_string())?;
+    overlay.unrouted.insert("src/tw.in".to_string(), unread);
+    with_overlay(Some(Arc::new(overlay)), || {
+        let path = Path::new("src/tw.in");
+        assert_eq!(read_source_bytes(root, path).ok(), None);
+        assert!(unsupported_head_object(root, path));
+        assert_eq!(
+            read_include_fragment(root, path, 64),
+            FragmentRead::RefusedAtHead
+        );
+    });
     Ok(())
 }
 

@@ -63,14 +63,18 @@ impl Repo {
         }
     }
 
-    fn check(&self, args: &[&str]) -> Result<String, String> {
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+    fn run(&self, args: &[&str]) -> Result<std::process::Output, String> {
+        Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&self.0)
             .env("RIPR_QUIET", "1")
             .arg("check")
             .args(args)
             .output()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())
+    }
+
+    fn check(&self, args: &[&str]) -> Result<String, String> {
+        let output = self.run(args)?;
         if output.status.code() != Some(0) {
             return Err(format!(
                 "check must complete: {:?}\n{}",
@@ -322,4 +326,221 @@ fn mod_line_removal_without_a_deletion_keeps_the_plain_all_clear() -> Result<(),
         "::notice title=ripr::No static exposure findings found\n",
         true,
     )
+}
+
+/// The `deleted_source_files` records of a `--format json` run.
+fn deleted_records(json: &str) -> Result<Vec<serde_json::Value>, String> {
+    let json: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    Ok(json["analysis_outcome"]["outcome"]["limitations"]
+        .as_array()
+        .ok_or_else(|| format!("no limitations array: {json}"))?
+        .iter()
+        .filter(|item| item["kind"] == "deleted_source_files")
+        .cloned()
+        .collect())
+}
+
+/// A function with a test, and an edit of it that leaves a finding.
+const TESTED: &str = "pub fn one(x: i32) -> bool {\n    x > 1\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n        assert!(super::one(5));\n    }\n}\n";
+
+fn repo_with_readme() -> Result<Repo, String> {
+    let repo = Repo::create()?;
+    repo.write("src/lib.rs", TESTED)?;
+    repo.write("README.md", "hello\n")?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "readme and test"])?;
+    Ok(repo)
+}
+
+/// #21609: a deletion outside `--path`, or removed by `--exclude`, is a file
+/// the operator left out. It takes the refusal a modified file takes and is
+/// never named as unanalyzed behavior.
+#[test]
+fn a_deletion_outside_the_requested_scope_takes_the_scope_refusal() -> Result<(), String> {
+    let repo = repo_with_readme()?;
+    repo.git(&["rm", "-q", "src/old.rs"])?;
+    for scope in [
+        ["--path", "src/lib.rs"],
+        ["--exclude", "src/old.rs"],
+        ["--path", "src/OLD.rs"],
+    ] {
+        let output = repo.run(&scope)?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        if output.status.success() {
+            return Err(format!("{scope:?} must refuse:\n{text}"));
+        }
+        require(&text, "scope_filter_matched_nothing", true)?;
+        require(
+            &text,
+            "left none of the 1 changed file(s) in scope (src/old.rs)",
+            true,
+        )?;
+        require(&text, "deleted behavior", false)?;
+        require(&text, "no changed tracked files", false)?;
+        require(
+            &text,
+            "differs only in letter case from src/old.rs",
+            scope[1] == "src/OLD.rs",
+        )?;
+    }
+    // Control: a scope that holds the deletion still names it, also when
+    // another changed file is left out.
+    repo.write("src/lib.rs", &TESTED.replace("x > 1", "x >= 1"))?;
+    let human = repo.check(&["--path", "src/old.rs"])?;
+    require(&human, DELETED_FACT, true)?;
+    require(&human, "Scope note: 1 changed file(s) were outside", true)?;
+    // The same scope over a patch file: a well-formed diff, never garbage.
+    let patch = "diff --git a/src/old.rs b/src/old.rs\ndeleted file mode 100644\n--- a/src/old.rs\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-pub fn two() -> i32 {\n-    2\n-}\ndiff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    x > 1\n+    x >= 1\n";
+    repo.write("change.patch", patch)?;
+    let output = repo.run(&["--diff", "change.patch", "--path", "src/old.rs"])?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    require(&stderr, "ripr: diff deleted 1 file(s) (src/old.rs)", true)?;
+    require(&stderr, "valid unified diff", false)
+}
+
+/// #21609: beside an in-scope edit, a deletion outside `--path` is counted in
+/// the requested-scope note and carries no deletion record.
+#[test]
+fn an_out_of_scope_deletion_beside_an_edit_joins_the_scope_note() -> Result<(), String> {
+    let repo = repo_with_readme()?;
+    repo.git(&["rm", "-q", "src/old.rs"])?;
+    repo.write("src/lib.rs", &TESTED.replace("x > 1", "x >= 1"))?;
+    let scope = ["--path", "src/lib.rs", "--format"];
+    let json = repo.check(&[&scope[..], &["json"]].concat())?;
+    if !deleted_records(&json)?.is_empty() {
+        return Err(format!("an out-of-scope deletion was recorded:\n{json}"));
+    }
+    require(
+        &json,
+        "1 changed file(s) were outside the requested scope",
+        true,
+    )?;
+    let agent = repo.check(&[&scope[..], &["agent"]].concat())?;
+    require(&agent, "scope_note=1 file(s) left out", true)?;
+    require(&agent, "note=deleted_source_files", false)
+}
+
+/// #21609: a deleted file no adapter routes held no behavior. It is reported
+/// like a modified one, and never as "nothing changed".
+#[test]
+fn a_deleted_readme_is_not_described_as_removed_behavior() -> Result<(), String> {
+    let repo = repo_with_readme()?;
+    repo.git(&["rm", "-q", "README.md"])?;
+    let output = repo.run(&[])?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    require(
+        &stderr,
+        "ripr: diff contained 1 non-source file(s) (.md). Nothing was analyzed",
+        true,
+    )?;
+    require(&stderr, "diff deleted", false)?;
+    let human = repo.check(&[])?;
+    require(
+        &human,
+        "Nothing to check: no changed source file in a language ripr analyzes was available",
+        true,
+    )?;
+    require(
+        &human,
+        "against `main`, the diff deleted 1 non-source file(s), first `README.md`",
+        true,
+    )?;
+    for forbidden in [
+        "deleted behavior",
+        "no changed tracked files",
+        "deleted files are not analyzed",
+    ] {
+        require(&human, forbidden, false)?;
+    }
+    let explicit = repo.check(&["--base", "main", "--format", "json"])?;
+    require(&explicit, "deleted_files_not_analyzed", false)?;
+    let github = repo.check(&["--base", "main", "--format", "github"])?;
+    require(&github, "No changed source was analyzed", true)?;
+    require(&github, "valid unified diff", false)?;
+    // Beside deleted source, only the source file is named as behavior.
+    repo.git(&["rm", "-q", "src/old.rs"])?;
+    require(&repo.check(&[])?, DELETED_FACT, true)
+}
+
+/// Control for the test above: beside a code change, a deleted README adds
+/// nothing, as a modified README adds nothing.
+#[test]
+fn a_deleted_readme_beside_a_code_change_adds_no_record() -> Result<(), String> {
+    let repo = repo_with_readme()?;
+    repo.git(&["rm", "-q", "README.md"])?;
+    repo.write("src/lib.rs", &format!("// comment\n{TESTED}"))?;
+    let human = repo.check(&[])?;
+    require(&human, "removed behavior", false)?;
+    let json = repo.check(&["--format", "json"])?;
+    if !deleted_records(&json)?.is_empty() {
+        return Err(format!("a deleted README was recorded as source:\n{json}"));
+    }
+    require(
+        &repo.check(&["--format", "agent"])?,
+        "deleted_source_files",
+        false,
+    )
+}
+
+/// #21609: deleted source beside other changes is carried by JSON and by one
+/// agent `note=` line, with findings and without. The outcome stays complete
+/// and the findings are unchanged; a language ripr does not analyze counts.
+#[test]
+fn deleted_source_beside_a_change_is_carried_in_json_and_agent() -> Result<(), String> {
+    for (edit, has_findings) in [
+        (TESTED.replace("x > 1", "x >= 1"), true),
+        (format!("// comment\n{TESTED}"), false),
+    ] {
+        let repo = repo_with_readme()?;
+        repo.write("tool.go", "package main\n")?;
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "go"])?;
+        repo.write("src/lib.rs", &edit)?;
+        let before: serde_json::Value =
+            serde_json::from_str(&repo.check(&["--format", "json"])?).map_err(|e| e.to_string())?;
+        repo.git(&["rm", "-q", "src/old.rs", "README.md", "tool.go"])?;
+        let text = repo.check(&["--format", "json"])?;
+        let after: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let records = deleted_records(&text)?;
+        assert_eq!(records.len(), 1, "{text}");
+        assert_eq!(records[0]["affected_items"], 2, "{text}");
+        assert_eq!(
+            records[0]["bounded_detail"],
+            "deleted source not analyzed (2 files): src/old.rs, tool.go"
+        );
+        assert_eq!(after["analysis_outcome"]["analysis_complete"], true);
+        assert_eq!(after["findings"], before["findings"], "{text}");
+        assert_eq!(
+            after["findings"].as_array().is_some_and(|f| !f.is_empty()),
+            has_findings,
+            "{text}"
+        );
+        let agent = repo.check(&["--format", "agent"])?;
+        assert_eq!(
+            agent.matches("\nnote=deleted_source_files|").count(),
+            1,
+            "{agent}"
+        );
+        require(&agent, "done=no changed behavior found in scope", false)?;
+    }
+    Ok(())
+}
+
+/// Control: a deletion-only diff is `no_scope`; its scope disclosure already
+/// names the file, so it gains no second record.
+#[test]
+fn a_deletion_only_diff_gains_no_deletion_record() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.git(&["rm", "-q", "src/old.rs"])?;
+    let json = repo.check(&["--format", "json"])?;
+    require(&json, DELETED_FACT, true)?;
+    if deleted_records(&json)?.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("unexpected deletion record:\n{json}"))
+    }
 }

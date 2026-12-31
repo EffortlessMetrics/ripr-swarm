@@ -15,6 +15,9 @@
 //! that do not exist at `HEAD` (a staged or untracked new file) as absent,
 //! so source and test evidence alike reflect `HEAD`.
 //! Clean paths still read the working tree, which equals `HEAD` for them.
+//! A dirty path no adapter routes is remembered by name and its `HEAD` blob is
+//! loaded on the first read, so an `include!`d `table.in` follows the same rule
+//! without every edited document being loaded.
 //!
 //! The overlay is scoped to the calling thread, mirroring
 //! [`super::cancellation`]: reads on other threads (for example rayon
@@ -56,6 +59,14 @@ pub(crate) struct CommittedSourceOverlay {
     /// path is not a regular file at `HEAD` (absent, symlink, or gitlink).
     entries: BTreeMap<String, Option<Vec<u8>>>,
     unsupported_head: BTreeSet<String>,
+    /// Dirty paths no adapter routes (`tests/table.in`, `README.md`): tracked
+    /// edits and untracked files. Any of them may be the target of an
+    /// `include!` or `#[path]`, which is known only after indexing, so the
+    /// probe keeps the names and `HEAD` is read when a reader asks (#21828).
+    /// They stay out of [`Self::dirty_paths`] and every disclosure.
+    unrouted: BTreeMap<String, OnceLock<UnroutedHead>>,
+    /// Bound on each `HEAD` read made for `unrouted`.
+    deadline: Option<Duration>,
     /// Git-ignored paths an adapter routes, and git-ignored directories.
     /// Neither exists at `HEAD`, but discovery walks the disk without
     /// `.gitignore`, so both read as absent unless tracked.
@@ -86,6 +97,17 @@ pub(crate) struct CommittedSourceOverlay {
     /// The committed Cargo inputs laid out for `cargo metadata` (#21936), made
     /// on first use. `None` inside the cell means they could not be.
     head_cargo_root: OnceLock<Option<Arc<HeadCargoRoot>>>,
+}
+
+/// What `HEAD` holds at one unrouted dirty path.
+#[derive(Debug)]
+enum UnroutedHead {
+    Blob(Vec<u8>),
+    Absent,
+    /// A symlink, gitlink or directory.
+    Unsupported,
+    /// Git could not answer; the message says why.
+    Unread(String),
 }
 
 #[derive(Debug, Default)]
@@ -220,6 +242,8 @@ impl CommittedSourceOverlay {
             #[cfg(feature = "lang-typescript")]
             superproject_unverified: false,
             unsupported_head: BTreeSet::new(),
+            unrouted: BTreeMap::new(),
+            deadline: None,
             entries: entries
                 .into_iter()
                 .map(|(path, bytes)| (path.to_string(), bytes.map(<[u8]>::to_vec)))
@@ -250,6 +274,30 @@ impl CommittedSourceOverlay {
             // listing asks about this path alone, as before the listing.
             None => regular_file_at_head_by_path(&self.root, key),
         }
+    }
+
+    /// What `HEAD` holds at the unrouted dirty path `key`, read once; `None`
+    /// when `key` is not such a path.
+    fn unrouted_head(&self, key: &str) -> Option<&UnroutedHead> {
+        self.unrouted
+            .get(key)
+            .map(|head| head.get_or_init(|| read_unrouted_head(&self.root, key, self.deadline)))
+    }
+
+    /// Whether the overlay holds anything besides the names of unrouted dirty
+    /// paths.
+    #[cfg(any(test, feature = "lang-python"))]
+    fn differs_in_analyzed_inputs(&self) -> bool {
+        #[cfg(any(test, feature = "lang-typescript"))]
+        let parent_config = self.parent_snapshot_config_changed;
+        #[cfg(not(any(test, feature = "lang-typescript")))]
+        let parent_config = false;
+        parent_config
+            || !self.entries.is_empty()
+            || !self.ignored.files.is_empty()
+            || !self.ignored.directories.is_empty()
+            || !self.ignored.nested_repositories.is_empty()
+            || !self.snapshot_inputs.is_empty()
     }
 
     /// Whether `HEAD` holds a file below the directory `key`; true when git
@@ -327,7 +375,15 @@ impl CommittedSourceOverlay {
         };
         match self.entries.get(&key) {
             None if self.ignored.contains(&key) => CommittedSourceRead::AbsentAtHead,
-            None => CommittedSourceRead::Worktree,
+            None => match self.unrouted_head(&key) {
+                None => CommittedSourceRead::Worktree,
+                Some(UnroutedHead::Blob(bytes)) => CommittedSourceRead::Committed(bytes.clone()),
+                // An unread path is refused too; `unsupported_head_object`
+                // tells it from an absence.
+                Some(
+                    UnroutedHead::Absent | UnroutedHead::Unsupported | UnroutedHead::Unread(_),
+                ) => CommittedSourceRead::AbsentAtHead,
+            },
             Some(Some(bytes)) => CommittedSourceRead::Committed(bytes.clone()),
             Some(None) => CommittedSourceRead::AbsentAtHead,
         }
@@ -402,6 +458,14 @@ pub(crate) fn with_overlay<T>(
 /// which then installs it with [`with_overlay`].
 pub(crate) fn current_overlay() -> Option<Arc<CommittedSourceOverlay>> {
     CURRENT_OVERLAY.with(|slot| slot.borrow().clone())
+}
+
+/// Whether the installed overlay records more than unrouted dirty names. A
+/// reading that stands down under any overlay asks this instead, so an edited
+/// README does not change its answer.
+#[cfg(any(test, feature = "lang-python"))]
+pub(crate) fn overlay_differs_in_analyzed_inputs() -> bool {
+    current_overlay().is_some_and(|overlay| overlay.differs_in_analyzed_inputs())
 }
 
 /// One entry of a directory at the analysed snapshot, with the methods of
@@ -816,6 +880,105 @@ pub(crate) fn read_source_bytes(root: &Path, relative: &Path) -> std::io::Result
     })
 }
 
+/// The text source an `include!` of `relative` pastes.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum FragmentRead {
+    /// The bytes the analyzed snapshot holds.
+    Bytes(Vec<u8>),
+    /// The working tree holds an uncommitted file there, and `HEAD` holds no
+    /// regular file or could not be read: its text is unknown.
+    RefusedAtHead,
+    /// Missing, outside the repository, not a regular file or over `limit`.
+    Unread,
+}
+
+/// Read the `include!` target `root.join(relative)` from the analyzed
+/// snapshot: `HEAD` for a dirty path under a committed-history diff, whatever
+/// its extension (#21828), and the working tree otherwise. A link is followed
+/// inside the repository only, and the file it names is looked up under its
+/// own path, since that is the path Git reports as edited.
+pub(crate) fn read_include_fragment(root: &Path, relative: &Path, limit: u64) -> FragmentRead {
+    let Ok(canonical_root) = std::fs::canonicalize(root) else {
+        return FragmentRead::Unread;
+    };
+    let Ok(target) = std::fs::canonicalize(root.join(relative)) else {
+        // A committed file the disk has lost.
+        return match lookup(root, relative) {
+            CommittedSourceRead::Committed(bytes) if bytes.len() as u64 <= limit => {
+                FragmentRead::Bytes(bytes)
+            }
+            _ => FragmentRead::Unread,
+        };
+    };
+    let Ok(resolved) = target.strip_prefix(&canonical_root) else {
+        return FragmentRead::Unread;
+    };
+    let mut path = relative;
+    let mut read = lookup(root, relative);
+    if read == CommittedSourceRead::Worktree && resolved != relative {
+        path = resolved;
+        read = lookup(root, resolved);
+    }
+    let bytes = match read {
+        CommittedSourceRead::Committed(bytes) => bytes,
+        CommittedSourceRead::AbsentAtHead if is_ignored(root, path) => {
+            return FragmentRead::Unread;
+        }
+        CommittedSourceRead::AbsentAtHead => return FragmentRead::RefusedAtHead,
+        CommittedSourceRead::Worktree => {
+            // Refused before open: a FIFO blocks it, and an oversized file
+            // is not buffered.
+            if !std::fs::metadata(&target)
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= limit)
+            {
+                return FragmentRead::Unread;
+            }
+            match read_source_bytes(root, path) {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) | Err(_) => return FragmentRead::Unread,
+            }
+        }
+    };
+    if bytes.len() as u64 > limit {
+        return FragmentRead::Unread;
+    }
+    FragmentRead::Bytes(bytes)
+}
+
+/// Whether `relative` reads as absent only because Git ignores it.
+fn is_ignored(root: &Path, relative: &Path) -> bool {
+    current_overlay().is_some_and(|overlay| {
+        overlay.serves(root)
+            && normalized_key(relative).is_some_and(|key| {
+                !overlay.entries.contains_key(&key) && overlay.ignored.contains(&key)
+            })
+    })
+}
+
+fn read_unrouted_head(root: &Path, key: &str, deadline: Option<Duration>) -> UnroutedHead {
+    let listing = git_bytes(
+        root,
+        &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", key],
+        deadline,
+    )
+    .map_err(|error| error.to_string())
+    .and_then(|listing| parse_ls_tree_z(&listing));
+    let entry = match listing {
+        Ok(entries) => entries.into_iter().find(|(path, _)| path == key),
+        Err(reason) => return UnroutedHead::Unread(reason),
+    };
+    match entry {
+        None => UnroutedHead::Absent,
+        Some((_, entry)) if !is_regular_file_mode(&entry.mode) => UnroutedHead::Unsupported,
+        Some((_, entry)) => {
+            match git_bytes(root, &["cat-file", "blob", entry.object.as_str()], deadline) {
+                Ok(bytes) => UnroutedHead::Blob(bytes),
+                Err(error) => UnroutedHead::Unread(error.to_string()),
+            }
+        }
+    }
+}
+
 /// What a read of `path`, already joined onto the analysis root, should
 /// observe under the installed overlay. A path outside the root, or a run
 /// without an overlay, reads the working tree.
@@ -1057,7 +1220,20 @@ fn read_selected_bytes(
     match lookup(root, relative) {
         CommittedSourceRead::Worktree => read_worktree(&path).map(Some),
         CommittedSourceRead::Committed(bytes) => Ok(Some(bytes)),
-        CommittedSourceRead::AbsentAtHead => Ok(None),
+        CommittedSourceRead::AbsentAtHead => match unread_unrouted_reason(root, relative) {
+            Some(reason) => Err(std::io::Error::other(reason)),
+            None => Ok(None),
+        },
+    }
+}
+
+/// Why `HEAD` could not be read at an unrouted dirty path; `None` when it was
+/// read or the path is not one.
+fn unread_unrouted_reason(root: &Path, relative: &Path) -> Option<String> {
+    let overlay = current_overlay().filter(|overlay| overlay.serves(root))?;
+    match overlay.unrouted_head(&normalized_key(relative)?)? {
+        UnroutedHead::Unread(reason) => Some(reason.clone()),
+        UnroutedHead::Blob(_) | UnroutedHead::Absent | UnroutedHead::Unsupported => None,
     }
 }
 
@@ -1091,8 +1267,13 @@ pub(crate) fn unsupported_head_object(root: &Path, relative: &Path) -> bool {
         let borrowed = slot.borrow();
         borrowed.as_ref().is_some_and(|overlay| {
             overlay.serves(root)
-                && normalized_key(relative)
-                    .is_some_and(|key| overlay.unsupported_head.contains(&key))
+                && normalized_key(relative).is_some_and(|key| {
+                    overlay.unsupported_head.contains(&key)
+                        || matches!(
+                            overlay.unrouted_head(&key),
+                            Some(UnroutedHead::Unsupported | UnroutedHead::Unread(_))
+                        )
+                })
         })
     })
 }
@@ -1152,6 +1333,7 @@ pub(crate) fn probe(
         && hidden_snapshot_configs.is_empty()
         && records.nested_repositories.is_empty()
         && records.unread_names.is_empty()
+        && records.unrouted.is_empty()
         && !unreported_member()
     {
         return Ok(None);
@@ -1188,6 +1370,7 @@ pub(crate) fn probe(
             .collect(),
         tracked_within: BTreeSet::new(),
     };
+    let unrouted = below_root(records.unrouted);
     // #5258: untracked routed paths stay in the dirty set (they have no
     // `HEAD` content, so the overlay reads them absent) and are also named
     // here, so the output layer can distinguish them from the edits
@@ -1218,6 +1401,7 @@ pub(crate) fn probe(
         && ignored.links.is_empty()
         && snapshot_inputs.is_empty()
         && !parent_snapshot_config_changed
+        && unrouted.is_empty()
         && !unreported_member()
         && !superproject_unverified
     {
@@ -1270,6 +1454,11 @@ pub(crate) fn probe(
         absolute_root: absolute_lexical(root),
         entries,
         unsupported_head,
+        unrouted: unrouted
+            .into_iter()
+            .map(|path| (path, OnceLock::new()))
+            .collect(),
+        deadline,
         ignored,
         untracked,
         snapshot_inputs,
@@ -1846,10 +2035,19 @@ struct StatusRecords {
     /// Snapshot inputs (RIPR-SPEC-0258) that differ from `HEAD`, routed or
     /// not.
     snapshot_inputs: Vec<String>,
+    /// Every other path that differs from `HEAD`, tracked or untracked but
+    /// not ignored (#21828). A non-UTF-8 name is left out: no lookup key can
+    /// name it.
+    unrouted: Vec<String>,
     /// Untracked repositories and worktrees, without the trailing `/`.
     nested_repositories: Vec<String>,
     /// Untracked and ignored files no reading takes by name.
     unread_names: Vec<String>,
+}
+
+/// Whether [`parse_porcelain_z`] records `path` outside `unrouted`.
+fn recorded_input(path: &[u8]) -> bool {
+    overlay_input(path) || snapshot_input(path)
 }
 
 fn routed(path: &[u8]) -> bool {
@@ -2047,6 +2245,13 @@ fn parse_porcelain_z(bytes: &[u8], selected_prefix: &str) -> Result<StatusRecord
                 out.untracked.push(named.clone());
             }
             out.dirty.push(named);
+        }
+        for path in std::iter::once(path).chain(original) {
+            if !recorded_input(path)
+                && let Ok(path) = utf8_path(path)
+            {
+                out.unrouted.push(path);
+            }
         }
         if let Some(original) = original {
             if overlay_input(original) {

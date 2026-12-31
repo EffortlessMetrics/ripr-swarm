@@ -1,0 +1,13 @@
+# Registers the job-summary wording tests for a start-here packet with no
+# ready repair (#20339): `blocked` is kept for an analysis that did not run.
+[[extend]]
+id = "RIPR-SPEC-0051"
+tests = [
+  "crates/ripr/tests/first_look_summary_review.rs::a_packet_with_no_ready_repair_is_not_called_blocked",
+  "crates/ripr/tests/first_look_summary_review.rs::a_packet_that_could_not_be_composed_stays_blocked",
+  "crates/ripr/tests/first_look_summary_review.rs::a_declined_check_keeps_blocked",
+]
+code = [
+  "crates/ripr/src/output/ci_summary.rs",
+  "crates/ripr/src/output/first_pr.rs",
+]

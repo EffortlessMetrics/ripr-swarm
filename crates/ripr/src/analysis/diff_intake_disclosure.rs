@@ -20,7 +20,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::analysis::language::route;
+use crate::analysis::language::{route, unanalyzed_source_language};
 use crate::analysis::pipeline::bounded_path_listing;
 use crate::terminal_text::terminal_safe;
 
@@ -30,6 +30,25 @@ use crate::terminal_text::terminal_safe;
 /// empty-scope hint names the same files the stderr line names.
 pub(crate) fn deleted_path_text(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
+}
+
+/// Whether a deleted file held source code: an adapter reads its language, or
+/// it is source in a language ripr does not analyze. Only these had behavior
+/// to lose; any other deleted file (a README, a lockfile) is reported like a
+/// modified non-source file (#21609).
+pub(crate) fn is_deleted_source(path: &Path) -> bool {
+    route(path).is_some() || unanalyzed_source_language(path).is_some()
+}
+
+/// The in-scope deleted source files the pipeline recorded, in path order.
+pub(crate) fn deleted_source_names(
+    index: &crate::analysis_outcome::ChangedLineIndex,
+) -> Vec<String> {
+    index
+        .deleted_files()
+        .filter(|name| is_deleted_source(Path::new(name)))
+        .map(str::to_string)
+        .collect()
 }
 
 /// The stderr line for `deleted_paths`, or `None` when nothing was deleted.
@@ -67,21 +86,66 @@ fn deleted_files_fact(deleted_names: &[String], other_changes: bool) -> Option<S
     Some(format!("diff deleted {count} file(s) ({listed}); {reason}"))
 }
 
-/// The deleted files an empty-scope result must name (#17931): `count` and
-/// the first path, from the run-local changed-line index. `None` when the diff
-/// deleted nothing, so an actually-empty diff keeps its own wording.
+/// The deleted source files an empty-scope result must name (#17931): `count`
+/// and the first path, from the run-local changed-line index. `None` when the
+/// diff deleted no in-scope source file, so an actually-empty diff keeps its
+/// own wording and a deleted README is not described as removed behavior.
 pub(crate) fn deleted_files_scope_fact(
     outcome: Option<&crate::analysis_outcome::AnalysisOutcome>,
 ) -> Option<String> {
     let index = outcome?.changed_lines.as_ref()?;
+    let names = deleted_source_names(index);
+    let first = names.first()?;
+    Some(format!(
+        "the diff deleted {} file(s), first `{}`; deleted files are not analyzed",
+        names.len(),
+        // One line: the name is quoted inside a sentence of the report.
+        terminal_safe(crate::terminal_text::prose_path_text(first))
+    ))
+}
+
+/// #21609: the deleted files an empty-scope result must name when none of
+/// them was source, so the reader is told neither that nothing changed nor
+/// that behavior was removed. `None` when the diff deleted a source file
+/// ([`deleted_files_scope_fact`] owns that case) or deleted nothing.
+pub(crate) fn deleted_non_source_scope_fact(
+    outcome: Option<&crate::analysis_outcome::AnalysisOutcome>,
+) -> Option<String> {
+    let index = outcome?.changed_lines.as_ref()?;
+    if !deleted_source_names(index).is_empty() {
+        return None;
+    }
     let mut names = index.deleted_files();
     let first = names.next()?;
     let count = 1 + names.count();
     Some(format!(
-        "the diff deleted {count} file(s), first `{}`; deleted files are not analyzed",
+        "the diff deleted {count} non-source file(s), first `{}`",
         // One line: the name is quoted inside a sentence of the report.
         terminal_safe(crate::terminal_text::prose_path_text(first))
     ))
+}
+
+/// The recovery text of the `deleted_source_files` disclosure (#21609).
+pub(crate) const DELETED_SOURCE_RECOVERY: &str =
+    "Review the removed behavior and the tests that covered it by hand.";
+
+/// The detail of the `deleted_source_files` disclosure. Each path is escaped
+/// before the listing is bounded, so the detail stays inside the length cap.
+/// The paths come early: the agent format cuts a long reason at its end.
+pub(crate) fn deleted_source_detail(paths: &[PathBuf]) -> String {
+    let escaped = paths
+        .iter()
+        .map(|path| {
+            let name = crate::terminal_text::prose_path_text(&deleted_path_text(path));
+            terminal_safe(name)
+        })
+        .collect::<Vec<_>>();
+    format!(
+        "deleted source not analyzed ({} file{}): {}",
+        paths.len(),
+        if paths.len() == 1 { "" } else { "s" },
+        bounded_path_listing(&escaped)
+    )
 }
 
 /// The empty-scope cause for a committed snapshot whose diff only deleted
