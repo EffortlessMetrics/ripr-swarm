@@ -499,8 +499,13 @@ impl Reader<'_> {
                 .iter()
                 .filter(|statement| stmt_binds(statement, root, true));
             match (binding.next(), binding.next()) {
-                // A builtin, a parameter or a local of the function.
-                (None, _) => true,
+                // A builtin, a parameter or a local of the function, unless
+                // a function of the file binds it with `global`.
+                (None, _) => {
+                    let mut functions = Vec::new();
+                    functions_that_declare(&body, root, &mut functions);
+                    functions.is_empty()
+                }
                 // The definition may name itself.
                 (Some(definition), None) if statements.contains(definition) => true,
                 _ => self.is_another(path, file, changed, depth),
