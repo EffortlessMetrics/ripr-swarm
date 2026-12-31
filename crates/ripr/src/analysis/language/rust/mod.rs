@@ -27,6 +27,7 @@ pub(in crate::analysis) use partial_test_tier::is_test_support_path;
 mod probe_shape;
 mod probe_tasks;
 pub(crate) mod probes;
+pub(crate) mod program_entry;
 mod program_tests;
 mod proof_harness;
 mod repo;
@@ -5418,6 +5419,7 @@ impl RustAdapter {
                     };
                     finding.recommended_next_step = Some(next_step.to_string());
                 }
+                program_entry::name_the_program_step(&mut finding, &changed.path);
                 findings.push(finding);
             }
         }

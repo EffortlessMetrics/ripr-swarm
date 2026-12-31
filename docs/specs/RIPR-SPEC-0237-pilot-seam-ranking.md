@@ -292,6 +292,13 @@ leaves the offer. A check that does
 not finish inside pilot's deadline leaves the offer as it was, and the start's own
 refusal decides.
 
+For a seam no test reaches in the crate-level `main` of a binary (the files
+RIPR-SPEC-0113 lists), the terminal, Markdown and JSON do not ask for a test
+that calls `main` (#23143). They name a test under `tests/` that runs the
+program, or a move of the code into a function, and say that pilot does not
+match program tests to that code, so the words also hold when such a test
+exists.
+
 The reason is a user-facing one: on crates whose tests live in `mod tests;`
 files (`src/tests.rs`) or doctests, the top-ranked gap had no route while a
 routable gap ranked lower, so the headline promised a loop that could not

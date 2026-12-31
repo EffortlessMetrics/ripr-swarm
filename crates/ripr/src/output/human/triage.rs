@@ -1940,6 +1940,18 @@ pub(super) fn hand_written_test_advice(finding: &Finding) -> Option<String> {
 /// What the hand-written test calls and asserts, from the stub refusal when
 /// one names a narrower shape and from the changed line's kind otherwise.
 fn hand_written_test_shape(finding: &Finding, stub_refusal: &str) -> String {
+    // #23112: a test runs a program, it does not call its `main`.
+    if finding.recommended_next_step.as_deref() == Some(crate::domain::PROGRAM_ENTRY_NEXT_STEP)
+        || (finding.static_limit_kind
+            == Some(crate::domain::StaticLimitKind::RustSubprocessBinaryReachUnresolved)
+            && finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with(".rs::main")))
+    {
+        return "run the built program from a test under `tests/` with arguments or input that reach the changed line, and check its output or exit code".to_string();
+    }
     let formatter_step: String;
     let shape: &str = match finding.probe.family {
         // The changed field sits in a value the owner does not return

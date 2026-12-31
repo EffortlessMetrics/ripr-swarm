@@ -45,6 +45,7 @@ mod rust;
 pub(in crate::analysis) use rust::is_test_support_path;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
+pub(crate) use rust::program_entry::is_program_entry;
 pub(crate) use rust::{
     RUST_LEXICAL_TEST_INDEX_PARTIAL, producer_gap_names_seam_shape,
     rust_check_gap_file_agnostic_key, rust_check_gap_location, rust_gap_id_for_seam_shape,
