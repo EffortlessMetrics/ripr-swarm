@@ -36,6 +36,8 @@ pub(super) enum Binding<'a> {
     Class(&'a Class<'a>),
     /// A named import: the frame of the module and the name it exports.
     Import(usize, &'a str),
+    /// `import * as sizes`: the frame of the module.
+    Module(usize),
     /// A name the reader does not follow: a package, a parameter of the test
     /// callback, a `let` something assigns.
     Unread,
@@ -343,7 +345,8 @@ impl<'a> Run<'a> {
         let lasting = scope.lasting && !scope.resets.contains(&name);
         let value = match scope.names.get(slot)?.1.clone() {
             Binding::Value(value) => value,
-            Binding::Unread => return None,
+            // Only a member of a whole module is a value here.
+            Binding::Unread | Binding::Module(_) => return None,
             Binding::Import(module, exported) => return self.exported(module, exported, 0),
             Binding::Function(function) => self.function(function, at)?,
             Binding::Class(class) => {
@@ -1060,6 +1063,10 @@ impl<'a> Run<'a> {
         member: &'a MemberExpression<'a>,
         frame: usize,
     ) -> Option<Option<Value<'a>>> {
+        if let Some(module) = self.whole_module(member.object(), frame) {
+            let name = member.static_property_name()?;
+            return self.exported(module, name, 0).map(Some);
+        }
         let Some(object) = self.link(member.object(), frame)? else {
             return Some(None);
         };
@@ -1078,6 +1085,18 @@ impl<'a> Run<'a> {
             return None;
         }
         self.member(&object, &name).map(Some)
+    }
+
+    /// The module `object` stands for as a whole (`import * as sizes`).
+    fn whole_module(&self, object: &Expression<'a>, frame: usize) -> Option<usize> {
+        let Expression::Identifier(name) = object else {
+            return None;
+        };
+        let (at, slot) = self.find(name.name.as_str(), frame)?;
+        match self.frames.get(at)?.names.get(slot)?.1 {
+            Binding::Module(module) => Some(module),
+            _ => None,
+        }
     }
 
     fn member_name(&mut self, member: &'a MemberExpression<'a>, frame: usize) -> Option<String> {
@@ -1192,6 +1211,12 @@ impl<'a> Run<'a> {
             }
             MemberExpression::ComputedMemberExpression(_) => return None,
         };
+        if let Some(module) = self.whole_module(member.object(), frame) {
+            let callee = self.exported(module, name, 0)?;
+            let args = self.arguments(&call.arguments, frame)?;
+            self.settles = settles;
+            return self.call(&callee, args).map(Some);
+        }
         if matches!(name, "push" | "unshift")
             && !call.optional
             && let Expression::Identifier(array) = member.object()

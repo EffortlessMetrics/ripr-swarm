@@ -183,3 +183,85 @@ fn settings_another_file_can_change_earn_nothing() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The same for `import * as sizes from './m'`.
+fn of_a_whole_import(label: &str, rest: &str, body: &str) -> Result<ExposureClass, String> {
+    let test = format!(
+        "import {{ expect, it }} from 'vitest';\nimport * as sizes from './m';\nit('sizes', () => {{\n  {body}\n}});\n"
+    );
+    verdict(
+        label,
+        &[("src/m.ts", &below_clamp(rest)), ("src/m.test.ts", &test)],
+    )
+}
+
+#[test]
+fn a_caller_of_a_whole_module_import_notices_the_edit() -> Result<(), String> {
+    for (label, body) in [
+        ("whole-call", "expect(sizes.total(1)).toBe('small');"),
+        ("whole-optional", "expect(sizes?.total(1)).toBe('small');"),
+    ] {
+        assert_eq!(
+            of_a_whole_import(label, TOTAL, body)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let barrel = verdict(
+        "whole-barrel",
+        &[
+            ("src/m.ts", &below_clamp(TOTAL)),
+            ("src/index.ts", "export * from './m';\n"),
+            (
+                "src/m.test.ts",
+                "import { expect, it } from 'vitest';\nimport * as sizes from './index';\nit('sizes', () => {\n  expect(sizes.total(1)).toBe('small');\n});\n",
+            ),
+        ],
+    )?;
+    assert_eq!(barrel, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn a_whole_module_import_that_hides_the_edit_earns_nothing() -> Result<(), String> {
+    let settings = "export const settings = { off: false };\nexport const total = (n: number): string => (settings.off ? 'small' : clamp(n));";
+    for (label, rest, body) in [
+        (
+            "whole-other-input",
+            TOTAL,
+            "expect(sizes.total(5)).toBe('big');",
+        ),
+        (
+            "whole-settings",
+            settings,
+            "sizes.settings.off = true;\n  expect(sizes.total(1)).toBe('small');",
+        ),
+        (
+            "whole-settings-alias",
+            settings,
+            "const own = sizes.settings;\n  own.off = true;\n  expect(sizes.total(1)).toBe('small');",
+        ),
+        (
+            "whole-shadowed",
+            TOTAL,
+            "const other = sizes.total(1);\n  { const sizes = { total: (_: number) => 'small' }; expect(sizes.total(1)).toBe('small'); }",
+        ),
+        (
+            "whole-handed-on",
+            TOTAL,
+            "const patched: any = Object.assign({}, sizes, { total: () => 'small' });\n  sizes.total(1);\n  expect(patched.total(1)).toBe('small');",
+        ),
+        (
+            "whole-receiver",
+            "export function total(this: any, n: number): string { return this ? 'small' : clamp(n); }",
+            "expect(sizes.total(1)).toBe('small');",
+        ),
+    ] {
+        assert_ne!(
+            of_a_whole_import(label, rest, body)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}

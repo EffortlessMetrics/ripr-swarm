@@ -83,6 +83,18 @@ fn link_from<'a>(
             match statement {
                 Statement::ImportDeclaration(import) if !import.import_kind.is_type() => {
                     for specifier in import.specifiers.iter().flatten() {
+                        if let ImportDeclarationSpecifier::ImportNamespaceSpecifier(whole) =
+                            specifier
+                        {
+                            let local = whole.local.name.as_str();
+                            // Handed on (`patch(sizes)`), it may be changed.
+                            if facts::FileFacts::read(program, &[]).only_reads(local)
+                                && let Some(module) = module(import.source.value.as_str())
+                            {
+                                names.push((local, Binding::Module(module)));
+                            }
+                            continue;
+                        }
                         let imported = match specifier {
                             ImportDeclarationSpecifier::ImportSpecifier(named) => {
                                 named.imported.name().as_str()
