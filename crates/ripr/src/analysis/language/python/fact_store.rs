@@ -232,6 +232,8 @@ struct RebindingModuleLists {
     module_subclasses: Arc<Vec<PythonModuleSubclass>>,
     module_constants: Arc<Vec<PythonModuleConstant>>,
     module_approx_bands: Arc<Vec<PythonModuleConstant>>,
+    class_constants: Arc<Vec<super::module_constants::PythonClassConstant>>,
+    class_constant_overrides: Arc<Vec<(String, String)>>,
     helper_names: Arc<Vec<String>>,
     outside_test_names: Option<Arc<Vec<String>>>,
     #[serde(default)]
@@ -347,6 +349,8 @@ impl StoredFacts {
                 module_subclasses: std::mem::take(&mut rebinding.module_subclasses),
                 module_constants: std::mem::take(&mut rebinding.module_constants),
                 module_approx_bands: std::mem::take(&mut rebinding.module_approx_bands),
+                class_constants: std::mem::take(&mut rebinding.class_constants),
+                class_constant_overrides: std::mem::take(&mut rebinding.class_constant_overrides),
                 helper_names: std::mem::take(&mut rebinding.helper_names),
                 outside_test_names: std::mem::take(&mut rebinding.outside_test_names),
                 names_outside_read_helpers: std::mem::take(
@@ -477,6 +481,8 @@ impl StoredFacts {
                 module_subclasses,
                 module_constants,
                 module_approx_bands,
+                class_constants,
+                class_constant_overrides,
                 helper_names,
                 outside_test_names,
                 names_outside_read_helpers,
@@ -491,6 +497,8 @@ impl StoredFacts {
             rebinding.module_subclasses = module_subclasses;
             rebinding.module_constants = module_constants;
             rebinding.module_approx_bands = module_approx_bands;
+            rebinding.class_constants = class_constants;
+            rebinding.class_constant_overrides = class_constant_overrides;
             rebinding.helper_names = helper_names;
             rebinding.outside_test_names = outside_test_names;
             rebinding.names_outside_read_helpers = names_outside_read_helpers;

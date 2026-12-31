@@ -3038,6 +3038,14 @@ inside a closure, nested `fn` or async block, whose `return` leaves only
 that body; a second guard or assertion after a guard's `return`; and a
 guard in a file that binds the value name `Err`.
 
+For a changed condition no return pin is needed (#21408): there a plain
+`assert!(owner(..) == v)` or its guard twin, also over a `let` bound from
+that call, is graded as `assert_eq!(owner(..), v)`, under the same macro
+admission and rule 5. It is graded so only when a call of that test is read and
+answers the old and the new condition differently. Where the condition is not
+read (`x > 0.5`, `i.abs() > 2`), the check keeps the grade of a comparison. New
+code has no old version to compare with and is graded as that assertion.
+
 ### Literal `matches!` pins
 
 `assert!(matches!(owner(..), Ok(5)))` fails exactly when
@@ -6659,6 +6667,19 @@ owner would already make condition 2 fail. The reading only downgrades; a
 fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
+
+#### A bare `bool` result (#21148)
+
+An owner that returns `bool` without a wrapping constructor is folded at each
+asserted input the same way as a wrapped boolean payload (#16400): only when
+every parameter declares one shared integer width, which every intermediate
+of the comparison must fit. `n % 10 == 0` changed to `n % 5 == 0` with
+`for (input, want) in [(9, false), (10, true)] { assert_eq!(f(input), want); }`
+passes on both versions and reads `weakly_exposed`; so do `for input in
+[11, 6]`, `assert!(f(11) == false)` and `||` changed to `&&` tested at inputs
+where both agree. One row at which the versions differ (`f(15)`) keeps
+`exposed`. Parameters of two widths, a `bool` parameter, or no parameter
+leave the result unread as before.
 
 #### A returned struct or array literal (#20262)
 

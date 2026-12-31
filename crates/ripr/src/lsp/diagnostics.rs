@@ -5362,6 +5362,53 @@ fn examined_test_related_information(
         .collect()
 }
 
+/// What the editor calls the related test a witness selected.
+///
+/// When a static limit stops ripr, or the finding is not one to edit, the
+/// hover says there is no repair step. The selected test is then only one of
+/// the tests that may run the code, and "fix site" sent the reader to edit it.
+/// The witness data keeps `fix_site` for tools.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum FixSiteRole {
+    FixSite,
+    RelatedTest,
+}
+
+impl FixSiteRole {
+    pub(super) fn of(finding: &Finding, witness: &DiagnosticWitness) -> Self {
+        let state = crate::domain::FixInstructionSummary::from_witness(witness).state;
+        if is_static_limit_instruction(state, finding) {
+            Self::RelatedTest
+        } else {
+            Self::FixSite
+        }
+    }
+
+    pub(super) fn hover_label(self) -> &'static str {
+        match self {
+            Self::FixSite => "fix site",
+            Self::RelatedTest => "related test",
+        }
+    }
+
+    fn row_prefix(self) -> &'static str {
+        match self {
+            Self::FixSite => "Fix site: related test",
+            Self::RelatedTest => "Related test",
+        }
+    }
+}
+
+/// Whether the hover's fix instruction reads "this is a limit of static
+/// analysis, so ripr offers no repair step".
+pub(super) fn is_static_limit_instruction(
+    state: crate::domain::FixInstructionState,
+    finding: &Finding,
+) -> bool {
+    state == crate::domain::FixInstructionState::StaticLimitation
+        && (finding.static_limit_kind.is_some() || !finding.is_candidate_actionable())
+}
+
 fn fix_site_related_information(
     root: &Path,
     finding: &Finding,
@@ -5377,14 +5424,20 @@ fn fix_site_related_information(
         .current_oracle
         .as_deref()
         .map_or_else(String::new, |oracle| {
-            format!(": {}", oracle.trim_end_matches(';'))
+            format!(
+                ": {}",
+                crate::output::related_test_miss::single_line_evidence_text(
+                    oracle.trim_end_matches(';')
+                )
+            )
         });
     related_information_row(
         root,
         Path::new(&fix_site.file),
         line,
         format!(
-            "Fix site: related test `{}` has {}{}",
+            "{} `{}` has {}{}",
+            FixSiteRole::of(finding, &witness).row_prefix(),
             fix_site.test_name,
             crate::output::related_test_miss::oracle_projection(
                 &test.oracle_strength,
