@@ -143,8 +143,10 @@ fn concrete_bang_guard_twin_stays_relational() -> Result<(), String> {
     let twin = err_return_guard_assertion(guard).ok_or("missing twin")?;
     assert!(twin.contains("weight(4) == 12"), "{twin}");
     let genuine = super::classify_assertion(&format!("{twin};"));
-    if genuine.kind != OracleKind::ExactValue || genuine.strength != OracleStrength::Strong {
-        return Err(format!("source assert! twin should be exact: {genuine:?}"));
+    if genuine.kind != OracleKind::RelationalCheck || genuine.strength != OracleStrength::Weak {
+        return Err(format!(
+            "source assert! twin stays relational at extract time: {genuine:?}"
+        ));
     }
     let fact = terminal_err_return_guard_oracle(guard, 5, &std::collections::BTreeSet::new())
         .ok_or("missing guard oracle")?;

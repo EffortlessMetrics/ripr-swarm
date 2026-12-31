@@ -1,3 +1,3 @@
 <!-- section: Fixed -->
 
-- `assert!(lhs == rhs)` against a concrete enum variant path, `None`, or a literal now reads as exact equality (`exact_value` / strong), matching `assert_eq!` (#20467).
+- Lone `assert!(lhs == concrete)` still classifies as a weak relational check at extract time; when predicate flow and owner-return admission allow, ripr now grades it like the matching `assert_eq!` twin for strong exposure credit, without promoting unread changed conditions (#20467, #21451).
