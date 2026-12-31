@@ -780,6 +780,45 @@ const STEPS: &str = "class Step:\n    def process(self, text):\n        return t
 
 const PIPELINE: &str = "class Pipeline:\n    def __init__(self, steps):\n        self.steps = steps\n\n    def run(self, text):\n        for step in self.steps:\n            text = step.process(text)\n        return text\n\n\ndef idle(step):\n    return step.process(\"\")\n";
 
+/// A test that makes no `Result` and calls `search` on another object.
+const OTHER_OBJECT: &str = "import re\n\nimport core\n\n\ndef test_parse():\n    assert core.parse() is None\n    assert re.compile(\"a\").search(\"a\") is not None\n";
+
+/// Every changed function behind the one method gets the same answer, in
+/// whatever order they are read.
+#[test]
+fn given_two_changed_functions_behind_one_method_then_both_cannot_tell() -> Result<(), String> {
+    let found = findings(&[
+        ("reducers.py", REDUCERS),
+        (
+            "joins.py",
+            "def under(left, right):\n    return left + \"_NEW\" + right\n",
+        ),
+        (
+            "core.py",
+            &LOOKUP
+                .replace(
+                    "from reducers import dot",
+                    "from joins import under\nfrom reducers import dot",
+                )
+                .replace("{\"dot\": dot}", "{\"dot\": dot, \"under\": under}"),
+        ),
+        (
+            "tests/test_core.py",
+            "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"ab\"\n",
+        ),
+    ])?;
+    assert_eq!(found.len(), 2, "{found:?}");
+    for (file, class, missing, related) in found {
+        assert_eq!(class, ExposureClass::StaticUnknown, "{file:?}: {missing}");
+        assert!(
+            missing.contains("a method named `search`"),
+            "{file:?}: {missing}"
+        );
+        assert_eq!(related, 0, "{file:?}: {missing}");
+    }
+    Ok(())
+}
+
 /// A method of an object that one function makes and another uses (#21884):
 /// one piece of tested code names the class, another calls the method's name
 /// on some object. ripr cannot tell, and relates no test.
@@ -960,6 +999,84 @@ fn given_a_class_or_its_method_name_that_no_tested_code_uses_then_no_test_path()
                 (
                     "tests/test_core.py",
                     "import core\n\n\ndef test_search():\n    assert core.parse().search(\"dot\") == \"ab\"\n",
+                ),
+            ],
+        ),
+        (
+            "the test patches a function between the method and the change",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace("TABLE[name](\"a\", \"b\")", "mid(name)").replace(
+                        "def parse():",
+                        "def mid(name):\n    return TABLE[name](\"a\", \"b\")\n\n\ndef parse():",
+                    ),
+                ),
+                (
+                    "tests/test_core.py",
+                    "from unittest.mock import patch\n\nimport core\n\n\ndef test_search():\n    with patch(\"core.mid\", return_value=\"x\"):\n        assert core.parse().search(\"dot\") == \"x\"\n",
+                ),
+            ],
+        ),
+        (
+            "the test patches the method",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "import core\n\n\ndef test_search(monkeypatch):\n    monkeypatch.setattr(core.Result, \"search\", lambda self, name: \"x\")\n    assert core.parse().search(\"dot\") == \"x\"\n",
+                ),
+            ],
+        ),
+        (
+            "the test patches the table the method reads",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "from unittest.mock import patch\n\nimport core\n\n\ndef test_search():\n    with patch.dict(core.TABLE, {\"dot\": lambda left, right: \"x\"}):\n        assert core.parse().search(\"dot\") == \"x\"\n",
+                ),
+            ],
+        ),
+        (
+            "tested code names the class only as what it returns",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace(
+                        "def parse():\n    return Result()",
+                        "def parse(found=None) -> Result:\n    return found",
+                    ),
+                ),
+                ("tests/test_core.py", OTHER_OBJECT),
+            ],
+        ),
+        (
+            "tested code names the class only to check a type",
+            &[
+                ("reducers.py", REDUCERS),
+                (
+                    "core.py",
+                    &LOOKUP.replace(
+                        "def parse():\n    return Result()",
+                        "def parse(found=None):\n    return found if isinstance(found, Result) else None",
+                    ),
+                ),
+                ("tests/test_core.py", OTHER_OBJECT),
+            ],
+        ),
+        (
+            "the method's name is only read as an attribute, never called",
+            &[
+                ("reducers.py", REDUCERS),
+                ("core.py", LOOKUP),
+                (
+                    "tests/test_core.py",
+                    "from types import SimpleNamespace\n\nimport core\n\n\ndef test_parse():\n    args = SimpleNamespace(search=\"q\")\n    assert core.parse() is not None\n    assert args.search == \"q\"\n",
                 ),
             ],
         ),

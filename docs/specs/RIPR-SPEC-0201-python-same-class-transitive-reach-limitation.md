@@ -299,11 +299,24 @@ Nothing ties the object to the class, so this is weaker than the reading
 above: it relates no test, gives no credit and offers no repair. Code that
 tests never run reads the same way when the class is made by tested code and
 the method's name is called on anything there, which costs that code its
-`no_static_path`. It keeps `no_static_path` when no tested code names the
-class, when the only code that does names a subclass that replaces the method
-or another method the object runs on the way to the owner, when the name is called only in another test file, in a test that
-never runs or in code no test reaches, and when more than 24 definitions
-outside the tests call the name. A dunder method follows its class as before.
+`no_static_path`. It keeps `no_static_path`:
+
+- when no tested code names the class, or names it only to say a type (a
+  return or variable annotation, what `isinstance` checks against);
+- when the only code that names it names a subclass that defines the method,
+  or another method the object runs on the way to the owner, again;
+- when the name is called only in another test file, in a test that never
+  runs or in code no test reaches, or is only read (`args.search`) and never
+  called, which also leaves a property out;
+- when the test file that would count mentions a patch or a mock and also
+  quotes the method's or the class's name, or mentions a name between the
+  method and the owner: nothing ties the test to that way, so any such
+  mention counts;
+- when no test file calls the name itself and more than 24 definitions outside
+  the tests do.
+
+Every changed function behind the same method gets the same answer. A dunder
+method follows its class as before.
 
 ### When not found
 
