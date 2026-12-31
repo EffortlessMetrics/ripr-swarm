@@ -15,6 +15,8 @@
 //! `Ky.create(..)`, `new Ky(..)`. A test file that calls the changed function
 //! outside any test, as immer's do with `enableMapSet()`, is named too.
 
+mod handed_suite;
+
 use super::discovery::is_test_file;
 use super::offpath_mocks::{Edge, ModuleGraph, ModuleGraphInputs, import_specifiers};
 use super::parse::parse_on_worker;

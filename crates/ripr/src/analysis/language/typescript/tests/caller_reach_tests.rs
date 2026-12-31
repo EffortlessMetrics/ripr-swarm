@@ -4,6 +4,8 @@
 
 use super::*;
 
+mod handed_suite;
+
 type Files<'a> = &'a [(&'a str, &'a str)];
 
 const UNKNOWN: ExposureClass = ExposureClass::StaticUnknown;
