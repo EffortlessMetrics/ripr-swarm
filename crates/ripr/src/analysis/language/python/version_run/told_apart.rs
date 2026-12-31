@@ -101,13 +101,15 @@ pub(in super::super) fn tests_tell<'a>(
                 let plain = candidate.relation.uses_oracle() && candidate.forwarder.is_none();
                 let reading = plain
                     .then(|| test_reading(owner, candidate, (old, new), &mut names))
-                    .flatten()
-                    .filter(|_| {
-                        !names.iter().any(|name| {
-                            module.foreign_writes.may_rebind(name, &owner.file)
-                                || may_replace(candidate.test, name)
-                        })
-                    });
+                    .flatten();
+                // How the test spells the function itself is settled.
+                names.remove(&owner.name);
+                let reading = reading.filter(|_| {
+                    !names.iter().any(|name| {
+                        module.foreign_writes.may_rebind(name, &owner.file)
+                            || may_replace(candidate.test, name)
+                    })
+                });
                 match reading {
                     Some(Reading { told: true, .. }) => return Some(Told::Apart),
                     Some(Reading { whole: true, .. }) => {}
