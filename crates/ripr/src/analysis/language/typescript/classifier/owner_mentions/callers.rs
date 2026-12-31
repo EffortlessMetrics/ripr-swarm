@@ -587,7 +587,7 @@ impl<'a> HandedOn<'a> {
                 if !whole.is_empty() && calls_any_member(text.code(), &[]) {
                     let imported = namespace_names(text.code());
                     if calls_any_member(text.code(), &imported)
-                        || calls_of_members(path, text.raw, &imported).unread
+                        || calls_of_members(path, text.raw, &imported, None).unread
                     {
                         return Given::Unread;
                     }
