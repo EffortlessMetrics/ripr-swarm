@@ -189,9 +189,10 @@ pub(super) fn passes_library_render_hook(
         return false;
     };
     // The helper itself replaces or rebuilds what it exports.
-    if ["mock(", "doMock(", "spyOn(", "exports", "require("]
+    if ["spyOn(", "exports", "require("]
         .iter()
         .any(|marker| code.contains(marker))
+        || code.to_ascii_lowercase().contains("mock")
     {
         return false;
     }
@@ -217,6 +218,9 @@ pub(super) fn passes_library_render_hook(
         // Every module a mock call names must be provably another file.
         mocked_modules(source).is_none_or(|modules| {
             modules.into_iter().any(|module| {
+                if libraries.contains(&module) {
+                    return true;
+                }
                 let project_module = module.starts_with('.')
                     || alias_map.is_some_and(|map| map.paths_key_matches(module));
                 project_module

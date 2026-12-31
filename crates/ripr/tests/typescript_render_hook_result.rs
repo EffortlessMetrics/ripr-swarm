@@ -877,6 +877,20 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             &[],
             false,
         ),
+        (
+            "export * from '@testing-library/react';\nimport { fake } from './mine';\njest.setMock<any>('@testing-library/react', fake);\n",
+            &[("src/testing/mine.ts", "export const fake = {};\n")],
+            false,
+        ),
+        // The package is mocked from a file the test does not name.
+        (
+            star,
+            &[(
+                "test/setup.ts",
+                "jest.mock('@testing-library/react', () => ({}));\n",
+            )],
+            false,
+        ),
         // The helper is mocked or mapped from somewhere else.
         (
             star,

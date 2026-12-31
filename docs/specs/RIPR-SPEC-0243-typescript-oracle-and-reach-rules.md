@@ -3423,7 +3423,7 @@ read the call's arguments see them. The test must establish the reading:
   variant beside it, and that file either has one `export * from`, from
   the package (`@testing-library/user-event` and `@testing-library/jest-dom`
   may be starred beside it), and spells `renderHook` nowhere, or spells it
-  once, in an `export { .. } from` the package. The module must not mock,
+  once, in an `export { .. } from` the package. The module's code must not say `mock`,
   spy, `require` or write `exports`, no `__mocks__` file may carry its
   name, and no analyzed source may name it (by its file name or by the
   imported specifier) on a line that says `mock`, `actual` or `stub`, or on
@@ -3431,7 +3431,7 @@ read the call's arguments see them. The test must establish the reading:
   sets `moduleNameMapper` or `alias`. Every `mock`, `doMock`, `unmock`,
   `setMock` or `unstable_mockModule` member in an analyzed source (and a
   bare call of one of the last four) must be called with a string first argument that closes on its own line
-  and names a package or one workspace file other
+  and names a package other than Testing Library's or one workspace file other
   than the module; a relative or `paths` specifier that names no one file
   refuses. A `mock` member followed by `.`, `)` or a `?.` that opens no call is read as a
   mock function's record (`fn.mock.calls`, `expect(fn.mock)`) and is not
