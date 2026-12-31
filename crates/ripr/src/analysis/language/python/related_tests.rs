@@ -41,6 +41,7 @@ mod rival_definition_modules_tests;
 #[cfg(test)]
 mod verify_command_tests;
 
+mod built_objects;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
@@ -747,8 +748,15 @@ pub(super) fn helper_owner_call_candidates_indexed<'a>(
     // A method a function of its module calls through an attribute of a
     // typed receiver (`out.flags.is_(...)`, #19633): the tests that reach
     // that function, for a test no other caller already related.
-    let chain = receiver_attribute_caller_chain(owner, owners);
-    if !chain.callers.is_empty() {
+    // Then a function a method calls, reached through the functions that run
+    // that method on an object they build (#21667).
+    for chain in [
+        receiver_attribute_caller_chain(owner, owners),
+        method_entry_caller_chain(owner, owners),
+    ] {
+        if chain.callers.is_empty() {
+            continue;
+        }
         let mut scan = CallerScan::default();
         scan.seen.extend(found.iter().map(|helper| {
             (
@@ -914,7 +922,121 @@ fn receiver_attribute_caller_chain<'o>(
     chain
 }
 
+/// The functions that run a method calling the top-level function `owner` on
+/// an object of a known class (#21667): `parse` returns `Parser().run(x)`, and
+/// `run` calls `convert(x)`. This joins two walks that already exist and adds
+/// no hop of its own: the methods the helper walk finds above `owner`, each
+/// through a call its own scope makes, then the caller chain of that method
+/// ([`receiver_attribute_caller_chain`]) under its conditions. The methods are
+/// never callers again, so nothing is followed through a second object.
+/// `via` always names the method, which keeps these rows ungraded reach.
+fn method_entry_caller_chain<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> CallerChain<'o> {
+    let mut chain = CallerChain {
+        callers: Vec::new(),
+        cut: false,
+        rebound_unfollowed: false,
+        method_caller: None,
+    };
+    // Most modules call no method this way; do not walk for them.
+    if !top_level_function(owner)
+        || owners
+            .iter()
+            .all(|other| other.class_facts.receiver_method_callees.is_empty())
+        || !helper_owner_is_unique_top_level_function(owner, owners)
+    {
+        return chain;
+    }
+    for (method, _, via) in module_function_caller_chain(owner, owners, CallScope::Own).callers {
+        if method.owner_kind != Some(OwnerKind::Method) || method.file != owner.file {
+            continue;
+        }
+        let entries = receiver_attribute_caller_chain(method, owners);
+        chain.cut |= entries.cut;
+        chain.rebound_unfollowed |= entries.rebound_unfollowed;
+        for (caller, crossed, above) in entries.callers {
+            if std::ptr::eq(caller, owner)
+                || chain
+                    .callers
+                    .iter()
+                    .any(|(seen, _, _)| std::ptr::eq(*seen, caller))
+            {
+                continue;
+            }
+            let through = above
+                .into_iter()
+                .chain(std::iter::once(method.qualified_name.clone()))
+                .chain(via.iter().cloned())
+                .collect();
+            chain.callers.push((caller, crossed, through));
+        }
+    }
+    // Same-module callers first, so the cap drops a cross-module one first.
+    chain.callers.sort_by_key(|(_, crossed, _)| *crossed);
+    if chain.callers.len() > MAX_HELPER_CALLERS {
+        chain.callers.truncate(MAX_HELPER_CALLERS);
+        chain.cut = true;
+    }
+    chain
+}
+
 fn class_or_module_helper_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+    by_class: Option<&DunderOwnerIndex>,
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let found = own_class_or_module_helper_candidates(owner, owners, all_tests, by_class);
+    if !found.is_empty() {
+        return found;
+    }
+    let found = subclass_candidates(owner, owners, all_tests);
+    if !found.is_empty() {
+        return found;
+    }
+    built_objects::built_object_candidates(owner, owners, all_tests)
+}
+
+/// The tests that reach the method `owner` on an instance of a subclass that
+/// inherits it (`String(...)` runs `Field.__init__`, which calls the owner).
+/// Reach only, by the rules of the same-class relation, asked for the subclass.
+fn subclass_candidates<'a>(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+    all_tests: &'a [PythonTest],
+) -> Vec<HelperOwnerCallCandidate<'a>> {
+    let mut found: Vec<HelperOwnerCallCandidate<'a>> = Vec::new();
+    for (inherited, callers) in same_class_callers::inherited_by_descendants(owner, owners) {
+        let entries = callers
+            .iter()
+            .map(|caller| (caller, false, Vec::new()))
+            .collect();
+        for candidate in
+            helper_candidates_from_callers(&inherited, entries, all_tests, false, owners)
+        {
+            let test = candidate.candidate.test;
+            if !found
+                .iter()
+                .any(|seen| std::ptr::eq(seen.candidate.test, test))
+                && same_class_callers::test_keeps_same_class_reach(
+                    test,
+                    &candidate.caller,
+                    &inherited,
+                    owners,
+                    &callers,
+                )
+            {
+                found.push(candidate);
+            }
+        }
+    }
+    sort_candidates(&mut found);
+    found
+}
+
+fn own_class_or_module_helper_candidates<'a>(
     owner: &PythonOwner,
     owners: &[PythonOwner],
     all_tests: &'a [PythonTest],
@@ -1136,6 +1258,7 @@ pub(super) fn helper_caller_chain_cut(owner: &PythonOwner, owners: &[PythonOwner
             let chain = receiver_attribute_caller_chain(owner, owners);
             chain.cut || chain.method_caller.is_some()
         }
+        || method_entry_caller_chain(owner, owners).cut
 }
 
 /// The method on a path to the method `owner` through an attribute of a
@@ -1160,7 +1283,8 @@ pub(super) fn helper_caller_walk_incomplete(owner: &PythonOwner, owners: &[Pytho
         return chain.cut || chain.rebound_unfollowed;
     }
     let chain = module_function_caller_chain(owner, owners, CallScope::Textual);
-    chain.cut || chain.rebound_unfollowed
+    let entries = method_entry_caller_chain(owner, owners);
+    chain.cut || chain.rebound_unfollowed || entries.cut || entries.rebound_unfollowed
 }
 
 fn module_function_caller_chain<'o>(
@@ -2609,6 +2733,9 @@ fn related_test_relation_scan(
 ) -> Option<PythonRelationKind> {
     if let Some(class) = dunder_method_class(owner) {
         return dunder_method_relation(test, owner, class);
+    }
+    if super::module_namesake::test_uses_namesake(test, owner) {
+        return None;
     }
     let scanned = related_test_relation_by_name(test, owner);
     // A model validator runs when the test builds its model (#18099). The

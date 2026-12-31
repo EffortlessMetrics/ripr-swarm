@@ -997,7 +997,9 @@ fn held(code: &str, start: usize, end: usize) -> Held {
         // owner's module is passed as part of the name.
         let receiver = receiver.trim_end_matches('?');
         before = receiver
-            .trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+            .trim_end_matches(
+                crate::analysis::language::typescript::related_tests::is_javascript_identifier_char,
+            )
             .trim_end();
     }
     if after.starts_with(':') && before.ends_with(['{', ',']) {
