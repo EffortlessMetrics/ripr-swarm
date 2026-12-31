@@ -44,9 +44,49 @@ const SAME: &[(&str, &str)] = &[
         "if n:\n    if x and g():\n        return 1\nreturn 2",
         "if n and x and g():\n    return 1\nreturn 2",
     ),
+    // What `pyupgrade` changes.
+    ("return 'a{}b'.format(n)", "return f'a{n}b'"),
+    ("return '{}'.format(g(n))", "return f'{g(n)}'"),
+    ("return '{1}-{0}'.format(n, x)", "return f'{x}-{n}'"),
+    ("return '{a}{{}}{a}'.format(a=n)", "return f'{n}{{}}{n}'"),
+    ("return '{0.a.b!r:>4}'.format(n)", "return f'{n.a.b!r:>4}'"),
+    ("return 'x{:02}'.format(n)", "return f'x{n:02}'"),
+    ("return '{}/{}'.format(g(n), x.a)", "return f'{g(n)}/{x.a}'"),
+    ("return f'a' 'b'", "return 'ab'"),
+    ("return f'{n}' f'{x}'", "return '{}{}'.format(n, x)"),
+    (
+        "try:\n    g()\nexcept (IOError, OSError, x):\n    h()",
+        "try:\n    g()\nexcept (OSError, x):\n    h()",
+    ),
+    (
+        "try:\n    g()\nexcept (EnvironmentError, IOError):\n    h()",
+        "try:\n    g()\nexcept OSError:\n    h()",
+    ),
 ];
 
 const DIFFERENT: &[(&str, &str)] = &[
+    ("return '{}'.format(n)", "return f'{x}'"),
+    ("return '{}'.format(n)", "return f'{n!r}'"),
+    ("return '{}'.format(n)", "return f'{n} '"),
+    ("return '{:2}'.format(n)", "return f'{n:3}'"),
+    ("return '{}{}'.format(n, x)", "return f'{x}{n}'"),
+    ("return '{{}}'.format(n)", "return f'{n}'"),
+    ("return '%s' % n", "return f'{n}'"),
+    ("return b'{}'.format(n)", "return f'{n}'"),
+    ("return '{}'.format(*n)", "return f'{n}'"),
+    ("return '{}'.format(n, x)", "return f'{n}'"),
+    ("return '{0}{}'.format(n)", "return f'{n}{n}'"),
+    (
+        "return '{} {}'.format(x, x.pop())",
+        "return f'{x} {x.pop()}'",
+    ),
+    ("return '{0}{0}'.format(g(n))", "return f'{g(n)}{g(n)}'"),
+    ("return '{a[b]}'.format(a=n)", "return f'{n[b]}'"),
+    ("f'doc'\nreturn n", "'doc'\nreturn n"),
+    (
+        "try:\n    g()\nexcept IOError:\n    h()",
+        "try:\n    g()\nexcept ValueError:\n    h()",
+    ),
     ("return 'a'", "return b'a'"),
     ("return 1", "return 1.0"),
     ("return True", "return 1"),
@@ -126,4 +166,39 @@ fn an_edit_beside_a_rewrite_keeps_its_own_line() {
 
     // A file that does not parse.
     assert_eq!(lines("v = \"a\"\n", "v = 'a'\n)\n"), (vec![], vec![]));
+}
+
+#[test]
+fn a_class_written_the_old_way_is_the_same_class() {
+    let old =
+        "class C(object):\n    def f(self, a):\n        super(C, self).f(a)\n        return a\n";
+    let new = "class C:\n    def f(self, a):\n        super().f(a)\n        return a\n";
+    assert_eq!(lines(new, old), (vec![1, 2, 3, 4], vec![1, 2, 3, 4]));
+    // Another class, another object, another function, a class that is not the
+    // one the name holds, and names that are not the builtins.
+    for (written, plain) in [
+        ("super(B, self).f(a)", "super().f(a)"),
+        ("super(C, a).f(a)", "super().f(a)"),
+        ("g(lambda: super(C, self).f(a))", "g(lambda: super().f(a))"),
+        ("self = a; super(C, self).f(a)", "self = a; super().f(a)"),
+    ] {
+        let old = old.replace("super(C, self).f(a)", written);
+        let new = new.replace("super().f(a)", plain);
+        assert!(!lines(&new, &old).0.contains(&3), "{new}\n{old}");
+    }
+    for around in [
+        "from m import *\n",
+        "from m import super, object\n",
+        "def object(super): pass\n",
+    ] {
+        let (new, old) = (format!("{around}{new}"), format!("{around}{old}"));
+        let named = lines(&new, &old).0;
+        assert!(!named.contains(&2) && !named.contains(&4), "{new}\n{old}");
+    }
+    for around in ["C = g(C)\n", "class C: pass\n"] {
+        let (new, old) = (format!("{new}{around}"), format!("{old}{around}"));
+        assert!(!lines(&new, &old).0.contains(&3), "{new}\n{old}");
+    }
+    let (new, old) = (format!("@g\n{new}"), format!("@g\n{old}"));
+    assert!(!lines(&new, &old).0.contains(&4), "{new}\n{old}");
 }

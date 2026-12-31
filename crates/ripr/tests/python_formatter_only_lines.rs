@@ -133,3 +133,21 @@ fn a_change_of_meaning_beside_a_rewrite_keeps_its_finding() -> Result<(), String
     }
     Ok(())
 }
+
+/// What `pyupgrade` rewrites is the same code, an edited text is not.
+#[test]
+fn a_file_only_pyupgrade_rewrote_gives_no_finding() -> Result<(), String> {
+    let old = "class Store(object):\n    def __init__(self, path):\n        super(Store, self).__init__()\n        self.path = path\n\n    def name(self, n):\n        return '{}/{:02}'.format(self.path, n)\n\n    def read(self):\n        try:\n            return open(self.path).read()\n        except IOError as error:\n            raise ValueError('no {0}: {1}'.format(self.path, error))\n";
+    let new = "class Store:\n    def __init__(self, path):\n        super().__init__()\n        self.path = path\n\n    def name(self, n):\n        return f\"{self.path}/{n:02}\"\n\n    def read(self):\n        try:\n            return open(self.path).read()\n        except OSError as error:\n            raise ValueError(f\"no {self.path}: {error}\")\n";
+    assert_eq!(
+        lines_with_a_finding("upgrade", old, new)?,
+        Vec::<usize>::new()
+    );
+    assert_eq!(
+        lines_with_a_finding("downgrade", new, old)?,
+        Vec::<usize>::new()
+    );
+    let edited = new.replace(":02}", ":03}").replace("no {self", "bad {self");
+    assert_eq!(lines_with_a_finding("edited", old, &edited)?, [7, 12, 13]);
+    Ok(())
+}

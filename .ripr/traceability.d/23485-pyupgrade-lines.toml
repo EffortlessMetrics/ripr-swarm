@@ -1,0 +1,7 @@
+# A line that pyupgrade only wrote in a newer way (#23485).
+[[extend]]
+id = "RIPR-SPEC-0348"
+tests = [
+  "crates/ripr/src/analysis/language/python/restyled_lines/tests.rs::a_class_written_the_old_way_is_the_same_class",
+  "crates/ripr/tests/python_formatter_only_lines.rs::a_file_only_pyupgrade_rewrote_gives_no_finding",
+]

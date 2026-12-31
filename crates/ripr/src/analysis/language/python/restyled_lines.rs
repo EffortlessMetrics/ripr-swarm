@@ -5,9 +5,11 @@
 //! whose two forms mean the same for every value: `not x in y` and `x not in
 //! y`, `return None` and `return`, an `else` after a branch that leaves, two
 //! nested `if` and one with `and`, a `pass` beside other statements, `u"a"`.
+//! [`modern`] adds what `pyupgrade` rewrites.
 
 use super::super::restyled_lines::{RestyledLines, Statement, restyled_lines};
 use super::module_parse::parse_module_shared;
+use modern::modern;
 use rustpython_parser::ast::{self, Expr, Fold, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 use std::convert::Infallible;
@@ -21,7 +23,7 @@ pub(super) fn python_restyled_lines(path: &Path, new: &str, old: &str) -> Restyl
         let Mod::Module(module) = parsed.as_ref() else {
             return None;
         };
-        let mut statements = fold(&mut Normal, module.body.clone());
+        let mut statements = fold(&mut Normal, modern(source, module.body.clone()));
         tidy(&mut statements);
         Some(nodes(&statements))
     };
@@ -30,6 +32,8 @@ pub(super) fn python_restyled_lines(path: &Path, new: &str, old: &str) -> Restyl
     };
     restyled_lines((&new_nodes, new), (&old_nodes, old))
 }
+
+mod modern;
 
 struct Node {
     span: (usize, usize),

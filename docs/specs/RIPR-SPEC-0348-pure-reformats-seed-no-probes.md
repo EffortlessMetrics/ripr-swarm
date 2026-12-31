@@ -352,7 +352,11 @@ spelling:
   `break` or `continue`, and the same statements after the `if`;
 - Python: `not a in b` and `a not in b`, `not a is b` and `a is not b`,
   `return None` and `return`, `if a:` around only `if b:` and `if a and b:`,
-  `u"a"` and `"a"`, a `pass` beside other statements;
+  `u"a"` and `"a"`, a `pass` beside other statements, and what `pyupgrade`
+  rewrites: `"{}".format(a)` and `f"{a}"`, an f-string without fields and the
+  plain string, `super(C, self)` in a method of `C` and `super()`,
+  `class C(object)` and `class C`, `IOError` or `EnvironmentError` and
+  `OSError`;
 - TypeScript and JavaScript: braces around one statement, `else { if .. }` and
   `else if ..`, `(x) => { return y; }` and `(x) => y`, `{ a: a }` and `{ a }`,
   quotes around a property name, `let` and `const` for a name no code writes,
@@ -362,6 +366,13 @@ Statements are paired in order, and functions and classes by name. Of a pair tha
 differs, only the statement lists inside it are compared further, so an edit
 keeps its own lines and those of the headers around it (`if size > limit:`), and
 loses the others that were only rewritten.
+
+The `pyupgrade` pairs count only where the names are the builtins: a module that
+binds `super`, `object` or `OSError` itself or imports `*` keeps its findings,
+and so does a decorated class or one whose name is bound twice. `format` reads
+all its arguments before it formats one, an f-string takes them in turn, so
+`"{} {}".format(x, x.pop())` and `f"{x} {x.pop()}"` stay different: only the
+first argument may be a call.
 
 These keep their findings: a line that also holds a statement that differs, a
 rewrite whose meaning rests on a type or a method (`"%s" % a` and `f"{a}"`,
