@@ -377,6 +377,18 @@ fn an_inner_function_something_uses_keeps_exposed() -> Result<(), String> {
             "stored",
             "  function add(x: number) {\n    sum = sum + x;\n  }\n  const ops = { add };\n  xs.forEach((x) => ops.add(x));\n",
         ),
+        (
+            "beside its name in a type",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  const all = (k: (add: number) => void) => xs.forEach((x) => add(x));\n  all(() => {});\n",
+        ),
+        (
+            "beside its name in a local type",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  const all = () => {\n    interface K { m(add: number): void }\n    xs.forEach((x) => add(x));\n  };\n  all();\n",
+        ),
+        (
+            "beside its name in a block",
+            "  const add = (x: number) => {\n    sum = sum + x;\n  };\n  const all = () => {\n    if (xs.length > 100) {\n      const add = () => 1;\n      return add();\n    }\n    return xs.forEach((x) => add(x));\n  };\n  all();\n",
+        ),
     ] {
         let finding = finding(&format!("used-{label}"), &source(body))?;
         assert_eq!(

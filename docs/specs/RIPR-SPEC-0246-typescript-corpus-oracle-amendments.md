@@ -691,8 +691,9 @@ text differs from disk, keep the ladder result. A line of a closure or an inner
 `weakly_exposed` as well (#22908): no call of the owner runs it, and the missing
 line says so. That is one nothing names, one only its own body names, and one
 that only other such functions name. A parameter or variable of the same name in
-another function is no use of it, and a file that calls `eval` keeps the ladder
-result. Rule 12 runs after rule 6
+another function is no use of it. A name in a type (`(add: number) => void`)
+binds nothing, and where a block binds the same name, a use in that function may
+mean either one. A file that calls `eval` keeps the ladder result. Rule 12 runs after rule 6
 (and its #17777 `JSON.parse` catch-arm reading) and before the value-seam
 and dropped-term demotions, and removes credit only.
 
