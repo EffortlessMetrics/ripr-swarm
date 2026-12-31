@@ -2394,8 +2394,8 @@ impl ClassifiedProbeEvidence {
                 && context.owner_fn.is_some_and(|owner| {
                     context.helper_chain.as_ref().is_some_and(|chain| {
                         chain_entry_pin_admits(
-                            &owner.name,
-                            &context.probe.expression,
+                            owner,
+                            (&context.probe.expression, context.probe.location.line),
                             chain,
                             &context.related_tests,
                             context.index,

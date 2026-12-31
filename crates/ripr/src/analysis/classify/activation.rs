@@ -287,6 +287,28 @@ pub(in crate::analysis) fn assertion_call_leaves_before_line(
     )
 }
 
+/// #23587: whether a call of `owner` with these arguments, `None` where not
+/// known, is shown to run the code that starts on `line`.
+pub(in crate::analysis) fn owner_call_surely_reaches_line(
+    owner: &FunctionSummary,
+    line: usize,
+    test: &TestSummary,
+    arguments: &[Option<String>],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let owner_source = index
+        .files()
+        .get(&owner.file)
+        .map(|facts| &*facts.data().source);
+    earlier_exit::call_surely_reaches_line(
+        owner,
+        owner_source,
+        line,
+        (arguments, &test.file),
+        &index.member_crates,
+    )
+}
+
 /// `test` as [`reached_test_views`] read it: its view when it has one.
 pub(in crate::analysis) fn reached_view_of<'a>(
     tests: &[&'a TestSummary],

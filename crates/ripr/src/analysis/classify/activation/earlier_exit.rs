@@ -73,6 +73,7 @@ mod build_flag;
 
 use self::build_flag::{Build, Truth};
 use super::ParameterValue;
+use crate::analysis::classify::PLAIN_MACROS;
 use crate::analysis::facts::{FunctionSummary, member_crates::MemberCrates};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasAttrs, HasGenericArgs, HasLoopBody, HasName};
@@ -200,6 +201,9 @@ enum Targets {
     /// #20277: every node that starts on the line, so a row is withdrawn
     /// only when it leaves before all of the line's code runs.
     Line,
+    /// #23587: every node that starts on the line, read for a call that has
+    /// to be shown to run them ([`call_surely_reaches_line`]).
+    Reached,
 }
 
 /// One test call, as far as a condition in the owner can read it.
@@ -257,10 +261,13 @@ impl<'a> EarlierExit<'a> {
         );
         // Nothing before the line or around it can take a row away without
         // one of these words.
+        // A `Reached` read asks what runs, so a loop, `?` or closure counts
+        // too and the shortcut does not apply.
         let head = text.get(..start)?;
-        if !["return", "if", "match"]
-            .iter()
-            .any(|word| head.contains(word))
+        if targets != Targets::Reached
+            && !["return", "if", "match"]
+                .iter()
+                .any(|word| head.contains(word))
         {
             return None;
         }
@@ -280,7 +287,7 @@ impl<'a> EarlierExit<'a> {
                 .map(|bin| bin.syntax().clone())
                 .filter(|node| line_range.contains(node.text_range().start()))
                 .collect(),
-            Targets::Line => body
+            Targets::Line | Targets::Reached => body
                 .syntax()
                 .descendants()
                 .filter(|node| line_range.contains(node.text_range().start()))
@@ -383,6 +390,134 @@ impl<'a> EarlierExit<'a> {
                 .reentry_sites()
                 .iter()
                 .all(|site| self.leaves_before(site, &call))
+    }
+
+    /// Whether these inputs run every node that starts on the changed line:
+    /// each enclosing `if` or `match` is decided towards it, and no earlier
+    /// statement can leave the owner. Anything not read is `false`, so this
+    /// is the positive counterpart of [`Self::leaves`], not its negation.
+    fn surely_reaches(&self, call: &Call<'_>) -> bool {
+        self.comparisons
+            .iter()
+            .all(|target| self.node_surely_runs(target, call))
+    }
+
+    fn node_surely_runs(&self, target: &SyntaxNode, call: &Call<'_>) -> bool {
+        let range = target.text_range();
+        let within = |node: &SyntaxNode| node.text_range().contains_range(range);
+        for node in target.ancestors().skip(1) {
+            if let Some(list) = ast::StmtList::cast(node.clone()) {
+                if !list
+                    .statements()
+                    .take_while(|statement| statement.syntax().text_range().end() <= range.start())
+                    .all(|statement| self.statement_passes(&statement, call))
+                {
+                    return false;
+                }
+            } else if let Some(branch) = ast::IfExpr::cast(node.clone()) {
+                if branch.condition().is_some_and(|it| within(it.syntax())) {
+                    continue;
+                }
+                let in_then = branch.then_branch().is_some_and(|it| within(it.syntax()));
+                let decided = branch.condition().and_then(|it| self.decide(&it, call));
+                if decided != Some(Truth::Known(in_then)) {
+                    return false;
+                }
+            } else if let Some(matched) = ast::MatchExpr::cast(node.clone()) {
+                if !matched.expr().is_some_and(|it| within(it.syntax()))
+                    && !self.arm_selected(&matched, range, call)
+                {
+                    return false;
+                }
+            } else {
+                let opaque = match node.kind() {
+                    SyntaxKind::CLOSURE_EXPR
+                    | SyntaxKind::FN
+                    | SyntaxKind::IMPL
+                    | SyntaxKind::TRAIT
+                    | SyntaxKind::MODULE
+                    | SyntaxKind::CONST
+                    | SyntaxKind::STATIC
+                    | SyntaxKind::MACRO_CALL
+                    | SyntaxKind::WHILE_EXPR
+                    | SyntaxKind::FOR_EXPR
+                    | SyntaxKind::LOOP_EXPR
+                    | SyntaxKind::LET_ELSE => true,
+                    SyntaxKind::BLOCK_EXPR => {
+                        ast::BlockExpr::cast(node.clone()).is_none_or(|block| !plain_block(&block))
+                    }
+                    _ => false,
+                };
+                if opaque {
+                    return false;
+                }
+            }
+            if node == *self.body.syntax() {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether control goes on past `statement` for these inputs.
+    fn statement_passes(&self, statement: &ast::Stmt, call: &Call<'_>) -> bool {
+        match statement {
+            ast::Stmt::ExprStmt(statement) => match statement.expr() {
+                Some(ast::Expr::IfExpr(branch)) => self.if_passes(&branch, call),
+                _ => !may_leave(statement.syntax()),
+            },
+            _ => !may_leave(statement.syntax()),
+        }
+    }
+
+    fn if_passes(&self, branch: &ast::IfExpr, call: &Call<'_>) -> bool {
+        let Some(condition) = branch.condition() else {
+            return false;
+        };
+        let Some(Truth::Known(value)) = self.decide(&condition, call) else {
+            return !may_leave(branch.syntax());
+        };
+        if branch.attrs().next().is_some() || may_leave(condition.syntax()) {
+            return false;
+        }
+        if value {
+            return branch
+                .then_branch()
+                .is_some_and(|block| !may_leave(block.syntax()));
+        }
+        match branch.else_branch() {
+            Some(ast::ElseBranch::Block(block)) => !may_leave(block.syntax()),
+            Some(ast::ElseBranch::IfExpr(next)) => self.if_passes(&next, call),
+            None => true,
+        }
+    }
+
+    /// Whether these inputs select the arm of `matched` that holds `range`.
+    /// Read like [`Self::arm_untaken`]; anything not read is `false`.
+    fn arm_selected(&self, matched: &ast::MatchExpr, range: TextRange, call: &Call<'_>) -> bool {
+        let Some(scrutinee) = matched
+            .expr()
+            .and_then(|expr| self.input(&expr, &call.inputs))
+        else {
+            return false;
+        };
+        let Some(arms) = matched.match_arm_list() else {
+            return false;
+        };
+        if matched.attrs().next().is_some() {
+            return false;
+        }
+        for arm in arms.arms() {
+            if arm.guard().is_some() || arm.attrs().next().is_some() {
+                return false;
+            }
+            match arm.pat().and_then(|pat| pattern_matches(&pat, &scrutinee)) {
+                Some(true) => return arm.syntax().text_range().contains_range(range),
+                Some(false) => {}
+                None => return false,
+            }
+        }
+        false
     }
 
     /// The places a re-entrant owner could call itself again from; empty
@@ -1512,6 +1647,62 @@ pub(super) fn call_leaves_before_line(
 ) -> bool {
     EarlierExit::read_targets(owner, file_source, line, Targets::Line, crates)
         .is_some_and(|exits| exits.takes_arguments(arguments, test_file))
+}
+
+/// #23587: whether a call of `owner` with these arguments is shown to run
+/// the code that starts on `line`. An argument the caller does not know is
+/// `None`; a condition that needs it is then not decided. `false` whenever
+/// anything is not read.
+pub(super) fn call_surely_reaches_line(
+    owner: &FunctionSummary,
+    file_source: Option<&str>,
+    line: usize,
+    (arguments, test_file): (&[Option<String>], &Path),
+    crates: &MemberCrates,
+) -> bool {
+    let Some(read) = EarlierExit::read_targets(owner, file_source, line, Targets::Reached, crates)
+    else {
+        return false;
+    };
+    // A method's receiver shifts the positions, so its inputs stay unread.
+    let inputs: Vec<(String, String)> = read
+        .typed
+        .iter()
+        .filter_map(|(name, ty)| {
+            let at = read
+                .positional
+                .iter()
+                .position(|bound| bound.as_deref() == Some(name.as_str()))?;
+            let value = arguments.get(at)?.as_deref()?.trim();
+            cell_fits(ty, value).then(|| (name.clone(), value.to_string()))
+        })
+        .collect();
+    read.surely_reaches(&Call {
+        inputs,
+        build: Build {
+            test: owner_built_for_test(&read.owner_file, test_file),
+            owner_file: &read.owner_file,
+            crates: read.crates,
+        },
+        surely: true,
+    })
+}
+
+/// Whether `node` holds anything that can hand control out of the code
+/// around it: `return`, `?`, `break`, `continue`, a `let ... else`, or a
+/// macro not known to fall through.
+fn may_leave(node: &SyntaxNode) -> bool {
+    node.descendants().any(|inner| match inner.kind() {
+        SyntaxKind::RETURN_EXPR
+        | SyntaxKind::TRY_EXPR
+        | SyntaxKind::BREAK_EXPR
+        | SyntaxKind::CONTINUE_EXPR
+        | SyntaxKind::LET_ELSE => true,
+        SyntaxKind::MACRO_CALL => ast::MacroCall::cast(inner)
+            .and_then(|call| call.path())
+            .is_none_or(|path| !PLAIN_MACROS.contains(&path.syntax().text().to_string().as_str())),
+        _ => false,
+    })
 }
 
 /// The unresolved-boundary reason when a related call passes the boundary

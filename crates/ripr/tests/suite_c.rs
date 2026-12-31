@@ -42,6 +42,8 @@ mod cfg_attr_factory_receiver;
 mod cfg_disabled_module_mount;
 #[path = "cfg_exclusive_alternative_links.rs"]
 mod cfg_exclusive_alternative_links;
+#[path = "chain_entry_line_reach.rs"]
+mod chain_entry_line_reach;
 #[path = "changed_constant_reader.rs"]
 mod changed_constant_reader;
 #[path = "changed_line_branch_16524.rs"]
