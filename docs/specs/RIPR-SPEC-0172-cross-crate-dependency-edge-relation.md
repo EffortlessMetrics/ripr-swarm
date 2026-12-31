@@ -274,8 +274,11 @@ from the module path its place spells to the declaring file's path plus
 `src/` file of the package that declares no out-of-line module or `#[path]` of
 its own, no other declaration names it, by `#[path]` or by its place, and no
 other file sits at the default place of `name`. The owner's identity is then
-read with the moved files at their declared paths, so `use super::*` in
-`#[path = "x_tests.rs"] mod tests;` names the module that declares it. If one
+read with the moved files at their declared paths, so `super::limit(10)` in
+`#[path = "x_tests.rs"] mod tests;` names the module that declares it. A bare
+`limit(10)` behind `use super::*` in such a file does so only while no other
+function of the package is named `limit`. The file name is read with its
+escapes. If one
 `#[path]` does not settle, the rule stays off for the package. The readings
 below that name a `#[path]` remap keep refusing every one. Macro-generated items are
 a residual that reads unsettled. A
