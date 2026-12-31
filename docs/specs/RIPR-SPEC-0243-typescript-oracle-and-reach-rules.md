@@ -80,6 +80,8 @@ Linked issues:
   activates it)
 - #12459 (an exact test of an added string guard stays weak)
 
+- #21732 (assertions of an awaited `waitFor` callback; rule 31)
+
 Linked PRs:
 
 - #6686 (TypeScript verdict corpus; mutation evidence for rule 10)
@@ -911,10 +913,11 @@ imports, look-alike specifiers and same-named local helpers stay unbound.
   only assertion-like code is in the dormant callback reads `static_unknown`
   (RIPR-SPEC-0246 rule 4). This is not general generator execution, iterator
   consumption or promise type analysis.
-- An assertion inside a nested callback (`forEach`, `waitFor`, `act`, a
+- An assertion inside a nested callback (`forEach`, `act`, a
   subtest) or inside a declaration initializer is not collected, except
-  the three forms RIPR-SPEC-0246 rule 2 names.
-  When the only statement of a parameterless test arrow is
+  the three forms RIPR-SPEC-0246 rule 2 names and the polling `waitFor`
+  callbacks rule 31 reads.
+  For a `waitFor` that rule 31 does not read, when the only statement of a parameterless test arrow is
   `await waitFor(() => expect(owner(...)).toBe(...))`, the finding names
   `typescript_test_extraction_partial` at the inner assertion (#6594).
   This also covers other recognized direct matcher calls and a callback
@@ -5206,6 +5209,52 @@ that is not an object literal keep the existing credit. The alias
 form of the sibling rule (`const cfg = f(); expect(cfg.verbose)`, #14856) reads
 `weakly_exposed` and its changed-field control (`cfg.retries`) stays `exposed`.
 
+**Rule 31. An awaited `waitFor` supplies its callback's assertions
+(#21732).** Testing Library's `waitFor(callback)` and Vitest's
+`vi.waitFor(callback)` call the callback again until it stops throwing, await
+a promise it returns, and reject when it never passes. A test that awaits or
+returns one therefore fails unless every unconditional assertion of the
+callback held in one attempt. Those a passing attempt settles are collected as
+the test's own, and every other rule reads them as if they stood in the test
+body. The test must establish the reading:
+
+- `waitFor` is a named import (under any local name) from
+  `@testing-library/dom`, `react`, `react/pure`, `react-native`, `preact`,
+  `vue`, `svelte`, `angular` or `@solidjs/testing-library`, or a member of the
+  `vi` (or `vitest`) export of `vitest`. A `waitFor` from a project module,
+  from `@testing-library/react-hooks` (which reads the callback's return
+  value), an ambient `vi`, and a name the file, suite or test re-declares
+  promise no such contract and are not read. A project's own re-export of
+  Testing Library is one of them: following it is not part of this rule.
+- The call is the operand of `await`, or is returned to the runner. A floating
+  or `void` call, one kept in a variable, and one with a chained `.catch` are
+  not read. A `try` with a swallowing handler withholds it as it withholds
+  any awaited assertion.
+- The callback is an inline arrow or function without parameters that is not
+  a generator. Only its leading expression statements, declarations and
+  `return` argument are read: a branch, loop, `try` or block ends the walk,
+  because it can skip an assertion or return before one.
+
+A passing attempt says less than one check after the code has settled: a
+check that something has not happened, or of how many calls there are so far
+or which is the last, can pass on the first attempt and fail later. A
+negated check (`.not`, `notStrictEqual`, `t.not`) and the call-count,
+last-call and last-return matchers inside the callback are therefore not
+collected. A value the test already holds (`result.current.status`, a queried
+element) can pass through the expected one before it settles on another, so
+only two observations are: a mock's recorded calls, which stay recorded, and a
+fresh call of a function the file imports, `owner(args)`, with an optional
+`await` and member path. An imported getter of changing state
+(`expect(getTotal())`) is read as such a call; its passing attempt can be an
+intermediate one, as with the direct spelling. The reader that finds a changed
+callback argument unread, or the same on both versions for the test's input,
+reads the callback's statements in place of the `waitFor`: `run(2, send)` with
+`await waitFor(() => expect(send).toHaveBeenCalledWith(4))` is no witness of
+`send(q * 2)` becoming `send(q + 2)`. (Before this limit was set, an
+exact check of `result.current.data` credited an unrelated changed call in
+refinedev/refine `useLogout` and `useForgotPassword`, through the effect
+reading #20694 tracks.)
+
 **A line no exact test reaches earns no exact credit (#21282).** It is asked
 after every rule that reads a shape of its own. `menu.add(false)` returns at
 `if (typeof item !== "object")`, before the added `this.label(item);`, so an
@@ -7625,6 +7674,14 @@ keys); do not take the next number.
   and resolved entries are asserted before any class. Fixtures
   `ts_cross_module_reach_chain` and `ts_cross_module_reach_shadowed` pin the
   production `check` output.
+
+- #21732 (rule 31): `crates/ripr/tests/typescript_wait_for.rs` pins the
+  credited spellings against the same assertion outside `waitFor`, and each
+  refusal (unawaited, caught, conditional, early exit, negated, call count,
+  last call, floating inner matcher, a value the test already holds, project,
+  `react-hooks`, re-declared and shadowed `waitFor`). Fixtures `typescript_wait_for_awaited_payload` and
+  `typescript_wait_for_unawaited_payload` pin the production `check` output
+  and are RIPR-SPEC-0108 honesty-corpus cases.
 
 ## Implementation Mapping
 
