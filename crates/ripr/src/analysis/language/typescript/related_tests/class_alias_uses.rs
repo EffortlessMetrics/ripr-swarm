@@ -3,21 +3,31 @@
 //!
 //! The patch scans key on the class's own name, so `export const Box =
 //! BoxImpl; (Box as any).of = fake;` is invisible to them. Rather than teach
-//! every scan every alias name, an alias earns reach only while every use of
-//! it is one that cannot replace a member:
+//! every scan every alias name, a class loses its alias mapping when a loaded
+//! module replaces a member through an alias (casts, `!`, parentheses and
+//! `satisfies` aside):
 //!
-//! - in the declaring module, the alias is declared and exported and nothing
-//!   else (type positions aside), and the module calls no `eval`;
-//! - in every other loaded module, a binding of the alias is only
-//!   constructed (`new Box()`), read or called through a plain member
-//!   (`Box.of(2)`), tested with `instanceof`, extended, re-exported by an
-//!   export list, or named in a type.
+//! - an assignment, update or `delete` whose target is a member of the alias
+//!   or of its `prototype`;
+//! - `Object.assign`, `Object.defineProperty`, `Object.defineProperties`,
+//!   `Object.setPrototypeOf` or their `Reflect` forms (`set`,
+//!   `defineProperty`, `deleteProperty`, `setPrototypeOf`) with the alias or
+//!   its `prototype` as the first argument;
+//! - the same writes through a second name the module gives the alias, its
+//!   `prototype` or a namespace holding it (`const P = Box.prototype`,
+//!   `const { prototype } = Box`, `const m = await import('./box')`);
+//! - `eval` in the declaring module or in a module that imports the alias.
 //!
-//! Anything else refuses every alias of that class: a cast or `!` around the
-//! name, a write or `delete` of a member, `prototype`, a computed member, the
-//! bare name passed or stored, a `require()` or `import()` of the module.
-//! Test files that register tests are left to the in-file replacement scans,
-//! which read them as they read a test of the plain class export.
+//! Reading a member, constructing, holding the class in an object or array,
+//! passing it as an argument and loading its module replace nothing. A write
+//! made by a function the alias is passed to, or through an object or array
+//! that holds it, is not seen.
+//!
+//! The refusal covers only the reach this mapping adds: an import that already
+//! resolved to the class without it (a re-export barrel over `export const` or
+//! a renaming export list) still does. Test files that register tests are left
+//! to the in-file replacement scans, which read them as they read a test of
+//! the plain class export.
 
 use super::super::fact_prefetch::{map_in_parallel, workers};
 use super::super::module_entries::unwrap_type_wrappers;
@@ -31,129 +41,114 @@ use super::{
     normalized_relative_import_module,
 };
 use oxc_ast::ast::{
-    Argument, BinaryExpression, CallExpression, Class, ExportDefaultDeclaration,
-    ExportDefaultDeclarationKind, ExportSpecifier, Expression, IdentifierReference,
-    ImportDeclarationSpecifier, ImportExpression, ImportOrExportKind, NewExpression, Program,
-    SimpleAssignmentTarget, Statement, StaticMemberExpression, TSClassImplements,
-    TSImportEqualsDeclaration, TSInterfaceDeclaration, TSModuleReference, TSType, UnaryExpression,
-    VariableDeclarationKind,
+    Argument, AssignmentExpression, AssignmentTarget, BindingPattern, CallExpression, Declaration,
+    ExportDefaultDeclaration, Expression, ImportDeclarationSpecifier, ImportOrExportKind, Program,
+    SimpleAssignmentTarget, Statement, TSImportEqualsDeclaration, TSModuleReference,
+    UnaryExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// What a tracked local name of one module holds.
-#[derive(Clone)]
-enum AliasBinding {
-    /// An import of `imported` from `specifier`; `None` is the namespace.
-    Import {
-        specifier: String,
-        imported: Option<String>,
-    },
-    /// A top-level `const` alias of this module's own class.
-    Local { class: String },
-}
+/// The chain segment for an instance: `new Box()`.
+const INSTANCE: &str = "#new";
+/// The chain segment for a computed member whose key is not a literal.
+const ANY_MEMBER: &str = "*";
+/// Longest chain followed; a longer one names no alias.
+const CHAIN_LIMIT: usize = 8;
+/// Most values one second name is followed to, so that a common local name in
+/// a large module stays cheap.
+const HELD_LIMIT: usize = 8;
 
-/// How a module uses a chain of plain member reads from a tracked name.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum AliasUseKind {
-    /// Constructed, `instanceof` or `extends`: the value is only used as a
-    /// class.
-    Construct,
-    /// Read or called, as written.
-    Read,
-    /// Assigned, updated or deleted.
-    Write,
-}
+/// A name and the members read from it: `["m", "Box", "prototype"]`.
+type Chain = Vec<String>;
 
-/// One use: `chain[0]` is the local name, the rest are member names.
+/// What an expression may hold: a chain, and whether its root is a second
+/// name (an import or a local bound from another chain) rather than a name the
+/// module declares itself.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
-struct AliasUse {
-    chain: Vec<String>,
-    kind: AliasUseKind,
+struct Held {
+    chain: Chain,
+    aliased: bool,
+}
+
+/// An import of `imported` from `specifier`; `None` is the namespace.
+struct ModuleImport {
+    specifier: String,
+    imported: Option<String>,
 }
 
 /// The alias-relevant facts of one module.
 #[derive(Default)]
 struct ModuleAliasUses {
-    bindings: HashMap<String, AliasBinding>,
-    uses: BTreeSet<AliasUse>,
-    /// Specifiers whose whole module value is taken (`require`, `import()`).
-    loads: BTreeSet<String>,
+    /// Import bindings, and one namespace entry per `require` or `import()`.
+    imports: HashMap<String, ModuleImport>,
+    /// Local names bound from another chain.
+    second_names: HashMap<String, BTreeSet<Held>>,
+    /// Values a member of which the module replaces, through a second name.
+    replaced: BTreeSet<Chain>,
+    /// What `export default` forwards when it names a second name.
+    default_export: Vec<Held>,
     calls_eval: bool,
-    /// The module can walk from an instance to its prototype, so constructing
-    /// the class is no longer harmless.
-    reaches_prototypes: bool,
 }
 
-/// Whether `source` spells a way from an instance to its class's prototype.
-fn may_reach_prototypes(source: &str) -> bool {
-    ["getPrototypeOf", "__proto__", ".constructor"]
-        .iter()
-        .any(|spelling| source.contains(spelling))
-}
-
-impl ModuleAliasUses {
-    /// The kind a use counts as in this module.
-    fn kind(&self, kind: AliasUseKind) -> AliasUseKind {
-        match kind {
-            AliasUseKind::Construct if self.reaches_prototypes => AliasUseKind::Read,
-            kind => kind,
+/// Cancel the steps that lead back to a value: an instance's `constructor` is
+/// its class, its `__proto__` the class's `prototype`.
+fn normalized(members: &[String]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for member in members {
+        match (out.last().copied(), member.as_str()) {
+            (Some(INSTANCE), "constructor") | (Some("prototype"), "constructor") => {
+                out.pop();
+            }
+            (Some(INSTANCE), "__proto__") => {
+                out.pop();
+                out.push("prototype");
+            }
+            (_, member) => out.push(member),
         }
     }
+    out
 }
 
-/// Members whose read can hand out or replace what the class holds.
-fn exposes_class_internals(member: &str) -> bool {
-    matches!(member, "prototype" | "constructor" | "valueOf") || member.starts_with("__")
-}
-
-/// Whether a use of a class value, with `members` read after it, may replace
-/// one of the class's members.
-fn use_may_replace_member(members: &[String], kind: AliasUseKind) -> bool {
-    match members.first() {
-        None => kind != AliasUseKind::Construct,
-        Some(member) => {
-            exposes_class_internals(member) || (members.len() == 1 && kind == AliasUseKind::Write)
-        }
-    }
+/// Whether replacing a member of the value `members` leads to from a class
+/// replaces one of the class's members.
+fn replaces_class_member(members: &[String]) -> bool {
+    matches!(
+        normalized(members).as_slice(),
+        [] | ["prototype"] | [ANY_MEMBER]
+    )
 }
 
 /// The classes among `classes` whose members `program` itself may replace,
-/// through the class's own name or a `const` alias of it, or with `eval`.
+/// through the class's own name or a second name of it, or with `eval`.
 pub(crate) fn classes_the_module_may_patch<'a>(
     program: &Program<'a>,
     classes: impl IntoIterator<Item = &'a String> + Clone,
 ) -> HashSet<String> {
     let mut reader = Reader::default();
-    for statement in &program.body {
-        reader.bind(statement);
-    }
     for class in classes.clone() {
-        reader.facts.bindings.insert(
-            class.clone(),
-            AliasBinding::Local {
-                class: class.clone(),
-            },
+        reader.declared.insert(class.clone());
+        reader.name(
+            class,
+            [Held {
+                chain: vec![class.clone()],
+                aliased: true,
+            }],
         );
     }
-    reader.visit_program(program);
+    reader.read(program);
     if reader.facts.calls_eval {
         return classes.into_iter().cloned().collect();
     }
-    let facts = reader.facts;
-    facts
-        .uses
+    reader
+        .facts
+        .replaced
         .iter()
-        .filter_map(|used| {
-            let (name, members) = used.chain.split_first()?;
-            match facts.bindings.get(name)? {
-                AliasBinding::Local { class } if use_may_replace_member(members, used.kind) => {
-                    Some(class.clone())
-                }
-                _ => None,
-            }
+        .filter_map(|chain| {
+            let (name, members) = chain.split_first()?;
+            replaces_class_member(members).then(|| name.clone())
         })
         .collect()
 }
@@ -171,11 +166,7 @@ fn module_uses(file: &Path, source: &str) -> ModuleAliasUses {
             return ModuleAliasUses::default();
         }
         let mut reader = Reader::default();
-        for statement in &ret.program.body {
-            reader.bind(statement);
-        }
-        reader.visit_program(&ret.program);
-        reader.facts.reaches_prototypes = may_reach_prototypes(source);
+        reader.read(&ret.program);
         reader.facts
     })
     .unwrap_or_default()
@@ -199,226 +190,381 @@ fn may_spell_module(specifier: &str, module: &str) -> bool {
 #[derive(Default)]
 struct Reader {
     facts: ModuleAliasUses,
+    /// The module's own top-level classes and `const`s. A second name is
+    /// followed only from one of these or from an import.
+    declared: HashSet<String>,
 }
 
 impl Reader {
-    /// Record the names a top-level statement binds to an import or to an
-    /// alias of another name.
-    fn bind(&mut self, statement: &Statement<'_>) {
-        let variables = match statement {
-            Statement::ImportDeclaration(import) => {
-                if import.import_kind == ImportOrExportKind::Type {
-                    return;
-                }
-                for specifier in import.specifiers.iter().flatten() {
-                    let (local, imported) = match specifier {
-                        ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
-                            if specifier.import_kind == ImportOrExportKind::Type {
-                                continue;
-                            }
-                            (
-                                specifier.local.name.as_str(),
-                                Some(specifier.imported.name().to_string()),
-                            )
-                        }
-                        ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
-                            (specifier.local.name.as_str(), Some("default".to_string()))
-                        }
-                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
-                            (specifier.local.name.as_str(), None)
-                        }
-                    };
-                    self.facts.bindings.insert(
-                        local.to_string(),
-                        AliasBinding::Import {
-                            specifier: import.source.value.to_string(),
-                            imported,
-                        },
-                    );
-                }
-                return;
-            }
-            Statement::VariableDeclaration(variables) => variables,
-            Statement::ExportNamedDeclaration(export) => match &export.declaration {
-                Some(oxc_ast::ast::Declaration::VariableDeclaration(variables)) => variables,
-                _ => return,
-            },
-            _ => return,
+    /// Visit twice, so a write above the declaration of its second name is
+    /// still seen.
+    fn read<'a>(&mut self, program: &Program<'a>) {
+        for statement in &program.body {
+            self.bind_imports(statement);
+            self.declare(statement);
+        }
+        self.visit_program(program);
+        self.visit_program(program);
+    }
+
+    fn declare(&mut self, statement: &Statement<'_>) {
+        let declaration = match statement {
+            Statement::ExportNamedDeclaration(export) => export.declaration.as_ref(),
+            _ => statement.as_declaration(),
         };
-        if variables.kind != VariableDeclarationKind::Const {
-            return;
-        }
-        for declarator in &variables.declarations {
-            if let Some(alias) = declarator.id.get_binding_identifier()
-                && let Some(Expression::Identifier(class)) =
-                    declarator.init.as_ref().map(unwrap_type_wrappers)
-            {
-                self.facts.bindings.insert(
-                    alias.name.to_string(),
-                    AliasBinding::Local {
-                        class: class.name.to_string(),
-                    },
-                );
+        match declaration {
+            Some(Declaration::ClassDeclaration(class)) => {
+                if let Some(id) = &class.id {
+                    self.declared.insert(id.name.to_string());
+                }
             }
-        }
-    }
-
-    /// `name.a.b` over a tracked name, or `None`.
-    fn chain(&self, expression: &Expression<'_>) -> Option<Vec<String>> {
-        match expression {
-            Expression::Identifier(name) => self.name_chain(name),
-            Expression::StaticMemberExpression(member) => self.member_chain(member),
-            _ => None,
-        }
-    }
-
-    fn name_chain(&self, name: &IdentifierReference<'_>) -> Option<Vec<String>> {
-        let name = name.name.as_str();
-        self.facts
-            .bindings
-            .contains_key(name)
-            .then(|| vec![name.to_string()])
-    }
-
-    fn member_chain(&self, member: &StaticMemberExpression<'_>) -> Option<Vec<String>> {
-        let mut chain = self.chain(&member.object)?;
-        chain.push(member.property.name.to_string());
-        Some(chain)
-    }
-
-    fn record(&mut self, chain: Vec<String>, kind: AliasUseKind) {
-        self.facts.uses.insert(AliasUse { chain, kind });
-    }
-
-    /// Record `expression` as used with `kind` when it is a tracked chain;
-    /// otherwise walk it.
-    fn used<'a>(&mut self, expression: &Expression<'a>, kind: AliasUseKind) {
-        match self.chain(expression) {
-            Some(chain) => self.record(chain, kind),
-            None => self.visit_expression(expression),
-        }
-    }
-
-    fn load(&mut self, specifier: &Expression<'_>) {
-        match specifier {
-            Expression::StringLiteral(literal) => {
-                self.facts.loads.insert(literal.value.to_string());
-            }
-            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
-                if let Some(quasi) = template.quasis.first() {
-                    self.facts.loads.insert(quasi.value.raw.to_string());
+            Some(Declaration::VariableDeclaration(variables)) => {
+                for declarator in &variables.declarations {
+                    if let Some(id) = declarator.id.get_binding_identifier() {
+                        self.declared.insert(id.name.to_string());
+                    }
                 }
             }
             _ => {}
         }
     }
+
+    fn bind_imports(&mut self, statement: &Statement<'_>) {
+        let Statement::ImportDeclaration(import) = statement else {
+            return;
+        };
+        if import.import_kind == ImportOrExportKind::Type {
+            return;
+        }
+        for specifier in import.specifiers.iter().flatten() {
+            let (local, imported) = match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
+                    if specifier.import_kind == ImportOrExportKind::Type {
+                        continue;
+                    }
+                    (
+                        specifier.local.name.as_str(),
+                        Some(specifier.imported.name().to_string()),
+                    )
+                }
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
+                    (specifier.local.name.as_str(), Some("default".to_string()))
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
+                    (specifier.local.name.as_str(), None)
+                }
+            };
+            self.facts.imports.insert(
+                local.to_string(),
+                ModuleImport {
+                    specifier: import.source.value.to_string(),
+                    imported,
+                },
+            );
+        }
+    }
+
+    fn name(&mut self, local: &str, held: impl IntoIterator<Item = Held>) {
+        let (declared, imports) = (&self.declared, &self.facts.imports);
+        let mut held = held
+            .into_iter()
+            .filter(|held| {
+                held.chain
+                    .first()
+                    .is_some_and(|root| declared.contains(root) || imports.contains_key(root))
+            })
+            .map(|held| Held {
+                aliased: true,
+                ..held
+            })
+            .peekable();
+        if held.peek().is_some() {
+            let names = self
+                .facts
+                .second_names
+                .entry(local.to_string())
+                .or_default();
+            for held in held {
+                if names.len() >= HELD_LIMIT {
+                    break;
+                }
+                names.insert(held);
+            }
+        }
+    }
+
+    /// Name the values `pattern` takes out of `held`.
+    fn name_pattern(&mut self, pattern: &BindingPattern<'_>, held: &[Held]) {
+        match pattern {
+            BindingPattern::BindingIdentifier(local) => {
+                self.name(local.name.as_str(), held.iter().cloned());
+            }
+            BindingPattern::ObjectPattern(object) => {
+                for property in &object.properties {
+                    if let Some(key) = property.key.static_name() {
+                        self.name_pattern(&property.value, &read_member(held, &key));
+                    }
+                }
+            }
+            BindingPattern::AssignmentPattern(assignment) => {
+                self.name_pattern(&assignment.left, held);
+            }
+            BindingPattern::ArrayPattern(_) => {}
+        }
+    }
+
+    /// The namespace of the module `specifier` names.
+    fn load(&mut self, specifier: &Expression<'_>) -> Vec<Held> {
+        let specifier = match specifier {
+            Expression::StringLiteral(literal) => literal.value.to_string(),
+            Expression::TemplateLiteral(template) if template.expressions.is_empty() => {
+                match template.quasis.first() {
+                    Some(quasi) => quasi.value.raw.to_string(),
+                    None => return Vec::new(),
+                }
+            }
+            _ => return Vec::new(),
+        };
+        let name = format!("#load {specifier}");
+        self.facts.imports.insert(
+            name.clone(),
+            ModuleImport {
+                specifier,
+                imported: None,
+            },
+        );
+        vec![Held {
+            chain: vec![name],
+            aliased: true,
+        }]
+    }
+
+    /// What `expression` may hold.
+    fn held(&mut self, expression: &Expression<'_>) -> Vec<Held> {
+        match unwrap_type_wrappers(expression) {
+            Expression::TSTypeAssertion(inner) => self.held(&inner.expression),
+            Expression::TSInstantiationExpression(inner) => self.held(&inner.expression),
+            Expression::Identifier(name) => {
+                let name = name.name.as_str();
+                let bare = |aliased| Held {
+                    chain: vec![name.to_string()],
+                    aliased,
+                };
+                if self.facts.imports.contains_key(name) {
+                    return vec![bare(true)];
+                }
+                match self.facts.second_names.get(name) {
+                    Some(held) => held.iter().cloned().collect(),
+                    None => vec![bare(false)],
+                }
+            }
+            Expression::StaticMemberExpression(member) => {
+                let object = self.held(&member.object);
+                read_member(&object, member.property.name.as_str())
+            }
+            Expression::ComputedMemberExpression(member) => {
+                let key = match &member.expression {
+                    Expression::StringLiteral(literal) => literal.value.to_string(),
+                    _ => ANY_MEMBER.to_string(),
+                };
+                let object = self.held(&member.object);
+                read_member(&object, &key)
+            }
+            Expression::ChainExpression(chain) => match chain.expression.as_member_expression() {
+                Some(member) => {
+                    let key = member.static_property_name().unwrap_or(ANY_MEMBER);
+                    let object = self.held(member.object());
+                    read_member(&object, key)
+                }
+                None => Vec::new(),
+            },
+            Expression::NewExpression(new) => {
+                let class = self.held(&new.callee);
+                read_member(&class, INSTANCE)
+            }
+            Expression::CallExpression(call) => self.held_by_call(call),
+            Expression::ImportExpression(import) => self.load(&import.source),
+            Expression::AwaitExpression(awaited) => self.held(&awaited.argument),
+            Expression::AssignmentExpression(assignment) => self.held(&assignment.right),
+            Expression::SequenceExpression(sequence) => match sequence.expressions.last() {
+                Some(last) => self.held(last),
+                None => Vec::new(),
+            },
+            Expression::ConditionalExpression(conditional) => {
+                let mut held = self.held(&conditional.consequent);
+                held.extend(self.held(&conditional.alternate));
+                held
+            }
+            Expression::LogicalExpression(logical) => {
+                let mut held = self.held(&logical.left);
+                held.extend(self.held(&logical.right));
+                held
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// `require('./box')`, or `Object.getPrototypeOf(new Box())`.
+    fn held_by_call(&mut self, call: &CallExpression<'_>) -> Vec<Held> {
+        let Some(first) = call.arguments.first().and_then(Argument::as_expression) else {
+            return Vec::new();
+        };
+        match &call.callee {
+            Expression::Identifier(callee) if callee.name == "require" => self.load(first),
+            callee if global_method(callee) == Some("getPrototypeOf") => {
+                let mut held = self.held(first);
+                held.retain(|held| held.chain.last().is_some_and(|last| last == INSTANCE));
+                for held in &mut held {
+                    held.chain.pop();
+                    held.chain.push("prototype".to_string());
+                }
+                held
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Record that a member of what `object` holds is replaced.
+    fn replace(&mut self, object: &Expression<'_>) {
+        for held in self.held(object) {
+            if held.aliased {
+                self.facts.replaced.insert(held.chain);
+            }
+        }
+    }
+
+    /// `import('./box').then(({ Box }) => ..)` names the namespace's values.
+    fn name_loaded(&mut self, call: &CallExpression<'_>) {
+        let Expression::StaticMemberExpression(member) = &call.callee else {
+            return;
+        };
+        if member.property.name != "then"
+            || !matches!(
+                unwrap_type_wrappers(&member.object),
+                Expression::ImportExpression(_)
+            )
+        {
+            return;
+        }
+        let parameters = match call.arguments.first().and_then(Argument::as_expression) {
+            Some(Expression::ArrowFunctionExpression(arrow)) => &arrow.params,
+            Some(Expression::FunctionExpression(function)) => &function.params,
+            _ => return,
+        };
+        if let Some(parameter) = parameters.items.first() {
+            let held = self.held(&member.object);
+            self.name_pattern(&parameter.pattern, &held);
+        }
+    }
+}
+
+/// `held` with `member` read from each value.
+fn read_member(held: &[Held], member: &str) -> Vec<Held> {
+    held.iter()
+        .filter(|held| held.chain.len() < CHAIN_LIMIT)
+        .map(|held| {
+            let mut held = held.clone();
+            held.chain.push(member.to_string());
+            held
+        })
+        .collect()
+}
+
+/// The method `Object.<name>` or `Reflect.<name>` spells.
+fn global_method<'a>(callee: &Expression<'a>) -> Option<&'a str> {
+    let Expression::StaticMemberExpression(member) = callee else {
+        return None;
+    };
+    let Expression::Identifier(object) = unwrap_type_wrappers(&member.object) else {
+        return None;
+    };
+    matches!(object.name.as_str(), "Object" | "Reflect").then(|| member.property.name.as_str())
+}
+
+/// The object whose member `target` writes.
+fn written_object<'a>(target: &'a SimpleAssignmentTarget<'a>) -> Option<&'a Expression<'a>> {
+    if let Some(member) = target.as_member_expression() {
+        return Some(member.object());
+    }
+    let member = unwrap_type_wrappers(target.get_expression()?).as_member_expression()?;
+    Some(member.object())
 }
 
 impl<'a> Visit<'a> for Reader {
-    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
-        if let Some(chain) = self.name_chain(name) {
-            self.record(chain, AliasUseKind::Read);
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        if let Some(expression) = export.declaration.as_expression() {
+            let mut held = self.held(expression);
+            held.retain(|held| held.aliased);
+            self.facts.default_export = held;
         }
+        walk::walk_export_default_declaration(self, export);
     }
 
-    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        match self.member_chain(member) {
-            Some(chain) => self.record(chain, AliasUseKind::Read),
-            None => walk::walk_static_member_expression(self, member),
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let Some(init) = &declarator.init {
+            let held = self.held(init);
+            self.name_pattern(&declarator.id, &held);
         }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(local) = &assignment.left {
+            let held = self.held(&assignment.right);
+            self.name(local.name.as_str(), held);
+        }
+        walk::walk_assignment_expression(self, assignment);
     }
 
     fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
-        if let SimpleAssignmentTarget::StaticMemberExpression(member) = target
-            && let Some(chain) = self.member_chain(member)
-        {
-            self.record(chain, AliasUseKind::Write);
-            return;
+        if let Some(object) = written_object(target) {
+            self.replace(object);
         }
         walk::walk_simple_assignment_target(self, target);
     }
 
     fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
-        if unary.operator.as_str() == "delete" {
-            self.used(&unary.argument, AliasUseKind::Write);
-        } else {
-            walk::walk_unary_expression(self, unary);
+        if unary.operator.as_str() == "delete"
+            && let Some(member) = unwrap_type_wrappers(&unary.argument).as_member_expression()
+        {
+            self.replace(member.object());
         }
-    }
-
-    fn visit_new_expression(&mut self, expression: &NewExpression<'a>) {
-        self.used(&expression.callee, AliasUseKind::Construct);
-        for argument in &expression.arguments {
-            self.visit_argument(argument);
-        }
-    }
-
-    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
-        if binary.operator.as_str() == "instanceof" {
-            self.visit_expression(&binary.left);
-            self.used(&binary.right, AliasUseKind::Construct);
-        } else {
-            walk::walk_binary_expression(self, binary);
-        }
-    }
-
-    fn visit_class(&mut self, class: &Class<'a>) {
-        if let Some(superclass) = &class.super_class {
-            self.used(superclass, AliasUseKind::Construct);
-        }
-        self.visit_decorators(&class.decorators);
-        self.visit_class_body(&class.body);
+        walk::walk_unary_expression(self, unary);
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Expression::Identifier(callee) = &call.callee {
-            if callee.name == "eval" {
-                self.facts.calls_eval = true;
-            }
-            if callee.name == "require"
-                && let Some(argument) = call.arguments.first().and_then(Argument::as_expression)
-            {
-                self.load(argument);
-            }
+        if matches!(&call.callee, Expression::Identifier(callee) if callee.name == "eval") {
+            self.facts.calls_eval = true;
         }
+        if matches!(
+            global_method(&call.callee),
+            Some(
+                "assign"
+                    | "defineProperty"
+                    | "defineProperties"
+                    | "set"
+                    | "deleteProperty"
+                    | "setPrototypeOf"
+            )
+        ) && let Some(first) = call.arguments.first().and_then(Argument::as_expression)
+        {
+            self.replace(first);
+        }
+        self.name_loaded(call);
         walk::walk_call_expression(self, call);
-    }
-
-    fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
-        self.load(&import.source);
-        walk::walk_import_expression(self, import);
     }
 
     fn visit_ts_import_equals_declaration(&mut self, import: &TSImportEqualsDeclaration<'a>) {
         if let TSModuleReference::ExternalModuleReference(reference) = &import.module_reference {
-            self.facts
-                .loads
-                .insert(reference.expression.value.to_string());
+            self.facts.imports.insert(
+                import.id.name.to_string(),
+                ModuleImport {
+                    specifier: reference.expression.value.to_string(),
+                    imported: None,
+                },
+            );
         }
     }
-
-    /// An export list forwards the binding; its consumers are read in turn.
-    fn visit_export_specifier(&mut self, _: &ExportSpecifier<'a>) {}
-
-    /// `export default Box;` exports a module's own alias. Over an import it
-    /// is a use: no edge follows it to the next consumer.
-    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
-        if let ExportDefaultDeclarationKind::Identifier(name) = &export.declaration
-            && matches!(
-                self.facts.bindings.get(name.name.as_str()),
-                Some(AliasBinding::Local { .. })
-            )
-        {
-            return;
-        }
-        walk::walk_export_default_declaration(self, export);
-    }
-
-    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
-
-    fn visit_ts_class_implements(&mut self, _: &TSClassImplements<'a>) {}
-
-    fn visit_ts_interface_declaration(&mut self, _: &TSInterfaceDeclaration<'a>) {}
 }
 
 impl ReExportIndex {
@@ -454,9 +600,16 @@ impl ReExportIndex {
             .map(|(path, source)| (path.clone(), source))
             .collect();
         files.sort_by(|left, right| left.0.cmp(&right.0));
+        let facts = alias_uses(&files);
+        let by_module: HashMap<String, (&Path, &ModuleAliasUses)> = files
+            .iter()
+            .zip(&facts)
+            .map(|((file, _), facts)| (normalized_module_path(file), (file.as_path(), facts)))
+            .collect();
         let mut misused = HashSet::new();
-        for ((file, _), facts) in files.iter().zip(alias_uses(&files)) {
+        for ((file, _), facts) in files.iter().zip(&facts) {
             let search = AliasSearch {
+                by_module: &by_module,
                 index: self,
                 classes,
                 candidates: &candidates,
@@ -464,7 +617,7 @@ impl ReExportIndex {
                 alias_map,
                 workspace_root,
             };
-            search.collect(&facts, &mut misused);
+            search.collect(facts, &mut misused);
         }
         self.misused_class_aliases = misused;
     }
@@ -517,10 +670,12 @@ enum AliasTarget {
 }
 
 /// The uses of one module, resolved through the export graph.
+#[derive(Clone, Copy)]
 struct AliasSearch<'a> {
     index: &'a ReExportIndex,
     classes: &'a ExportedClasses,
     candidates: &'a Candidates,
+    by_module: &'a HashMap<String, (&'a Path, &'a ModuleAliasUses)>,
     file: &'a Path,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
@@ -529,26 +684,18 @@ struct AliasSearch<'a> {
 impl AliasSearch<'_> {
     fn collect(&self, facts: &ModuleAliasUses, misused: &mut HashSet<(String, String)>) {
         let own = normalized_module_path(self.file);
-        for used in &facts.uses {
-            let Some((name, members)) = used.chain.split_first() else {
+        for chain in &facts.replaced {
+            let Some((name, members)) = chain.split_first() else {
                 continue;
             };
-            let kind = facts.kind(used.kind);
-            match facts.bindings.get(name) {
-                Some(AliasBinding::Local { class }) => {
-                    if self.is_candidate(&own, class) && use_may_replace_member(members, kind) {
-                        misused.insert((own.clone(), class.clone()));
+            match facts.imports.get(name) {
+                Some(import) => self.follow(import, members, 0, misused),
+                None => {
+                    if self.is_candidate(&own, name) && replaces_class_member(members) {
+                        misused.insert((own.clone(), name.clone()));
                     }
                 }
-                Some(AliasBinding::Import {
-                    specifier,
-                    imported,
-                }) => self.follow(specifier, imported.as_deref(), members, kind, misused),
-                None => {}
             }
-        }
-        for specifier in &facts.loads {
-            self.follow(specifier, None, &[], AliasUseKind::Read, misused);
         }
         // `eval` can write any name in scope.
         if facts.calls_eval {
@@ -560,20 +707,12 @@ impl AliasSearch<'_> {
             {
                 misused.insert((own.clone(), class.clone()));
             }
-            for binding in facts.bindings.values() {
-                if let AliasBinding::Import {
-                    specifier,
-                    imported,
-                } = binding
-                {
-                    self.follow(
-                        specifier,
-                        imported.as_deref(),
-                        &[],
-                        AliasUseKind::Read,
-                        misused,
-                    );
-                }
+            for import in facts.imports.values() {
+                let members: &[String] = match import.imported {
+                    Some(_) => &[],
+                    None => &[ANY_MEMBER.to_string()],
+                };
+                self.follow(import, members, 0, misused);
             }
         }
     }
@@ -584,60 +723,92 @@ impl AliasSearch<'_> {
             .is_some_and(|classes| classes.contains_key(class))
     }
 
-    /// Follow `imported` from `specifier` (`None`: the namespace), then
-    /// `members`, to the value used.
+    /// Follow `import`, then `members`, to the value a member of which is
+    /// replaced.
     fn follow(
         &self,
-        specifier: &str,
-        imported: Option<&str>,
+        import: &ModuleImport,
         members: &[String],
-        kind: AliasUseKind,
+        hops: usize,
         misused: &mut HashSet<(String, String)>,
     ) {
         let resolved = normalized_relative_import_module(
             self.file,
-            specifier,
+            &import.specifier,
             self.alias_map,
             self.workspace_root,
         )
         .map(|module| self.index.canonical_module(&module))
         .filter(|module| self.index.modules.contains(module));
-        let mut names = imported
-            .into_iter()
-            .chain(members.iter().map(String::as_str));
+        let names: Vec<&String> = import.imported.iter().chain(members).collect();
         let Some(mut module) = resolved else {
             // A path alias nothing resolves still names the declaring file.
             for (declaring, classes) in self.candidates {
-                if !may_spell_module(specifier, declaring) {
+                if !may_spell_module(&import.specifier, declaring) {
                     continue;
                 }
-                let name = names.clone().next();
+                let Some((name, rest)) = names.split_first() else {
+                    continue;
+                };
+                let rest: Vec<String> = rest.iter().map(|name| (*name).clone()).collect();
                 for (class, aliases) in classes {
-                    if name.is_none_or(|name| aliases.contains(name)) {
+                    if (aliases.contains(*name) || *name == ANY_MEMBER)
+                        && replaces_class_member(&rest)
+                    {
                         misused.insert((declaring.clone(), class.clone()));
                     }
                 }
             }
             return;
         };
-        loop {
-            let Some(name) = names.next() else {
-                // The bare namespace object is used.
-                if kind != AliasUseKind::Construct {
-                    self.escape(module, misused);
-                }
+        let mut names = names.into_iter();
+        while let Some(name) = names.next() {
+            if name == ANY_MEMBER {
+                self.escape(module, misused);
                 return;
-            };
+            }
             match self.target(&module, name) {
                 AliasTarget::Namespace(next) => module = next,
                 AliasTarget::Alias(class) => {
-                    let rest: Vec<String> = names.map(str::to_string).collect();
-                    if use_may_replace_member(&rest, kind) {
+                    let rest: Vec<String> = names.cloned().collect();
+                    if replaces_class_member(&rest) {
                         misused.insert(class);
                     }
                     return;
                 }
-                AliasTarget::Other => return,
+                AliasTarget::Other => {
+                    if name == "default" {
+                        let rest: Vec<String> = names.cloned().collect();
+                        self.follow_default(&module, &rest, hops, misused);
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    /// `import { Box } from './box'; export default Box;` hands the import
+    /// on under a name the export index does not resolve.
+    fn follow_default(
+        &self,
+        module: &str,
+        members: &[String],
+        hops: usize,
+        misused: &mut HashSet<(String, String)>,
+    ) {
+        let Some((file, facts)) = self.by_module.get(module) else {
+            return;
+        };
+        let search = AliasSearch { file, ..*self };
+        for held in &facts.default_export {
+            let Some((name, first)) = held.chain.split_first() else {
+                continue;
+            };
+            if let Some(import) = facts.imports.get(name)
+                && hops < CHAIN_LIMIT
+            {
+                let chain: Vec<String> = first.iter().chain(members).cloned().collect();
+                search.follow(import, &chain, hops + 1, misused);
             }
         }
     }
@@ -682,8 +853,8 @@ impl AliasSearch<'_> {
         }
     }
 
-    /// Every alias reachable through `module`'s namespace object is used as a
-    /// value nobody follows.
+    /// Every alias reachable through `module`'s namespace object, for a
+    /// computed key that may name any of them.
     fn escape(&self, module: String, misused: &mut HashSet<(String, String)>) {
         let index = self.index;
         let mut pending = vec![module];

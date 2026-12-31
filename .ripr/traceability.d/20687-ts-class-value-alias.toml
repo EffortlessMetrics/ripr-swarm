@@ -9,6 +9,8 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::an_alias_a_module_may_patch_through_stays_unrelated",
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::an_alias_that_leaves_through_another_module_stays_unrelated",
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::ordinary_uses_of_an_alias_keep_its_reach",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_barrel_import_keeps_its_reach_whatever_else_uses_the_alias",
+  "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_write_through_a_second_name_of_an_alias_stays_unrelated",
   "crates/ripr/src/analysis/language/typescript/tests/class_value_alias_tests.rs::a_factory_alias_of_a_class_the_module_may_patch_stays_unrelated",
 ]
 fixtures = [

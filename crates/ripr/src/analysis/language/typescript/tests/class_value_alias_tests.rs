@@ -287,7 +287,7 @@ fn a_name_that_may_not_hold_the_class_stays_unrelated() -> Result<(), String> {
     Ok(())
 }
 
-/// A write that replaces `member` through `name`, in each spelling the
+/// A write that replaces a member through `name`, in each spelling the
 /// class-name patch scans do not read through an alias.
 fn patches(name: &str) -> Vec<(&'static str, String)> {
     let fake = "(() => 4) as any";
@@ -320,12 +320,6 @@ fn patches(name: &str) -> Vec<(&'static str, String)> {
         (
             "destructured-prototype",
             format!("const {{ prototype }} = {name};\nprototype.double = {fake};"),
-        ),
-        (
-            "helper",
-            format!(
-                "const patch = (c: any) => {{ c.prototype.double = {fake}; }};\npatch({name});"
-            ),
         ),
         (
             "instance-prototype",
@@ -472,8 +466,8 @@ fn an_alias_that_leaves_through_another_module_stays_unrelated() -> Result<(), S
     Ok(())
 }
 
-/// Constructing, calling, testing, extending, typing and forwarding the alias
-/// replace no member.
+/// Reading, constructing, holding, passing and loading the alias replace no
+/// member.
 #[test]
 fn ordinary_uses_of_an_alias_keep_its_reach() -> Result<(), String> {
     let loaded = test_file(
@@ -495,7 +489,27 @@ fn ordinary_uses_of_an_alias_keep_its_reach() -> Result<(), String> {
         ),
         (
             "cva-use-namespace",
-            "import * as m from './box';\nexport const b = new m.Box(1);\nexport const c = m.Box.of(1);\n",
+            "import * as m from './box';\nexport const b = new m.Box(1);\nexport const all = [m, m.Box];\n",
+        ),
+        (
+            "cva-use-holders",
+            "import { Box } from './box';\nexport const registry = { box: Box };\nexport const providers = [Box];\n",
+        ),
+        (
+            "cva-use-argument",
+            "import { Box } from './box';\ndeclare function reg(c: unknown): void;\nexport const u = () => reg(Box);\n",
+        ),
+        (
+            "cva-use-reads",
+            "import { Box } from './box';\nexport const has = () => 'double' in Box.prototype;\nexport const n = () => [Box.name, new Box(1).constructor.name];\nexport const copy = Object.assign({}, Box.prototype);\n",
+        ),
+        (
+            "cva-use-instance-write",
+            "import { Box } from './box';\nconst b: any = new Box(1);\nb.tag = 1;\nObject.assign(new Box(2), { tag: 2 });\n",
+        ),
+        (
+            "cva-use-lazy",
+            "export const lazy = () => import('./box');\n",
         ),
     ] {
         let found = finding_with(
@@ -505,6 +519,124 @@ fn ordinary_uses_of_an_alias_keep_its_reach() -> Result<(), String> {
             &[("src/use.ts", user)],
         )?;
         assert_eq!(found.related_tests.len(), 1, "{label}: {found:?}");
+    }
+    // The class's own static counter is not a write through the alias.
+    let found = finding(
+        "cva-use-own-counter",
+        "export const Box = BoxImpl;\n(BoxImpl as any).count = 0;",
+        &test_file("import { Box } from '../src/box';", BUILD),
+    )?;
+    assert_eq!(found.related_tests.len(), 1, "{found:?}");
+    Ok(())
+}
+
+/// A barrel import of an `export const` or renamed export resolved to the
+/// class before the alias mapping existed; no use of the alias elsewhere may
+/// take that reach away (#20687). A listed `const` alias gains it.
+#[test]
+fn a_barrel_import_keeps_its_reach_whatever_else_uses_the_alias() -> Result<(), String> {
+    let test = test_file("import { Box } from '../src';", BUILD);
+    let barrel = ("src/index.ts", "export * from './box';\n");
+    let held = [
+        "import { Box } from './box';\nexport const registry = { box: Box };\n",
+        "import { Box } from './box';\nexport const providers = [Box];\n",
+        "import { Box } from './box';\ndeclare function reg(c: unknown): void;\nexport const u = () => reg(Box);\n",
+        "import { Box } from './box';\nexport const has = () => 'double' in Box.prototype;\n",
+        "import { Box } from './box';\nexport const n = () => new Box(1).constructor.name;\n",
+        "export const lazy = () => import('./box');\n",
+    ];
+    let written =
+        "import { Box } from './box';\nexport const cfg = () => { (Box as any).debug = true; };\n";
+    for (form, exports, adds_the_reach) in [
+        ("const", "export const Box = BoxImpl;", false),
+        ("rename", "export { BoxImpl as Box };", false),
+        ("listed", "const Box = BoxImpl;\nexport { Box };", true),
+    ] {
+        for (index, user) in held.iter().enumerate() {
+            let label = format!("cva-barrel-{form}-{index}");
+            let found = finding_with(&label, exports, &test, &[barrel, ("src/use.ts", user)])?;
+            assert_eq!(found.related_tests.len(), 1, "{label}: {found:?}");
+            assert_eq!(found.class, ExposureClass::Exposed, "{label}");
+        }
+        let label = format!("cva-barrel-{form}-written");
+        let found = finding_with(&label, exports, &test, &[barrel, ("src/use.ts", written)])?;
+        assert_eq!(
+            found.related_tests.len(),
+            usize::from(!adds_the_reach),
+            "{label}: {found:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The writes the narrowed rule names beyond the spellings above.
+#[test]
+fn a_write_through_a_second_name_of_an_alias_stays_unrelated() -> Result<(), String> {
+    let loaded = test_file(
+        "import '../src/patch';\nimport { Box } from '../src/box';",
+        BUILD,
+    );
+    let import = "import { Box } from './box';\n";
+    let fake = "(() => 4) as any";
+    for (label, patch) in [
+        (
+            "cva-write-define-properties",
+            format!("{import}Object.defineProperties(Box, {{ of: {{ value: {fake} }} }});"),
+        ),
+        (
+            "cva-write-set-prototype",
+            format!("{import}Object.setPrototypeOf(Box.prototype, {{}});"),
+        ),
+        (
+            "cva-write-delete",
+            format!("{import}delete (Box.prototype as any).double;"),
+        ),
+        (
+            "cva-write-destructured-target",
+            format!("{import}[(Box as any).of] = [{fake}];"),
+        ),
+        (
+            "cva-write-second-name",
+            format!("{import}let C: any;\nC = Box;\nC.of = {fake};"),
+        ),
+        (
+            "cva-write-hoisted",
+            format!(
+                "{import}function patch() {{ P.double = {fake}; }}\nvar P: any = Box.prototype;\npatch();"
+            ),
+        ),
+        (
+            "cva-write-constructor",
+            format!("{import}(new Box(1) as any)['constructor'].prototype.double = {fake};"),
+        ),
+        (
+            "cva-write-destructured-constructor",
+            format!(
+                "{import}const {{ constructor: C }} = new Box(1) as any;\nC.prototype.double = {fake};"
+            ),
+        ),
+        (
+            "cva-write-bound-instance",
+            format!("{import}const b = new Box(1);\nObject.getPrototypeOf(b).double = {fake};"),
+        ),
+        (
+            "cva-write-loaded-destructured",
+            format!(
+                "const {{ Box }}: any = await import('./box');\nBox.prototype.double = {fake};"
+            ),
+        ),
+        (
+            "cva-write-then",
+            format!("await import('./box').then(({{ Box }}: any) => {{ Box.of = {fake}; }});"),
+        ),
+    ] {
+        let found = finding_with(
+            label,
+            "export const Box = BoxImpl;",
+            &loaded,
+            &[("src/patch.ts", patch.as_str())],
+        )?;
+        assert_unrelated(&found, label);
     }
     Ok(())
 }

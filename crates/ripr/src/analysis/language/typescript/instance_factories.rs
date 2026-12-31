@@ -757,17 +757,16 @@ fn collect_variables<'a>(
             continue;
         };
         *declared_counts.entry(name).or_default() += 1;
-        let class_name = declarator
-            .init
-            .as_ref()
-            .filter(|_| is_const)
-            .and_then(|init| match unwrap_type_wrappers(init) {
-                // `const of = BoxImpl.of;` is the static factory itself.
-                Expression::StaticMemberExpression(member) => {
-                    static_factory_alias_class(member, statics)
-                }
-                value => value_factory_class(value, text, wanted),
-            });
+        let class_name =
+            declarator.init.as_ref().filter(|_| is_const).and_then(
+                |init| match unwrap_type_wrappers(init) {
+                    // `const of = BoxImpl.of;` is the static factory itself.
+                    Expression::StaticMemberExpression(member) => {
+                        static_factory_alias_class(member, statics)
+                    }
+                    value => value_factory_class(value, text, wanted),
+                },
+            );
         if class_name.is_some() {
             names.push(name);
         }

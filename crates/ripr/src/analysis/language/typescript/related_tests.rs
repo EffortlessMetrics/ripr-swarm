@@ -72,8 +72,11 @@ pub(crate) struct ReExportIndex {
     /// is its own export binding, so star-ambiguity checks compare it as
     /// `M`; only a finished resolution maps it to `local`'s owner.
     value_aliases: HashMap<(String, String), String>,
+    /// The keys of `value_aliases` that an export list or `export default`
+    /// publishes apart from the declaration (#20687).
+    listed_value_aliases: HashSet<(String, String)>,
     /// `(module, class)` for each changed class some module may patch through
-    /// a value alias (#20687); no alias of it is followed.
+    /// a value alias (#20687); the alias reach #20687 added is withheld.
     misused_class_aliases: HashSet<(String, String)>,
     /// `export * from './source'` hops: (intermediate_module, star_source_module).
     /// A star re-export forwards every named export (never `default`) of the
@@ -315,6 +318,7 @@ impl ReExportIndex {
     ) -> Self {
         let mut entries: HashMap<(String, String), (String, String)> = HashMap::new();
         let mut value_aliases: HashMap<(String, String), String> = HashMap::new();
+        let mut listed_value_aliases: HashSet<(String, String)> = HashSet::new();
         let mut star_edges: HashSet<(String, String)> = HashSet::new();
         let mut namespace_exports: HashMap<(String, String), String> = HashMap::new();
         let mut local_exports: HashMap<String, HashSet<String>> = HashMap::new();
@@ -388,6 +392,10 @@ impl ReExportIndex {
             for (key, local) in file_facts.value_aliases {
                 value_aliases.entry(key).or_insert(local);
             }
+            for (key, local) in file_facts.listed_value_aliases {
+                listed_value_aliases.insert(key.clone());
+                value_aliases.entry(key).or_insert(local);
+            }
             star_edges.extend(file_facts.star_edges);
             for (key, value) in file_facts.import_forwards {
                 import_forwards.entry(key).or_insert(value);
@@ -455,6 +463,7 @@ impl ReExportIndex {
         let mut index = Self {
             entries,
             value_aliases,
+            listed_value_aliases,
             misused_class_aliases: HashSet::new(),
             star_edges,
             namespace_exports,
@@ -1435,7 +1444,13 @@ impl ReExportIndex {
             ExportResolution::Found(target_module, target_name) => {
                 let key = (target_module, target_name);
                 match self.value_aliases.get(&key) {
-                    Some(local) if !self.class_alias_misused(&key.0, local) => {
+                    // A listed or default alias is not followed to a class a
+                    // module patches through it (#20687); an `export const`
+                    // alias resolves as it did before.
+                    Some(local)
+                        if !(self.listed_value_aliases.contains(&key)
+                            && self.class_alias_misused(&key.0, local)) =>
+                    {
                         ExportResolution::Found(key.0, local.clone())
                     }
                     _ => ExportResolution::Found(key.0, key.1),
@@ -2607,18 +2622,6 @@ impl ReExportIndex {
                         if mocked(&target_module) {
                             return None;
                         }
-                        // A rename or alias of a class some module may patch
-                        // through that name is not followed (#20687).
-                        let class_name = if target_name == "default" {
-                            classes.default_modules.get(&target_module)
-                        } else {
-                            Some(&target_name)
-                        };
-                        if class_name.is_some_and(|class| {
-                            class != imported && self.class_alias_misused(&target_module, class)
-                        }) {
-                            return None;
-                        }
                         // `export default class C {}` followed by `export { C }`
                         // or `export { C as Alias }` exposes the same class
                         // twice. `target_name` is the local binding, so
@@ -2978,6 +2981,10 @@ pub(crate) struct ModuleExportFacts {
     /// distinct export binding, unlike `export { local as M }`.
     #[serde(default)]
     pub(crate) value_aliases: Vec<((String, String), String)>,
+    /// The same shape for `const M = local; export { M }` and `export default
+    /// M` (#20687).
+    #[serde(default)]
+    pub(crate) listed_value_aliases: Vec<((String, String), String)>,
     /// Top-level classes that extend a plain identifier (#15924).
     #[serde(default)]
     pub(crate) class_heritage: Vec<super::class_heritage::ClassHeritageFact>,
@@ -3024,6 +3031,7 @@ impl ModuleExportFacts {
             .saturating_add(
                 self.value_aliases
                     .iter()
+                    .chain(&self.listed_value_aliases)
                     .map(|((a, b), c)| a.len() + b.len() + c.len())
                     .sum::<usize>(),
             )
@@ -3190,7 +3198,7 @@ pub(crate) fn module_export_facts(
             )
         {
             let key = (module.clone(), "default".to_string());
-            facts.value_aliases.push((key, local.to_string()));
+            facts.listed_value_aliases.push((key, local.to_string()));
         }
     }
     let import_bindings = es_import_bindings(body);
@@ -3315,7 +3323,7 @@ pub(crate) fn module_export_facts(
                             )
                         {
                             let key = (module.clone(), listed);
-                            facts.value_aliases.push((key, local.to_string()));
+                            facts.listed_value_aliases.push((key, local.to_string()));
                         }
                     }
                     // Own export list `export { a, b as c }` (no `from`).

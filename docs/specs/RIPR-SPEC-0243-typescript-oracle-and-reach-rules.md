@@ -6211,25 +6211,47 @@ subclass, a rebound, shadowed or mocked name and a same-named export of another
 module stay unrelated. A namespace import, a CommonJS export of the alias and a
 direct named import of a function alias are not followed.
 
-The patch scans key on the class's own name, so an alias of a class is followed
-only while no use of it can replace a member. In the declaring module the alias
-is declared and exported and nothing else, type positions aside, and the module
-calls no `eval`. Every other workspace module, runner setup files and test
-helpers included, may only construct a binding of it (`new Box()`), read or
-call a plain member (`Box.of(2)`), use `instanceof`, `extends` or an export
-list, or name it in a type. One other use anywhere refuses every alias of that
-class: a cast or `!` around the name, a write or `delete` of a member,
-`prototype`, `constructor`, a computed member, the bare name or namespace
-passed or stored, `export default` over an import of it, a `require()` or
-`import()` of the module, or an unresolved path alias that spells its file. In a
-module that also spells `getPrototypeOf`, `__proto__` or `.constructor`,
-constructing it counts too. Test files that register tests are read by the
-in-file replacement scans, as for a plain class export. A computed
-`require()` or `import()` specifier is not followed.
+The patch scans key on the class's own name, so the reach this mapping adds is
+withheld for a class when a loaded module replaces a member through one of its
+aliases (casts, `!`, parentheses and `satisfies` aside):
+
+- an assignment, update or `delete` whose target is a member of the alias or of
+  its `prototype`;
+- `Object.assign`, `Object.defineProperty`, `Object.defineProperties`,
+  `Object.setPrototypeOf` or `Reflect.set`, `defineProperty`, `deleteProperty`,
+  `setPrototypeOf` with the alias or its `prototype` as the first argument;
+- the same writes through a second name the module gives the alias, its
+  `prototype`, an instance's prototype or a namespace holding it (`const P =
+  Box.prototype`, `const { prototype } = Box`, `const m = await
+  import('./box')`), an unresolved path alias that spells the file included;
+- `eval`, in the declaring module or in a module that imports the alias.
+
+Runner setup files and test helpers count. Test files that register tests are
+read by the in-file replacement scans, as for a plain class export. Reading a
+member (`in`, `.name`, `.constructor.name`), constructing, holding the class in
+an object or array, passing it as an argument and loading its module replace
+nothing and refuse nothing.
+
+Refusing never takes away reach that does not come from this mapping: a
+re-export barrel over `export const Box = BoxImpl` or `export { BoxImpl as Box
+}` resolved to the class before it, and still does whatever another module does
+with the alias.
+
+Known limits, each of which can read `exposed` although the test cannot notice
+the edit:
+
+- the alias passed as an argument to a function that replaces a member
+  (`patch(Box)`);
+- a replacement through an object or array that holds the alias
+  (`all.Box.of = fake`);
+- a prototype reached through `vi.importActual`, `jest.requireActual`,
+  `super.prototype`, or `Object.getPrototypeOf` of an instance another module or
+  a static factory built (also true of a plain class export);
+- a computed `require()` or `import()` specifier.
 
 `export const of = BoxImpl.of` holds whatever `of` is when the module runs, so
-it is a factory only while the declaring module has no such use of `BoxImpl`
-or of a `const` alias of it, and calls no `eval`.
+it is a factory only while the declaring module makes no such write through
+`BoxImpl` or a second name of it, and calls no `eval`.
 
 ## Required Evidence
 
