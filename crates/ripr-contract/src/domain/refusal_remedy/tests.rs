@@ -603,3 +603,33 @@ fn a_dash_pair_inside_a_word_is_not_a_flag() {
         "harness sanity: an ungated flag after a step counts"
     );
 }
+
+/// #21903: the tool a message forbids was offered as its remedy.
+#[test]
+fn a_forbidden_step_is_never_the_remedy() {
+    for (prose, tool) in [
+        (
+            "do not re-send ripr_refresh while it runs: poll ripr_workspace_status until attempt_state leaves in_flight",
+            Some("ripr_workspace_status"),
+        ),
+        (
+            "do not retry ripr_prepare_repair for this item: it creates nothing. Continue with ripr_get_repair_attempt",
+            Some("ripr_get_repair_attempt"),
+        ),
+        (
+            "do not retry the same call and read ripr_workspace_status",
+            Some("ripr_workspace_status"),
+        ),
+        ("never call ripr_refresh here", None),
+        (
+            "do not edit the base, call ripr_refresh",
+            Some("ripr_refresh"),
+        ),
+    ] {
+        let remedy = RefusalRemedy::from_prose(prose);
+        assert_eq!(remedy.tool.as_deref(), tool, "{prose}: {remedy:?}");
+    }
+    let command = RefusalRemedy::from_prose("do not run `ripr init`; run `ripr check`");
+    assert_eq!(command.command.as_deref(), Some("ripr check"));
+    assert!(command.alternatives.is_empty(), "{command:?}");
+}

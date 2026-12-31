@@ -87,6 +87,9 @@ mod unseen_member;
 mod unseen_rebinding;
 mod value_collapse;
 mod whole_value_direct_field;
+
+pub(super) mod constant_body;
+mod owner_change;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -213,11 +216,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     /// arithmetic subset, when both are and it is called by its bare name. It
     /// lets a pinned literal that neither version returns withhold the credit.
     closed_owner: Option<super::owner_value::ClosedChange>,
-    /// #8361: the edit only drops or adds whole guard operands of the bool
-    /// owner's `&&` / `||` tail. A pinned call whose literal arguments leave
-    /// every such operand at its chain's identity value runs both versions
-    /// to the same result, so it withholds the credit.
-    guard_operands: Option<short_circuit::GuardOperandChange>,
+    /// What the change says about the result whatever a test passes: guard
+    /// operands (#8361), a constant body (#21004), an operand neutral at zero
+    /// (#20727).
+    guard_operands: Option<owner_change::OwnerChange>,
     /// #20124: the changed tail is the owner's only exit and one float
     /// literal in both versions, so a pinned float equal to neither returned
     /// value fails on both versions.
@@ -6632,8 +6634,8 @@ enum PinCall {
 }
 
 /// Which call syntax [`other_definition_competes`] judges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CallKind {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CallKind {
     /// `name(..)` or a module path `a::b::name(..)`.
     Bare,
     /// `recv.name(..)`.
@@ -7753,6 +7755,47 @@ impl OwnerReturnPin {
         self.returns_bool && matches!(self.path, ReturnPathGate::Any)
     }
 
+    /// #21004: whether the owner's whole new body is one constant and the old
+    /// body is not another one. A literal the body and an assertion share
+    /// (`"xyzzy"`) then says only that the new version passes, so just the
+    /// pin on the owner's own call can show that the test notices.
+    pub(in crate::analysis) fn constant_body_needs_the_pin(&self) -> bool {
+        self.constant_body()
+            .is_some_and(|body| !body.old_is_another_constant())
+    }
+
+    fn constant_body(&self) -> Option<&constant_body::ConstantBody> {
+        self.guard_operands.as_ref()?.constant_body.as_ref()
+    }
+
+    /// #21004: `edited` answers whether this diff edits a test or a test
+    /// helper it calls. Such a test keeps its pin on a constant new body.
+    pub(in crate::analysis) fn keeping_edited_tests<'a>(
+        mut self,
+        tests: impl IntoIterator<Item = &'a TestSummary>,
+        edited: &dyn Fn(&TestSummary) -> bool,
+    ) -> Self {
+        if let Some(change) = self.guard_operands.as_mut()
+            && change.constant_body.is_some()
+        {
+            change.edited_tests = tests
+                .into_iter()
+                .filter(|test| edited(test))
+                .map(|test| (test.file.clone(), test.start_line))
+                .collect();
+        }
+        self
+    }
+
+    /// #21004: a function the diff adds has no old body that may have returned
+    /// its constant too, so a test of it did not pass before the change.
+    pub(in crate::analysis) fn of_added_owner(mut self, added: bool) -> Self {
+        if added && let Some(change) = self.guard_operands.as_mut() {
+            change.constant_body = None;
+        }
+        self
+    }
+
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
@@ -8622,7 +8665,30 @@ impl OwnerReturnPin {
             root_glob_trait: SyncMemo::default(),
             identity,
             closed_owner,
-            guard_operands,
+            guard_operands: Some(owner_change::OwnerChange {
+                guards: guard_operands,
+                returned_type: declared_return_type(&owner.body),
+                constant_body: constant_body::ConstantBody::read(
+                    &owner.body,
+                    probe.before.as_deref(),
+                    owner.start_line..=owner.end_line,
+                    owner_file_changed_lines,
+                ),
+                edited_tests: BTreeSet::new(),
+                // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
+                // from the receiver's state may be zero at a pinned call.
+                neutral_operand: probe
+                    .before
+                    .as_deref()
+                    .filter(|_| probe.family == ProbeFamily::ReturnValue)
+                    .and_then(|before| {
+                        crate::analysis::test_grip_evidence::NeutralStateOperand::read(
+                            owner,
+                            before,
+                            &probe.expression,
+                        )
+                    }),
+            }),
             float_tail,
             skip_current_literal_check: Cell::new(false),
             err_payload_line: enclosing_err.is_some(),
@@ -9997,6 +10063,7 @@ impl OwnerReturnPin {
         // source, not the file that holds the comment.
         let doctest = index.doctest_source(test);
         let condition;
+        let side_operand;
         let matches_operands: [String; 2];
         let expect_operands: [String; 2];
         let pointer_call;
@@ -10585,6 +10652,19 @@ impl OwnerReturnPin {
                                 )) =>
                         {
                             let bound_whole = |at: usize| {
+                                // #20742: `let r = owner(..);` compared as
+                                // `r.unwrap_err()` reads the bare call's error,
+                                // as `let e = owner(..).unwrap_err();` does. The
+                                // name still has no use but these two.
+                                if matches!(self.path, ReturnPathGate::ErrVariant { .. })
+                                    && let Some(named) = unwrapped_err_call(operands[at])
+                                {
+                                    let initializer =
+                                        bound_owner_initializer(test, named, &self.name)?;
+                                    return self
+                                        .awaited_call_shape(poll_context, initializer, &self.name)
+                                        .map(|call| (call, true, None));
+                                }
                                 let initializer =
                                     bound_owner_initializer(test, operands[at], &self.name)?;
                                 // Each reading carries the call text its shape
@@ -10831,10 +10911,69 @@ impl OwnerReturnPin {
             } else {
                 return false;
             }
+        } else if !is_guard
+            && let Some(operand) = self.guard_operands.as_ref().and_then(|change| {
+                change.constant_body.as_ref()?.failing_side_check(
+                    &assertion.text,
+                    change.returned_type.as_deref(),
+                    index,
+                )
+            })
+        {
+            side_operand = operand;
+            let Some(call) = self.awaited_call_shape(poll_context, &side_operand, &self.name)
+            else {
+                return false;
+            };
+            // #21084: `assert!(owner(..).is_some())` fails for every input when
+            // the whole new body is `None`.
+            (call, "true", Some(side_operand.as_str()))
         } else {
             return false;
         };
         if self.const_read_call_is_unconfirmed(call_text, expected) {
+            return false;
+        }
+        // A test this diff edits was written against the new body and may well
+        // have failed before, so only an unedited one is held to have passed.
+        let edited = self.guard_operands.as_ref().is_some_and(|change| {
+            change
+                .edited_tests
+                .contains(&(test.file.clone(), test.start_line))
+        });
+        if self.constant_body().is_some_and(|body| {
+            // `let expected = ""; assert_eq!(expected, owner(..))`.
+            let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
+                match bindings.as_slice() {
+                    [binding] => binding.trim().strip_prefix('='),
+                    _ => None,
+                }
+            });
+            !edited
+                && body.hides_change(
+                    call_text,
+                    unwrapped,
+                    bound.unwrap_or(expected),
+                    self.pointer_return_change.as_ref(),
+                )
+        }) {
+            return false;
+        }
+        let neutral_operand = self
+            .guard_operands
+            .as_ref()
+            .and_then(|change| change.neutral_operand.as_ref());
+        if neutral_operand.is_some_and(|operand| {
+            !operand.pin_excludes_zero(call_text, expected, unwrapped)
+                && !operand.receiver_excludes_zero(call_text, &|name| match receiver_let_bindings(
+                    test, name,
+                )?
+                .as_slice()
+                {
+                    [binding] => Some(binding.trim().strip_prefix('=')?.trim().to_string()),
+                    _ => None,
+                })
+        }) {
             return false;
         }
         if !syntax.admits(test, assertion, index) {
@@ -11347,7 +11486,10 @@ impl OwnerReturnPin {
                 let guard_site = call_text
                     .or_else(|| derived_call.get())
                     .unwrap_or(assertion.text.as_str());
-                if let Some(guards) = &self.guard_operands
+                if let Some(guards) = self
+                    .guard_operands
+                    .as_ref()
+                    .and_then(|change| change.guards.as_ref())
                     && guards.pinned_call_agrees(
                         test,
                         // A substituted pin reads its call in the test's own
@@ -20212,12 +20354,6 @@ fn other_definition_competes(
     let associated = kind == CallKind::Associated;
     let name = owner.name.as_str();
     let is_owner = |file: &PathBuf, line: usize| *file == owner.file && line == owner.start_line;
-    let owner_template = (owner.start_line == owner.end_line)
-        .then_some(owner.start_line)
-        .and_then(|line| index.files().get(&owner.file).map(|facts| (facts, line)))
-        .and_then(|(facts, line)| {
-            crate::analysis::syntax::generated_owner_macro_template_span(&facts.source, line, name)
-        });
     // #15276: a method call whose receiver is typed as the owner's own named
     // `impl` type never dispatches to a method of another named type, so a
     // trait or inherent method of that name on a different declared type
@@ -20231,35 +20367,72 @@ fn other_definition_competes(
             impl_receiver_type(function, index).is_some_and(|other| other != own)
         })
     };
-    let indexed_competes = index.functions().iter().any(|function| {
-        if function.name != name || is_owner(&function.file, function.start_line) {
-            return false;
-        }
-        match function.item.container {
-            FunctionContainer::Unknown => true,
-            FunctionContainer::Local => false,
-            FunctionContainer::Free => {
-                !method
-                    && !associated
-                    && !settled_per_test.is_some_and(|identity| identity.settles(index, function))
-                    && !compiled_out_by_features(index, function)
-                    && !index
-                        .member_crates
-                        .of_two_packages(&owner.file, &function.file)
+    let functions = index.functions();
+    let indexed_competes = index
+        .call_identity_memos
+        .function_positions_named(index, name.strip_prefix("r#").unwrap_or(name))
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .any(|function| {
+            if function.name != name || is_owner(&function.file, function.start_line) {
+                return false;
             }
-            _ if associated => true,
-            _ => {
-                method
-                    && function.item.has_self_param
-                    && function.item.has_body
-                    && !is_self_forward(&function.body, name)
-                    && !on_another_named_type(function)
+            match function.item.container {
+                FunctionContainer::Unknown => true,
+                FunctionContainer::Local => false,
+                FunctionContainer::Free => {
+                    !method
+                        && !associated
+                        && !settled_per_test
+                            .is_some_and(|identity| identity.settles(index, function))
+                        && !compiled_out_by_features(index, function)
+                        && !index
+                            .member_crates
+                            .of_two_packages(&owner.file, &function.file)
+                }
+                _ if associated => true,
+                _ => {
+                    method
+                        && function.item.has_self_param
+                        && function.item.has_body
+                        && !is_self_forward(&function.body, name)
+                        && !on_another_named_type(function)
+                }
             }
-        }
-    });
+        });
     if indexed_competes {
         return true;
     }
+    index.call_identity_memos.unindexed_rival(
+        (
+            owner.file.clone(),
+            owner.start_line,
+            owner.end_line,
+            owner.name.clone(),
+            kind,
+        ),
+        || unindexed_definition_competes(owner, index, kind),
+    )
+}
+
+/// The part of [`other_definition_competes`] that reads every source: whether
+/// some file holds a competing `fn name` the parser never indexed. It depends
+/// on the owner's place and name, the call kind and the index alone.
+fn unindexed_definition_competes(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    kind: CallKind,
+) -> bool {
+    let method = kind == CallKind::Method;
+    let associated = kind == CallKind::Associated;
+    let name = owner.name.as_str();
+    let is_owner = |file: &PathBuf, line: usize| *file == owner.file && line == owner.start_line;
+    let owner_template = (owner.start_line == owner.end_line)
+        .then_some(owner.start_line)
+        .and_then(|line| index.files().get(&owner.file).map(|facts| (facts, line)))
+        .and_then(|(facts, line)| {
+            crate::analysis::syntax::generated_owner_macro_template_span(&facts.source, line, name)
+        });
     index.files().iter().any(|(path, facts)| {
         // Masking only erases text, so a file whose raw source has no
         // `fn <name>` has none after masking either; skip the mask.

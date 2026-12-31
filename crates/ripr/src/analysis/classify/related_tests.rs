@@ -39,6 +39,7 @@ pub(in crate::analysis) use assoc_entry_name::enters_chain_by_name_alone;
 mod callback_closure;
 mod dependent_test_hosts;
 mod dispatch_target;
+mod doctest_file_route;
 mod doctest_method;
 pub(in crate::analysis::classify) use dispatch_target::{
     declared_unrestricted_pub, path_may_be_alias,
@@ -1542,6 +1543,7 @@ fn collect_related_tests<'a>(
     // for an owner that may be reached unseen (trait method, named caller).
     let mut substring_only_fallback = Vec::new();
     let owner_name_lc = owner_name.to_ascii_lowercase();
+    let doctest_reaching = std::cell::OnceCell::new();
     // #13843: for a module-level probe (no named owner), a word found only
     // inside a string literal is prose; a test name that shares it (`status`,
     // `language`) is no tie, so it does not seed the name-token relation.
@@ -2114,15 +2116,11 @@ fn collect_related_tests<'a>(
                             test,
                             workspace_complete,
                             || {
-                                owner_call_relation_reason(
+                                indexed_owner_call_relation_reason(
                                     test,
                                     owner_fn,
                                     owner_name,
                                     &indexed_same_name_ids,
-                                    index
-                                        .files()
-                                        .get(&test.file)
-                                        .map(|facts| facts.data().source.as_ref()),
                                     index,
                                     false,
                                     workspace_complete,
@@ -2213,15 +2211,27 @@ fn collect_related_tests<'a>(
         // #9982: a doctest is named for the item it documents and runs only
         // that item's example. Sharing a name token (`ready` from
         // `Poll::Ready`) with the changed expression relates it to nothing;
-        // outside the owner's own file only a call, a helper or seam route,
-        // or an equality dispatch may. Every other relation is unchanged.
-        if !same_test_file
-            && !calls_owner
+        // only a call, a helper or seam route, or an equality dispatch may.
+        // The owner's own file adds nothing either: a library keeps the
+        // examples of hundreds of functions in one file (#20306). There an
+        // example stays when it documents or names a function that runs the
+        // owner, and every example stays when the change has no resolved owner
+        // to compare with. The route is read last: it is the one lookup here.
+        let runs_owner_in_this_file = || {
+            same_test_file
+                && owner_fn.is_none_or(|owner| {
+                    let reaching = doctest_reaching
+                        .get_or_init(|| doctest_file_route::functions_reaching(index, owner));
+                    doctest_file_route::doctest_runs_owner(index, owner, test, reaching)
+                })
+        };
+        if !calls_owner
             && !equality_asserts_owner
             && !assertions_reference_owner
             && !calls_helper_entry
             && !calls_seam_callee
             && index.doctest_source(test).is_some()
+            && !runs_owner_in_this_file()
         {
             continue;
         }
@@ -2521,16 +2531,11 @@ fn collect_related_tests<'a>(
             // whether the shadow is inline (#6951) or in an out-of-line
             // parent module (#6950). A single-file rename of the type
             // refuses the same way (#7067).
-            let test_source = index
-                .files()
-                .get(&test.file)
-                .map(|facts| facts.data().source.as_ref());
-            let by_name = owner_call_relation_reason(
+            let by_name = indexed_owner_call_relation_reason(
                 test,
                 owner_fn,
                 owner_name,
                 &indexed_same_name_ids,
-                test_source,
                 index,
                 dispatches_to_fmt,
                 workspace_complete,
@@ -8533,9 +8538,12 @@ pub(in crate::analysis) fn method_calls_name_a_rival_receiver(
         FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
         _ => None,
     };
+    let functions = index.functions();
     let rivals = index
-        .functions()
+        .call_identity_memos
+        .function_positions_named(index, owner.name.strip_prefix("r#").unwrap_or(&owner.name))
         .iter()
+        .filter_map(|&position| functions.get(position))
         .filter(|other| {
             other.id != owner.id && other.name == owner.name && other.item.has_self_param
         })
@@ -8647,6 +8655,8 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
     method_return_types: bool,
     method_return_proof: Option<&std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
 ) -> bool {
+    // The kept answer: every receiver of a test asks again (#8629).
+    use parent_tuple_import::rebinds_free_function as test_module_rebinds_free_function;
     let method_return = if method_return_types {
         index
             .zip(method_return_proof)
@@ -8890,6 +8900,11 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
         instantiation_sibling::InstantiationGate::for_owner(owner, index, &test.file)
     });
     let resolve = |node: SyntaxNode, scope: Option<&SyntaxNode>, variant: &dyn Fn(&str) -> bool| {
+        // Every reading below needs the method's own name at the call, and
+        // this is the one check that looks at nothing else.
+        if !call_spells_method(&node, method) {
+            return false;
+        }
         if instantiation
             .as_ref()
             .is_some_and(|gate| !gate.admits(&node, scope))
@@ -8926,6 +8941,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
     } else {
         executable_call_resolves(
             test,
+            method,
             index,
             pin_syntax,
             trust_unplaced_standard_root,
@@ -8987,6 +9003,7 @@ fn helper_borne_call_resolves(
             test,
             &helper.body,
             helper.start_line,
+            method,
             Some(index),
             pin_syntax,
             trust_unplaced_standard_root,
@@ -9018,40 +9035,47 @@ pub(in crate::analysis) fn free_helper_call_resolves(
     // The index-owned owner, so the workspace trusted-macro scan behind the
     // binding check is paid once per run, not once per (seam, helper) hop.
     let syntax = &index.call_identity_memos.receiver_pin_syntax;
-    executable_call_resolves(caller, Some(index), syntax, false, &|node, _| {
-        let Some(call) = ast::CallExpr::cast(node) else {
-            return false;
-        };
-        let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
-            return false;
-        };
-        let Some(path) = callee.path() else {
-            return false;
-        };
-        let Some(segment) = path.segment() else {
-            return false;
-        };
-        if segment
-            .name_ref()
-            .is_none_or(|name| name.text() != helper.name)
-        {
-            return false;
-        }
-        let prefix = path.qualifier().map(|path| {
-            path.syntax()
-                .text()
-                .to_string()
-                .split_whitespace()
-                .collect::<String>()
-        });
-        super::owner_pin::same_file_free_helper_call_reaches_owner(
-            caller,
-            helper,
-            prefix.as_deref(),
-            index,
-            syntax,
-        )
-    })
+    executable_call_resolves(
+        caller,
+        &helper.name,
+        Some(index),
+        syntax,
+        false,
+        &|node, _| {
+            let Some(call) = ast::CallExpr::cast(node) else {
+                return false;
+            };
+            let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+                return false;
+            };
+            let Some(path) = callee.path() else {
+                return false;
+            };
+            let Some(segment) = path.segment() else {
+                return false;
+            };
+            if segment
+                .name_ref()
+                .is_none_or(|name| name.text() != helper.name)
+            {
+                return false;
+            }
+            let prefix = path.qualifier().map(|path| {
+                path.syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect::<String>()
+            });
+            super::owner_pin::same_file_free_helper_call_reaches_owner(
+                caller,
+                helper,
+                prefix.as_deref(),
+                index,
+                syntax,
+            )
+        },
+    )
 }
 
 /// All calls of `method` in this exact assertion must bind the candidate.
@@ -9107,7 +9131,13 @@ fn assertion_calls_resolve(
             &path.syntax().text().to_string(),
             index,
         )
-    }) && assertion_arguments_resolve_with(&call, Some(index), false, Some(method), resolves)
+    }) && assertion_arguments_resolve_with(
+        &call,
+        Some(index),
+        false,
+        OperandNames::All(method),
+        resolves,
+    )
 }
 
 /// Negative oracle authority needs the whole evaluated value, not merely one
@@ -9242,6 +9272,7 @@ pub(super) fn test_module_syntax(index: &RustIndex, test: &TestSummary) -> Optio
 /// share the source-aware macro refusal and the same call-site predicate.
 fn executable_call_resolves(
     test: &TestSummary,
+    callee: &str,
     index: Option<&RustIndex>,
     pin_syntax: &super::OwnerPinSyntax,
     trust_unplaced_standard_root: bool,
@@ -9251,6 +9282,7 @@ fn executable_call_resolves(
         test,
         &test.body,
         test.start_line,
+        callee,
         index,
         pin_syntax,
         trust_unplaced_standard_root,
@@ -9261,15 +9293,26 @@ fn executable_call_resolves(
 /// The executable calls of one function body (`body`, whose first line is
 /// `first_line` of `test`'s file): the test's own body, or a credited
 /// same-file helper's (#13411).
+///
+/// `resolves` admits only a call that spells `callee`, so a body, an assertion
+/// or an operand without that text holds no such call and is not parsed.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one body walk whose inputs both callers already hold"
+)]
 fn function_calls_resolve(
     test: &TestSummary,
     body: &str,
     first_line: usize,
+    callee: &str,
     index: Option<&RustIndex>,
     pin_syntax: &super::OwnerPinSyntax,
     trust_unplaced_standard_root: bool,
     resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
 ) -> bool {
+    if !body.contains(callee) {
+        return false;
+    }
     let parse = match index {
         Some(index) => index.source_syntax.parse_fragment(body),
         None => crate::analysis::syntax::parse_clean_source_file(body),
@@ -9325,14 +9368,16 @@ fn function_calls_resolve(
         .any(|node| resolves(node.clone(), None) && invoked(&node))
         || syntax
             .descendants()
-            .filter(executable)
             .filter_map(ast::MacroCall::cast)
+            .filter(|call| call.syntax().text().to_string().contains(callee))
             .any(|call| {
-                binding_admitted(&call)
+                executable(call.syntax())
+                    && binding_admitted(&call)
                     && assertion_arguments_resolve(
                         &call,
                         index,
                         trust_unplaced_standard_root,
+                        Some(callee),
                         resolves,
                     )
             })
@@ -9344,6 +9389,7 @@ fn function_calls_resolve(
                 && callback_closure::assertion_closure_operands_resolve(
                     body,
                     &function,
+                    callee,
                     index,
                     &|call| executable(call.syntax()) && binding_admitted(call),
                     resolves,
@@ -9424,6 +9470,27 @@ struct MethodReturnReceiver<'a> {
 pub(super) struct ReceiverCallResolution {
     resolves: bool,
     method_return: Option<MethodReturnReceiverProof>,
+}
+
+/// Whether `node` is a call written with the name `method`: `x.method(..)` or
+/// `Type::method(..)`.
+fn call_spells_method(node: &SyntaxNode, method: &str) -> bool {
+    if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+        return call.name_ref().is_some_and(|name| name.text() == method);
+    }
+    let Some(call) = ast::CallExpr::cast(node.clone()) else {
+        return false;
+    };
+    let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
+        return false;
+    };
+    callee
+        .syntax()
+        .text()
+        .to_string()
+        .rsplit("::")
+        .next()
+        .is_some_and(|name| name.trim() == method)
 }
 
 #[allow(
@@ -9527,7 +9594,7 @@ fn deref_wrapper_call_resolves(
         ty.is_empty()
             && name == wrapper
             && !free_function_declared(index, &test.file, wrapper)
-            && !test_module_rebinds_free_function(index, test, wrapper)
+            && !parent_tuple_import::rebinds_free_function(index, test, wrapper)
     };
     let refuse = |_: &str| false;
     ast::MethodCallExpr::can_cast(node.kind())
@@ -9570,18 +9637,39 @@ fn assertion_arguments_resolve(
     call: &ast::MacroCall,
     index: Option<&RustIndex>,
     trust_unplaced_standard_root: bool,
+    callee: Option<&str>,
     resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
 ) -> bool {
-    assertion_arguments_resolve_with(call, index, trust_unplaced_standard_root, None, resolves)
+    let names = match callee {
+        Some(callee) => OperandNames::Any(callee),
+        None => OperandNames::Unread,
+    };
+    assertion_arguments_resolve_with(call, index, trust_unplaced_standard_root, names, resolves)
+}
+
+/// What the caller knows of the call names in an assertion's operands.
+#[derive(Clone, Copy)]
+enum OperandNames<'a> {
+    /// Nothing: every operand is read.
+    Unread,
+    /// One resolving call is enough, and it spells this name, so an operand
+    /// without the text is not parsed.
+    Any(&'a str),
+    /// Every call of this name must resolve, so every operand must be read.
+    All(&'a str),
 }
 
 fn assertion_arguments_resolve_with(
     call: &ast::MacroCall,
     index: Option<&RustIndex>,
     trust_unplaced_standard_root: bool,
-    all_named_calls: Option<&str>,
+    names: OperandNames<'_>,
     resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
 ) -> bool {
+    let all_named_calls = match names {
+        OperandNames::All(method) => Some(method),
+        OperandNames::Unread | OperandNames::Any(_) => None,
+    };
     let Some(path) = call.path() else {
         return false;
     };
@@ -9640,6 +9728,9 @@ fn assertion_arguments_resolve_with(
     }
     let mut named_call_seen = false;
     for argument in arguments.into_iter().take(operands) {
+        if matches!(names, OperandNames::Any(callee) if !argument.contains(callee)) {
+            continue;
+        }
         let text = format!("fn ripr_receiver_operand() {{ let _ = {argument}; }}");
         let parse = match index {
             Some(index) => index.source_syntax.parse_fragment(&text),
@@ -12673,6 +12764,53 @@ fn trait_declaration_owner_shadowed(
             index,
         )
     }) || super::owner_pin::parent_chain_shadows_trait(test, trait_name, owner_scope, index)
+}
+
+/// [`owner_call_relation_reason`] for the related-test search, whose
+/// `same_name_ids` are the index's own functions of the owner's name. The
+/// answer then depends on the index, the owner, the test and the two flags,
+/// never on the probe, so every probe of one owner shares it (#8629). An owner
+/// or test that is not an element of the index is read afresh.
+fn indexed_owner_call_relation_reason(
+    test: &TestSummary,
+    owner_fn: Option<&FunctionSummary>,
+    owner_name: &str,
+    same_name_ids: &[&str],
+    index: &RustIndex,
+    fmt_dispatch_resolved: bool,
+    workspace_complete: bool,
+) -> RelationReason {
+    let read = || {
+        owner_call_relation_reason(
+            test,
+            owner_fn,
+            owner_name,
+            same_name_ids,
+            index
+                .files()
+                .get(&test.file)
+                .map(|facts| facts.data().source.as_ref()),
+            index,
+            fmt_dispatch_resolved,
+            workspace_complete,
+        )
+    };
+    let slots = owner_fn
+        .and_then(|owner| index.function_slot(owner))
+        .zip(index.test_slot(test));
+    let Some((owner_slot, test_slot)) = slots else {
+        return read();
+    };
+    index.call_identity_memos.owner_relation(
+        (
+            index.storage_identity(),
+            owner_slot,
+            test_slot,
+            fmt_dispatch_resolved,
+            workspace_complete,
+        ),
+        read,
+    )
 }
 
 #[allow(

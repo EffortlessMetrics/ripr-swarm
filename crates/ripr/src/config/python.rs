@@ -248,7 +248,7 @@ fn detect_python_project_bounded(root: &Path, step: &mut impl FnMut() -> bool) -
 /// Project-marker files that make a nested directory a Python package root.
 /// Narrower than [`PYTHON_PROJECT_MARKERS`]: `requirements.txt`, `tox.ini` and
 /// `noxfile.py` appear in docs and tooling directories that are not packages.
-const NESTED_PYTHON_PACKAGE_MARKERS: &[&str] =
+pub(crate) const NESTED_PYTHON_PACKAGE_MARKERS: &[&str] =
     &["pyproject.toml", "setup.py", "setup.cfg", "pytest.ini"];
 const NESTED_PYTHON_PACKAGE_MAX_DEPTH: usize = 3;
 const NESTED_PYTHON_PACKAGE_MAX_REPORTED: usize = 8;
@@ -273,16 +273,62 @@ pub(super) fn nested_python_package_roots_bounded(
         return Vec::new();
     }
     let mut found = Vec::new();
-    collect_nested_python_roots(root, Path::new(""), 1, &mut found, step);
+    collect_nested_python_roots(root, Path::new(""), 1, &|_| false, &mut found, step);
     found.sort();
     found.truncate(NESTED_PYTHON_PACKAGE_MAX_REPORTED);
     found
+}
+
+/// Directories that hold sample, test or documentation projects. A Python
+/// package inside one says nothing about the repository's own languages, so
+/// it does not turn Python on below a Rust or web root (#22769).
+const NESTED_PYTHON_SUPPORT_DIRS: &[&str] = &[
+    "bench",
+    "benches",
+    "benchmark",
+    "benchmarks",
+    "doc",
+    "docs",
+    "example",
+    "examples",
+    "sample",
+    "samples",
+    "template",
+    "templates",
+    "test",
+    "tests",
+    "third-party",
+    "third_party",
+];
+
+/// Whether a Python package sits below `root` outside every support directory
+/// ([`NESTED_PYTHON_SUPPORT_DIRS`] and fixture or data trees), whatever other
+/// language the root holds (#22769). `false` when `root` itself is already a
+/// Python project. Same depth and markers as
+/// [`nested_python_package_roots_bounded`].
+pub(super) fn has_nested_python_product_package(
+    root: &Path,
+    step: &mut impl FnMut() -> bool,
+) -> bool {
+    if detect_python_project_bounded(root, step) {
+        return false;
+    }
+    let support = |name: &str| {
+        NESTED_PYTHON_SUPPORT_DIRS
+            .iter()
+            .any(|dir| name.eq_ignore_ascii_case(dir))
+            || super::preview_excluded::is_probable_fixture_or_data_path(Path::new(name))
+    };
+    let mut found = Vec::new();
+    collect_nested_python_roots(root, Path::new(""), 1, &support, &mut found, step);
+    !found.is_empty()
 }
 
 fn collect_nested_python_roots(
     base: &Path,
     relative: &Path,
     depth: usize,
+    skip: &dyn Fn(&str) -> bool,
     found: &mut Vec<std::path::PathBuf>,
     step: &mut impl FnMut() -> bool,
 ) {
@@ -304,6 +350,7 @@ fn collect_nested_python_roots(
             || name.starts_with('.')
             || is_python_excluded_dir_everywhere(name)
             || super::language_detection::is_skipped_walk_dir_name(name)
+            || skip(name)
         {
             continue;
         }
@@ -314,7 +361,7 @@ fn collect_nested_python_roots(
         {
             found.push(child);
         } else if depth < NESTED_PYTHON_PACKAGE_MAX_DEPTH {
-            collect_nested_python_roots(base, &child, depth + 1, found, step);
+            collect_nested_python_roots(base, &child, depth + 1, skip, found, step);
         }
     }
 }

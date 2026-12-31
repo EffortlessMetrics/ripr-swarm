@@ -159,12 +159,12 @@ fn conditional_registration_named(
     line: usize,
     condition: &str,
 ) -> TypeScriptNamedLimitation {
-    if condition.contains(super::focused_registration::FOCUSED_ELSEWHERE) {
+    if let Some(focus) = super::focused_registration::focus_named_by(condition) {
         return TypeScriptNamedLimitation {
             name: "typescript_conditional_registration",
             sample_source: format!("{}:{}", normalized_path(file), line),
             why_not_actionable: format!(
-                "the recognized test file `{}` holds a focused `.only` registration, so the runner skips the file's other tests; a skipped test is indexed for reach but its assertions earn no credit",
+                "the recognized test file `{}` holds a focused {focus} registration, so the runner skips the file's other tests; a skipped test is indexed for reach but its assertions earn no credit",
                 normalized_path(file),
             ),
             repair_route: "analysis/typescript-conditional-registration",
@@ -176,6 +176,7 @@ fn conditional_registration_named(
         // #17986: a file the `node --test` script leaves out has its own text.
         why_not_actionable: super::node_test_selection::why_not_actionable(file, condition)
             .or_else(|| super::vitest_config_selection::why_not_actionable(file, condition))
+            .or_else(|| super::jest_config_selection::why_not_actionable(file, condition))
             .unwrap_or_else(|| format!(
             "the recognized test file `{}` registers a test under the unevaluated condition or loop `{condition}` (e.g. a platform or environment guard, or a loop over data static analysis cannot enumerate); static analysis cannot tell whether, or how many times, that registration runs, so the test is indexed for reach but its assertions earn no credit",
             normalized_path(file),

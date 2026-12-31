@@ -304,10 +304,24 @@ every method of its class that the name can spell. All of these hold:
   local bound to its class);
 - `<name>` is `"pre%ssuf" % x`, `"pre" + x`, `f"pre{x}suf"` (no conversion or
   format spec) or `"pre{}suf".format(x)`, with exactly one slot, a non-empty
-  literal prefix, and at least three ASCII letters or digits in prefix and
-  suffix together;
+  literal prefix, and at least two ASCII letters or digits in prefix and
+  suffix together (`do_`, `on_`; #21643). `<name>` may also be a local the
+  method binds exactly once, by a plain assignment written above the lookup,
+  to such an expression (`name = "visit_" + kind`); a parameter, a walrus
+  target, a comprehension target, a name bound a second time anywhere in the
+  method, or an assignment inside a nested function or class is not read;
 - the result is called, directly or through a local of the method body; a
-  lookup that only tests for the method, returns it or passes it on is no edge;
+  lookup that only tests for the method, returns it or passes it on is no edge.
+  The local is the one binding of its name in the method, with three written
+  fallbacks to a method of the same receiver read beside it (#21643): the
+  lookup at the top level of the method followed by `if led is None:` or
+  `if not led:` whose body assigns `led = self.method`; the lookup as a
+  statement of a top-level `try` whose handlers assign `led = self.method`;
+  and `led = getattr(self, .., None) or self.method`, read in written order
+  up to the first operand that always binds (any `self.name`, or a lookup
+  whose default is not the literal `None`), and not at all when another kind of operand is present.
+  Any other binding of the local, anywhere in the method, keeps the lookup
+  unread;
 - `getattr` is the builtin: the module does not bind or assign the name and
   writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
   of the module-binding reading), and the method has no parameter or local of
@@ -321,8 +335,8 @@ The other guards of this relation are unchanged, so a subclass override in the
 file, a test that replaces the method and a test that does not call an entry
 method on the class still relate nothing. Which values the slot takes at run
 time is not read: a fitting method that no input selects is still related,
-which is why the reading stays weak. A name built in a local first
-(`name = "visit_" + kind`), a dispatch table and a lookup inside a nested
+which is why the reading stays weak. A dispatch table, a lookup bound by a
+walrus (`if (led := getattr(..)) is not None:`) and a lookup inside a nested
 function or lambda are not read.
 
 Known limits: the edge list over-approximates (a recorded `self.` call under a

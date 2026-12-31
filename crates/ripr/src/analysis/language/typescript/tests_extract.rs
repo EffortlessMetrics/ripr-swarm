@@ -493,10 +493,7 @@ fn extract_tests_expanding_suite_factories(
             } else {
                 TableUses::default()
             },
-            file_has_focus: super::focused_registration::file_has_focused_registration(
-                &ret.program,
-                &imports,
-            ),
+            file_focus: super::focused_registration::file_focus(&ret.program, &imports),
             ..TestScope::default()
         };
         scope.fixtures = super::fixture_receivers::PlaywrightFixtures::of_program(
@@ -1696,6 +1693,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             && (call_callee_is_active_declaration(call, TestDeclarationRoot::Test)
                 || call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
                 || call_callee_is_active_for_declaration(call, TestDeclarationRoot::Test)
+                || conditional_test_factory(call).is_some()
                 || call_callee_is_active_declaration(call, TestDeclarationRoot::Describe)
                 || call_callee_is_active_each_declaration(call, TestDeclarationRoot::Describe)
                 || conditional_describe_factory(call).is_some())
@@ -1727,6 +1725,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             && (call_callee_is_active_declaration(call, TestDeclarationRoot::Test)
                 || call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
                 || call_callee_is_active_for_declaration(call, TestDeclarationRoot::Test)
+                || conditional_test_factory(call).is_some()
                 || call_callee_is_active_declaration(call, TestDeclarationRoot::Describe)
                 || call_callee_is_active_each_declaration(call, TestDeclarationRoot::Describe)
                 || conditional_describe_factory(call).is_some())
@@ -1997,6 +1996,16 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     })
                     .or_else(|| {
                         registration_option_skip_condition(call, source, unshadowed_undefined)
+                    })
+                    // #22919: `test.skipIf(cond)(..)`, as for a suite.
+                    .or_else(|| {
+                        conditional_test_factory(call).map(|factory| {
+                            snippet_for_span(
+                                source.text(),
+                                factory.span.start as usize,
+                                factory.span.end as usize,
+                            )
+                        })
                     });
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
@@ -2041,10 +2050,12 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                 scope.runner_hook_levels.iter().flatten().cloned().collect();
             // #17986: a focused registration elsewhere in the file keeps the
             // runner from running this test.
-            let unfocused = scope.file_has_focus
-                && scope.focused_suites == 0
-                && !statement_call(stmt).is_some_and(super::focused_registration::call_is_focused);
-            if !scope.guards.is_empty() || alias_guard.is_some() || unfocused {
+            let focused_elsewhere = scope.file_focus.filter(|_| {
+                scope.focused_suites == 0
+                    && !statement_call(stmt)
+                        .is_some_and(super::focused_registration::call_is_focused)
+            });
+            if !scope.guards.is_empty() || alias_guard.is_some() || focused_elsewhere.is_some() {
                 // Fail-closed cap: the test still reaches its owner, but a
                 // registration that may not happen cannot credit an oracle.
                 // A conditional runner alias (`cond ? test.skip : test`) is
@@ -2054,7 +2065,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     .iter()
                     .map(String::as_str)
                     .chain(alias_guard.as_deref())
-                    .chain(unfocused.then_some(super::focused_registration::FOCUSED_ELSEWHERE))
+                    .chain(focused_elsewhere)
                     .collect();
                 test.conditional_registration = Some(conditions.join(" && "));
                 test.assertions.clear();
@@ -2481,9 +2492,9 @@ pub(crate) struct TestScope {
     /// table's rows. Inside one, only the rows that took the branch remain,
     /// so a binding with more than one value is no longer read.
     row_branches: usize,
-    /// #17986: the file holds a focused (`.only`) registration its runner
-    /// honours, so its unfocused tests do not run.
-    file_has_focus: bool,
+    /// #17986: the condition text of a focused registration in the file that
+    /// its runner honours, so its unfocused tests do not run.
+    file_focus: Option<&'static str>,
     /// How many enclosing suites of the statements being walked are focused.
     focused_suites: usize,
     /// Per statement list being walked: the names it declares, and whether
@@ -4856,6 +4867,31 @@ fn conditional_describe_factory<'s, 'a>(
     .then_some(&**factory)
 }
 
+/// The `test.skipIf(cond)` / `it.runIf(cond)` factory call a test is
+/// registered through (#22919). A literal condition is not a runtime guard:
+/// the test always or never runs, and neither is indexed.
+fn conditional_test_factory<'s, 'a>(
+    call: &'s oxc_ast::ast::CallExpression<'a>,
+) -> Option<&'s oxc_ast::ast::CallExpression<'a>> {
+    let Expression::CallExpression(factory) = &call.callee else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(member) = &factory.callee else {
+        return None;
+    };
+    let [condition] = factory.arguments.as_slice() else {
+        return None;
+    };
+    (matches!(member.property.name.as_str(), "skipIf" | "runIf")
+        && !matches!(
+            condition,
+            oxc_ast::ast::Argument::BooleanLiteral(_) | oxc_ast::ast::Argument::SpreadElement(_)
+        )
+        && expression_is_active_declaration(&member.object, TestDeclarationRoot::Test)
+        && declaration_options_are_active(call))
+    .then_some(&**factory)
+}
+
 /// Whether the registration call is the untitled callback-only conditional
 /// suite: `describe.skipIf(cond)(() => { ... })` / `describe.runIf(...)` with
 /// its callback in the title position (#10982).
@@ -5110,6 +5146,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         runner_setup_hook_bodies: Vec::new(),
         setup_hook_bodies: Vec::new(),
         conditional_registration: None,
+        file_body_text: None,
     };
     if referenced.is_none()
         && let Some(registration) = registration
@@ -5600,6 +5637,7 @@ fn test_name_and_assertions_from_registration(
         && !call_callee_is_active_declaration(call, TestDeclarationRoot::Test)
         && !call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
         && !vitest_for
+        && conditional_test_factory(call).is_none()
         && !renamed_registration_is_known(call, registration, TestDeclarationRoot::Test)
         && !ava_serial_registration_is_known(call, registration, bindings)
     {
