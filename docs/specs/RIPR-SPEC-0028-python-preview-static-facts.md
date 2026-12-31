@@ -4565,6 +4565,14 @@ owner through it. A `raises` that is handed the function
 (`pytest.raises(TypeError, total, None)`) stops them, since its input is not
 among those read.
 
+These rules read the calls of the tests with a strong assertion. A related test
+with a weaker one (`assert not total(3)`) stops them, unless it is shown to pass
+on both versions: every input it passes gives the same answer on both, or each
+of its calls stands alone, stands in a check that any value passes
+(`is not None`, `isinstance`), in an `assert` that comes out alike for the old
+and the new result, or alone under a `raises` for `ValueError`, `TypeError` or
+`KeyError`.
+
 Limit: a function of another module that the owner calls and that calls the
 owner back is not seen, nor is a call through a module fetched at run time
 (`sys.modules[__name__].owner(...)`, `importlib.import_module(...).owner(...)`),

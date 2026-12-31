@@ -328,3 +328,89 @@ fn a_helper_that_hands_the_result_back_is_read_as_the_call() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// A second test without a strong assertion stands in no row. It keeps the
+/// credit unless it can be shown to pass on both versions (#23150).
+#[test]
+fn a_second_test_that_may_notice_keeps_the_credit() -> Result<(), String> {
+    const TOTAL: &str = "def total(size):\n    return size % 4\n";
+    const PARTS: &str = "def total(size):\n    return 10 // (size % 4)\n";
+    let class = "\n\nclass Box:\n    def __init__(self, n):\n        self.n = n\n";
+    let first = "    assert total(1) == 1\n";
+    let parts = "    assert total(1) == 10\n";
+    let (weak, seen) = (ExposureClass::WeaklyExposed, ExposureClass::Exposed);
+    for (module, first, second, expected) in [
+        (TOTAL, first, "    assert total(3)\n", &seen),
+        (TOTAL, first, "    assert total(3) in (3, 9)\n", &seen),
+        (TOTAL, first, "    assert total(3) > 1\n", &seen),
+        (TOTAL, first, "    assert total(3) is 3\n", &seen),
+        (
+            TOTAL,
+            first,
+            "    found = total(3)\n    assert found\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    if not total(3):\n        raise AssertionError\n",
+            &seen,
+        ),
+        (
+            TOTAL,
+            first,
+            "    assert all(total(n) == n for n in (2, 3))\n",
+            &seen,
+        ),
+        (
+            PARTS,
+            parts,
+            "    with pytest.raises(ZeroDivisionError):\n        total(4)\n",
+            &seen,
+        ),
+        (PARTS, parts, "    total(3)\n", &seen),
+        // These pass on both versions.
+        (TOTAL, first, "    assert total(2)\n", &weak),
+        (TOTAL, first, "    total(3)\n", &weak),
+        (TOTAL, first, "    assert total(3) >= 0\n", &weak),
+        (TOTAL, first, "    assert total(3) in (0, 3)\n", &weak),
+        (TOTAL, first, "    assert abs(total(3)) < 9\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    found = total(3)\n    found = 5\n    assert found < 9\n",
+            &weak,
+        ),
+        (TOTAL, first, "    assert abs(total(3)) > 2\n", &seen),
+        (TOTAL, first, "    assert total(3) is not None\n", &weak),
+        (
+            TOTAL,
+            first,
+            "    assert isinstance(total(3), int)\n",
+            &weak,
+        ),
+        (
+            TOTAL,
+            first,
+            "    found = total(3)\n    assert found < 9\n",
+            &weak,
+        ),
+        (
+            TOTAL,
+            first,
+            "    with pytest.raises(TypeError):\n        total(None)\n",
+            &weak,
+        ),
+    ] {
+        for beside in ["", class] {
+            let module = format!("{module}{beside}");
+            let class = classify_edit(
+                &module,
+                ("% 4", "% 3"),
+                &[("total", first), ("total", second)],
+            )?;
+            assert_eq!(&class, expected, "{module}\n{second}");
+        }
+    }
+    Ok(())
+}
