@@ -1881,6 +1881,26 @@ fn only_throws(body: Option<&FunctionBody<'_>>) -> bool {
     })
 }
 
+/// Node's stream classes, and the methods of a subclass that they call.
+const STREAMS: [&str; 6] = [
+    "Duplex",
+    "PassThrough",
+    "Readable",
+    "Stream",
+    "Transform",
+    "Writable",
+];
+const STREAM_METHODS: [&str; 8] = [
+    "_construct",
+    "_destroy",
+    "_final",
+    "_flush",
+    "_read",
+    "_transform",
+    "_write",
+    "_writev",
+];
+
 /// A named method, getter, setter or function field is a member; a
 /// constructor, another field, a static block and a decorator run for
 /// everyone who uses the class.
@@ -1904,15 +1924,16 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         }
         None => None,
     };
+    let called = match parent.map(Expression::get_inner_expression) {
+        Some(Expression::Identifier(name)) => Some(name.name.as_str()),
+        Some(parent) => parent
+            .as_member_expression()
+            .and_then(MemberExpression::static_property_name),
+        None => None,
+    };
+    let stream = called.is_some_and(|name| STREAMS.contains(&name));
     // React calls the methods of `class App extends React.Component`.
-    let component = class.super_class.as_ref().is_some_and(|parent| {
-        let parent = parent.get_inner_expression();
-        let called = match parent {
-            Expression::Identifier(name) => Some(name.name.as_str()),
-            parent => parent
-                .as_member_expression()
-                .and_then(MemberExpression::static_property_name),
-        };
+    let component = parent.is_some_and(|_| {
         called.is_some_and(|name| matches!(name, "Component" | "PureComponent"))
             || class.body.body.iter().any(|element| {
                 element.static_name().as_deref() == Some("render")
@@ -1951,6 +1972,10 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         }
         match key {
             Some(key) => {
+                // Whoever makes the stream has Node call it.
+                if stream && !element.r#static() && STREAM_METHODS.contains(&key.as_str()) {
+                    rest.this.insert(key.clone());
+                }
                 let accessor = matches!(element, ClassElement::MethodDefinition(method)
                     if method.kind.is_accessor());
                 if !accessor {

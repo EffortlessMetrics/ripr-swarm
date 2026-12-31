@@ -793,6 +793,69 @@ fn a_method_or_constructor_is_followed_where_its_class_is_named() -> Result<(), 
     Ok(())
 }
 
+/// Node calls these methods of a stream class, no code of the project (#23681).
+#[test]
+fn a_method_that_node_calls_on_a_stream_is_followed_to_where_the_stream_is_made()
+-> Result<(), String> {
+    let module = |head: &str, class: &str, method: &str| {
+        format!(
+            "{head}class Up extends {class} {{\n  {method}(chunk, enc, cb) {{\n    cb(null, width(chunk));\n  }}\n}}\nfunction width(n) {{\n  return n + 1;\n}}\nmodule.exports = Up;\n"
+        )
+    };
+    const STREAM: &str = "const { Transform, Writable } = require(\"stream\");\n";
+    const MADE: &str = "const Up = require(\"../src/up\");\nit(\"a\", () => { const up = new Up(); up.write(\"5\"); expect(up.read()).toBe(6); });\n";
+    let replaced = MADE.replace(
+        "up.write",
+        "up._transform = (c, e, cb) => cb(null, 6); up.write",
+    );
+    let transform = module(STREAM, "Transform", "_transform");
+    for (label, source, test, expected) in [
+        ("stream-transform", &transform, MADE, UNKNOWN),
+        (
+            "stream-write",
+            &module(STREAM, "Writable", "_write"),
+            MADE,
+            UNKNOWN,
+        ),
+        (
+            "stream-member",
+            &module(
+                "const stream = require(\"node:stream\");\n",
+                "stream.Transform",
+                "_transform",
+            ),
+            MADE,
+            UNKNOWN,
+        ),
+        // Node does not call it, the class is not a stream, or no test makes one.
+        (
+            "stream-other",
+            &module(STREAM, "Transform", "size"),
+            MADE,
+            GAP,
+        ),
+        (
+            "stream-base",
+            &module("class Base {}\n", "Base", "_transform"),
+            MADE,
+            GAP,
+        ),
+        ("stream-replaced", &transform, &replaced, GAP),
+        (
+            "stream-unmade",
+            &transform,
+            "const Up = require(\"../src/up\");\nit(\"a\", () => { expect(typeof Up).toBe(\"function\"); });\n",
+            GAP,
+        ),
+    ] {
+        let files = [("src/up.js", source.as_str()), ("test/up.test.js", test)];
+        let finding = finding(label, "src/up.js", &files)?;
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
+        assert!(finding.related_tests.is_empty(), "{label}");
+    }
+    Ok(())
+}
+
 /// Cut down from immer, whose suites call `enableMapSet()` once per file.
 #[test]
 fn a_test_file_that_calls_the_function_outside_any_test_is_named() -> Result<(), String> {
