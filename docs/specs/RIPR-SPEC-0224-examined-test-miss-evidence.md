@@ -662,7 +662,7 @@ changed line, not its strongest assertion overall (#5572):
    exception assertion; an error path never takes a normal-value assertion or
    a mock expectation, except on a changed `try:`, `except` or `finally:` line,
    where the handler's result is observed by any assertion. Predicates and
-   effects admit every shape, with two exceptions. First (#17974), when the owner
+   effects admit every shape, with three exceptions. First (#17974), when the owner
    source is available and nothing from the changed statement to the end of
    its function can raise (no `raise`, `assert`, call, subscript, division,
    unpacking target such as `a, b = value`, `yield` or `await` in that text,
@@ -693,6 +693,21 @@ changed line, not its strongest assertion overall (#5572):
    finding carries no missing discriminator from the shape of the assignment
    itself, which would name a returned value, a call effect or a boundary
    instead of the exception, and so has no repair card.
+   Third (#21450), when the edit only changes, adds or replaces a
+   `warnings.warn(...)` call or a call of a logging method on a logger by name
+   (`logging`, `log`, `self._logger`), an assertion on the owner's result is not
+   kept. The call may span lines, and its arguments are names, literals,
+   attributes, subscripts, operators, formatting and pure builtins. A local
+   counts as part of the message when nothing but such calls reads it
+   (`message = "..."`, then `warnings.warn(message)`). An edit that only swaps
+   one integer literal for another (`stacklevel=2` to `stacklevel=3`) is not
+   taken here and keeps the reading of #9226, and neither is a line that holds
+   another statement as well. Every assertion is kept
+   when a related test may look at a message: its text, decorators or fixtures
+   name warnings, logs, captured output, a mock or a patch; code of its file
+   outside the tests records them (a `setUp` that adds a handler, a helper with
+   `warnings.catch_warnings`, a `pytestmark` or an autouse fixture); or the
+   pytest configuration may turn a warning into an error.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole
