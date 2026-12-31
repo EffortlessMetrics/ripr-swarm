@@ -261,9 +261,10 @@ impl CommittedSourceOverlay {
             .is_none_or(|files| files.iter().any(|file| is_below(file, key)))
     }
 
-    /// The canonical root as Cargo spells it. On Windows `canonicalize` writes
-    /// `\\?\C:\repo` and `cargo metadata` writes `C:\repo`; a root given by a
-    /// short name or through a junction matches neither by itself.
+    /// The canonical root as Cargo spells it. On Windows `canonicalize` puts
+    /// the verbatim prefix `\\?\` before the drive and `cargo metadata` does
+    /// not; a root given by a short name (`REPO~1`) or through a junction
+    /// matches neither by itself.
     fn plain_canonical_root(&self) -> Option<PathBuf> {
         let root = self.canonical_root.as_deref()?;
         Some(crate::analysis::plain_drive_verbatim_path(

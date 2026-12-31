@@ -9,9 +9,9 @@ use crate::testing::fixture_git::fixture_git_ok;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
 
-/// Cargo names a package folder `C:\repo` where `canonicalize` says
-/// `\\?\C:\repo`. When the run was given yet another name for that folder, the
-/// files under Cargo's name were read from the disk.
+/// Cargo names a package folder without the verbatim prefix `\\?\` that
+/// `canonicalize` gives. When the run was given yet another name for that
+/// folder, the files under Cargo's name were read from the disk.
 #[cfg(windows)]
 #[test]
 fn the_name_cargo_gives_the_root_reads_the_commit() -> Result<(), String> {
