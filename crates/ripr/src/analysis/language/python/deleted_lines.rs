@@ -54,6 +54,9 @@ pub(super) struct OldSideRanges<'a> {
     /// Bodies of `if TYPE_CHECKING:` in the old file: they never ran, so a
     /// line deleted from one deleted no behavior (#14156).
     pub(super) type_checking_only: &'a [RangeInclusive<usize>],
+    /// Lines of a statement that only lost, gained or retyped a `typing.cast`
+    /// (#21934).
+    pub(super) cast_only: &'a BTreeSet<usize>,
     /// Old-side lines that start inside an open bracket, where a bare string
     /// is an argument rather than a docstring (#13875). `None` when the old
     /// file could not be lexed: every line then counts as inside brackets,
@@ -493,6 +496,7 @@ fn is_removed_behavior_line(removed: &ChangedLine, old_side: &OldSideRanges<'_>)
     if line_is_in_ranges(removed.line, old_side.docstrings)
         || line_is_in_ranges(removed.line, old_side.imports)
         || line_is_in_ranges(removed.line, old_side.type_checking_only)
+        || old_side.cast_only.contains(&removed.line)
     {
         return false;
     }

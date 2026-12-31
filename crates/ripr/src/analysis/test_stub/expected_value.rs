@@ -462,23 +462,28 @@ fn seam_comparison(
         .max_by_key(|bin| bin.syntax().text_range().len())
 }
 
+/// The seam's own condition in the parsed file: the widest expression at its
+/// offset that its text ends with (the text may start with `if`).
+pub(super) fn seam_node(file: &SourceFile, seam: &RepoSeam) -> Option<ra_ap_syntax::SyntaxNode> {
+    let offset = TextSize::try_from(seam.byte_offset()).ok()?;
+    let seam_text = one_spaced(seam.expression());
+    file.syntax()
+        .descendants()
+        .filter(|node| ast::Expr::can_cast(node.kind()) && node.text_range().contains(offset))
+        .filter(|node| seam_text.ends_with(&one_spaced(&node.text().to_string())))
+        .max_by_key(|node| node.text_range().len())
+}
+
 /// Whether the seam's condition is one part of a longer `&&`/`||` condition,
 /// and whether it holds such an operator itself.
 pub(super) fn logical_extent(seam: &RepoSeam, source: &str) -> Option<(bool, bool)> {
     let indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
     let file = parse_clean_source_file(indexed.text.as_ref())?.tree();
-    let offset = TextSize::try_from(seam.byte_offset()).ok()?;
     let is_logical = |node: ra_ap_syntax::SyntaxNode| {
         ast::BinExpr::cast(node)
             .is_some_and(|bin| matches!(bin.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
     };
-    let seam_text = one_spaced(seam.expression());
-    let own = file
-        .syntax()
-        .descendants()
-        .filter(|node| ast::Expr::can_cast(node.kind()) && node.text_range().contains(offset))
-        .filter(|node| seam_text.ends_with(&one_spaced(&node.text().to_string())))
-        .max_by_key(|node| node.text_range().len())?;
+    let own = seam_node(&file, seam)?;
     let is_part = own
         .ancestors()
         .skip(1)

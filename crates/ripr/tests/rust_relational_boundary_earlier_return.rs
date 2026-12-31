@@ -433,7 +433,7 @@ fn an_owner_that_never_names_itself_reads_as_before() -> Result<(), String> {
 #[test]
 fn a_guard_the_arguments_do_not_decide_keeps_the_reading() -> Result<(), String> {
     // A method call on a slice argument is not read.
-    assert_exposed(FEE_SLICE, AGE, &["assert_eq!(fee(18, &[7]), 0);"])?;
+    assert_exposed(FEE_SLICE, AGE, &["assert_eq!(fee(18, &[7]), 7);"])?;
     // A rebound or `mut` parameter is not the caller's literal.
     assert_exposed(DISCOUNT_REBOUND, QTY, &["assert_eq!(discount(10, 1), 2);"])?;
     assert_exposed(DISCOUNT_MUT, QTY, &["assert_eq!(discount(10, 0), 1);"])?;

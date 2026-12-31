@@ -22,7 +22,7 @@
 //! Known limit: a property or operator overload that raises the pinned
 //! message from a plain attribute read or arithmetic is not seen.
 
-use super::source_facts::parse_module_result;
+use super::module_parse::parse_module_shared;
 use super::source_utils::SourceText;
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 use std::path::Path;
@@ -30,7 +30,10 @@ use std::path::Path;
 /// Whether nothing from the statement at `line` to the end of its function
 /// can raise. `false` is "no opinion".
 pub(super) fn no_raise_can_follow(source: &str, line: usize) -> bool {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<later-raise>"), source) else {
+    let Ok(module) = parse_module_shared(Path::new("<later-raise>"), source) else {
+        return false;
+    };
+    let Mod::Module(module) = module.as_ref() else {
         return false;
     };
     let indexed = SourceText::new(source);

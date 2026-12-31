@@ -1526,7 +1526,9 @@ fn regeneration_displays_bind_the_selected_root_and_keep_a_portable_route() -> R
         .ok_or("fixture record lost its typed spec")?;
     let mut digests = Vec::new();
     // The second root needs quoting where the first does not.
-    for root in [Path::new("/workspace"), Path::new("/relocated & checkout")] {
+    for root in ["/workspace", "/relocated & checkout"] {
+        // Windows needs a drive before it calls the path absolute.
+        let root = &std::path::absolute(root).map_err(|err| format!("{root}: {err}"))?;
         let data = regeneration_data(root, &record);
         let expected = crate::agent::loop_commands::check_repo_exposure_command(
             &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),

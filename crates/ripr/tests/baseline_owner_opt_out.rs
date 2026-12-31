@@ -381,12 +381,12 @@ fn a_skip_added_after_the_baseline_is_withheld_not_resolved() -> Result<(), Stri
         "{delta}"
     );
     assert!(markdown.contains("Withheld by owner opt-out"), "{markdown}");
-    // The unskipped owner's seams are still current (as repo-scoped records
-    // the gate does not target), and no owner opt-out explains them.
+    // The unskipped owner's seams are still open in the ledger, so they are
+    // still present (#21191), and no owner opt-out explains them.
     let control_items = items_in(&delta, &control);
     assert_eq!(control_items.len(), control.len(), "{delta}");
     for item in &control_items {
-        assert_eq!(item["bucket"], "suppressed", "{item}");
+        assert_eq!(item["bucket"], "still_present", "{item}");
         assert!(item.get("withheld_by").is_none_or(Value::is_null), "{item}");
     }
 

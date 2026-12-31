@@ -138,6 +138,11 @@ line can be counted: a comment, a regular expression, a template, a prefixed
 or triple-quoted string, an unclosed quote, or a line with `{` or `;` that
 leaves a bracket open keeps the first line as it is (#21212).
 
+When the action line of a TypeScript or JavaScript finding says ripr cannot
+tell whether the test at one location covers the change, `Related test` shows
+the row that holds that location, so both lines name one test. A finding that
+shows no related test still shows none (#21212).
+
 When ripr could not confirm that the related test's assertion observes the
 change (`observation_unconfirmed`), the next line says how to settle it: `To
 settle it: run that test, undo only this change and run it again; if only the
@@ -214,7 +219,10 @@ limitation: with no preview-language advisory, or for Rust switched off in
 pointer names languages that are off, one line names each of them
 (`1 changed TypeScript file and 1 changed Python file`), and with more than one
 off language a single `[languages] enabled = [...]` block after all notes
-enables every one of them (#15288). A limitation from an enabled adapter
+enables every one of them (#15288). The list replaces project detection, so it
+also names every language already on for the root, whether or not the diff
+touches it; the `ripr repair` message for a language that is off does the same
+(#22768). A limitation from an enabled adapter
 whose run was unavailable or invalid keeps its own pointer line. `Limitation:` lines that name
 a file print above those that only count items across the project (#20297).
 The static-limited `State:` line reads `ripr cannot tell from reading
@@ -580,6 +588,12 @@ after it: they stand above the code they introduce, so they used to win the tie
 and `Start here` named `class Conf(Base):` or an import. The order between
 classes does not change, and a declaration that is the only finding of its class
 still leads.
+A parameter on a line of its own (#22653, `cert: CertTypes | None = None,`) comes after
+the body too: a call argument below it is where the value is used. It is known
+by its annotation and a comma outside brackets and strings; a parameter
+without an annotation keeps its place.
+The first and the last line of an annotation that spans lines (`pre_load: (` and
+`) = None,`) come after the body in the same way.
 A line that also holds code keeps its place (#21952): a header with
 its body on the same line (`def add(x): return x + 1`), a closing line that goes
 on with the value (`) + 2`, `][:11]`), and a line that starts with `from ` and
@@ -955,7 +969,23 @@ In order:
    arguments are all literals with no control characters, written directly in
    a `#[test]` function body (not inside a closure or `async` block) that is not `should_panic`
    and is not a ripr stub, and not under `cfg` or `cfg_attr` on the test, a
-   statement or a nested module; the call is copied with its arguments;
+   statement or a nested module; the test runs the call on every pass
+   (#21745): it carries only `test`, `allow`, `expect`, `warn`, `deny` or
+   `doc` attributes (not `ignore`, which is collected but not run, and not a
+   path attribute such as `#[tokio::test]`), the call sits under no `if`,
+   `match`, loop, `let .. else` block or `&&`/`||`, and before it in the
+   test comes no `return`, `?` or `break` (an earlier macro's tokens
+   included) and no macro other than a standard one, which may expand to a
+   `return` (an earlier `panic!()` or `process::exit` is not read); the
+   test function is an item of the test
+   module itself (not of a module nested in it, and not declared inside
+   another function, a `const` block or an impl), and
+   the module imports the owner's module or type as a plain unattributed
+   item (`use super::*;`, `use super::Type;` or `use super::Type::{self};`),
+   or the calling test's own body holds exactly `use super::*;`,
+   `use super::Type;` or `use super::Type::{self};` as a plain statement,
+   since without it the call may name a prelude type such as `Vec` (#21677);
+   the call is copied with its arguments;
 2. a no-argument constructor named `new`, `empty` or `default`, in that order;
 3. `<Type as ::core::default::Default>::default()` for a `#[derive(Default)]`
    type spelled without generic arguments, in a file that declares or imports
@@ -1009,7 +1039,9 @@ the expected value stays a `todo!()`. The values are copied only when:
 
 - the owner is a free function, or a method or associated function of an
   inherent impl (#17454; a trait impl method takes no copy), and the stub goes
-  into an existing inline test module;
+  into an existing inline test module, or, for a crate-root free function,
+  is appended to an existing `tests/` file (see the last paragraph of this
+  list's rules below);
 - the call is the first one in that module, in source order, that meets
   every condition here: it targets the owner (see below) with one
   literal argument per parameter, and it is authored at the top level of the
@@ -1087,6 +1119,11 @@ the expected value stays a `todo!()`. The values are copied only when:
   a function body, under a `cfg` or in the parent of a nested module may not
   reach the call, which may then spell a prelude type of the same name, such
   as `Vec`;
+- the copied call sits in a `#[test]` function that is an item of a
+  module: one declared inside another function, a `const` block or an impl,
+  or in a module declared inside one of those, is never collected, so it
+  never ran. For a free function the call
+  is the bare `name(..)`; `::name(..)` takes no copy;
 - nothing in the module declares, binds, imports or renames another item of
   the owner's name (for a method or associated function, of its type's name)
   (a local inside a test ripr wrote cannot reach another
@@ -1101,6 +1138,40 @@ the expected value stays a `todo!()`. The values are copied only when:
   derive macro may emit a function of the owner's name; macros defined in
   another file (a crate-root `#[macro_use]` or `macro_rules!`) are not seen,
   and the type check above still keeps the stub compiling.
+
+A stub appended to an existing `tests/` file (#17454) copies under the same
+rules, read against that file as a whole, with the owner's own conditions
+(its attributes, `mut` parameters, guards before the comparison) read from
+the owner's file, and with these in place of the inline module's `super`
+import rule:
+
+- the call is the bare `name(..)` when the file imports the owner as a plain
+  unattributed top-level item, `use krate::name;` (also as a leaf of a
+  `use krate::{..}` list) or `use krate::*;`, where `krate` is the name the
+  stub's own import uses; or it is `krate::name(..)`;
+- when the file holds a glob import of the crate anywhere outside a written
+  stub (a test ripr wrote that still holds one of its `todo!("ripr: ..")`
+  fill-ins; once they are all filled it reads as any other test) and the owner's file holds a macro or a re-export (a `use` with any
+  visibility), no copy is taken in either form, since the glob would also
+  import an exported macro named like a standard one; with the glob present,
+  `krate::name(..)` takes no copy when the owner's file declares anything
+  named `krate`;
+- nothing in the file declares, binds or renames the owner's or the crate's
+  name (a local inside a written stub does not count), imports either from
+  another path (including as `other::name::{self}`), or holds a glob import
+  of anything but the crate;
+- the file has no `extern crate`, no macro definition, no inner attribute
+  other than a lint level or `doc` (`#![cfg(..)]` may leave it uncompiled),
+  and the call is not inside a nested module.
+
+In either placement, when the stub with the copied values would be refused
+because both comparison operators return the same value for them, the stub is
+written without the copy and those parameters stay fill-ins (#17454): the
+existing test's values say nothing about other inputs. Only a same-value
+result that holds without copied values refuses the stub.
+
+Not read: a `[[test]]` target with `harness = false`, where `#[test]`
+functions never run, and macros or re-exports in other files of the crate.
 
 The JSON document changes only in the stub `text` and `fill_ins`; the copied
 values appear on the human `Other inputs:` line.
@@ -1247,7 +1318,9 @@ goes into the one naming the owner, else the nearest after it, else the
 nearest before; modules gated by more than `cfg(test)` are never chosen. Impls
 with type or const generics, impls local to a block, owners behind a cfg in
 their own file that a plain `cargo test` build may not enable, and fields of a
-literal the owner does not return are refused by name.
+literal the owner does not return are refused by name. A cfg on the parent's
+`mod` declaration refuses too, unless the package's default features switch it
+on (#22726): `cargo test` compiles that file.
 
 ### Triage states
 
