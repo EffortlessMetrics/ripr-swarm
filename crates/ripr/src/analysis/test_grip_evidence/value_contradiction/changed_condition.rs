@@ -420,21 +420,48 @@ fn takes_self(function: &str) -> bool {
         .is_some()
 }
 
-/// Whether `test` calls `name` or hands it to a call: `name()`, `retry(name)`
-/// and `assert!(name())` do, `let _ = &name;` and `drop(name)` do not. A call
+/// The closures, `async` blocks and functions of `test`'s body, by name, that
+/// `test` calls or hands to a call: `name()`, `retry(name)` and
+/// `assert!(name())` do, `let _ = &name;` and `drop(name)` do not. A call
 /// counts only where it runs itself: `let second = || first();` does not call
-/// `first` as long as nothing calls `second` (#22671). `asked` holds the names
-/// already looked up on the way here, so names that only call each other end.
-fn is_called_or_passed(test: &ast::Fn, name: &str, asked: &mut Vec<String>) -> bool {
-    if asked.iter().any(|before| before == name) {
-        return false;
-    }
-    asked.push(name.to_string());
-    test.syntax()
+/// `first` as long as nothing calls `second` (#22671). A name joins once a call
+/// of it runs, so names that only call each other never join.
+fn names_that_run(test: &ast::Fn) -> Vec<String> {
+    let mut waiting = test
+        .syntax()
+        .descendants()
+        .skip(1)
+        .filter_map(|node| {
+            let name = match ast::Fn::cast(node.clone()) {
+                Some(function) => function.name()?,
+                None => match ast::LetStmt::cast(node)?.pat()? {
+                    ast::Pat::IdentPat(pattern) => pattern.name()?,
+                    _ => return None,
+                },
+            };
+            Some(name.text().to_string())
+        })
+        .collect::<Vec<_>>();
+    let calls = test
+        .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.text() == name && hands_on(test, token))
-        .any(|token| code_runs(test, &token, asked) != Some(false))
+        .filter(|token| waiting.iter().any(|name| name == token.text()) && hands_on(test, token))
+        .collect::<Vec<_>>();
+    let mut running = Vec::new();
+    loop {
+        let (joined, rest): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|name| {
+            calls
+                .iter()
+                .filter(|token| token.text() == name)
+                .any(|token| code_runs(test, token, &running) != Some(false))
+        });
+        if joined.is_empty() {
+            return running;
+        }
+        running.extend(joined);
+        waiting = rest;
+    }
 }
 
 /// Whether the name at `token` is called or is an argument of a call other
@@ -467,14 +494,14 @@ fn runs_in_the_test(body: &str, at: usize) -> Option<bool> {
         .syntax()
         .token_at_offset(TextSize::try_from(at).ok()?)
         .right_biased()?;
-    code_runs(&test, &token, &mut Vec::new())
+    code_runs(&test, &token, &names_that_run(&test))
 }
 
 /// Whether the code at `token` runs with `test`. A closure, an `async` block or
 /// a function in the body runs only when something calls it or passes it on:
-/// `let unused = || f(5);` calls nothing.
-fn code_runs(test: &ast::Fn, token: &SyntaxToken, asked: &mut Vec<String>) -> Option<bool> {
-    let mut used = |name: ast::Name| is_called_or_passed(test, name.text(), asked);
+/// `let unused = || f(5);` calls nothing. `running` holds the names that do.
+fn code_runs(test: &ast::Fn, token: &SyntaxToken, running: &[String]) -> Option<bool> {
+    let used = |name: ast::Name| running.iter().any(|run| run == name.text());
     let held = token
         .parent_ancestors()
         .take_while(|node| node != test.syntax());

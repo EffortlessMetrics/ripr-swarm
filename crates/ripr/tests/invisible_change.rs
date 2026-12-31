@@ -459,9 +459,27 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
         "let g = || assert_eq!(f(1, 5), 2);\n    std::iter::once(()).for_each(|()| g());";
     let through_two =
         "let first = || f(1, 5);\n    let second = || first();\n    assert_eq!(second(), 2);";
+    // A closure or a function inside one that runs, runs too. Only the
+    // first hands on one bare call, which is credited.
+    let inside_another = [
+        "let outer = || { let inner = || f(1, 5); inner() };\n    assert_eq!(outer(), 2);",
+        "let outer = |a| { let inner = |n| f(a, n); inner(9) + f(1, 5) };\n    assert_eq!(outer(1), 3);",
+        "fn check() { let go = || f(1, 5); assert_eq!(go(), 2); }\n    check();",
+        "fn outer() -> i32 { fn inner() -> i32 { f(1, 5) } inner() }\n    assert_eq!(outer(), 2);",
+    ];
+    let mut wrong = Vec::new();
     for (body, separates) in [
         (nested_assertion, true),
         (through_two, true),
+        (inside_another[0], true),
+        (inside_another[1], true),
+        (inside_another[2], true),
+        (inside_another[3], true),
+        // The outer one never runs, so the inner one does not either.
+        (
+            "assert_eq!(f(1, 4), 2);\n    let outer = || { let inner = || f(1, 5); inner() };\n    let _ = &outer;",
+            false,
+        ),
         ("assert_eq!(f(1, 5), 2);", true),
         ("assert_eq!(invisible::f(1, 5), 2);", true),
         ("let g = || f(1, 5);\n    assert_eq!(g(), 2);", true),
@@ -524,7 +542,8 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
             format!("use invisible::f;\n\n{TWINS}\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
         let findings = findings(lib, "    if a > 0 && n * 2 >= 10 {", &test)?;
         assert!(!findings.is_empty(), "premise: {body}");
-        let uncredited = body == nested_assertion || body == through_two;
+        let uncredited =
+            body == nested_assertion || body == through_two || inside_another[1..].contains(&body);
         let named = findings.iter().any(|finding| {
             finding
                 .ripr
@@ -535,11 +554,9 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
         let exposed = findings
             .iter()
             .any(|finding| finding.class == ExposureClass::Exposed);
-        assert_eq!(
-            (named, exposed),
-            (separates, separates && !uncredited),
-            "{body}: {findings:?}"
-        );
+        if (named, exposed) != (separates, separates && !uncredited) {
+            wrong.push(format!("named {named}, exposed {exposed}: {body}"));
+        }
     }
     // An associated function is named through its own type.
     for (call, exposed) in [("S::f(1, 5), 2", true), ("X::f(1, 5), 1", false)] {
@@ -562,6 +579,7 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
             "{call}: {findings:?}"
         );
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
     Ok(())
 }
 
