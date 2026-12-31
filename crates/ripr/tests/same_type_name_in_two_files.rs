@@ -430,3 +430,39 @@ fn a_path_call_a_root_export_and_a_glob_of_the_changed_type_keep_the_credit() ->
     assert!(lost.is_empty(), "not credited: {lost:#?}");
     Ok(())
 }
+
+/// A `let mut` keeps the type of its first value, so the whole test is read:
+/// the assertion itself does not hold the call (#23219).
+#[test]
+fn a_mutable_value_of_the_other_type_is_not_credited() -> Result<(), String> {
+    let mut wrong = Vec::new();
+    let mut lost = Vec::new();
+    for body in [
+        "let mut s = State::Busy(1); s = s.step(); assert_eq!(s, State::Busy(2));",
+        "let mut s = State::new(0); s = s.step(); s = s.step(); assert_eq!(s, State::Busy(2));",
+        "let mut s = State::Busy(1); s = State::step(s); assert!(s == State::Busy(2));",
+        "let mut s = State::Busy(1); for _ in 0..1 { s = s.step(); } assert_eq!(s, State::Busy(2));",
+    ] {
+        let test = integration("use app::lamp::State;", body);
+        if class_of_way(LIBRARY, STATE, &test)? == ExposureClass::Exposed {
+            wrong.push(body);
+        }
+        let test = integration("use app::door::State;", body);
+        if class_of_way(LIBRARY, STATE, &test)? != ExposureClass::Exposed {
+            lost.push(body);
+        }
+    }
+    // The changed method's result reaches the other type's local.
+    let mixed = integration(
+        "use app::{door, lamp::State};",
+        "let mut s = State::Busy(1); s = s.step();
+    if let door::State::Busy(n) = door::State::Busy(1).step() { s = State::Busy(n); }
+    assert_eq!(s, State::Busy(2));",
+    );
+    if class_of_way(LIBRARY, STATE, &mixed)? != ExposureClass::Exposed {
+        lost.push("the changed result in the other type");
+    }
+    assert!(wrong.is_empty(), "credited: {wrong:#?}");
+    assert!(lost.is_empty(), "not credited: {lost:#?}");
+    Ok(())
+}

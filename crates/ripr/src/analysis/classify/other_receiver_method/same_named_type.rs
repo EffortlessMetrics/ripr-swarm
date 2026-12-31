@@ -16,7 +16,8 @@
 //!   chain of its methods that return it;
 //! - none of those methods may run the owner, no trait gives the name to a
 //!   type, and every local in the assertion is bound once, by a plain `let`
-//!   whose initializer is read the same way.
+//!   whose initializer is read the same way. A `let mut` counts only when the
+//!   whole test is read and none of its calls may run the owner.
 //!
 //! [`test_runs_only_another_type`] and [`test_calls_only_the_owner`] read a
 //! whole test the same way, for a type of any name (#22961).
@@ -35,6 +36,9 @@ use ra_ap_syntax::{
 /// How many locals one operand is followed through.
 const MAX_LOCALS: usize = 4;
 
+/// How many assertions a test may hold to be read as a whole for each.
+const MAX_ASSERTIONS: usize = 32;
+
 struct NamedType<'a> {
     index: &'a RustIndex,
     name: &'a str,
@@ -45,6 +49,10 @@ struct NamedType<'a> {
     reaches_owner: &'a dyn Fn(&str) -> bool,
     /// The test's plain locals, when the assertion is written in the test.
     lets: Option<SoleLets>,
+    /// Whether a `let mut` local counts as well. Its first value settles its
+    /// type for good, not what it holds later, so this is for a test read as
+    /// a whole, where nothing may run the owner.
+    reads_mutable: bool,
 }
 
 pub(super) fn assertion_reads_it(
@@ -57,9 +65,15 @@ pub(super) fn assertion_reads_it(
 ) -> bool {
     NamedType::named_in(index, test, owner, type_name, reaches_owner).is_some_and(|other| {
         let lets = assertion_is_written_in_test(test, assertion).then(|| SoleLets::of_test(test));
-        NamedType { lets, ..other }
+        let other = NamedType { lets, ..other };
+        other
             .owner_calls_in_assertion(&assertion.text)
             .is_some_and(|calls| calls > 0)
+            // `let mut s = State::Busy(1); s = s.step(); assert_eq!(s, ..)`:
+            // the assertion need not hold the call (#23219).
+            || (test.body.contains("let mut ")
+                && test.assertions.len() <= MAX_ASSERTIONS
+                && other.runs_in_whole_test(test))
     })
 }
 
@@ -91,11 +105,7 @@ pub(in crate::analysis::classify) fn test_runs_only_another_type(
     let reaches_owner = |name: &str| may_run(index, name, &owner.name, MAX_CALLS);
     types.iter().any(|type_name| {
         NamedType::named_in(index, test, owner, type_name, &reaches_owner)
-            .and_then(|other| {
-                let lets = Some(SoleLets::of_test(test));
-                NamedType { lets, ..other }.owner_calls_in_test(test)
-            })
-            .is_some_and(|calls| calls > 0)
+            .is_some_and(|other| other.runs_in_whole_test(test))
     })
 }
 
@@ -125,6 +135,7 @@ pub(in crate::analysis::classify) fn test_calls_only_the_owner(
         owner_name: &owner.name,
         reaches_owner: &|_| false,
         lets: Some(SoleLets::of_test(test)),
+        reads_mutable: false,
     };
     own.owner_calls_in_test(test).is_some_and(|calls| calls > 0)
 }
@@ -205,6 +216,7 @@ impl<'a> NamedType<'a> {
             owner_name: &owner.name,
             reaches_owner,
             lets: None,
+            reads_mutable: false,
         })
     }
 }
@@ -227,8 +239,22 @@ impl NamedType<'_> {
         self.owner_calls_in(&call, 0)
     }
 
+    /// Whether `test` as a whole calls the owner's name, and only on values of
+    /// this type.
+    fn runs_in_whole_test(self, test: &TestSummary) -> bool {
+        let whole = Self {
+            lets: Some(SoleLets::of_test(test)),
+            reads_mutable: true,
+            ..self
+        };
+        whole
+            .owner_calls_in_test(test)
+            .is_some_and(|calls| calls > 0)
+    }
+
     /// The owner-named calls of a whole test made of plain `let`s and
-    /// standard assertions.
+    /// standard assertions, and with `reads_mutable` also of statements
+    /// without a macro (`s = s.step();`, `s.raise(2);`).
     fn owner_calls_in_test(&self, test: &TestSummary) -> Option<usize> {
         let parse = crate::analysis::syntax::parse_clean_source_file_memoized(&test.body)?;
         let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
@@ -237,6 +263,15 @@ impl NamedType<'_> {
         let asserted = |expression: ast::Expr| match expression {
             ast::Expr::MacroExpr(call) => {
                 self.owner_calls_in_assertion(&call.syntax().text().to_string())
+            }
+            other
+                if self.reads_mutable
+                    && !other
+                        .syntax()
+                        .descendants()
+                        .any(|node| ast::MacroCall::can_cast(node.kind())) =>
+            {
+                self.owner_calls_in(&other, 0)
             }
             _ => None,
         };
@@ -329,7 +364,12 @@ impl NamedType<'_> {
         if depth >= MAX_LOCALS {
             return None;
         }
-        let (_, initializer) = self.lets.as_ref()?.get(local)?;
+        let lets = self.lets.as_ref()?;
+        let initializer = match lets.get(local) {
+            Some((_, initializer)) => initializer,
+            None if self.reads_mutable => lets.first_value_of_mutable(local)?,
+            None => return None,
+        };
         crate::analysis::syntax::parse_clean_expression(initializer)
     }
 

@@ -389,6 +389,9 @@ fn assertion_is_written_in_test(test: &TestSummary, assertion: &OracleFact) -> b
 /// statement of the function body and the name's first mention.
 struct SoleLets {
     lets: std::collections::BTreeMap<String, (Option<String>, String)>,
+    /// The initializers of the `let mut` locals that qualify otherwise. They
+    /// settle a local's type and not its value.
+    mutable: std::collections::BTreeMap<String, String>,
     /// Whether each local's initializer reads only numbers, per owner name
     /// asked once: a long assertion mentions one local many times.
     number_only: std::cell::RefCell<std::collections::BTreeMap<String, bool>>,
@@ -418,15 +421,23 @@ impl SoleLets {
         verdict
     }
 
+    /// What the only `let mut` of `name` first sets it to.
+    fn first_value_of_mutable(&self, name: &str) -> Option<&str> {
+        self.mutable.get(name).map(String::as_str)
+    }
+
     fn of_test(test: &TestSummary) -> Self {
+        let mut mutable = std::collections::BTreeMap::new();
         Self {
-            lets: Self::read(test).unwrap_or_default(),
+            lets: Self::read(test, &mut mutable).unwrap_or_default(),
+            mutable,
             number_only: std::cell::RefCell::default(),
         }
     }
 
     fn read(
         test: &TestSummary,
+        mutable: &mut std::collections::BTreeMap<String, String>,
     ) -> Option<std::collections::BTreeMap<String, (Option<String>, String)>> {
         if test.body.contains("macro_rules") || test.body.contains("r#") || !test.body.is_ascii() {
             return None;
@@ -489,7 +500,6 @@ impl SoleLets {
             if statement.let_else().is_some()
                 || statement.attrs().next().is_some()
                 || pattern.ref_token().is_some()
-                || pattern.mut_token().is_some()
                 || pattern.pat().is_some()
                 || declared.get(&name) != Some(&1)
                 || first_mention.get(name.as_str())
@@ -500,6 +510,10 @@ impl SoleLets {
             let Some(initializer) = statement.initializer() else {
                 continue;
             };
+            if pattern.mut_token().is_some() {
+                mutable.insert(name, initializer.syntax().text().to_string());
+                continue;
+            }
             lets.insert(
                 name,
                 (
