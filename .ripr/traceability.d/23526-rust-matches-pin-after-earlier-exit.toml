@@ -1,0 +1,21 @@
+# A `matches!` pin of a call whose literal arguments take an earlier return
+# confirms nothing about a later changed error line (#23526).
+[[extend]]
+id = "RIPR-SPEC-0164"
+tests = [
+  "crates/ripr/tests/rust_tail_after_earlier_exit.rs::a_matches_pin_of_a_call_that_returns_earlier_withholds_credit",
+  "crates/ripr/tests/rust_tail_after_earlier_exit.rs::a_matches_pin_of_a_call_that_enters_the_changed_guard_keeps_its_credit",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs",
+]
+fixtures = [
+  "fixtures/rust_matches_pin_after_earlier_exit",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_matches_pin_after_earlier_exit",
+  "fixtures/evidence-promotion-honesty-corpus/cases/23526-rust-matches-pin-after-earlier-exit.json",
+]
