@@ -73,7 +73,7 @@ fn the_value_the_owner_is_called_on_does_not_name_the_field() {
         "assert_eq!(Item { size: 9, cap: 5 }.clone().total(), 45);",
         "assert_eq!(total(&Item { size: 9, cap: 5 }), 45);",
         "assert_eq!(total(item.size), 45);",
-        "assert_eq!(kept, 2, \"size\");",
+        "assert_eq!(Item { size: 9, cap: 5 }.total(), 45, \"size\");",
     ] {
         assert!(!names_field(text, "size", Some("total"), false), "{text}");
     }
@@ -82,6 +82,7 @@ fn the_value_the_owner_is_called_on_does_not_name_the_field() {
         "assert_eq!(item.doubled(), Item { size: 18, cap: 5 });",
         "assert_eq!(item.doubled(), Item { size: 18, cap: 5 }.into());",
         "assert_eq!(size, 9);",
+        "assert_eq!(item.to_string(), \"size 9\");",
     ] {
         assert!(names_field(text, "size", Some("total"), false), "{text}");
     }

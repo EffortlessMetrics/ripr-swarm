@@ -138,8 +138,9 @@ fn statement(text: &str) -> &str {
     text
 }
 
-/// Whether `text` names the field `token` where the assertion may observe it.
-/// `another_local`: the test gives the bare word to something else.
+/// Whether `text`, which holds the word `token`, names the field where the
+/// assertion may observe it. `another_local`: the test gives the bare word to
+/// something else. A word that only stands in a string is left to the caller.
 pub(super) fn names_field(
     text: &str,
     token: &str,
@@ -147,14 +148,13 @@ pub(super) fn names_field(
     another_local: bool,
 ) -> bool {
     let masked = mask_comments_and_strings(text);
-    mentions(&masked, token).any(|at| {
-        let place = place_of(&masked, at, owner);
-        match place {
+    let mut named = mentions(&masked, token).peekable();
+    named.peek().is_none()
+        || named.any(|at| match place_of(&masked, at, owner) {
             Place::Input => false,
             Place::Literal => true,
             Place::Elsewhere => !another_local || follows_dot(&masked[..at]),
-        }
-    })
+        })
 }
 
 enum Place {
