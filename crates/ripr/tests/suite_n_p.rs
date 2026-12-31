@@ -10,6 +10,8 @@
 
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;
+#[path = "namesake_method_delegation.rs"]
+mod namesake_method_delegation;
 #[path = "native_host_compiled_out_items.rs"]
 mod native_host_compiled_out_items;
 #[path = "native_host_test_gate.rs"]

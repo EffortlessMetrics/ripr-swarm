@@ -227,7 +227,11 @@ fn parse_item_header(
     };
     let name_token = tokens.get(fn_index)?;
     let name = name_token.split('(').next().unwrap_or("").trim();
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+    {
         return None;
     }
     Some((mode, name.to_string(), index + 1))

@@ -145,6 +145,13 @@ impl PythonAssertionFocus {
         self
     }
 
+    /// Withholds pins on the owner's result when the change only alters a
+    /// warning or log message (`message_call::only_emits_a_message`).
+    pub(super) fn for_message_call(mut self, only_a_message: bool) -> Self {
+        self.message_only_log_call |= only_a_message;
+        self
+    }
+
     #[cfg(test)]
     pub(super) fn for_family(family: ProbeFamily) -> Self {
         Self {
