@@ -132,6 +132,18 @@ fn a_guard_on_one_line_reads_like_the_same_guard_over_several_lines() -> Result<
     Ok(())
 }
 
+/// A one-line guard whose body only calls returns the same on both sides, so
+/// a check of the result earns nothing (#23407).
+#[test]
+fn a_one_line_guard_that_only_calls_stays_withheld() -> Result<(), String> {
+    let module = "function log(n: number): void {}\n\nexport function total(n: number): number {\n  if (n > 50) { log(n); }\n  return n;\n}\n";
+    let test =
+        "import { total } from \"./m\";\nit(\"reads\", () => { expect(total(50)).toBe(50); });";
+    let found = class_of_edit(module, ("n > 50", "n >= 50"), test)?;
+    assert_eq!(found, "weakly_exposed");
+    Ok(())
+}
+
 #[test]
 fn a_one_line_method_reads_like_the_same_method_over_several_lines() -> Result<(), String> {
     for (receiver, method) in [

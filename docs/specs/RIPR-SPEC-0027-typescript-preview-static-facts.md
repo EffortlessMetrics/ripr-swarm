@@ -1357,7 +1357,9 @@ boundary without changing the guards (#4104 E):
   function), the check withholds as well: a pin that cannot be shown live does
   not witness the boundary, live or dead. A one-line `if (c) { return 1; }`,
   with or without an `else { ... }` on the line, is first laid out over several
-  lines and then read like that guard (#23388). The rule applies after the existing
+  lines and then read like that guard (#23388), when its body returns, throws,
+  breaks, continues or writes; a body that only calls stays withheld. The rule
+  applies after the existing
   gates (an owner body, a numeric expectation, a unique changed line); where one
   of those fails, the witness decision stands as before. A changed ternary,
   `else if` head, brace-less one-line `if` (#10463) or a condition that
