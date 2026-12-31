@@ -435,6 +435,7 @@ use classify::{
     classify_change_with_source,
 };
 mod bound_receiver_guard;
+mod built_object_member;
 mod call_variant;
 mod closure_argument;
 mod compound_atom_boundary;
@@ -4056,6 +4057,8 @@ mod everyday_shapes_tests;
 #[cfg(test)]
 mod source_facts_tests;
 
+#[cfg(test)]
+mod built_object_member_tests;
 #[cfg(test)]
 mod call_variant_tests;
 #[cfg(test)]
