@@ -267,6 +267,12 @@ a glob only: an explicit `use std::concat;` keeps its import site, since in a
 `#![no_std]` target a glob may supply a module named `std`. The
 assertion-family imports keep the #15263 reading.
 
+The rule does not reach a scope under `#[no_implicit_prelude]`, where a glob
+does bind the name without error; that attribute reports its own site for
+every trusted name. An explicit import, a `macro_rules!` definition, a
+`#[macro_use]` crate and an item-position macro keep their sites. `#![no_core]`
+crates (unstable, rustc-internal) are not modeled.
+
 A private glob in a crate that links `std` implicitly reports no site for
 `vec`, `format`, `print`, `println`, `eprint`, `eprintln` and `dbg` either
 (#21719): the `std` macro prelude supplies them and rustc gives the same error
@@ -276,12 +282,6 @@ reads each file that may be the crate root of the target, from the manifest and
 Cargo's usual places, and a mention of `no_std` in any of them, or a root it
 cannot read, keeps the site. So does a public glob, which a `#![no_std]` crate
 may read.
-
-The rule does not reach a scope under `#[no_implicit_prelude]`, where a glob
-does bind the name without error; that attribute reports its own site for
-every trusted name. An explicit import, a `macro_rules!` definition, a
-`#[macro_use]` crate and an item-position macro keep their sites. `#![no_core]`
-crates (unstable, rustc-internal) are not modeled.
 
 An item-position `include!` (at a file's top level or in an inline module,
 any spelling: `std::include!`, `r#include!`) whose path is not one string
