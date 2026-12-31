@@ -205,11 +205,11 @@ impl<'a> Machine<'a> {
                         };
                         element.has_role(role)?
                             && match &name {
-                                Some(name) => answers(name, &element.accessible_name(root)?)?,
+                                Some(name) => answers(name, &element.accessible_name(&self.page)?)?,
                                 None => true,
                             }
                     }
-                    "LabelText" => element.is_labelled(root, wanted)?,
+                    "LabelText" => element.is_labelled(&self.page, wanted)?,
                     _ => return unknown("query"),
                 };
                 if answered {

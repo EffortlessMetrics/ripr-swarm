@@ -694,7 +694,7 @@ fn an_input_is_named_by_a_label_of_plain_text_only() {
             "<label htmlFor=\"m\">Mail <input type=\"hidden\" /></label>",
             "",
             "Mail",
-            nested,
+            Err("control inside a label for another"),
         ),
         (
             "<label htmlFor=\"m\" aria-label=\"Mail\">Post</label>",
@@ -754,5 +754,44 @@ fn text_that_react_keeps_off_the_page_stops_the_run() {
         let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
         let check = "render(<C />);\nexpect(screen.getByText('Mail')).toBeInTheDocument();";
         assert_eq!(run(&source, check), answer, "{part}");
+    }
+}
+
+#[test]
+fn a_label_leads_to_the_control_the_page_gives_it() {
+    let another = Err("control inside a label for another");
+    for (part, count, answer) in [
+        (
+            "<label htmlFor=\"m\">Mail <input id=\"m\" /></label>",
+            1,
+            Ok(true),
+        ),
+        (
+            "<label htmlFor=\"m\">Mail</label><input id=\"m\" type=\"hidden\" />",
+            0,
+            Ok(true),
+        ),
+        (
+            "<label htmlFor=\"z\">Mail <input /></label><input id=\"z\" />",
+            2,
+            another,
+        ),
+        ("<label htmlFor=\"z\">Mail <input /></label>", 0, another),
+        (
+            "<label>Mail<output>a</output><input /></label>",
+            1,
+            Err("control inside a label"),
+        ),
+        (
+            "<label htmlFor=\"m\">Mail</label><input id=\"m\" /><input id=\"m\" />",
+            1,
+            Err("id used twice"),
+        ),
+    ] {
+        let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+        let check = format!(
+            "render(<C />);\nexpect(screen.queryAllByLabelText('Mail')).toHaveLength({count});"
+        );
+        assert_eq!(run(&source, &check), answer, "{part}");
     }
 }

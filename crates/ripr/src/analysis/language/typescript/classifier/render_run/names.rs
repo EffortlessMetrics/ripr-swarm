@@ -78,6 +78,11 @@ const PLAIN: &[&str] = &[
     "u",
 ];
 
+/// The elements besides `<input>` that a label can be for.
+const OTHER_CONTROLS: &[&str] = &[
+    "button", "meter", "output", "progress", "select", "textarea",
+];
+
 impl<'a> PageElement<'a> {
     /// Whether something here may hide an element from a screen reader or
     /// name it in a way that is not read.
@@ -130,7 +135,7 @@ impl<'a> PageElement<'a> {
     }
 
     /// The accessible name, when plain text or one label decides it.
-    pub(super) fn accessible_name(&self, page: &PageElement<'a>) -> Run<String> {
+    pub(super) fn accessible_name(&self, page: &[PageElement<'a>]) -> Run<String> {
         match self.attribute("aria-label")? {
             Some(label) if label.trim().is_empty() => return unknown("empty label"),
             Some(label) => return Ok(normalized(&label)),
@@ -197,44 +202,65 @@ impl<'a> PageElement<'a> {
         Ok(normalized(&self.text_content()))
     }
 
-    /// Each `<label>` for this form control.
-    fn labels<'p>(&self, page: &'p PageElement<'a>) -> Run<Vec<&'p PageElement<'a>>> {
+    /// Each `<label>` for this form control. A label that names one element and
+    /// holds another control may lead a query to either, so that is not read.
+    fn labels<'p>(&self, page: &'p [PageElement<'a>]) -> Run<Vec<&'p PageElement<'a>>> {
         let id = self.attribute("id")?;
         let mut found = Vec::new();
-        for label in page.descendants() {
+        for label in page.iter().flat_map(PageElement::descendants) {
             if label.tag != "label" {
                 continue;
             }
-            let inner = label.descendants();
             let named = label.attribute("for")?;
-            let wraps = named.is_none() && inner.iter().any(|inner| inner.path == self.path);
-            if !wraps && (named.is_none() || named != id) {
+            let inner = label.descendants();
+            let controls: Vec<_> = inner
+                .iter()
+                .filter(|inner| {
+                    let tag = inner.tag;
+                    tag == "input" || OTHER_CONTROLS.contains(&tag)
+                })
+                .collect();
+            if named.is_some() {
+                for control in &controls {
+                    if controls.len() > 1 || control.attribute("id")? != named {
+                        return unknown("control inside a label for another");
+                    }
+                }
+            }
+            let is_for = match named {
+                Some(_) => named == id,
+                None => controls.iter().any(|inner| inner.path == self.path),
+            };
+            if !is_for {
                 continue;
             }
-            let controls = inner
-                .iter()
-                .filter(|inner| matches!(inner.tag, "input" | "textarea" | "select" | "button"));
-            if inner
-                .iter()
-                .any(|inner| matches!(inner.tag, "select" | "textarea" | "button"))
-                || controls.count() > 1
-            {
+            if controls.len() > 1 || controls.iter().any(|inner| inner.tag != "input") {
                 return unknown("control inside a label");
             }
             found.push(label);
         }
+        if !found.is_empty() && id.is_some() {
+            let mut same = 0;
+            for element in page.iter().flat_map(PageElement::descendants) {
+                same += usize::from(element.attribute("id")? == id);
+            }
+            if same > 1 {
+                return unknown("id used twice");
+            }
+        }
         Ok(found)
     }
 
-    /// `getByLabelText` for one element of `page`.
-    pub(super) fn is_labelled(&self, page: &PageElement<'a>, wanted: &Val<'a>) -> Run<bool> {
+    /// `getByLabelText` for one element; its label may be anywhere on the `page`.
+    pub(super) fn is_labelled(&self, page: &[PageElement<'a>], wanted: &Val<'a>) -> Run<bool> {
         if let Some(label) = self.attribute("aria-label")?
             && answers(wanted, &normalized(&label))?
         {
             return Ok(true);
         }
         let labels = self.labels(page)?;
-        if labels.is_empty() {
+        let hidden = self.tag == "input" && self.attribute("type")?.as_deref() == Some("hidden");
+        if labels.is_empty() || hidden {
             return Ok(false);
         }
         if labels.len() > 1 || !matches!(self.tag, "input" | "textarea" | "select" | "button") {
