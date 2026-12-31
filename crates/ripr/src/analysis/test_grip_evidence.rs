@@ -70,6 +70,8 @@ pub(in crate::analysis) use value_contradiction::FoldHelpers;
 pub(in crate::analysis) use value_contradiction::std_call_change_is_invisible;
 use whole_value_field_pin::WholeValueFieldPin;
 
+pub(in crate::analysis) use value_contradiction::NeutralStateOperand;
+
 pub(in crate::analysis) use value_contradiction::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
 };

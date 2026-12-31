@@ -648,6 +648,12 @@ impl PointerReturnChange {
         expected_value != changed && expected_value != unchanged
     }
 
+    /// #21004: whether both versions are evaluated at `call` and return
+    /// different values there.
+    pub(in crate::analysis) fn versions_differ_at_call(&self, call: &str) -> bool {
+        self.versions_agree_at_call(call, None) == Some(false)
+    }
+
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
     /// when they return one value, `Some(false)` when they differ, `None`
     /// when either version or an argument is not read.
@@ -1595,12 +1601,15 @@ fn folded_versions(
     // The rebuilt `-> bool` names no integer width, so the peeled payload's
     // intermediates are held to the parameters' one shared declared width;
     // without one the peeled boolean stays unread like a bare one.
-    let bool_operand_range = peeled
-        .as_ref()
-        .and_then(|(current_payload, baseline_payload)| {
-            let range = bool_payload_operand_range(current_payload)?;
-            (bool_payload_operand_range(baseline_payload) == Some(range)).then_some(range)
-        });
+    // #21148: an unwrapped `-> bool` owner is read the same way, under the
+    // same guard: its parameters' one shared declared integer width.
+    let (bool_current, bool_baseline) = peeled.as_ref().map_or(
+        (current, baseline),
+        |(current_payload, baseline_payload)| (current_payload.as_str(), baseline_payload.as_str()),
+    );
+    let bool_operand_range = bool_payload_operand_range(bool_current).and_then(|range| {
+        (bool_payload_operand_range(bool_baseline) == Some(range)).then_some(range)
+    });
     let peeled_payload = peeled.is_some();
     let (current_value, baseline_value) =
         peeled.unwrap_or_else(|| (current.to_string(), baseline.to_string()));
@@ -4183,6 +4192,7 @@ pub(in crate::analysis) use literal_range_input::{
     literal_range_call_may_pin, literal_range_operands_vary,
 };
 mod module_const_inline;
+mod neutral_operand;
 mod operand_change;
 mod owner_fold;
 mod recursive_owner;
@@ -4194,6 +4204,7 @@ mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 use composite_tail::{CompositeTail, Step, split_projection};
+pub(in crate::analysis) use neutral_operand::NeutralStateOperand;
 pub(in crate::analysis) use operand_change::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
 };

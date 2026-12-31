@@ -511,6 +511,13 @@ runners disagree. A file that imports `node:test` keeps its reading: that
 runner honours `only` just under `--test-only`. A member named `only` on
 any other object is not a focus.
 
+Amended 2026-12-30 (#17986, other spellings of a focus): `fit(..)`,
+`fit.each(..)(..)` and `fdescribe(..)` with a title and a body are focused
+registrations too, unless the file binds `fit` or `fdescribe` itself. So is a
+test or suite registered with a literal `{ only: true }` options object in a
+file that imports `vitest`; Jest and mocha read no such object. The limitation
+names the spelling.
+
 Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
 the files its `test.include` patterns match (by default
 `**/*.{test,spec}.?(c|m)[jt]s?(x)`) minus those its `test.exclude` patterns
@@ -2737,6 +2744,19 @@ replacement made by a helper in another file, and a restore before a sibling
 test's call (that sibling loses its relation). The fact is text-level and can
 only withhold.
 
+**Rule 4a. A new throw is not the error that names another message
+(#22811).** When the change only adds a throw, its text is known (a built-in
+error or a thrown literal with a plain message) and the payload needs another
+message, the payload reads `broad_error` / weak. The check passes with the new
+line, so its error came from another site: `rejects(build(1).close(), { message:
+'closed' })` says nothing about a new `throw new RangeError('negative')` in
+`build`. The message is compared as the matcher compares it: whole for
+`node:assert` and AVA objects and for an anchored regex, as a part for a string
+or an unanchored regex of Jest, Vitest and chai. An owner that holds `catch` or
+`finally` keeps the earlier reading, because it can give the error another
+message. A catch in a caller of the owner is not looked for, which only removes
+credit.
+
 **Rule 5. A default import anchors only a default-exported owner.** A bare
 call `local(` through `import local from "<owner module>"` has a declaration
 anchor only when the owner is that module's default export. Otherwise the
@@ -3943,6 +3963,47 @@ It requires a direct owner call and declines a shadowed `Math`, parameter
 writes and references in the oracle files that could replace the global.
 It does not inspect external runtime setup. The existing literal grid
 remains available outside this case.
+
+A guard inside an arrow method of a returned object reads the arrow's own
+arguments (#21649). The owner body is a single `return` of an object literal
+without `this`, `import` or `require`, the changed line is inside the first
+statement of one of its arrow properties, an `if` whose condition calls and writes nothing, the arrow's
+parameters are plain names with no defaults, and the owner's module names the
+owner once. Every test file that names the owner imports only the owner (by
+name, or as the default import of a default-exported owner) and the test
+runner, exports nothing, uses the owner and each `const` built from it only to call the
+literal's own function properties, and makes no member call on what such a
+call returned. No other scanned workspace module names the owner, writes a
+specifier of the owner's module (a test helper, a barrel, any importer; a
+specifier whose last segment is the module's file name counts), lists a
+directory and loads by a computed path, or, for a default-exported owner, takes
+a default (a default or namespace import, a `default` re-export, `require` or
+`import()`) from a non-relative specifier other than `node:`, which a package
+name, `#imports` or a bundler alias could point at the owner. No scanned module
+writes `import.meta.glob` or `require.context`, and the workspace holds no
+`.vue`, `.svelte` or `.astro` file. The scan includes the declared
+`handwritten_files`, reads the analyzed snapshot, and refuses when a file or
+the workspace is over the read limits. The owner's module does not load itself.
+Neither it nor a test file that names the owner binds `Set`, `Array`,
+`undefined`, `NaN` or `Infinity`, or uses `Set` or `Array` other than in a
+type, `new Set(..)`, `x instanceof Set` or a static call such as
+`Array.isArray(..)`, so `Set.prototype.add = ..` refuses. When every such call of the guarded
+method provably leaves the condition false (or true, for an `else` arm), an
+`exposed` or `weakly_exposed` reading is withdrawn. A `new Set` of primitive
+literals, with or without plain type arguments, reads its `.size`; no other
+rule reads it. Anything else keeps the verdict: a call that enters the guard, a
+computed argument, the object or the method passed on, an inherited member such
+as `valueOf`, `setOf.call(..)`, a condition over a closure variable, a mock or
+a helper import. The remaining limits keep the withdrawal where a caller may
+exist: the scan does not follow a computed specifier that no directory listing
+accompanies; it does not read generated files, pruned directories such as
+`node_modules` or `dist` (declared `handwritten_files` excepted), or script in
+non-TS/JS files such as HTML or MDX; and a named-export owner reached only
+through a bare specifier that never spells its name (a namespace import of its
+package read reflectively) is not seen.
+The fixture is
+`typescript_returned_arrow_guard_unentered`, and
+`tests/returned_method_guard_tests.rs` pins the controls.
 
 The `String` / `JSON.stringify` fold holds only for the built-in globals. It
 is refused, and the existing verdict kept, when an owner parameter is named
@@ -5817,6 +5878,84 @@ the masker.
     injector that the test body reads (`fixture.componentInstance.save()`),
     which stays unrelated.
 
+### Push into the returned array (#20484)
+
+A changed `<name>.push(..)` or `<name>.unshift(..)` statement is a call
+effect, so the effect-family observation guard reads an assertion on the
+owner's return value as observing something else. When `<name>` is the array
+the owner returns, that assertion does observe it. The adapter does not infer
+this from the shape alone: it evaluates the old and the new owner body on the
+literal arguments of the asserted call, and confirms the observation only when
+the assertion's literal expected value equals exactly one of the two results.
+
+Required, all together:
+
+- the owner is a free function or a `const` arrow with plain identifier
+  parameters (no default, rest or destructuring), not `async` and not a
+  generator;
+- the diff replaces one line, the changed statement is a `push` / `unshift`
+  on a top-level `const` array literal, and the body's last statement returns
+  that name;
+- the edit is an edit of code: the old side is the diff's removed line byte
+  for byte (only a trailing carriage return is dropped), the module parses
+  with either line, on neither side does the line start or end inside a
+  string, template literal, regular expression, JSX text or comment, and both
+  owner bodies hold the same statement kinds on the same lines apart from
+  those that start on the changed line;
+- the whole owner body, run or not, holds only `const` / `let` declarations,
+  expression statements, `if`, blocks, `for...of`, `continue`, `break` and
+  `return`: no `var`, function or class (declared or expression), label,
+  assignment, update, destructuring, `arguments` or `eval`, and no name that
+  shadows or repeats a visible binding or the owner's name;
+- the owner module binds the owner's name once, at top level, as the changed
+  function declaration or `const` arrow, and never writes it (including as a
+  destructuring-assignment target), and never references `exports` or
+  `module`;
+- a strong `toEqual`, `toStrictEqual`, `deepStrictEqual` or (for a primitive
+  result) `toBe` assertion reads a call of the owner imported from its module,
+  directly or through a local the test body names only in its declaration and
+  that assertion;
+- the assertion is a direct statement of its `test` / `it` callback body, with
+  no earlier statement there that can `return` or `throw`, and that callback
+  takes no parameter (a test context can skip the test);
+- every argument and the expected value are literals (ASCII strings, numbers,
+  booleans, `null`, arrays of these);
+- both bodies evaluate completely in the bounded evaluator, which reads
+  literals, locals, boolean conditions, `push` / `unshift`, the owner's own
+  recursive call and a short list of string and array methods, within step,
+  depth, length and stored-item and stored-byte budgets. Copying the result
+  out of the evaluator is charged once per reference to a shared array.
+
+Anything else grants nothing: a free name, another call, a thrown or
+`undefined` value, a spent budget, a `.not` / `.resolves` / `.rejects` chain or
+a test file that replaces a modeled method. A test file grants nothing when
+its code:
+
+- names `skip`, `extend` or `arguments` as an identifier, property or literal
+  computed key, or indexes `this`;
+- uses `expect` other than as a call or `expect.<helper>` (`any`, `anything`,
+  `arrayContaining`, `objectContaining`, `stringContaining`, `stringMatching`,
+  `closeTo`, `assertions`, `hasAssertions`, `soft`, `not`), or imports it under
+  another name;
+- binds `test`, `it`, `describe`, `expect`, `assert` or `deepStrictEqual`
+  itself, other than by `import` or `require`;
+- registers a `before*` / `after*` / `aroundEach` hook with anything but inline
+  callbacks that take no parameter and numbers, or names a hook other than by
+  calling it;
+- uses `process` other than as `process.<member>` with a member that is not
+  `exit`, `abort`, `reallyExit` or `kill`, or imports from `process`;
+- imports a relative module only for its effects (`import "./setup"`).
+
+Nor does a test file whose text names `addEqualityTesters` or
+`addSnapshotSerializer`, or a test file or owner module whose text (comments
+and strings included) names `prototype`, `__proto__`, `eval` or `Function(`.
+A changed push that no asserted input reaches, a length-only or partial
+assertion and an edit that leaves the returned value alone therefore keep
+their earlier reading. The rule reads only this effect; it does not change the
+recursive-owner boundary guard. Not read: methods of a class, `forEach` and
+other callbacks, object or field results, module-level constants, and matchers
+redefined or tests skipped by a runner setup file or an imported helper.
+
 ### Loop-count witness among module siblings (#18313)
 
 The bounded node:test retry-loop count witness reads the exact retry owner
@@ -6322,6 +6461,10 @@ keys); do not take the next number.
 
 ## Test Mapping
 
+- #20484 (push into the returned array):
+  `crates/ripr/tests/typescript_push_onto_returned_array.rs`, fixture
+  `typescript_returned_array_push_unentered` and
+  `typescript_returned_array_push_var_rebinding`.
 - #17571 (rule 7a): `rtl_screen_query_tests.rs` and the fixtures
   `typescript_rtl_screen_query_changed_text` (`exposed`) and
   `typescript_rtl_screen_query_other_arm`,
@@ -6384,6 +6527,17 @@ keys); do not take the next number.
   advice names only input classes that change the result (not an empty
   operand when the fallback is `''`) and, when the owner writes the operand
   first, names that write instead of suggesting an input.
+  A related test that names no such class still witnesses the edit when it
+  shows the difference itself (#22621): the edit replaces one line, a strict
+  comparison of the whole owner call (or of the local that holds it) with a
+  written primitive runs unconditionally in the test, and running that call on
+  both versions gives the expected value on the new version alone.
+  `s === "a"` to `s === "a" || s === "c"` is so witnessed by
+  `expect(f("c")).toBe(true)`, and not by `f("a")` or `f("abc")`. A call that
+  the version reader does not run to its end, or that returns a promise, is no
+  such witness. This reading counts `undefined`, `NaN` and an omitted argument
+  for what the call receives, unless the test file binds such a global name. `crates/ripr/tests/typescript_added_operand.rs` holds the rows,
+  each run with Vitest on both versions.
   `crates/ripr/tests/typescript_added_fallback.rs` runs the binary over the
   issue shape, each credited input class and its withheld twin, the operator
   and owner-form variants, the unreadable-literal, numeric-key, `NaN` and
@@ -7766,6 +7920,9 @@ keys); do not take the next number.
 
 ## Implementation Mapping
 
+- #20484: `returned_array_effect.rs` owns the bounded evaluator and the
+  credited assertions; `classifier.rs` confirms only those in the
+  effect-family observation guard.
 - #17571 (rule 7a): `rtl_screen_query.rs` (`ts_rtl_screen_query_facts`,
   joined to the shared `PinFacts`, and `ts_component_text_recommendation`).
 

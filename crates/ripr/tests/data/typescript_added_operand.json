@@ -1,0 +1,288 @@
+[
+ {
+  "name": "the added value",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(true);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "the added value, strict",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toStrictEqual(true);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "the added value in a block",
+  "source": "export function f(s: string): boolean {\n  return @@;\n}\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(true);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "the added value held in a local",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  const r = f(\"c\");\n  expect(r).toBe(true);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "the added value under node:assert",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nimport assert from \"node:assert/strict\";\nit(\"t\", () => {\n  assert.strictEqual(f(\"c\"), true);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "an older value",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"a\")).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a value of neither",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"abc\")).toBe(false);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "an older value and a value of neither",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"b\")).toBe(true);\n  expect(f(\"x\")).toBe(false);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a check that is skipped",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  if (process.env.NEVER) {\n    expect(f(\"c\")).toBe(true);\n  }\n  expect(f(\"a\")).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a result that is always true",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(Boolean(f(\"c\") || true)).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a local that is written again",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  let r = f(\"c\");\n  r = true;\n  expect(r).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "an added number",
+  "source": "export const f = (n: number): boolean => @@;\n",
+  "old": "n > 5",
+  "new": "n > 5 || n === 3",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(3)).toBe(true);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "an added number, an older value",
+  "source": "export const f = (n: number): boolean => @@;\n",
+  "old": "n > 5",
+  "new": "n > 5 || n === 3",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(7)).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a dropped alternative",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "new": "s === \"a\" || s === \"b\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(false);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a dropped alternative, an older value",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "new": "s === \"a\" || s === \"b\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"a\")).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "an unknown helper",
+  "source": "import { isC } from \"./c\";\nexport const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\"",
+  "new": "s === \"a\" || isC(s)",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(true);\n});\n",
+  "files": {
+   "src/c.ts": "export const isC = (s: string) => s.length > 9 || s === \"c\";\n"
+  },
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a value the test wants on neither version",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(false);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a name with a fallback",
+  "source": "export const f = (s: string): string => @@;\n",
+  "old": "s",
+  "new": "s || \"none\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"\")).toBe(\"none\");\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a name with a fallback, not needed",
+  "source": "export const f = (s: string): string => @@;\n",
+  "old": "s",
+  "new": "s || \"none\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"a\")).toBe(\"a\");\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a promise",
+  "source": "export const f = async (s: string): Promise<boolean> => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a nearer local of the same name",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  const r = f(\"c\");\n  {\n    const r = true;\n    expect(r).toBe(true);\n  }\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a callback that never runs",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  [].forEach(() => {\n    expect(f(\"c\")).toBe(true);\n  });\n  expect(f(\"a\")).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a check behind a false condition",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  Date.now() < 0 && expect(f(\"c\")).toBe(true);\n  expect(f(\"a\")).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a skipped test",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit.skip(\"s\", () => {\n  expect(f(\"c\")).toBe(true);\n});\nit(\"t\", () => {\n  expect(f(\"a\")).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a mocked module",
+  "source": "export const f = (s: string): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nimport { vi } from \"vitest\";\nvi.mock(\"./m\", () => ({ f: (s: string) => s === \"c\" }));\nit(\"t\", () => {\n  expect(f(\"c\")).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a parameter default",
+  "source": "export const f = (s: string = \"a\"): boolean => @@;\n",
+  "old": "s === \"a\" || s === \"b\"",
+  "new": "s === \"a\" || s === \"b\" || s === \"c\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f()).toBe(true);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "undefined",
+  "source": "export const f = (s?: string): string => @@;\n",
+  "old": "s",
+  "new": "s || \"none\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f(undefined)).toBe(\"none\");\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "no argument",
+  "source": "export const f = (s?: string): string => @@;\n",
+  "old": "s",
+  "new": "s || \"none\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f()).toBe(\"none\");\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "NaN",
+  "source": "export const f = (o: { n: number }): number => @@;\n",
+  "old": "o.n",
+  "new": "o.n || 99",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  expect(f({ n: NaN })).toBe(99);\n});\n",
+  "class": "exposed"
+ },
+ {
+  "name": "a local named undefined",
+  "source": "export const f = (s?: string): string => @@;\n",
+  "old": "s",
+  "new": "s || \"none\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit(\"t\", () => {\n  const undefined = \"none\";\n  expect(f(undefined)).toBe(\"none\");\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a module constant named undefined",
+  "source": "export const f = (s?: string): string => @@;\n",
+  "old": "s",
+  "new": "s || \"none\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nconst undefined = \"none\";\nit(\"t\", () => {\n  expect(f(undefined)).toBe(\"none\");\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a table parameter named undefined",
+  "source": "export const f = (s?: string): string => @@;\n",
+  "old": "s",
+  "new": "s || \"none\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nit.each([\"none\"])(\"t\", (undefined) => {\n  expect(f(undefined)).toBe(\"none\");\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a module constant named NaN",
+  "source": "export const f = (o: { n: number }): number => @@;\n",
+  "old": "o.n",
+  "new": "o.n || 99",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nconst NaN = 99;\nit(\"t\", () => {\n  expect(f({ n: NaN })).toBe(99);\n});\n",
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "an imported undefined",
+  "source": "export const f = (s?: string): string => @@;\n",
+  "old": "s",
+  "new": "s || \"none\"",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nimport { none as undefined } from \"./none\";\nit(\"t\", () => {\n  expect(f(undefined)).toBe(\"none\");\n});\n",
+  "files": {
+   "src/none.ts": "export const none = \"none\";\n"
+  },
+  "class": "weakly_exposed"
+ },
+ {
+  "name": "a destructured NaN",
+  "source": "export const f = (o: { n: number }): number => @@;\n",
+  "old": "o.n",
+  "new": "o.n || 99",
+  "test": "import { expect, it } from \"vitest\";\nimport { f } from \"./m\";\nconst { NaN } = { NaN: 99 };\nit(\"t\", () => {\n  expect(f({ n: NaN })).toBe(99);\n});\n",
+  "class": "weakly_exposed"
+ }
+]

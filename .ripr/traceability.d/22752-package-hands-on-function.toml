@@ -1,0 +1,11 @@
+# A package may re-export another project's function (#22752).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_installed_package_cross_project.rs::a_test_through_another_projects_reexport_is_credited",
+  "crates/ripr/tests/python_installed_package_cross_project.rs::another_projects_own_function_gives_no_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/reexports.rs",
+  "crates/ripr/src/analysis/language/python/related_tests/project_names.rs",
+]

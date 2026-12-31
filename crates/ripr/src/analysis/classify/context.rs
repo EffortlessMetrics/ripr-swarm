@@ -149,6 +149,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #17347: the new-side lines the diff adds or removes in the probe's
     /// file. `None` when the diff is not at hand.
     pub owner_file_changed_lines: Option<Vec<usize>>,
+    /// Whether the diff adds the owner, so no old body gave a value (#22220).
+    pub owner_is_added: bool,
     /// #20375: the diff of the owner's file. `None` when it is not at hand.
     pub owner_file_diff: Option<&'a crate::analysis::diff::ChangedFile>,
     /// #20375: the files the diff changes. `None` when they are not at hand.
@@ -302,6 +304,7 @@ impl<'a> ProbeContext<'a> {
             moved_threshold_probe: None,
             moved_threshold_agrees: false,
             owner_file_changed_lines: None,
+            owner_is_added: false,
             owner_file_diff: None,
             changed_files: None,
             owner_old_body: None,
