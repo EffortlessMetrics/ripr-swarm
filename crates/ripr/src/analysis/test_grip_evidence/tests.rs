@@ -28743,7 +28743,7 @@ fn an_oracle_retained_past_the_compact_cap_keeps_compact_and_full_alike() -> Res
 }
 
 /// #12256: `include!` in an expression or a macro's arguments splices code
-/// this reading does not follow, so no proximity test is proven unable to
+/// this reading does not follow, so no proximity test is shown unable to
 /// run the owner.
 #[test]
 fn include_in_any_position_keeps_the_oracle() -> Result<(), String> {
