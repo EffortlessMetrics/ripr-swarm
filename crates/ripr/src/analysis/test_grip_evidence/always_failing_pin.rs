@@ -36,15 +36,11 @@ use crate::domain::OracleStrength;
 /// `view`'s assertions without the credited ones the shared gate refuses
 /// for a reason that settles the test's outcome; `None` when nothing
 /// changes.
-pub(super) fn demoted_view(
+fn settled_view(
     view: &TestSummary,
     index: &RustIndex,
     pin_syntax: &OwnerPinSyntax,
 ) -> Option<Vec<OracleFact>> {
-    if let Some(heard) = without_unheard(view, index, pin_syntax) {
-        let settled = demoted_view(&heard, index, pin_syntax);
-        return Some(settled.unwrap_or(heard.assertions));
-    }
     let credited = |oracle: &OracleFact| {
         !matches!(
             oracle.strength,
@@ -103,4 +99,18 @@ fn without_unheard(
     let mut view = view.clone();
     view.assertions = heard;
     Some(view)
+}
+
+/// `view`'s assertions without the ones [`without_unheard`] and
+/// [`settled_view`] take away; `None` when nothing changes.
+pub(super) fn demoted_view(
+    view: &TestSummary,
+    index: &RustIndex,
+    pin_syntax: &OwnerPinSyntax,
+) -> Option<Vec<OracleFact>> {
+    let Some(heard) = without_unheard(view, index, pin_syntax) else {
+        return settled_view(view, index, pin_syntax);
+    };
+    let settled = settled_view(&heard, index, pin_syntax);
+    Some(settled.unwrap_or(heard.assertions))
 }
