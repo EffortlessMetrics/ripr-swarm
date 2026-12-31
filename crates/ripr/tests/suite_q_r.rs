@@ -166,5 +166,7 @@ mod rust_second_crate_type;
 mod rust_trait_default_override_receivers;
 #[path = "rust_trait_default_test_double_override.rs"]
 mod rust_trait_default_test_double_override;
+#[path = "rust_two_reexports.rs"]
+mod rust_two_reexports;
 #[path = "rust_unchanged_code_line_edits.rs"]
 mod rust_unchanged_code_line_edits;
