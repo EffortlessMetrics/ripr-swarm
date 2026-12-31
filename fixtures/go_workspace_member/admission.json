@@ -1,0 +1,21 @@
+{
+  "workspace": "go.work",
+  "selected": {
+    "app/main.go": [
+      "example.test/calc",
+      ".",
+      "calc"
+    ],
+    "app/lib/p.go": [
+      "example.test/calc",
+      "lib",
+      "calc"
+    ],
+    "app/nested/p.go": [
+      "example.test/nested",
+      ".",
+      "calc"
+    ]
+  },
+  "omitted": {}
+}
