@@ -158,12 +158,14 @@ impl PackageScope {
             // A comment between `fn` and the name would stand for the name.
             let source =
                 crate::analysis::language::mask_rust_comments(std::str::from_utf8(&bytes).ok()?);
-            if !collect_declared(&source, &mut declared.names)
-                || source.contains("trait")
-                    && !collect_declared(&source, &mut declared.beside_a_trait)
-            {
+            let mut names = BTreeSet::new();
+            if !collect_declared(&source, &mut names) {
                 return None;
             }
+            if source.contains("trait") {
+                declared.beside_a_trait.extend(names.iter().cloned());
+            }
+            declared.names.extend(names);
             declared.macro_takes_a_name |= given_names::declares_a_given_name(&source);
             if source.contains('!') {
                 given_names::collect_macro_call_words(

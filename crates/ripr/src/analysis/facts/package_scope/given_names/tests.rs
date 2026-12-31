@@ -12,12 +12,14 @@ fn a_macro_parameter_after_a_declaring_word_is_a_given_name() {
     for source in [
         "macro_rules! m { ($n:ident) => { pub struct $n; } }",
         "macro_rules! m { ($n:ident) => { fn  $n() {} } }",
+        "macro_rules! m { ($n:ident) => { struct$n; } }",
     ] {
         assert!(declares_a_given_name(source), "{source}");
     }
     for source in [
         "macro_rules! m { ($e:expr) => { run($e) } }",
         "macro_rules! m { ($e:expr) => { my_fn $e } }",
+        "macro_rules! m { ($e:expr) => { my_fn$e } }",
     ] {
         assert!(!declares_a_given_name(source), "{source}");
     }

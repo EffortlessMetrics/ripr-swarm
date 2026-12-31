@@ -18,12 +18,11 @@ fn is_word_byte(byte: u8) -> bool {
 pub(super) fn declares_a_given_name(source: &str) -> bool {
     source.match_indices('$').any(|(at, _)| {
         let before = source[..at].trim_end();
-        before.len() < at
-            && DECLARING_WORDS.iter().any(|word| {
-                before
-                    .strip_suffix(word)
-                    .is_some_and(|rest| !rest.bytes().next_back().is_some_and(is_word_byte))
-            })
+        DECLARING_WORDS.iter().any(|word| {
+            before
+                .strip_suffix(word)
+                .is_some_and(|rest| !rest.bytes().next_back().is_some_and(is_word_byte))
+        })
     })
 }
 
