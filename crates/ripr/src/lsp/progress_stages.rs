@@ -115,6 +115,57 @@ impl AnalysisProgressSink for StageReportBridge {
     }
 }
 
+/// Keeps the producer's output boundary behind the LSP-only spot inventory
+/// (#5143).
+///
+/// A full refresh walks the repo-wide seam inventory after the shared check
+/// pipeline has returned, so forwarding the check's `building_output` as it
+/// arrives would name output building for the whole walk. The walk is
+/// analysis and has no stage of its own: this sink holds `building_output`
+/// and the `completed` that follows it until [`Self::release`], which leaves
+/// `analyzing` as the reported stage meanwhile. It adds, renames and reorders
+/// no producer stage. Events never released (a failed check) are dropped.
+pub(super) struct OutputStageHold<'a> {
+    inner: &'a dyn AnalysisProgressSink,
+    held: Mutex<Vec<AnalysisProgressEvent>>,
+}
+
+impl<'a> OutputStageHold<'a> {
+    pub(super) fn new(inner: &'a dyn AnalysisProgressSink) -> Self {
+        Self {
+            inner,
+            held: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Forward the held events in the order the producer emitted them.
+    pub(super) fn release(&self) {
+        let held = match self.held.lock() {
+            Ok(mut held) => std::mem::take(&mut *held),
+            Err(poisoned) => std::mem::take(&mut *poisoned.into_inner()),
+        };
+        for event in held {
+            self.inner.emit(event);
+        }
+    }
+}
+
+impl AnalysisProgressSink for OutputStageHold<'_> {
+    fn emit(&self, event: AnalysisProgressEvent) {
+        if !matches!(
+            event.stage,
+            AnalysisProgressStage::BuildingOutput | AnalysisProgressStage::Completed
+        ) {
+            self.inner.emit(event);
+            return;
+        }
+        match self.held.lock() {
+            Ok(mut held) => held.push(event),
+            Err(poisoned) => poisoned.into_inner().push(event),
+        }
+    }
+}
+
 /// Budget for forwarding advisory stage reports once the producer finished.
 /// A stalled client may delay, never block, result handling and the next
 /// refresh: the drain task and the backend's defensive final forward each
