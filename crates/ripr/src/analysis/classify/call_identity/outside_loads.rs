@@ -13,8 +13,8 @@ use std::path::Path;
 
 /// The files outside the folders of the test file `file` that it loads, or
 /// `None` when one of its `#[path]`s cannot be read, names a file ripr did not
-/// index or one of another package, or loads a file that is not
-/// [`self_contained`].
+/// index, one of another package or a target of its own, or loads a file that
+/// is not [`self_contained`].
 pub(super) fn outside_loads(
     index: &RustIndex,
     file: &Path,
@@ -40,12 +40,35 @@ pub(super) fn outside_loads(
             .files()
             .iter()
             .find(|(path, _)| normalize_path(path) == target)?;
-        if package_key_in(index, path) != package || !self_contained(&facts.data().source) {
+        let source = &facts.data().source;
+        if package_key_in(index, path) != package
+            || !self_contained(source)
+            // A target of its own, or tests outside `src/`: whether Cargo runs
+            // them is a question about the crates that load the file.
+            || index.member_crates.is_declared_target_entry(path)
+            || (!below_src(path) && may_hold_tests(source))
+        {
             return None;
         }
         loads.push(target);
     }
     Some(loads)
+}
+
+fn below_src(file: &Path) -> bool {
+    file.components().any(|part| part.as_os_str() == "src")
+}
+
+/// Whether an attribute of `source` names a test.
+fn may_hold_tests(source: &str) -> bool {
+    crate::analysis::syntax::parse_clean_source_file(source).is_none_or(|parse| {
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::Attr::cast)
+            .any(|attribute| attribute.syntax().text().to_string().contains("test"))
+    })
 }
 
 /// The normalized path that the relative `value` names from beside `file`.

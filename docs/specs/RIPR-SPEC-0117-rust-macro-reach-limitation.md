@@ -1043,8 +1043,9 @@ and a literal may lead from one to another (`../benches/support/mod.rs` in
 also name an indexed file of the same package outside these folders
 (`../src/fixtures.rs` in `tests/encoding.rs`, #23334). The test crate then
 compiles a copy of that file, so only an owner in the file itself reads
-unresolved, provided the file loads no other one and names nothing above
-itself through `crate` or `super`. Any other `..` segment, an absolute, drive
+unresolved, provided the file loads no other one, names nothing above
+itself through `crate` or `super`, is not the entry of a target of its own and,
+outside `src/`, holds no test. Any other `..` segment, an absolute, drive
 or backslash literal, a raw string, a `cfg_attr` carrier, a `#[path]` inside a
 macro body, a file that does not parse, any `#[path]` outside these folders, or an
 owner that itself lives in one of them keeps it off, and the owner reads

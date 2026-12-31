@@ -338,5 +338,20 @@ fn a_library_file_that_a_test_loads_too_keeps_its_own_doubt() -> Result<(), Stri
         );
         assert_ne!(class("src/lib.rs", &files)?, "exposed", "{call}");
     }
+    // Whether Cargo runs tests outside `src/` is a question about what loads
+    // them, so they keep the doubt.
+    let elsewhere = TESTS.replace("super::*", "a::*");
+    for (checks, expected) in [("pub fn h() {}\n", true), (elsewhere.as_str(), false)] {
+        let files = [
+            ("src/lib.rs", format!("{OWNER}{TESTS}")),
+            ("other/x.rs", checks.to_string()),
+            (
+                "tests/it.rs",
+                "#[path = \"../other/x.rs\"]\nmod x;\n".to_string(),
+            ),
+        ];
+        let found = class("src/lib.rs", &files)?;
+        assert_eq!(found == "exposed", expected, "{checks}: {found}");
+    }
     Ok(())
 }
