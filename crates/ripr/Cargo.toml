@@ -754,6 +754,7 @@ test = [
   { name = "unmoved_argument_20444", path = "tests/unmoved_argument_20444.rs", test = false },
   { name = "unobserved_change", path = "tests/unobserved_change.rs", test = false },
   { name = "unowned_literal_edit", path = "tests/unowned_literal_edit.rs", test = false },
+  { name = "unparsed_file_own_crate", path = "tests/unparsed_file_own_crate.rs", test = false },
   { name = "unpolled_future_limit", path = "tests/unpolled_future_limit.rs", test = false },
   { name = "unread_assertion_macro_row", path = "tests/unread_assertion_macro_row.rs", test = false },
   { name = "unread_boundary_argument", path = "tests/unread_boundary_argument.rs", test = false },
