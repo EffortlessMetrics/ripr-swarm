@@ -4667,6 +4667,8 @@ fn worktree_commit_match_reads_through_autocrlf_conversion_warnings() -> std::io
     ignore_remove_dir_all(&dir);
     init_git_repo(&dir, "main")?;
     run_git_checked(&dir, &["config", "core.autocrlf", "true"])?;
+    // Git's default; the machine's own setting may switch the warning off.
+    run_git_checked(&dir, &["config", "core.safecrlf", "warn"])?;
     fs::write(dir.join("README"), "second\n")?;
     run_git_checked(&dir, &["commit", "-am", "second"])?;
     let out = git_ref_output(&dir, "HEAD", None).ok_or_else(|| {
