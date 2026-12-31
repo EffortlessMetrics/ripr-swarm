@@ -77,6 +77,7 @@ const CODE_ACTION_ONLY_COMMANDS = [
   'ripr.copyAgentRepairCommand',
   'ripr.copyAgentPacketCommand',
   'ripr.copyAgentBriefCommand',
+  'ripr.copyBeforeSnapshotCommand',
   'ripr.copyAfterSnapshotCommand',
   'ripr.copyAgentVerifyCommand',
   'ripr.copyAgentReceiptCommand'

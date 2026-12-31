@@ -1,0 +1,2 @@
+crates/ripr/tests/no_tests_message_gating_21966.rs|Command::new|1|no-tests-advice-gating|#21966: runs the built ripr binary's `check` over small temp Python and TypeScript projects to read whether it asks for a first test; never runs Python or Node; no network or credential operation.
+crates/ripr/tests/no_tests_message_gating_21966.rs|use std::process::Command|1|no-tests-advice-gating|#21966: imports Command only for the bounded binary invocation described above.

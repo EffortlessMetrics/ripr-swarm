@@ -105,6 +105,8 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
+/// Diff-scoped Rust workspace discovery/index progress and boundaries (#21570).
+pub(crate) mod workspace_prep_progress;
 pub(crate) use ripr_contract::analysis::source_text;
 pub(crate) mod stale_raised_type_pin;
 mod submodule_worktree_note;
@@ -195,11 +197,14 @@ pub(crate) use language::{
     python_module_fstring_reader_finding, python_module_reader_assertion_parses,
     python_module_string_reader_finding, python_module_value_without_import_identity,
 };
+#[cfg(any(feature = "lang-python", feature = "lang-perl"))]
+pub(crate) use probes::escape_id_path;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use probes::normalize_expression;
 pub(crate) use probes::{before_is_whole_line_over_condition, old_condition_of_whole_line};
 pub(crate) use probes::{
-    fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_rust_expression, sanitize_path,
+    escape_id_controls, fingerprint_probe_id, legacy_whole_line_diff_probe_id,
+    normalize_rust_expression, sanitize_path,
 };
 pub(crate) use rust_index::{DeclinedRustFile, IndexDisclosureRun, RustIndex};
 #[cfg(test)]
@@ -214,6 +219,7 @@ pub(crate) fn retention_fixture_finding(
 ) -> crate::domain::Finding {
     classifier::tests::retention_finding(docs, demoted_call, demoted_asserts)
 }
+pub(crate) use probes::function_tail::realigned_in_tree as realign_function_ends_in_tree;
 pub(crate) use rust_index::SecondaryPassGuard;
 pub use seam_cache::cache_layer_names;
 pub(crate) use seam_classification::ClassifiedSeam;
@@ -267,7 +273,7 @@ pub(crate) use syntax::fn_signature::{
     syntax_node_texts_near_line,
 };
 pub(crate) use syntax::governed_cfg_test_modules;
-pub(crate) use syntax::{parse_clean_source_file, share_parses};
+pub(crate) use syntax::{line_is_help_text, parse_clean_source_file, share_parses};
 #[cfg(test)]
 pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 
@@ -558,9 +564,9 @@ pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
 #[cfg(feature = "lang-typescript")]
 pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScriptRepoReadiness> {
     use language::{
-        TsPackageConfidence, WorkspaceVitest, file_has_direct_vitest,
-        file_has_node_test_registration, file_names_node_test, is_test_file,
-        resolve_package_discovery, verify_command_for_test_file,
+        PnpmRootVitest, TestRunnerImport, TsPackageConfidence, WorkspaceVitest,
+        file_has_direct_vitest, file_has_node_test_registration, file_names_node_test,
+        is_test_file, resolve_package_discovery, verify_command_for_test_file,
     };
 
     let files = workspace_preview_language_files(root)
@@ -588,6 +594,7 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
     let mut package_manager_missing = 0usize;
     let mut discovery_cache = HashMap::new();
     let workspace_vitest = WorkspaceVitest::discover(root);
+    let pnpm_root_vitest = PnpmRootVitest::discover(root);
 
     for file in &files {
         let file_is_test = is_test_file(file);
@@ -613,6 +620,14 @@ pub(crate) fn workspace_typescript_repo_readiness(root: &Path) -> Option<TypeScr
                         file_has_direct_vitest(root, &root.join(file))
                     })
                 });
+        let workspace_route = workspace_route.or_else(|| {
+            pnpm_root_vitest
+                .as_ref()
+                .filter(|_| file_is_test)?
+                .route(discovery, file, root, || {
+                    TestRunnerImport::of_file(root, &root.join(file))
+                })
+        });
         let discovery = workspace_route.unwrap_or(discovery);
         best_confidence = max_ts_package_confidence(best_confidence, discovery.confidence);
         if file_is_test {

@@ -1643,9 +1643,12 @@ can lose frame names. A profile strip setting or an explicit
 `CARGO_PROFILE_TEST_DEBUG` or `CARGO_PROFILE_TEST_STRIP` takes precedence.
 The option leaves the CLI, library tests and coverage workflow alone.
 
-Hosted Rust gates set `CARGO_PROFILE_DEV_DEBUG=0` before cache restore and Cargo.
-The Docs Gate and VS Code end-to-end jobs use both `CARGO_PROFILE_DEV_DEBUG=0`
-and `CARGO_PROFILE_DEV_STRIP=symbols` to match the workspace test profile.
+The hosted Rust gates, test shards, Focused Tests, Docs Gate and VS Code
+end-to-end jobs set `CARGO_PROFILE_DEV_DEBUG=0` and
+`CARGO_PROFILE_DEV_STRIP=symbols` before any Cargo call, to match the workspace
+test profile. With only one of the two, a `cargo build` beside a test build
+recompiles nearly every dependency: 262 of 268 packages in one test shard
+(#20418).
 Their dev builds lose debug metadata and backtrace symbol names. Changing these
 settings can cause a cold cache. Cargo can reuse compatible dependencies across
 profiles and still rebuilds crates with different feature sets. The Markdown

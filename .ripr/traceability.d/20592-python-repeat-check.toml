@@ -1,0 +1,9 @@
+# Work shared across the names, methods and functions of one run (#20592).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/language/python/other_uses/tests.rs::mentions_agree_with_a_search_per_name",
+  "crates/ripr/src/analysis/language/python/other_uses/tests.rs::many_functions_read_each_file_once",
+  "crates/ripr/src/analysis/language/python/reexports/scan_count_tests.rs::a_source_is_scanned_once_for_all_its_names_and_methods",
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::runtime_rewrite_reads_no_closure_for_a_file_out_of_scope",
+]
