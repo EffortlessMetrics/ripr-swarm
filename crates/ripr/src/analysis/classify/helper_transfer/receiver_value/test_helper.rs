@@ -248,7 +248,7 @@ pub(in crate::analysis::classify) fn with_named_helpers(
     index: &RustIndex,
     test: &TestSummary,
 ) -> String {
-    let mut text = test.body.clone();
+    let mut text = test.body.to_string();
     let Some(facts) = index.files().get(&test.file) else {
         return text;
     };
