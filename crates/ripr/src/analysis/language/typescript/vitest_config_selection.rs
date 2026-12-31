@@ -190,7 +190,7 @@ impl VitestConfigSelection {
                 && *self
                     .other_runners
                     .entry(root.join(&manifest_directory))
-                    .or_insert_with_key(|directory| names_other_runner(root, directory))
+                    .or_insert_with_key(|directory| names_other_runner(root, directory, "vitest"))
             {
                 return None;
             }
@@ -732,13 +732,15 @@ fn is_other_modelled_runner(package: &str) -> bool {
     package != "vitest" && models_runner_source(package)
 }
 
-fn names_other_runner(workspace_root: &Path, directory: &Path) -> bool {
-    if holds_runner_config(directory) {
+/// Whether a directory's manifest or files name a runner other than `own`
+/// (`"vitest"` or `"jest"`).
+pub(super) fn names_other_runner(workspace_root: &Path, directory: &Path, own: &str) -> bool {
+    if holds_runner_config(directory, own) {
         return true;
     }
     let manifest = directory.join("package.json");
     match read_config_capped(workspace_root, &manifest) {
-        Ok(text) => manifest_names_other_runner(&text),
+        Ok(text) => manifest_names_other_runner(&text, own),
         Err(_) => config_regular_file_present(workspace_root, &manifest),
     }
 }
@@ -746,14 +748,16 @@ fn names_other_runner(workspace_root: &Path, directory: &Path) -> bool {
 /// Whether a directory holds another runner's own configuration file. The
 /// runner may be installed further up, so no manifest here has to name it. An
 /// unreadable directory counts as holding one.
-fn holds_runner_config(directory: &Path) -> bool {
+fn holds_runner_config(directory: &Path, own: &str) -> bool {
     let entries = match crate::analysis::committed_source::read_dir_at(directory) {
         Ok(entries) => entries,
         Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
     };
     entries.into_iter().any(|entry| {
         entry.map_or(true, |entry| {
-            is_runner_config_name(&entry.file_name().to_string_lossy())
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            (is_runner_config_name(&name) || name.starts_with("vitest."))
+                && !name.trim_start_matches('.').starts_with(own)
                 && !entry.file_type().is_ok_and(|kind| kind.is_dir())
         })
     })
@@ -792,9 +796,9 @@ fn script_may_run_tests(command: &str) -> bool {
     })
 }
 
-/// Whether a `package.json` names a test runner other than Vitest. An
+/// Whether a `package.json` names a test runner other than `own`. An
 /// unreadable shape counts as naming one.
-pub(super) fn manifest_names_other_runner(text: &str) -> bool {
+pub(super) fn manifest_names_other_runner(text: &str, own: &str) -> bool {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return true;
     };
@@ -803,14 +807,16 @@ pub(super) fn manifest_names_other_runner(text: &str) -> bool {
     };
     if RUNNER_CONFIG_KEYS
         .iter()
-        .any(|key| manifest.contains_key(*key))
+        .any(|key| *key != own && manifest.contains_key(*key))
     {
         return true;
     }
     let names_runner = |text: &str| {
-        let text = text.replace("vitest", "");
-        OTHER_RUNNER_WORDS.iter().any(|word| text.contains(word))
+        let text = text.replace(own, "");
+        text.contains("vitest") || OTHER_RUNNER_WORDS.iter().any(|word| text.contains(word))
     };
+    // `@jest/globals` is Jest's own package.
+    let is_own = |name: &str| name == own || name.starts_with(&format!("@{own}/"));
     if let Some(scripts) = manifest.get("scripts") {
         let Some(scripts) = scripts.as_object() else {
             return true;
@@ -831,7 +837,7 @@ pub(super) fn manifest_names_other_runner(text: &str) -> bool {
         };
         if table
             .keys()
-            .any(|name| names_runner(name) || is_other_modelled_runner(name))
+            .any(|name| names_runner(name) || (!is_own(name) && is_other_modelled_runner(name)))
         {
             return true;
         }

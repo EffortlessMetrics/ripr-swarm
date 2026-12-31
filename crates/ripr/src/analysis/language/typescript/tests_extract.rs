@@ -1693,6 +1693,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             && (call_callee_is_active_declaration(call, TestDeclarationRoot::Test)
                 || call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
                 || call_callee_is_active_for_declaration(call, TestDeclarationRoot::Test)
+                || conditional_test_factory(call).is_some()
                 || call_callee_is_active_declaration(call, TestDeclarationRoot::Describe)
                 || call_callee_is_active_each_declaration(call, TestDeclarationRoot::Describe)
                 || conditional_describe_factory(call).is_some())
@@ -1724,6 +1725,7 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
             && (call_callee_is_active_declaration(call, TestDeclarationRoot::Test)
                 || call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
                 || call_callee_is_active_for_declaration(call, TestDeclarationRoot::Test)
+                || conditional_test_factory(call).is_some()
                 || call_callee_is_active_declaration(call, TestDeclarationRoot::Describe)
                 || call_callee_is_active_each_declaration(call, TestDeclarationRoot::Describe)
                 || conditional_describe_factory(call).is_some())
@@ -1994,6 +1996,16 @@ pub(crate) fn collect_tests_from_statements<'s, 'a>(
                     })
                     .or_else(|| {
                         registration_option_skip_condition(call, source, unshadowed_undefined)
+                    })
+                    // #22919: `test.skipIf(cond)(..)`, as for a suite.
+                    .or_else(|| {
+                        conditional_test_factory(call).map(|factory| {
+                            snippet_for_span(
+                                source.text(),
+                                factory.span.start as usize,
+                                factory.span.end as usize,
+                            )
+                        })
                     });
             }
             // Test callback parameters (`it.each` rows, Vitest fixtures)
@@ -4855,6 +4867,31 @@ fn conditional_describe_factory<'s, 'a>(
     .then_some(&**factory)
 }
 
+/// The `test.skipIf(cond)` / `it.runIf(cond)` factory call a test is
+/// registered through (#22919). A literal condition is not a runtime guard:
+/// the test always or never runs, and neither is indexed.
+fn conditional_test_factory<'s, 'a>(
+    call: &'s oxc_ast::ast::CallExpression<'a>,
+) -> Option<&'s oxc_ast::ast::CallExpression<'a>> {
+    let Expression::CallExpression(factory) = &call.callee else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(member) = &factory.callee else {
+        return None;
+    };
+    let [condition] = factory.arguments.as_slice() else {
+        return None;
+    };
+    (matches!(member.property.name.as_str(), "skipIf" | "runIf")
+        && !matches!(
+            condition,
+            oxc_ast::ast::Argument::BooleanLiteral(_) | oxc_ast::ast::Argument::SpreadElement(_)
+        )
+        && expression_is_active_declaration(&member.object, TestDeclarationRoot::Test)
+        && declaration_options_are_active(call))
+    .then_some(&**factory)
+}
+
 /// Whether the registration call is the untitled callback-only conditional
 /// suite: `describe.skipIf(cond)(() => { ... })` / `describe.runIf(...)` with
 /// its callback in the title position (#10982).
@@ -5600,6 +5637,7 @@ fn test_name_and_assertions_from_registration(
         && !call_callee_is_active_declaration(call, TestDeclarationRoot::Test)
         && !call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
         && !vitest_for
+        && conditional_test_factory(call).is_none()
         && !renamed_registration_is_known(call, registration, TestDeclarationRoot::Test)
         && !ava_serial_registration_is_known(call, registration, bindings)
     {

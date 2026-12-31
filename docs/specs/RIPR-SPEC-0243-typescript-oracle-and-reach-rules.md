@@ -544,7 +544,7 @@ directory it is started in, and it looks for its config from there upward,
 so only a script beside the config is known to read it with these patterns.
 Title filters (`testNamePattern`), files
 that use Vitest globals without importing it, and Jest configs are not read
-by this rule.
+by this rule (both are read by the amendments below).
 
 Amended 2026-12-24 (#17986, Vitest globals files): a test file that loads no
 runner module is read the same way only as a Vitest globals file. The
@@ -559,6 +559,24 @@ another name (`react-scripts test`, `ng test`) or that names a test path
 named there may run a file Vitest leaves out, so the file then keeps its
 reading. Runner names are
 matched as substrings, which only ever keeps more readings than it needs to.
+
+Amended 2026-12-30 (#17986, files a Jest config leaves out): Jest runs the
+files below its `roots` that `testMatch` matches (by default `__tests__/` and
+`*.test.*` / `*.spec.*`), minus those `testPathIgnorePatterns` or
+`modulePathIgnorePatterns` match. A test file that imports `@jest/globals`, or
+that loads no runner module where no other runner is named (as for Vitest
+globals above), is read under this rule when the one Jest config above it
+leaves it out. That config is a single `jest.config.*`, the `jest` key of
+`package.json`, or Jest's defaults, in one directory whose `package.json` runs
+`jest` in a plain form. It must be an object literal without a spread or a
+computed key; `testMatch` and `roots` are literal strings. `testRegex`,
+`projects`, `rootDir`, a `preset` other than `ts-jest`'s, a second Jest config
+in the workspace, a script with `--config`, `--roots` or another flag that
+changes which files are tests, a path segment that starts with `.`, or another
+workspace file that loads the test file keeps the earlier reading. An ignore
+pattern counts only when it is a literal path, optionally after `<rootDir>`;
+any other expression is passed over, which keeps the file. `testNamePattern`
+and a focus written as `fit` or `fdescribe` are not read.
 
 **Rule 21. A test registered in a loop over data static analysis cannot enumerate is reached, never credited (#10501).**
 A `test` / `it` call (or a `describe` holding them) inside a `for...of`,
@@ -784,6 +802,11 @@ as for any suite; an untitled suite is named like a non-literal title; another
 root (`runner.skipIf`) is not descended. An options
 object that skips the suite (`{ skip: true }`) is honored as for `describe`, and
 strict mode is read from the callback, not the title.
+
+One test registered that way, `it.skipIf(cond)('name', fn)` or
+`test.runIf(cond)('name', fn)`, active modifiers before the factory included,
+is read in the same way (#22919). A literal `true` or `false` condition keeps
+the test out.
 
 **Rule 12. A named function passed as the callback is the test body
 (2026-10-20).** `test("title", name)` runs the function `name`, so its body
@@ -5059,7 +5082,7 @@ test leave the parameter unresolved: the instance the test sees may not be
 the fresh one the constructor builds.
 
 **A change the tested inputs cannot show earns no exact credit (#18936,
-#20428, #20429, #21048).** This is the last question before `exposed`,
+#20427, #20428, #20429, #21000).** This is the last question before `exposed`,
 asked after every rule that reads a shape of its own. When one replaced line
 lies inside a module-level function, ripr runs the old and the new version of
 that function on the inputs that the related assertions write. The finding reads `weakly_exposed` when all of these hold:
@@ -5116,27 +5139,33 @@ that function on the inputs that the related assertions write. The finding reads
   that argument or member is such an input. A rewrite that changes no result
   finds none and keeps its class.
 
-`expect(f(0)).toBe(0)` for `n * 2` made `n * 3`,
+`expect(f("abc")).toBe(false)` for a list that gains `"c"`,
 `expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
-`x >= 5 && enabled`, and `expect(price(100)).toBe(100)` for a changed `vip`
-default that counts only above 100 all pass on both versions. The finding names a call that
+`x >= 5 && enabled`, and `expect(slugify("abc")).toBe("abc")` for a changed
+`lowercase` default all pass on both versions. The finding names a call that
 tells the versions apart, with both results.
 
-The reading covers literals, operators, arrays, objects, defaults, `const`
-and `let` locals, `if`, and other functions and constants of the same file,
-over ASCII text. In the test it follows locals, module constants and table
-rows. A call of `Boolean(...)` is read like `!!(...)` unless a file declares or
-writes that name (#21991). Everything else ends the reading and the class stays as it
-was: any other built-in function or method, a template, a spread, a destructured name, a
-loop, a `switch`, an assignment, an `async` function, an import the function uses, `this`, `new`, `throw`, module
-state that is written or exported, a test file that mocks the module or
-rebinds the function, an expected side that is not written down, and an
-identity matcher on an array or object. One reading has one work budget for
-both versions, all assertions and all inputs. A step, an item copied and
-sixteen characters built or compared each spend from it, and calls and nested
-values have a depth limit of their own. A call that never returns or a list
-that doubles in each call spends the budget, ends the reading and leaves the
-class as it was. The rule only withdraws credit. Owners:
+The reading covers literals, operators, templates, arrays, objects,
+destructuring, defaults, `const` and `let` locals, `if`, `switch`, `for`,
+`for..of`, `while`, callbacks, other functions and constants of the same
+file, common string, array, `Math`, `Number` and `Object` functions, and
+regular expressions without lookaround or back-references, over ASCII text.
+In the test it follows locals, module constants and table rows. A call of
+`Boolean(...)` is read like `!!(...)` (#21991). A file that writes, declares,
+renames or patches a built-in, or imports a local module for its effect
+alone, is not read. Where the reading grants credit for one written call
+(#22276, #22299), it uses no named built-in but `Boolean`. Everything
+else ends the reading and the class stays as it was: an import the function
+uses, `this`, `new`, `throw`, a clock or random number, module state that is
+written or exported, state that a returned function keeps between calls, a
+test file that mocks the module, rebinds the function
+or replaces a built-in the reading used, an expected side that is not
+written down, and an identity matcher on an array or object. One reading has
+one work budget for both versions, all assertions and all inputs. A step, an
+item copied, sixteen characters built or compared, and a step of a regular
+expression each spend from it, and calls and nested values have a depth limit
+of their own. A loop that never ends or a list that doubles in it spends the
+budget, ends the reading and leaves the class as it was. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 
@@ -7573,12 +7602,12 @@ keys); do not take the next number.
   `a_row_expecting_another_result_keeps_exposed`,
   `an_assertion_the_reader_cannot_equate_keeps_the_verdict`,
   `a_constant_replaced_by_the_expected_literal_keeps_exposed`,
-  `a_related_test_the_diff_changes_keeps_exposed`,
+  `a_related_test_the_diff_changes_is_left_to_running_both_versions`,
   `an_owner_call_outside_the_related_tests_keeps_exposed`,
   `an_owner_mention_outside_the_judged_checks_keeps_the_verdict`,
   `a_caught_expected_or_promised_check_keeps_the_verdict`,
   `an_unchanged_test_is_taken_to_hold_before_the_edit`,
-  `another_source_that_names_the_owner_keeps_exposed`,
+  `another_source_that_names_the_owner_keeps_exposed_when_a_test_may_run_it`,
   `a_related_file_that_can_see_past_the_checks_keeps_the_verdict`,
   `an_old_expression_that_may_do_more_than_read_is_refused`,
   `a_stateful_or_unknown_module_regex_keeps_exposed`,
