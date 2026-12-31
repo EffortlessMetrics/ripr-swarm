@@ -121,3 +121,54 @@ fn returned_multiline_literal_interior_is_distinct_from_assigned_literal() {
         Some(false)
     );
 }
+
+/// Every line of one text shares one lex, an old and a new text are both
+/// kept, and no text is answered from another's ranges (#20592).
+#[test]
+fn every_line_of_one_text_shares_one_string_range_lex() {
+    use super::no_behavior::{
+        line_is_strict_multiline_string_interior, multi_line_string_line_ranges,
+        string_line_range_lexes,
+    };
+    let new = "x = '''\nbody\n'''\ny = 1\nz = \"\"\"\na\nb\n\"\"\"\n";
+    let old = "x = 1\ny = '''\nbody\nmore\n'''\n";
+    let third = "x = '''open\n";
+    let direct = |source: &str, line: usize| {
+        multi_line_string_line_ranges(source).map(|ranges| {
+            ranges
+                .iter()
+                .any(|span| *span.start() < line && line < *span.end())
+        })
+    };
+    let before = string_line_range_lexes();
+    for _ in 0..3 {
+        for line in 0..12 {
+            // Alternating texts, as a changed line asks about its new and
+            // its old source in turn.
+            assert_eq!(
+                line_is_strict_multiline_string_interior(new, line),
+                direct(new, line),
+                "new line {line}"
+            );
+            assert_eq!(
+                line_is_strict_multiline_string_interior(old, line),
+                direct(old, line),
+                "old line {line}"
+            );
+        }
+    }
+    assert_eq!(string_line_range_lexes() - before, 2);
+    assert_eq!(line_is_strict_multiline_string_interior(new, 2), Some(true));
+    assert_eq!(
+        line_is_strict_multiline_string_interior(old, 2),
+        Some(false)
+    );
+    // A text that does not lex is kept as such, and pushes out the oldest.
+    assert_eq!(line_is_strict_multiline_string_interior(third, 1), None);
+    assert_eq!(line_is_strict_multiline_string_interior(third, 1), None);
+    assert_eq!(string_line_range_lexes() - before, 3);
+    assert_eq!(line_is_strict_multiline_string_interior(old, 3), Some(true));
+    assert_eq!(string_line_range_lexes() - before, 3);
+    assert_eq!(line_is_strict_multiline_string_interior(new, 2), Some(true));
+    assert_eq!(string_line_range_lexes() - before, 4);
+}

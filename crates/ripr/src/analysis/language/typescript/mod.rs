@@ -280,6 +280,8 @@ mod omitted_default_flow;
 mod omitted_default_flow_tests;
 mod one_line_guard_throw;
 #[cfg(test)]
+mod one_line_method_shape_tests;
+#[cfg(test)]
 mod owners_import_sharing_tests;
 mod prototype_write_guard;
 mod rtl_screen_query;
@@ -339,6 +341,7 @@ mod render_hook_result;
 mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
+mod replacement_flow;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
