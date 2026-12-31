@@ -3432,10 +3432,16 @@ pub(crate) fn is_generated_rust_file(path: &Path) -> bool {
     });
     // A committed Cargo `target/` at the repository root is build output, not
     // source (#9277). Only the first component counts: a nested `target`
-    // module or crate directory is ordinary hand-written layout.
-    let build_output_root = path.components().next().is_some_and(
-        |component| matches!(component, std::path::Component::Normal(value) if value == "target"),
-    );
+    // module or crate directory is ordinary hand-written layout, and so is a
+    // package named `target` with its own `src` (#23446).
+    let mut leading = path.components().map(|component| component.as_os_str());
+    let build_output_root = leading.next().is_some_and(|first| {
+        first == "target"
+            && !crate::analysis::workspace::is_source_target_dir(
+                &[],
+                leading.next().and_then(std::ffi::OsStr::to_str),
+            )
+    });
     conventional_name || generated_directory || build_output_root
 }
 

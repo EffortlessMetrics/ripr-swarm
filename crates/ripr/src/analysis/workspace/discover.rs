@@ -916,7 +916,6 @@ fn visit(
             }
         };
         let path = entry.path();
-        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
         // `file_type` does not follow links. A committed `src/x.rs` symlink
         // can name `/dev/zero`, a FIFO or a file outside the checkout, so only
         // regular files are sources, as in the Python and TypeScript reads.

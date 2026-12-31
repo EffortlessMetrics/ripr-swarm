@@ -507,10 +507,7 @@ fn in_non_source_directory(components: &[std::path::Component]) -> bool {
 }
 
 fn in_registered_directory(components: &[std::path::Component]) -> bool {
-    let names = components
-        .iter()
-        .map(component_name)
-        .collect::<Vec<_>>();
+    let names = components.iter().map(component_name).collect::<Vec<_>>();
     let names = names.iter().map(String::as_str).collect::<Vec<_>>();
     names.iter().enumerate().any(|(index, name)| {
         let before = &names[..index];

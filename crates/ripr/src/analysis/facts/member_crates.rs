@@ -1474,9 +1474,7 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
             if kind.is_dir() {
                 if !(current == directory
                     && entry.file_name() == "target"
-                    && crate::analysis::committed_source::is_file_at(
-                        &readable.join("Cargo.toml"),
-                    ))
+                    && crate::analysis::committed_source::is_file_at(&readable.join("Cargo.toml")))
                 {
                     pending.push(path);
                 }

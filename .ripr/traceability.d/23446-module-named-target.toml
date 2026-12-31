@@ -1,0 +1,16 @@
+# #23446: `target` is Cargo's build output by position, not by name, so a
+# module directory or workspace member of that name is analyzed.
+[[extend]]
+id = "RIPR-SPEC-0309"
+tests = [
+  "crates/ripr/tests/module_named_target.rs::a_change_in_a_module_directory_named_target_is_analyzed",
+  "crates/ripr/tests/module_named_target.rs::a_change_in_a_module_directory_named_editors_is_analyzed",
+  "crates/ripr/tests/module_named_target.rs::tests_in_a_module_directory_named_target_are_evidence",
+  "crates/ripr/tests/module_named_target.rs::a_workspace_member_named_target_is_analyzed",
+  "crates/ripr/tests/module_named_target.rs::a_real_build_directory_stays_unread",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/discover.rs",
+  "crates/ripr/src/analysis/workspace/source_role.rs",
+  "crates/ripr/src/analysis/language/rust/mod.rs",
+]

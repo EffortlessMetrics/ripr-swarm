@@ -372,8 +372,7 @@ fn hidden_entries(workspace_root: &Path, package: &Path) -> Option<Vec<(PathBuf,
                 if crate::analysis::workspace::walk_skips_rust_dir(
                     workspace_root,
                     &workspace_root.join(&relative),
-                )
-                    || manifest_present(workspace_root, &relative)
+                ) || manifest_present(workspace_root, &relative)
                 {
                     hidden.push((directory.clone(), name));
                 } else if depth < MAX_SCAN_DEPTH {
