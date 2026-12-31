@@ -402,6 +402,11 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             "The tests run `{run_name}`, but every value their assertions read is the same {same}. {advice}"
         ));
     }
+    if unseen.reordered {
+        return Some(format!(
+            "Every related assertion that reads `{run_name}` passes on both versions: they return the same content in another order, and the equality does not look at the order. If the order matters, compare it, as in `expect([...result]).toEqual([...])`."
+        ));
+    }
     let without;
     let (same, before, after) = if let Some((call, argument)) = line.left_out {
         without = format!(

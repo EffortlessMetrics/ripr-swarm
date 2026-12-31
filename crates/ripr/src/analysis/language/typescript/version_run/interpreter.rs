@@ -9,7 +9,9 @@ use super::budget;
 use super::builtins;
 use super::collections;
 use super::pattern::Pattern;
-use super::values::{BARE, Func, Role, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, prototype_of, text};
+use super::values::{
+    BARE, Func, Role, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, listed, prototype_of, text,
+};
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 use std::collections::BTreeSet;
@@ -675,6 +677,41 @@ impl<'a> Run<'a> {
                     };
                     if !is_same {
                         return None;
+                    }
+                }
+            }
+            Statement::ForInStatement(each) => {
+                self.looped = true;
+                let names = match self.value(&each.right, frame)? {
+                    Value::Obj(members) => {
+                        budget::spend(members.len())?;
+                        listed(&members)
+                            .into_iter()
+                            .map(|(name, _)| text(name))
+                            .collect()
+                    }
+                    Value::Arr(items) if !items.iter().any(|item| matches!(item, Value::Hole)) => {
+                        budget::spend(items.len())?;
+                        (0..items.len()).map(|at| text(at.to_string())).collect()
+                    }
+                    _ => None::<Vec<Value<'a>>>,
+                }?;
+                let ForStatementLeft::VariableDeclaration(left) = &each.left else {
+                    return None;
+                };
+                let [declarator] = left.declarations.as_slice() else {
+                    return None;
+                };
+                if left.kind.is_var() {
+                    return None;
+                }
+                for name in names {
+                    let inner = self.frame(Some(frame), false, Vec::new());
+                    self.bind(&declarator.id, name, inner)?;
+                    match self.statement(&each.body, inner)? {
+                        Flow::Break => break,
+                        Flow::Return(value) => return Some(Flow::Return(value)),
+                        Flow::Next | Flow::Continue => {}
                     }
                 }
             }
@@ -1686,6 +1723,21 @@ fn binary_value<'a>(
             let (a, b) = numbers()?;
             Value::Num(builtins::power(a, b)?)
         }
+        // `"a" in o`: a name the object itself holds, or one no object has.
+        Op::In => {
+            let name = left.to_key()?;
+            Value::Bool(match right {
+                Value::Obj(members) => {
+                    budget::spend_names(members.len())?;
+                    let is_held = members.iter().any(|(known, _)| *known == name);
+                    if !is_held && !builtins::is_bare(members) && is_inherited(&name) {
+                        return None;
+                    }
+                    is_held
+                }
+                _ => return None,
+            })
+        }
         Op::StrictEquality => Value::Bool(left.strictly_equals(right)?),
         Op::StrictInequality => Value::Bool(!left.strictly_equals(right)?),
         Op::Equality | Op::Inequality => {
@@ -1703,20 +1755,6 @@ fn binary_value<'a>(
         Op::GreaterThan => order(|a, b| a > b, |a, b| a > b)?,
         Op::GreaterEqualThan => order(|a, b| a >= b, |a, b| a >= b)?,
         Op::Instanceof => Value::Bool(builtins::instance_of(left, right)?),
-        Op::In => match (left, right) {
-            (Value::Str(name), Value::Obj(members)) => {
-                if members.iter().any(|(known, _)| **known == **name) {
-                    Value::Bool(true)
-                } else if builtins::is_bare(members) {
-                    Value::Bool(false)
-                } else if is_inherited(name) {
-                    return None;
-                } else {
-                    Value::Bool(false)
-                }
-            }
-            _ => return None,
-        },
         Op::BitwiseOR
         | Op::BitwiseXOR
         | Op::BitwiseAnd

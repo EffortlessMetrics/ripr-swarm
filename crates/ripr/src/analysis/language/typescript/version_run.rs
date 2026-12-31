@@ -36,7 +36,10 @@ mod class_tests;
 mod collections;
 mod facts;
 mod interpreter;
+mod json;
 mod modules;
+#[cfg(test)]
+mod near_twin_tests;
 #[cfg(test)]
 mod noticed_tests;
 #[cfg(test)]
@@ -253,6 +256,9 @@ pub(super) struct ObservingFile {
 pub(super) struct Unseen {
     /// A call on which the versions differ, with both results.
     pub(super) example: Option<Example>,
+    /// The versions were seen to differ in the order of what they return
+    /// alone: `new Set([a, b])` and `new Set([b, a])`.
+    pub(super) reordered: bool,
     /// Built-in globals the reading used; the caller checks that no test
     /// file replaces one.
     pub(super) globals: BTreeSet<&'static str>,
@@ -278,6 +284,15 @@ pub(super) const MAX_ASSERTIONS: usize = 200;
 
 /// Rows one assertion may run under.
 const MAX_ROWS: usize = 400;
+
+/// What tells the two versions apart near the tested calls.
+enum Separation {
+    Written(Example),
+    /// A call does, but it or its results cannot be written.
+    Unwritten,
+    /// Only the order of the entries or members.
+    Order,
+}
 
 /// `Some` when every observed expression has the same value on both versions
 /// and a nearby input separates them.
@@ -384,10 +399,14 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         // No nearby call that runs the line is needed to know that the tested
         // ones do not.
         let skipped = new.skips_the_line() && (old.skips_the_line() || old.line_is_empty);
-        let example = match separating_call(&mut old, &mut new) {
-            Some(example) => example,
-            None if skipped || moved => None,
-            None => return None,
+        let separation = separating_call(&mut old, &mut new);
+        if separation.is_none() && !skipped && !moved {
+            return None;
+        }
+        let reordered = matches!(separation, Some(Separation::Order));
+        let example = match separation {
+            Some(Separation::Written(example)) => Some(example),
+            _ => None,
         };
         if !budget::is_left() {
             return None;
@@ -395,6 +414,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         let globals = old.run.globals.union(&new.run.globals).copied().collect();
         Some(Unseen {
             example,
+            reordered,
             globals,
             moved: new.run.order.stateful.then_some(moved),
             ran,
@@ -909,8 +929,13 @@ impl<'a> Version<'a> {
     /// The call with `input` as a test writes it.
     fn written_call(&self, split: usize, input: &[Value<'a>]) -> Option<String> {
         let list = |values: &[Value<'a>]| -> Option<String> {
-            let written: Option<Vec<String>> = values.iter().map(Value::written).collect();
-            Some(written?.join(", "))
+            let written = values.iter().map(|value| match value {
+                Value::Num(number) if *number == 0.0 && number.is_sign_negative() => {
+                    Some("-0".to_string())
+                }
+                value => value.written(),
+            });
+            Some(written.collect::<Option<Vec<String>>>()?.join(", "))
         };
         let (name, all) = (self.name, list(input)?);
         let (Some(member), Value::Class(class, _)) = (self.member, &self.owner) else {
@@ -1013,7 +1038,7 @@ fn steady_names<'a>(
 /// A call near a tested one on which the two versions return different
 /// values. The outer `None` means that no such call was found; the example is
 /// absent when it cannot be written down briefly.
-fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<Option<Example>> {
+fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<Separation> {
     const TESTED_CALLS: usize = 40;
     const PROBES: usize = 1_500;
     // Each version gets the arguments its own run made: a callback knows the
@@ -1066,7 +1091,7 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
     budget::start_probes();
     old.run.start_probes();
     new.run.start_probes();
-    let mut unwritten = false;
+    let (mut unwritten, mut reordered) = (false, false);
     for (split, old_input, input) in single.into_iter().chain(double).take(PROBES) {
         let (Some(before), Some(after)) = (
             old.outcome(split, old_input),
@@ -1076,10 +1101,10 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         };
         if before.same_content(&after) {
             // The call may still leave another object behind.
-            unwritten |= match (&old.run.order.left, &new.run.order.left) {
-                (Some(before), Some(after)) => !before.may_be_alike(after),
-                _ => false,
-            };
+            if let (Some(before), Some(after)) = (&old.run.order.left, &new.run.order.left) {
+                unwritten |= !before.may_be_alike(after);
+            }
+            reordered |= !before.same(&after);
             continue;
         }
         if let (Some(call), Some(before), Some(after)) = (
@@ -1091,7 +1116,7 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             if before == after {
                 continue;
             }
-            return Some(Some(Example {
+            return Some(Separation::Written(Example {
                 call,
                 before,
                 after,
@@ -1099,7 +1124,11 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         }
         unwritten |= before.always_differs(&after);
     }
-    unwritten.then_some(None)
+    if unwritten {
+        Some(Separation::Unwritten)
+    } else {
+        reordered.then_some(Separation::Order)
+    }
 }
 
 /// The first of each list, then the second of each, and so on: one tested
@@ -1132,6 +1161,9 @@ fn inputs_near<'a>(
         .enumerate()
         .map(|(at, value)| {
             let mut axis = near(value, hints);
+            if hints.asks_identity && matches!(value, Value::Num(_)) {
+                axis.push(Value::Num(-0.0));
+            }
             axis.extend(sharing_a_name(value, call, at));
             if takes_any_type(owner, at) {
                 axis.extend(other_types(value));
@@ -1376,7 +1408,17 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
                 ]
                 .map(text),
             );
+            axis.extend(hints.telling.iter().map(text));
             axis.into_iter().flatten().collect()
+        }
+        Value::Big(number) => {
+            let mut axis = Vec::new();
+            let written = numbers.iter().filter(|written| written.fract() == 0.0);
+            let written = written.map(|written| *written as i128);
+            for near in written.chain([*number, 0]) {
+                axis.extend([Some(near), near.checked_add(1), near.checked_sub(1)]);
+            }
+            axis.into_iter().flatten().map(Value::Big).collect()
         }
         Value::Arr(items) => {
             let mut axis = Vec::new();

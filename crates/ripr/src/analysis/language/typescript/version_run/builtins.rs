@@ -5,6 +5,7 @@
 use super::budget;
 use super::collections::Collection;
 use super::interpreter::Run;
+use super::json;
 use super::values::{
     BARE, Role, SOME_TIME, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, class_of, listed, parent_class,
     prototype_of, text, whole,
@@ -77,6 +78,13 @@ pub(super) fn string_method<'a>(
     match name {
         "toLowerCase" => text(value.to_ascii_lowercase()),
         "toUpperCase" => text(value.to_ascii_uppercase()),
+        // A Turkish host writes an `i` in another way.
+        "toLocaleLowerCase" if args.is_empty() && !value.contains('I') => {
+            text(value.to_ascii_lowercase())
+        }
+        "toLocaleUpperCase" if args.is_empty() && !value.contains('i') => {
+            text(value.to_ascii_uppercase())
+        }
         "trim" => text(value.trim_matches(is_space)),
         "trimStart" => text(value.trim_start_matches(is_space)),
         "trimEnd" => text(value.trim_end_matches(is_space)),
@@ -252,24 +260,34 @@ pub(super) fn string_method<'a>(
                     if name == "replaceAll" && !pattern.global {
                         return None;
                     }
-                    if pattern.captures > 0 && !matches!(args.get(1), Some(Value::Str(_))) {
-                        return None;
-                    }
                     pattern.matches(value, pattern.global)?
                 }
                 _ => return None,
             };
-            let groups = matches!(args.first()?, Value::Regex(pattern) if pattern.captures > 0);
             let mut whole = String::new();
             let mut from = 0;
             for (start, end) in matches {
                 let matched = value.get(start..end)?;
+                let groups = match args.first()? {
+                    Value::Regex(pattern) if pattern.captures > 0 => {
+                        let (_, groups) = pattern.capture(value, start)??;
+                        let group = |place: Option<(usize, usize)>| {
+                            place.map(|(start, end)| value.get(start..end).unwrap_or_default())
+                        };
+                        groups.into_iter().map(group).collect()
+                    }
+                    _ => Vec::new(),
+                };
                 whole.push_str(value.get(from..start)?);
                 match args.get(1)? {
-                    Value::Str(template) => whole.push_str(&expanded(template, matched, groups)?),
+                    Value::Str(template) => whole.push_str(&expanded(template, matched, &groups)?),
                     by @ Value::Func(_) => {
-                        let given = [text(matched)?, Value::Num(start as f64), text(value)?];
-                        whole.push_str(&run.call(by, given.to_vec())?.to_text()?);
+                        let mut given = vec![text(matched)?];
+                        for group in &groups {
+                            given.push(group.map_or(Some(Value::Undefined), text)?);
+                        }
+                        given.extend([Value::Num(start as f64), text(value)?]);
+                        whole.push_str(&run.call(by, given)?.to_text()?);
                     }
                     _ => return None,
                 }
@@ -288,27 +306,51 @@ fn short(text: &str) -> Option<()> {
     (text.len() <= TEXT_LIMIT).then_some(())
 }
 
-/// A replacement text with `$$` and `$&` read. A reference to a group is not,
-/// nor is the text around the match. Without `groups`, `$1` stands for itself.
-fn expanded(template: &str, matched: &str, groups: bool) -> Option<String> {
+/// A replacement text with `$$`, `$&` and `$1` read. The text around the match
+/// is not. A number without a group stands for itself.
+fn expanded(template: &str, matched: &str, groups: &[Option<&str>]) -> Option<String> {
     let mut out = String::new();
     let mut rest = template;
     while let Some(at) = rest.find('$') {
         out.push_str(rest.get(..at)?);
-        match rest.as_bytes().get(at + 1) {
-            Some(b'$') => out.push('$'),
-            Some(b'&') => out.push_str(matched),
-            Some(b'`' | b'\'') => return None,
-            Some(b'0'..=b'9' | b'<') if groups => return None,
-            _ => {
+        let after = rest.get(at + 1..)?;
+        let read = match after.as_bytes().first() {
+            Some(b'$') => {
                 out.push('$');
-                short(&out)?;
-                rest = rest.get(at + 1..)?;
-                continue;
+                1
             }
-        }
+            Some(b'&') => {
+                out.push_str(matched);
+                1
+            }
+            Some(b'`' | b'\'') => return None,
+            Some(b'<') if !groups.is_empty() => return None,
+            // `$12` is the twelfth group where there is one, else the first
+            // and a `2`.
+            _ => {
+                let group = |digits: usize| {
+                    let number = after.get(..digits)?;
+                    let plain = number.bytes().all(|byte| byte.is_ascii_digit());
+                    let number = plain.then(|| number.parse::<usize>().ok()).flatten()?;
+                    Some((
+                        digits,
+                        groups.get(number.checked_sub(1)?)?.unwrap_or_default(),
+                    ))
+                };
+                match group(2).or_else(|| group(1)) {
+                    Some((digits, held)) => {
+                        out.push_str(held);
+                        digits
+                    }
+                    None => {
+                        out.push('$');
+                        0
+                    }
+                }
+            }
+        };
         short(&out)?;
-        rest = rest.get(at + 2..)?;
+        rest = after.get(read..)?;
     }
     out.push_str(rest);
     Some(out)
@@ -368,6 +410,22 @@ pub(super) fn array_method<'a>(
                 }
             }
             Some(if name == "find" {
+                Value::Undefined
+            } else {
+                Value::Num(-1.0)
+            })
+        }
+        "findLast" | "findLastIndex" if one => {
+            for (at, item) in items.iter().enumerate().rev() {
+                if test(item, at)?.truthy() {
+                    return Some(if name == "findLast" {
+                        item.clone()
+                    } else {
+                        Value::Num(at as f64)
+                    });
+                }
+            }
+            Some(if name == "findLast" {
                 Value::Undefined
             } else {
                 Value::Num(-1.0)
@@ -591,8 +649,50 @@ pub(super) fn number_method<'a>(number: f64, name: &str, args: &[Value<'a>]) -> 
             }
             text(shown)
         }
+        "toPrecision" if args.len() == 1 => {
+            let digits = number_at(args, 0)?;
+            if !(1.0..=17.0).contains(&digits) || !number.is_finite() {
+                return None;
+            }
+            text(to_precision(number, whole(digits))?)
+        }
         _ => None,
     }
+}
+
+/// `number.toPrecision(digits)`.
+fn to_precision(number: f64, digits: usize) -> Option<String> {
+    const MORE: usize = 25;
+    let size = number.abs();
+    // The two languages break an exact tie differently.
+    let long = format!("{size:.*e}", digits + MORE - 1);
+    let written: String = long.split('e').next()?.replace('.', "");
+    let rest = written.get(digits..)?.strip_prefix('5');
+    if rest.is_some_and(|rest| rest.bytes().all(|byte| byte == b'0')) {
+        return None;
+    }
+    let shown = format!("{size:.*e}", digits - 1);
+    let (written, exponent) = shown.split_once('e')?;
+    let exponent: i32 = exponent.parse().ok()?;
+    let sign = if number < 0.0 { "-" } else { "" };
+    let count = i32::try_from(digits).ok()?;
+    Some(if exponent < -6 || exponent >= count {
+        let plus = if exponent < 0 { "" } else { "+" };
+        format!("{sign}{written}e{plus}{exponent}")
+    } else {
+        let written = written.replace('.', "");
+        match usize::try_from(exponent + 1) {
+            Ok(before) if before == digits => format!("{sign}{written}"),
+            Ok(before) if before > 0 => {
+                let (whole, rest) = written.split_at_checked(before)?;
+                format!("{sign}{whole}.{rest}")
+            }
+            _ => {
+                let zeros = "0".repeat(usize::try_from(-exponent - 1).ok()?);
+                format!("{sign}0.{zeros}{written}")
+            }
+        }
+    })
 }
 
 pub(super) fn builtin_member<'a>(object: &str, name: &str) -> Option<Value<'a>> {
@@ -786,6 +886,15 @@ fn array_of_length<'a>(args: &[Value<'a>]) -> Option<Value<'a>> {
     Value::array(vec![Value::Hole; whole(*length)])
 }
 
+/// What a built-in reads its first argument through.
+fn run_through<'a>(from: &Value<'a>) -> Option<Vec<Value<'a>>> {
+    match from {
+        // `args` and the caller's copy of its first value hold it, no name.
+        Value::Iterated(passing) if Rc::strong_count(passing) <= 2 => passing.current(),
+        from => from.iterated(),
+    }
+}
+
 /// `Array.from(from, by)` for an array, a text, or `{ length: 3 }`.
 fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
     // By reference: a clone would look like a second name for an iterator.
@@ -804,9 +913,7 @@ fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
                 .map(|at| held(&at.to_string()).map_or(Value::Undefined, |held| held.1.clone()))
                 .collect()
         }
-        // `args` and the caller's copy of its first value hold it, no name.
-        Value::Iterated(passing) if Rc::strong_count(passing) <= 2 => passing.current()?,
-        from => from.iterated()?,
+        from => run_through(from)?,
     };
     let by = match args.get(1) {
         None | Some(Value::Undefined) => return Value::array(items),
@@ -817,66 +924,6 @@ fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
         mapped.push(run.call(&by, vec![item, Value::Num(at as f64)])?);
     }
     Value::array(mapped)
-}
-
-/// `JSON.stringify` of plain data.
-fn json(value: &Value<'_>, out: &mut String) -> Option<()> {
-    budget::spend(1)?;
-    if out.len() > ITEM_LIMIT {
-        return None;
-    }
-    match value {
-        Value::Str(letters) => {
-            out.push('"');
-            for letter in letters.chars() {
-                match letter {
-                    '"' | '\\' => out.extend(['\\', letter]),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    letter if letter.is_ascii_control() && letter != '\u{7f}' => return None,
-                    letter => out.push(letter),
-                }
-            }
-            out.push('"');
-        }
-        Value::Num(number) if !number.is_finite() => out.push_str("null"),
-        Value::Null | Value::Bool(_) | Value::Num(_) => out.push_str(&value.to_text()?),
-        Value::Arr(items) => {
-            out.push('[');
-            for (at, item) in items.iter().enumerate() {
-                if at > 0 {
-                    out.push(',');
-                }
-                match item {
-                    Value::Undefined | Value::Hole => out.push_str("null"),
-                    item => json(item, out)?,
-                }
-            }
-            out.push(']');
-        }
-        Value::Obj(members) => {
-            out.push('{');
-            let mut first = true;
-            for (name, value) in listed(members) {
-                if name == "toJSON" {
-                    return None;
-                }
-                if matches!(value, Value::Undefined) {
-                    continue;
-                }
-                if !std::mem::take(&mut first) {
-                    out.push(',');
-                }
-                json(&text(name)?, out)?;
-                out.push(':');
-                json(value, out)?;
-            }
-            out.push('}');
-        }
-        _ => return None,
-    }
-    Some(())
 }
 
 /// `value instanceof Class` for a built-in class.
@@ -1057,12 +1104,12 @@ pub(super) fn call_builtin<'a>(
                 Some(rest) => (-1.0, rest),
                 None => (1.0, shown.strip_prefix('+').unwrap_or(shown)),
             };
-            if radix.is_none_or(|radix| radix == 16)
-                && (digits.starts_with("0x") || digits.starts_with("0X"))
-            {
-                return None;
-            }
-            let radix = radix.unwrap_or(10);
+            let hex = digits
+                .strip_prefix("0x")
+                .or_else(|| digits.strip_prefix("0X"))
+                .filter(|_| radix.is_none_or(|radix| radix == 16));
+            let radix = radix.unwrap_or(if hex.is_some() { 16 } else { 10 });
+            let digits = hex.unwrap_or(digits);
             let end = digits
                 .chars()
                 .position(|digit| !digit.is_digit(radix))
@@ -1123,6 +1170,17 @@ pub(super) fn call_builtin<'a>(
             }
         }
         "Boolean" => Some(Value::Bool(first.truthy())),
+        // A fraction, a missing value or most texts throw.
+        "BigInt" => match &first {
+            Value::Num(number) if number.fract() == 0.0 && number.abs() <= SAFE_INTEGER => {
+                format!("{number:.0}").parse().ok().map(Value::Big)
+            }
+            Value::Str(digits) if digits.bytes().all(|byte| byte.is_ascii_digit()) => {
+                digits.parse().ok().map(Value::Big)
+            }
+            Value::Big(_) => Some(first),
+            _ => None,
+        },
         "Array.isArray" => Some(Value::Bool(matches!(first, Value::Arr(_)))),
         "Object.keys" | "Object.values" | "Object.entries" => {
             let places: Vec<(String, Value<'a>)>;
@@ -1154,10 +1212,35 @@ pub(super) fn call_builtin<'a>(
             Value::Str(name) => Some(Value::Symbol(name.clone())),
             _ => None,
         },
-        "JSON.stringify" if args.len() == 1 && !matches!(first, Value::Undefined) => {
-            let mut out = String::new();
-            json(&first, &mut out)?;
-            text(out)
+        "JSON.stringify"
+            if !matches!(first, Value::Undefined)
+                && matches!(args.get(1), None | Some(Value::Undefined | Value::Null))
+                && args.len() <= 3 =>
+        {
+            text(json::stringified(&first, &json::indent(args.get(2))?)?)
+        }
+        "JSON.parse" if args.len() == 1 => match &first {
+            Value::Str(shown) => json::parsed(shown),
+            _ => None,
+        },
+        "Object.fromEntries" if args.len() == 1 => {
+            let mut members: Vec<(String, Value<'a>)> = Vec::new();
+            for entry in run_through(args.first()?)? {
+                let Value::Arr(pair) = &entry else {
+                    return None;
+                };
+                let part = |at: usize| pair.get(at).cloned().unwrap_or(Value::Undefined).filled();
+                let name = part(0).to_key()?;
+                if name == "__proto__" {
+                    return None;
+                }
+                budget::spend_names(members.len())?;
+                match members.iter_mut().find(|(known, _)| *known == name) {
+                    Some(slot) => slot.1 = part(1),
+                    None => members.push((name, part(1))),
+                }
+            }
+            Value::object(members)
         }
         "Object.freeze" => Some(first),
         "Object.create" if args.len() == 1 && matches!(first, Value::Null) => {

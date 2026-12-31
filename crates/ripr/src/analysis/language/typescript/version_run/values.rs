@@ -107,7 +107,7 @@ pub(super) enum Value<'a> {
 }
 
 /// The built-ins read by name; anything else unbound is not read.
-const BUILTINS: [&str; 83] = [
+const BUILTINS: [&str; 85] = [
     "Math",
     "Math.min",
     "Math.max",
@@ -181,6 +181,8 @@ const BUILTINS: [&str; 83] = [
     "Symbol.for",
     "JSON",
     "JSON.stringify",
+    "JSON.parse",
+    "Object.fromEntries",
     "WeakMap",
     "WeakSet",
     "TypeError",
@@ -586,12 +588,16 @@ impl<'a> Value<'a> {
                 let (Some(a_held), Some(b_held)) = (a.entries(), b.entries()) else {
                     return false;
                 };
+                // No equality looks at the order of the entries.
+                let is_apart = |entry: &(Self, Self), others: &[(Self, Self)]| {
+                    others.iter().all(|other| {
+                        entry.0.always_differs(&other.0) || entry.1.always_differs(&other.1)
+                    })
+                };
                 a.is_map != b.is_map
                     || a_held.len() != b_held.len()
-                    || a_held
-                        .iter()
-                        .zip(&b_held)
-                        .any(|(a, b)| a.0.always_differs(&b.0) || a.1.always_differs(&b.1))
+                    || a_held.iter().any(|entry| is_apart(entry, &b_held))
+                    || b_held.iter().any(|entry| is_apart(entry, &a_held))
             }
             (Value::Obj(a), Value::Obj(b)) => {
                 let absent = Value::Undefined;

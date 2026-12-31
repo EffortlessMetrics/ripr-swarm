@@ -5,7 +5,7 @@ use super::pattern::Pattern;
 use super::*;
 
 /// The value of `expression` as text, `None` when it is not read.
-fn read(expression: &str) -> Option<String> {
+pub(super) fn read(expression: &str) -> Option<String> {
     let source = format!("({expression});");
     parse_on_worker(Path::new("m.ts"), &source, |path, source, allocator| {
         let program = parsed(path, source, allocator)?;
@@ -122,7 +122,7 @@ fn a_place_without_a_value_or_an_array_two_names_hold_is_not_read() {
 }
 
 /// Every line is an expression and what it reads as.
-fn assert_values(cases: &str) {
+pub(super) fn assert_values(cases: &str) {
     let mut misses = Vec::new();
     for case in cases.lines().filter(|case| !case.trim().is_empty()) {
         let found = case
@@ -532,7 +532,6 @@ fn an_expression_outside_the_model_is_not_read() {
         "((keep) => keep().sort())(((xs) => () => xs)([2, 1]))",
         "\"a\".localeCompare(\"b\")",
         "(null).a",
-        "\"ab\".replace(/(a)/, \"$1\")",
         "\"a1b\".split(/(\\d)/)",
         "/a/g.test(\"a\")",
         "/(?<=a)/.test(\"a\")",
@@ -543,7 +542,6 @@ fn an_expression_outside_the_model_is_not_read() {
         "1n << 2n",
         "1n | 1",
         "~1n",
-        "parseInt(\"0x1f\", 16)",
         "parseInt(\"1\", 1)",
         "\"1\" == 1",
     ];
@@ -581,7 +579,13 @@ fn a_pattern_finds_what_javascript_finds() {
 }
 
 /// The reading of one edit: `@@` in `source` stands for `old`, then `new`.
-fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> Option<Unseen> {
+pub(super) fn unseen(
+    source: &str,
+    old: &str,
+    new: &str,
+    test: &str,
+    observed: &[&str],
+) -> Option<Unseen> {
     versions(None, (source, old, new), test, observed, |_, _| None)
 }
 
