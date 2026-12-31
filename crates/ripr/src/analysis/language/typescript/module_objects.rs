@@ -12,8 +12,9 @@ use std::path::Path;
 use oxc_ast::ast::{
     Argument, AssignmentExpression, AssignmentTarget, Class, ExportDefaultDeclaration,
     ExportDefaultDeclarationKind, ExportSpecifier, Expression, Function, FunctionBody,
-    IdentifierReference, ObjectExpression, ObjectProperty, ObjectPropertyKind, Program,
-    PropertyKind, Statement, StaticMemberExpression, TSTypeQuery, VariableDeclarator,
+    IdentifierReference, ImportDeclaration, ImportExpression, ObjectExpression, ObjectProperty,
+    ObjectPropertyKind, Program, PropertyKind, Statement, StaticMemberExpression, TSTypeQuery,
+    ThisExpression, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
@@ -181,6 +182,18 @@ fn objects_of(program: &Program<'_>, source: &str) -> ModuleObjects {
     objects
 }
 
+/// What may lead to any function of the file: the file itself, or an object
+/// whose other members are not followed.
+const LEADS_ANYWHERE: [&str; 7] = [
+    "require",
+    "module",
+    "exports",
+    "this",
+    "globalThis",
+    "eval",
+    "arguments",
+];
+
 /// The names that code reads, members included. A type names nothing that runs.
 #[derive(Default)]
 struct Reads(BTreeSet<String>);
@@ -196,6 +209,23 @@ impl<'a> Visit<'a> for Reads {
     }
 
     fn visit_ts_type_query(&mut self, _: &TSTypeQuery<'a>) {}
+
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        self.0.insert("this".to_string());
+    }
+
+    fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
+        self.0.insert("require".to_string());
+        walk::walk_import_expression(self, import);
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        // `this` is an object of the class, whose members are all read here.
+        let mut inside = Self::default();
+        walk::walk_class(&mut inside, class);
+        inside.0.remove("this");
+        self.0.extend(inside.0);
+    }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         let mut inside = Self::default();
@@ -219,6 +249,16 @@ impl Declared {
 }
 
 impl<'a> Visit<'a> for Declared {
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        // The file may import itself, or a file that calls it back:
+        // `self["run"](x)`.
+        for specifier in import.specifiers.iter().flatten() {
+            let mut reads = Reads::default();
+            reads.0.insert("require".to_string());
+            self.note(specifier.local().name.as_str(), reads);
+        }
+    }
+
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         if let Some(name) = &function.id {
             let mut reads = Reads::default();
@@ -285,7 +325,7 @@ impl Reader<'_> {
         let mut open: Vec<String> = reads.0.into_iter().collect();
         let mut seen = BTreeSet::new();
         while let Some(read) = open.pop() {
-            if read == name {
+            if read == name || LEADS_ANYWHERE.contains(&read.as_str()) {
                 return false;
             }
             if let Some(further) = self.declared.get(&read)
