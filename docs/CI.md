@@ -911,6 +911,12 @@ and single-platform CI was the root cause enabling both.
   mount a `ciopfs` directory and run the built test executable directly with
   `TMPDIR` pointing into it: `.cargo/config.toml` forces `TMPDIR=target` for
   every `cargo test`.
+- **Second build pass (#20633).** When the workspace test-binary build ends
+  with a nonzero or missing status, one more pass runs
+  `cargo test --workspace --no-run --jobs 2` under a 30-minute deadline,
+  reusing the artifacts the first pass finished. The first log and status are
+  uploaded as `windows-build-pass1.*`. If the second pass also fails, both
+  samples are still incomplete evidence.
 - **Real-ACL tests.** The three `doctor` cache probes and the xtask
   unreadable-subtree sweep need a real directory deny, which Git for Windows
   bash bypasses (it enables backup and restore privileges). The bash test steps
