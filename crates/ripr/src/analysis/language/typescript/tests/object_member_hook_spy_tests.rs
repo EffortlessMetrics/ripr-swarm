@@ -6,6 +6,8 @@ use super::*;
 const OWNER: &str = "export const def = {\n  code(a: number) {\n    return a + 2;\n  },\n  other(a: number) {\n    return a;\n  },\n};\n";
 const CHANGED_LINE: (usize, &str) = (3, "    return a + 2;");
 
+/// The finding names the method that a direct call credits, and else its object
+/// (#21708).
 fn finding(label: &str, test_source: &str) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/def.ts"), OWNER)?;
@@ -24,9 +26,9 @@ fn finding(label: &str, test_source: &str) -> Result<Finding, String> {
                 .probe
                 .owner
                 .as_ref()
-                .is_some_and(|owner| owner.0.ends_with("::def"))
+                .is_some_and(|owner| owner.0.ends_with("::def") || owner.0.ends_with("::code"))
         })
-        .ok_or_else(|| format!("{label}: expected a finding for `def`"))
+        .ok_or_else(|| format!("{label}: expected a finding for `def` or its `code`"))
 }
 
 fn class_of(label: &str, test_source: &str) -> Result<ExposureClass, String> {

@@ -12621,6 +12621,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// The line under classification is this deleted one, by its number in
     /// the old module. Set per line by the diff-owning driver.
     pub(crate) deleted_line: Option<usize>,
+    /// The owner that names the finding, when it is not the classified one: a
+    /// method of an object literal keeps the id of its constant (#21708).
+    pub(crate) identity_owner: Option<crate::domain::SymbolId>,
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
@@ -12802,6 +12805,7 @@ pub(crate) fn owner_line_context<'a>(
         single_line_replacement: false,
         versions: None,
         result_reading: std::sync::OnceLock::new(),
+        identity_owner: None,
         deleted_line: None,
         single_owner_replacement: false,
         changed_line_runs: None,
@@ -16805,7 +16809,12 @@ fn classify_resolved_owner_once(
         "probe",
         &id_path,
         "typescript_preview",
-        owner_sym.0.as_str(),
+        context
+            .identity_owner
+            .as_ref()
+            .unwrap_or(&owner_sym)
+            .0
+            .as_str(),
         &normalize_expression(line_text),
         1,
     );
