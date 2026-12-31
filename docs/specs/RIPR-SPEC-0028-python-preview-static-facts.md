@@ -3988,8 +3988,15 @@ every call was replaced is not such code: its calls are read in the tests
 at module level with no decorator, a name that pytest and unittest do not run
 by themselves (not `test...`, `setup...`, `teardown...`, `pytest_...`,
 `load_tests` or a name that starts with two underscores), and no other spelling
-anywhere in the file, comments and strings included. A file that reads its own
-names at run time (`globals()`, `locals()`, `vars()`, `dir()`, `exec`, `eval`,
+anywhere in the file, comments and strings included, except in the body of
+another such function: functions that only call each other, or one that calls
+itself, run no more than one nothing names. A default or a decorator is not
+part of a body, since it runs at import, and neither is a doctest example
+(a name after `>>>` on its line, on a `...` line, or on the line after a
+backslash that ends such a line), which `--doctest-modules` runs. A file that reads its
+own names at run time (`globals`, `exec`, `eval`, `locals`, `vars` and
+`dir` as a word of their own, called or not, so `os.mkdir()` and `tmp_dir` are not `dir()`
+while `look = vars` is a lookup;
 `sys.modules`, `inspect`, `__import__`, `import_module`, `__dict__`,
 `f_globals`, `__globals__`, `run_path`, `run_module`, a `.module` attribute, a
 star import, a module `__getattr__`, a `setattr` whose target is not read) has
