@@ -2672,7 +2672,8 @@ table is named by a variable or whose rows name values), that call is
 not established to reach the changed boundary: the finding fails closed to
 `weakly_exposed`, says why no call reaches the boundary, and names no missing
 discriminator, because the unread input may already sit on the boundary
-(#15287). When the calls the reader recognizes pass only expressions it does
+(#15287). A comment after an `if`, `elif` or `while` header is no part of the
+condition read here (#23458). When the calls the reader recognizes pass only expressions it does
 not evaluate (a constructor call such as `td(seconds=0.12)`, a function call,
 a dict display), no input is placed at the boundary either: the finding fails
 closed the same way, and its reason quotes one such call (#18095; a related
