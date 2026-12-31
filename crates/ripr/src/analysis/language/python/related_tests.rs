@@ -64,6 +64,8 @@ mod route_response;
 mod route_response_bindings;
 mod same_class_callers;
 mod test_local_shadow;
+
+mod method_entries;
 pub(super) use dunder_entries::{
     PythonClassFacts, apply_class_facts, operator_entry_in_text_with_factories, with_entry,
 };
@@ -1253,6 +1255,11 @@ fn own_class_or_module_helper_candidates<'a>(
             );
             (callers, true)
         };
+    let method_callers = if dunder_module_helper {
+        method_entries::method_entries(owner, owners, &callers)
+    } else {
+        Vec::new()
+    };
     let import_time_callers = if dunder_module_helper {
         import_time_calls::import_time_callers(owner, owners, &callers)
     } else {
@@ -1277,6 +1284,8 @@ fn own_class_or_module_helper_candidates<'a>(
         });
     }
     if dunder_module_helper {
+        let methods = method_entries::candidates(owner, method_callers, all_tests, owners, &found);
+        found.extend(methods);
         let routed = route_scope_handler_candidates(owner, owners, all_tests, &found);
         found.extend(routed);
         let imported =
@@ -1780,6 +1789,9 @@ fn helper_candidates_from_callers<'a>(
 #[derive(Default)]
 struct CallerScan<'a> {
     route_requests_only: bool,
+    /// The callers are methods, and a test is related only when it calls one
+    /// on a receiver of its class ([`method_entries`]).
+    bound_methods_only: bool,
     seen: std::collections::HashSet<(&'a Path, &'a str)>,
     found: Vec<HelperOwnerCallCandidate<'a>>,
 }
@@ -1814,6 +1826,7 @@ fn route_scope_handler_candidates<'a>(
     }
     let scan = CallerScan {
         route_requests_only: true,
+        bound_methods_only: false,
         seen: related
             .iter()
             .map(|candidate| {
@@ -1839,6 +1852,7 @@ fn push_candidates_from_callers<'a>(
     mut scan: CallerScan<'a>,
 ) -> CallerScan<'a> {
     let route_requests_only = scan.route_requests_only;
+    let bound_methods_only = scan.bound_methods_only;
     let CallerScan { seen, found, .. } = &mut scan;
     let token = crate::analysis::cancellation::current_token();
     for (caller, cross_module, via) in callers {
@@ -1854,6 +1868,8 @@ fn push_candidates_from_callers<'a>(
                     || related_test_relation(test, caller).is_some_and(|relation| {
                         relation.uses_oracle() || relation == PythonRelationKind::CliRunnerInvoke
                     }))
+                && (!bound_methods_only
+                    || same_class_callers::test_calls_method_entry(test, caller, owners))
         };
         let reached: Vec<&'a PythonTest> = if all_tests.len() >= PARALLEL_RELATION_MIN_TESTS {
             #[cfg(test)]
@@ -2042,8 +2058,9 @@ pub(super) fn cross_module_owner_binding<'o>(
 /// Top-level functions of other modules that bare-call an exact binding of
 /// the owner (#12955), in workspace order. The binding is a module-level
 /// import ([`cross_module_owner_binding`]) or one in the function's own body
-/// ([`calls_owner_through_local_import`], #19926). A method is not an entry: a test's
-/// bare call of its name is not shown to reach it. Empty unless the owner is a unique
+/// ([`calls_owner_through_local_import`], #19926). A method is not an entry
+/// here: a test's bare call of its name is not shown to reach it, so methods
+/// are read by [`method_entries`]. Empty unless the owner is a unique
 /// top-level function of its file.
 pub(super) fn cross_module_callers<'o>(
     owner: &PythonOwner,
@@ -2055,14 +2072,23 @@ pub(super) fn cross_module_callers<'o>(
     owners
         .iter()
         .filter(|caller| {
-            top_level_function(caller)
-                && (cross_module_owner_binding(caller, owner, owners).is_some_and(|local| {
-                    caller.module_callees.iter().any(|callee| callee == local)
-                }) || calls_owner_through_local_import(caller, owner)
-                    || cross_module_attribute_binding(caller, owner, owners)
-                        .is_some_and(|spelled| caller.module_attribute_callees.contains(&spelled)))
+            top_level_function(caller) && calls_owner_from_other_module(caller, owner, owners)
         })
         .collect()
+}
+
+/// Whether `caller`, in another module, calls the owner through an exact
+/// binding of it or of its module.
+fn calls_owner_from_other_module(
+    caller: &PythonOwner,
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
+    cross_module_owner_binding(caller, owner, owners)
+        .is_some_and(|local| caller.module_callees.iter().any(|callee| callee == local))
+        || calls_owner_through_local_import(caller, owner)
+        || cross_module_attribute_binding(caller, owner, owners)
+            .is_some_and(|spelled| caller.module_attribute_callees.contains(&spelled))
 }
 
 /// Whether `caller`, in another file, calls the owner through a `from <owner
@@ -2133,6 +2159,7 @@ pub(super) fn cross_module_attribute_binding(
 /// [`helper_owner_call_candidates`] follows, so none of them were (#12955).
 pub(super) fn cross_module_callers_exceed_cap(owner: &PythonOwner, owners: &[PythonOwner]) -> bool {
     cross_module_callers(owner, owners).len() > MAX_CROSS_MODULE_CALLERS
+        || method_entries::other_module_methods(owner, owners).len() > MAX_CROSS_MODULE_CALLERS
 }
 
 fn package_init_source_for_module<'a>(

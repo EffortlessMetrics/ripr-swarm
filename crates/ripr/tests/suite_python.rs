@@ -80,6 +80,8 @@ mod python_installed_package_cross_project;
 mod python_installed_package_path_rival;
 #[path = "python_length_repair_loop.rs"]
 mod python_length_repair_loop;
+#[path = "python_method_entries.rs"]
+mod python_method_entries;
 #[path = "python_missing_branch_input.rs"]
 mod python_missing_branch_input;
 #[path = "python_module_stand_in.rs"]
