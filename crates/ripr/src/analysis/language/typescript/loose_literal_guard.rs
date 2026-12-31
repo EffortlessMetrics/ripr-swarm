@@ -333,7 +333,7 @@ fn has_quoted_index(tokens: &[&str]) -> bool {
 /// Masked code split into words (identifiers, keywords, number literals),
 /// the operators this guard compares, and single punctuation characters.
 fn code_tokens(masked: &str) -> Vec<&str> {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mut tokens = Vec::new();
     let mut rest = masked;
     loop {
@@ -391,7 +391,7 @@ fn assigned_value(line: &str) -> Option<(&str, &str)> {
         !text.is_empty()
             && text
                 .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
             && !text.starts_with(|c: char| c.is_ascii_digit())
     };
     for keyword in ["const ", "let ", "var "] {
@@ -470,7 +470,7 @@ fn is_always_a_string(value: &str) -> bool {
                     return false;
                 }
             }
-            c if c.is_alphanumeric() || matches!(c, '_' | '$' | '.') => {
+            c if crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.') => {
                 if operand_is_literal {
                     return false;
                 }

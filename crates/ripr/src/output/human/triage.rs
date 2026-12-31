@@ -2211,6 +2211,7 @@ fn hidden_finding_reason(finding: &Finding) -> String {
     // limit text as its hover, MCP and full CLI explanation (#11821).
     let limit_reason = finding
         .static_limit_kind
+        .filter(|_| !crate::output::next_step::partial_reach_search(finding))
         .map(|kind| kind.describe_for_family(&finding.probe.family));
     let reason: &str = limit_reason
         .as_deref()

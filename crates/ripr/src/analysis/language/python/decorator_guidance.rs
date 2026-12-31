@@ -9,6 +9,7 @@
 
 use super::PythonOwner;
 use super::module_constants::ModuleBindingFacts;
+use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Expr, Stmt};
 
 /// Pydantic v2 (`field_validator`, `model_validator`) and v1 (`validator`,
@@ -190,6 +191,8 @@ pub(super) fn decorator_guidance(
         Some(crate::domain::PYTHON_REQUEST_EXEMPTION_LIMIT)
     } else if is_request_guard(decorator) {
         Some(crate::domain::PYTHON_REQUEST_GUARD_LIMIT)
+    } else if last_segment(decorator) == "property" && owner.owner_kind == Some(OwnerKind::Method) {
+        Some(crate::domain::PYTHON_PROPERTY_LIMIT)
     } else {
         None
     }
