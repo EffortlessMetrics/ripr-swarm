@@ -18,9 +18,7 @@
 
 use super::bool_oracle::count_bindings;
 use super::module_constants::visit_exprs_in_statements;
-use super::related_tests::{
-    PythonRelatedCandidate, owner_class_locals, owner_defining_modules_for,
-};
+use super::related_tests::{PythonRelatedCandidate, import_binds_owner, owner_class_locals};
 use super::source_facts::parse_module_result;
 use super::{PythonFramework, PythonOwner, PythonTest};
 use crate::domain::{OracleStrength, OwnerKind, ProbeFamily, RelatedTest};
@@ -633,7 +631,6 @@ fn binding_of_owner_result(
     {
         return None;
     }
-    let owner_modules = owner_defining_modules_for(owner, &test.file);
     let mut class_imports = test
         .imports
         .iter()
@@ -644,7 +641,7 @@ fn binding_of_owner_result(
     // Imported under its own name, which the rebinding check above covers:
     // `from fx.core import Req as R` then a module-level `R = Other` would not
     // show as a rebinding of `Req`.
-    if class_import.alias != class || !owner_modules.contains(&class_import.source_module) {
+    if class_import.alias != class || !import_binds_owner(class_import, owner, &test.file) {
         return None;
     }
     let class_locals: Vec<String> = owner_class_locals(test, owner, class)

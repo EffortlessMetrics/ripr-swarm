@@ -96,6 +96,8 @@ mod python_operand_activation;
 mod python_other_behavior_assertion;
 #[path = "python_owner_substituted.rs"]
 mod python_owner_substituted;
+#[path = "python_package_import.rs"]
+mod python_package_import;
 #[path = "python_parse_nesting.rs"]
 mod python_parse_nesting;
 #[path = "python_patch_of_another_function.rs"]

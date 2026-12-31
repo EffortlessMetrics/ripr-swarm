@@ -1447,7 +1447,8 @@ fn test_bindings_intact(
         && test.imports.iter().any(|import| {
             import.imported == owner.name
                 && import.alias == owner.name
-                && owner_modules.contains(&import.source_module)
+                && (owner_modules.contains(&import.source_module)
+                    || matches!(expected_kind, ClassKind::Builtin))
                 && import_source_module_matches_owner(import, owner, &test.file)
                 && match expected_kind {
                     // A local class is the owner module's own definition.

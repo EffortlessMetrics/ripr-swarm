@@ -5620,6 +5620,18 @@ pub(super) fn import_source_module_matches_owner(
     names_owner_module && module_name_identifies_owner_for(owner, &import.source_module, test_file)
 }
 
+/// Whether `import` binds the owner (or its class) itself: `from` the module
+/// that defines it, or `from` a package or module that re-exports it under its
+/// own name (`from .m import Cap` in `__init__.py`).
+pub(super) fn import_binds_owner(
+    import: &PythonImport,
+    owner: &PythonOwner,
+    test_file: &Path,
+) -> bool {
+    owner_defining_modules_for(owner, test_file).contains(&import.source_module)
+        || import_source_module_matches_owner(import, owner, test_file)
+}
+
 /// Identity index over the parsed tests: a related test is joined back to its
 /// source facts by `(file, name)`. Built once per finding so the join is a hash
 /// lookup rather than a scan of every test per related test (which made a

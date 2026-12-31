@@ -449,6 +449,9 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
     // module is imported by; the changed method of the same file does.
     stand_in.ambiguous_src_modules = owner.ambiguous_src_modules.clone();
     stand_in.test_local_shadows = owner.test_local_shadows.clone();
+    // The stand-in is called by the class name, so the packages that hand the
+    // class on (`from .m import Cap` in `__init__.py`) are its re-exports.
+    stand_in.reexport_modules = owner.class_reexport_modules.clone();
     for candidate in strong_candidates {
         let test = candidate.test;
         // Code the test runs under (a conftest, its module's top level, a
