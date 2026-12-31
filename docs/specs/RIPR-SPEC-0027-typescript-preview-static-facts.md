@@ -1289,9 +1289,10 @@ boundary without changing the guards (#4104 E):
     plain `describe`; the callback takes no parameter (an AVA assertion may
     take its context). Before it there are only inert `const` / `let`
     declarations, owner calls with literal arguments that provably stay out of
-    the guard, and value checks of such calls against literals (`toBe`,
+    the guard, value checks of such calls against literals (`toBe`,
     `toEqual`, `toStrictEqual`, `assert.equal`, `strictEqual`, `deepEqual`,
-    `deepStrictEqual`). Anywhere in the test file, `expect` is only called or
+    `deepStrictEqual`), and error assertions that enter the guard and pass on
+    at least one of the old and new errors. Anywhere in the test file, `expect` is only called or
     used to build a matcher argument (`expect.any` and its kin), so there is
     no `expect.extend` or `expect.assertions`; no import renames `expect` or
     a hook; and every `beforeEach`, `beforeAll`, `afterEach`, `afterAll`,

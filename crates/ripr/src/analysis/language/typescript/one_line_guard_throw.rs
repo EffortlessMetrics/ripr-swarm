@@ -222,6 +222,22 @@ pub(crate) fn entry_is_witnessed(
         };
         let receivers =
             unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        // Jest is proven only by its own `expect` import.
+        let jest = test.imports_in_file.iter().any(|import| {
+            import.source == "@jest/globals"
+                && !import.namespace
+                && import.local == "expect"
+                && import.imported.as_deref() == Some("expect")
+        });
+        // Whether `payload` passes on the old and on the new error.
+        let passes = |payload: &TypeScriptErrorPayload| {
+            assertion_passes(&original.file, payload, &old, jest).zip(assertion_passes(
+                &original.file,
+                payload,
+                &new,
+                jest,
+            ))
+        };
         test.assertions
             .iter()
             .filter(|assertion| {
@@ -235,75 +251,101 @@ pub(crate) fn entry_is_witnessed(
                     assertion.observed_expression.as_deref()?,
                 ))
             })
-            .filter(|(_, payload, observed)| {
-                // A call that is not wrapped in a function throws before the
-                // matcher runs, and an `async` one only rejects.
-                let observed = observed.trim_start();
-                if expects_rejection(payload.kind) {
-                    observed.starts_with("async")
-                } else {
-                    observed.starts_with("()")
-                }
-            })
+            .filter(|(_, payload, observed)| wrapped(payload.kind, observed))
             .filter(|(_, payload, _)| {
-                let jest = test.imports_in_file.iter().any(|import| {
-                    import.source == "@jest/globals"
-                        && !import.namespace
-                        && import.local == "expect"
-                        && import.imported.as_deref() == Some("expect")
-                });
-                let old = assertion_passes(&original.file, payload, &old, jest);
-                let new = assertion_passes(&original.file, payload, &new, jest);
-                matches!((old, new), (Some(old), Some(new)) if old != new)
+                matches!(passes(payload), Some((old, new)) if old != new)
             })
             .any(|(assertion, payload, observed)| {
                 names.iter().any(|name| {
-                    !local_identifier_declared_in_test_body(&test.body_text, name)
-                        && sole_owner_call(observed, name, &receivers).is_some_and(|arguments| {
-                            let entering = CallInputs {
-                                owner_source: source,
-                                params: &params,
-                                defaults: &defaults,
-                                options: &options,
-                                arguments: &arguments,
-                                test_file: &test.file,
-                            };
-                            // An earlier owner call of this test is harmless
-                            // only when it provably stays out of the arm.
-                            let stays_out = |call: &str| {
-                                sole_owner_call(call, name, &receivers).is_some_and(|arguments| {
-                                    let inputs = CallInputs {
-                                        arguments: &arguments,
-                                        ..entering
-                                    };
-                                    arguments.iter().all(|argument| {
-                                        is_literal_argument(&original.file, argument)
-                                    }) && call_excludes_arm(&inputs, &conditions)
-                                })
-                            };
+                    if local_identifier_declared_in_test_body(&test.body_text, name) {
+                        return false;
+                    }
+                    // The literal arguments of the one owner call in `call`.
+                    let literal_call = |call: &str| {
+                        sole_owner_call(call, name, &receivers).filter(|arguments| {
                             arguments
                                 .iter()
                                 .all(|argument| is_literal_argument(&original.file, argument))
-                                && needs
-                                    .iter()
-                                    .all(|need| need.holds(&original.file, &arguments))
-                                && call_enters_arm(&entering, &conditions)
-                                && exits.iter().all(|exit| call_excludes_arm(&entering, exit))
-                                // Last, because it parses the whole test file.
-                                && assertion_runs(
-                                    root,
-                                    test,
-                                    assertion.line,
-                                    observed,
-                                    payload.kind,
-                                )
-                                .is_some_and(|earlier| earlier.iter().all(|call| stays_out(call)))
                         })
+                    };
+                    let template = CallInputs {
+                        owner_source: source,
+                        params: &params,
+                        defaults: &defaults,
+                        options: &options,
+                        arguments: &[],
+                        test_file: &test.file,
+                    };
+                    let enters = |call: &str| {
+                        literal_call(call).is_some_and(|arguments| {
+                            let inputs = CallInputs {
+                                arguments: &arguments,
+                                ..template
+                            };
+                            needs
+                                .iter()
+                                .all(|need| need.holds(&original.file, &arguments))
+                                && call_enters_arm(&inputs, &conditions)
+                                && exits.iter().all(|exit| call_excludes_arm(&inputs, exit))
+                        })
+                    };
+                    // An earlier statement leaves the test to reach this
+                    // assertion: an owner call that stays out of the arm, or
+                    // an error assertion that enters it and does not fail on
+                    // both versions.
+                    let holds = |earlier: &Earlier| match earlier {
+                        Earlier::Call(call) => literal_call(call).is_some_and(|arguments| {
+                            let inputs = CallInputs {
+                                arguments: &arguments,
+                                ..template
+                            };
+                            call_excludes_arm(&inputs, &conditions)
+                        }),
+                        Earlier::Pin(start) => test.assertions.iter().any(|earlier| {
+                            earlier.observed_start == Some(*start)
+                                && earlier.observed_expression.as_deref().is_some_and(|observed| {
+                                    earlier.error_payload.as_ref().is_some_and(|payload| {
+                                        wrapped(payload.kind, observed)
+                                            && matches!(
+                                                passes(payload),
+                                                Some((true, _) | (_, true))
+                                            )
+                                            && enters(observed)
+                                    })
+                                })
+                        }),
+                    };
+                    enters(observed)
+                        // Last, because it parses the whole test file.
+                        && assertion
+                            .observed_start
+                            .and_then(|start| assertion_runs(root, test, start, payload.kind))
+                            .is_some_and(|earlier| earlier.iter().all(holds))
                 })
             })
             // Last, because it parses the whole test file.
             && !rebinds_any(root, &test.file, &classes, &[])
     })
+}
+
+/// Whether `observed` is a function the matcher runs itself: a call that is
+/// not wrapped throws before the matcher runs, and an `async` one only
+/// rejects.
+fn wrapped(kind: TypeScriptErrorPayloadKind, observed: &str) -> bool {
+    let observed = observed.trim_start();
+    if expects_rejection(kind) {
+        observed.starts_with("async")
+    } else {
+        observed.starts_with("()")
+    }
+}
+
+/// What stands before the witnessing assertion and must be shown harmless.
+enum Earlier {
+    /// A call, bare or inside a value check.
+    Call(String),
+    /// An error assertion whose actual argument starts at this byte.
+    Pin(u32),
 }
 
 fn expects_rejection(kind: TypeScriptErrorPayloadKind) -> bool {
@@ -709,27 +751,25 @@ fn expect_root<'p, 'a>(call: &'p CallExpression<'a>) -> Option<&'p CallExpressio
     }
 }
 
-/// Whether the assertion on `line`, observing `observed`, is one the runner
+/// Whether the assertion whose actual argument starts at byte `start` is one the runner
 /// reaches and reads with its own matcher: a direct statement of a plain
 /// test callback, in a file nothing tampers with ([`Tampers`]). Before it
-/// stand only inert declarations, calls, and value checks of calls, and those
-/// calls are returned for the caller to prove they stay out of the guard. The
+/// stand only inert declarations, calls, value checks of calls and error
+/// assertions, and those are returned for the caller to prove harmless. The
 /// callback takes no parameter, except the context of an AVA assertion
 /// (`t.throws`), which these statements cannot skip with. `None` for every
 /// other shape (#23033).
 fn assertion_runs(
     root: &Path,
     test: &TypeScriptTest,
-    line: usize,
-    observed: &str,
+    start: u32,
     kind: TypeScriptErrorPayloadKind,
-) -> Option<Vec<String>> {
+) -> Option<Vec<Earlier>> {
     let source = crate::analysis::committed_source::read_source_bytes(root, &test.file)
         .ok()
         .flatten()
         .and_then(super::decode_source_bytes)?;
     let test_line = test.line;
-    let observed = observed.trim().to_string();
     let ava = matches!(
         kind,
         TypeScriptErrorPayloadKind::AvaThrowsObject
@@ -774,11 +814,11 @@ fn assertion_runs(
         let mut names = Vec::new();
         for statement in &body.statements {
             let span = statement.span();
-            let here = (line_of(span.start)..=line_of(span.end)).contains(&line);
             if let Some(call) = statement_call(statement) {
                 let expected = expect_root(call);
                 let asserting = expected.unwrap_or(call);
-                if here && first_argument(asserting).map(str::trim) == Some(observed.as_str()) {
+                let actual_start = asserting.arguments.first().map(|argument| argument.span().start);
+                if actual_start == Some(start) {
                     let own = expected.is_some()
                         || match &call.callee {
                             Expression::Identifier(callee) => {
@@ -794,6 +834,29 @@ fn assertion_runs(
                         };
                     return own.then_some(earlier);
                 }
+                let pin = match &call.callee {
+                    Expression::StaticMemberExpression(member) if expected.is_some() => {
+                        // `.not` would read the payload the other way round.
+                        matches!(member.property.name.as_str(), "toThrow" | "toThrowError")
+                            && matches!(&member.object, Expression::CallExpression(_))
+                            || matches!(member.property.name.as_str(), "toThrow" | "toThrowError")
+                                && matches!(&member.object, Expression::StaticMemberExpression(rejects)
+                                    if rejects.property.name == "rejects")
+                    }
+                    Expression::StaticMemberExpression(member) => {
+                        matches!(member.property.name.as_str(), "throws" | "rejects")
+                            && matches!(&member.object, Expression::Identifier(object)
+                                if object.name == "assert" || context == Some(object.name.as_str()))
+                    }
+                    Expression::Identifier(callee) => {
+                        matches!(callee.name.as_str(), "throws" | "rejects")
+                    }
+                    _ => false,
+                };
+                if pin {
+                    earlier.push(Earlier::Pin(actual_start?));
+                    continue;
+                }
                 match (expected, &call.callee) {
                     // `expect(price("a")).toBe(1)`
                     (Some(actual), Expression::StaticMemberExpression(matcher))
@@ -805,7 +868,7 @@ fn assertion_runs(
                                     .is_some_and(|value| is_inert(value, Inert::Literal))
                             }) =>
                     {
-                        earlier.push(first_argument(actual)?.to_string());
+                        earlier.push(Earlier::Call(first_argument(actual)?.to_string()));
                     }
                     // `assert.strictEqual(price("a"), 1)`
                     (None, Expression::StaticMemberExpression(member))
@@ -817,9 +880,9 @@ fn assertion_runs(
                                     .is_some_and(|value| is_inert(value, Inert::Literal))
                             }) =>
                     {
-                        earlier.push(first_argument(call)?.to_string());
+                        earlier.push(Earlier::Call(first_argument(call)?.to_string()));
                     }
-                    (None, _) => earlier.push(text(call.span)?.to_string()),
+                    (None, _) => earlier.push(Earlier::Call(text(call.span)?.to_string())),
                     _ => return None,
                 }
                 continue;

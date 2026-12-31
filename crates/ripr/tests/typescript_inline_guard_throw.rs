@@ -811,6 +811,9 @@ fn inline_guarded_throw_needs_an_assertion_that_runs() -> Result<(), Box<dyn Err
         format!("guard('constructor'); {RUNS}"),
         format!("expect(guard('constructor')).toBe('a'); {RUNS}"),
         format!("JSON.parse('{{'); {RUNS}"),
+        format!(r#"expect(() => guard("constructor")).toThrow("zz"); {RUNS}"#),
+        format!(r#"expect(() => guard("a")).toThrow(/^no$/); {RUNS}"#),
+        format!(r#"expect(() => guard("constructor")).not.toThrow("zz"); {RUNS}"#),
         // What can skip the test or replace the matcher, anywhere in the file.
         format!(
             "{RUNS} }}); expect.extend({{ toThrow() {{ return {{ pass: true, message: () => '' }}; }} }}); test('u', () => {{"
@@ -825,6 +828,7 @@ fn inline_guarded_throw_needs_an_assertion_that_runs() -> Result<(), Box<dyn Err
     let run = [
         RUNS.to_string(),
         format!("guard('a'); const k = 1; {RUNS}"),
+        format!(r#"expect(() => guard("constructor")).toThrow(Error); {RUNS}"#),
         format!("expect(guard('a')).toBe('a'); {RUNS}"),
         format!("assert.strictEqual(guard('a'), 'a'); {RUNS}"),
         format!("{RUNS} expect(guard('a')).toBe('a');"),
