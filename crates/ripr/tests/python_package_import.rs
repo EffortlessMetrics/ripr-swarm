@@ -97,7 +97,15 @@ const HELPER: &str =
     "def _next(n):\n    return n + 1\n\n\ndef total(n):\n    return _next(n) * 2\n";
 
 /// (case, source, edit, imported name, test body)
-const CASES: [(&str, &str, (&str, &str), &str, &str); 5] = [
+type Case = (
+    &'static str,
+    &'static str,
+    (&'static str, &'static str),
+    &'static str,
+    &'static str,
+);
+
+const CASES: [Case; 5] = [
     (
         "boundary in a function",
         OVER,
@@ -142,12 +150,7 @@ const PLACES: [(&str, &str); 3] = [
     ("libs/pkg0/pkg0", "libs/pkg0/tests/test_m.py"),
 ];
 
-fn read(
-    case: (&str, &str, (&str, &str), &str, &str),
-    place: (&str, &str),
-    init: &str,
-    from: &str,
-) -> Result<Vec<String>, String> {
+fn read(case: Case, place: (&str, &str), init: &str, from: &str) -> Result<Vec<String>, String> {
     let (_, source, edit, name, body) = case;
     let owner = format!("{}/m.py", place.0);
     let package = format!("{}/__init__.py", place.0);
