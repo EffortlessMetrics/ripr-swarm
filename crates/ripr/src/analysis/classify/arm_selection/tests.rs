@@ -365,22 +365,18 @@ index 1111111..2222222 100644
         "merging a neighbour arm must not count as a sole-line match edit"
     );
     let counterpart = changed.replaced_line_counterpart(error_path.location.line);
-    let selector_probe = error_path_selector_probe(error_path, owner, counterpart, Some(&changed))
-        .ok_or("error_path_selector_probe returned None")?;
-    let selector = ArmSelector::establish_with_diff(&selector_probe, owner, Some(&changed))
-        .ok_or("ArmSelector::establish returned None")?;
     assert!(
-        !selector.pattern_only_edit_shares_fallback_error(),
-        "shared fallback credit applies only on a sole-line match hunk"
+        error_path_selector_probe(error_path, owner, counterpart, Some(&changed)).is_none(),
+        "merging two arms must not build a pattern-only selector"
     );
     Ok(())
 }
 
 #[test]
 fn binding_pattern_fallback_terminates_shared_error_scan() -> Result<(), String> {
-    let body = "enum E { Bad }\nfn f(s: &str) -> Result<(), E> {\n    match s {\n        \"b\" | \"c\" => Err(E::Bad),\n        _other => Err(E::Bad),\n    }\n}";
+    let body = "fn f(s: &str) -> Result<(), E> {\n    match s {\n        \"b\" | \"c\" => Err(E::Bad),\n        _other => Err(E::Bad),\n    }\n}";
     let owner = self::owner(body, "f");
-    let mut probe = arm_probe("\"b\" | \"c\" =>", 4);
+    let mut probe = arm_probe("\"b\" | \"c\" =>", 3);
     probe.before = Some("\"b\" =>".to_string());
     let selector =
         ArmSelector::establish(&probe, &owner).ok_or("ArmSelector::establish returned None")?;
