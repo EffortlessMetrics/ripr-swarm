@@ -390,3 +390,11 @@ fn text_after_an_operand_is_no_operand() -> Result<(), String> {
     )?);
     Ok(())
 }
+
+#[test]
+fn a_constant_is_not_another_variant() {
+    for (right, another) in [("T::Low", true), ("T::High", false), ("T::LOW", false)] {
+        let [left, right] = ["T::High", right].map(|path| Operand::Path(path.to_string()));
+        assert_eq!(left.is_another_variant(&right), another);
+    }
+}
