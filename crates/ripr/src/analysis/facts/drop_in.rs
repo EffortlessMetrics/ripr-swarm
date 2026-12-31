@@ -204,27 +204,6 @@ pub(crate) fn macro_use_exports_key(krate: &str) -> Option<String> {
 
 const MACRO_USE_EXPORTS_SUFFIX: &str = "::<macro_use exports>";
 
-/// Whether a locked version of `krate` from `table` is present and satisfies
-/// every manifest requirement. A crate with no row in `table` is unaudited.
-fn version_locked_in(
-    table: &[(&str, &str, &[&str])],
-    directory: &Path,
-    krate: &str,
-    requirements: &[String],
-) -> bool {
-    table
-        .iter()
-        .find(|(name, _, _)| *name == krate)
-        .is_some_and(|(_, lock_name, versions)| {
-            crate::analysis::workspace::locked_audited_version(directory, lock_name, versions)
-                .is_some_and(|locked| {
-                    requirements
-                        .iter()
-                        .all(|requirement| requirement::satisfies(requirement, &locked))
-                })
-        })
-}
-
 /// Whether every locked version of `krate` is in [`AUDITED_MACRO_USE_VERSIONS`]
 /// and one of them satisfies every manifest requirement. Two majors locked
 /// side by side (`thiserror` 1 and 2) are both audited or neither counts.
