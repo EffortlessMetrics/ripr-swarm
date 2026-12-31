@@ -114,6 +114,8 @@ mod invisible_change_let_bound_argument;
 mod invisible_change_prose_mentions;
 #[path = "invisible_change_repeated_local_argument.rs"]
 mod invisible_change_repeated_local_argument;
+#[path = "issue_22209_same_variant_routes.rs"]
+mod issue_22209_same_variant_routes;
 #[path = "iterator_adaptor_propagation.rs"]
 mod iterator_adaptor_propagation;
 #[path = "iterator_call_credit.rs"]
