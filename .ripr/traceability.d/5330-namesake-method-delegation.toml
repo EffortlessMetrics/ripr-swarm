@@ -11,6 +11,12 @@ tests = [
   "crates/ripr/tests/namesake_method_delegation.rs::another_types_method_of_the_name_is_not_the_delegation",
   "crates/ripr/tests/namesake_method_delegation.rs::a_factory_that_does_not_establish_the_type_relates_nothing",
   "crates/ripr/tests/namesake_method_delegation.rs::an_ambiguous_delegation_relates_nothing",
+  "crates/ripr/tests/namesake_method_delegation.rs::a_call_the_method_may_never_make_relates_nothing",
+  "crates/ripr/tests/namesake_method_delegation.rs::a_delegation_that_may_not_run_is_related_and_unknown",
+  "crates/ripr/tests/namesake_method_delegation.rs::a_may_not_run_delegation_without_an_assertion_is_not_reachable_unrevealed",
+  "crates/ripr/tests/namesake_method_delegation.rs::every_probe_family_behind_a_may_not_run_delegation_is_unknown",
+  "crates/ripr/tests/namesake_method_delegation.rs::another_reaching_test_reads_as_without_a_may_not_run_delegation",
+  "crates/ripr/tests/namesake_method_delegation.rs::an_argument_that_cannot_leave_the_method_is_a_plain_delegation",
 ]
 code = [
   "crates/ripr/src/analysis/classify/helper_transfer/qualified_hop.rs::namesake_method_delegation",

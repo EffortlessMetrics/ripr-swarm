@@ -103,6 +103,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #5330: the related tests reach the owner only through the method that
     /// delegates to it under its own name. That edge is reach only.
     pub namesake_delegation_only_reach: bool,
+    /// That method can leave by a `?` or `return` before the call, so reach
+    /// of the owner is not established (#23461).
+    pub namesake_delegation_may_not_run: bool,
     /// #12040: the changed line is, or declares a constant named by, a
     /// same-file compile-time assertion. Selects the `compile_time_invariant`
     /// stop reason and withholds a ruled-out reach (`no_static_path`) as
@@ -293,6 +296,7 @@ impl<'a> ProbeContext<'a> {
             owner_may_be_swapped: false,
             generic_dispatch_only_reach: false,
             namesake_delegation_only_reach: false,
+            namesake_delegation_may_not_run: false,
             compile_time_guarded: false,
             in_compile_error: false,
             unary_tail: None,

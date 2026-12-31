@@ -438,12 +438,13 @@ fn classify_with_owner(
     // does, the finding is the one without the edge, so a test that enters
     // through it never lends its assertions to theirs.
     let mut namesake_delegation_only_reach = false;
+    let mut namesake_delegation_may_not_run = false;
     if let Some(owner) = owner_fn
         && !polled
             .related
             .iter()
             .any(|(_, reason)| reason.establishes_reach(true))
-        && let Some(chain) = resolved_chain.as_ref().and_then(|chain| {
+        && let Some((chain, may_not_run)) = resolved_chain.as_ref().and_then(|chain| {
             super::classify::namesake_delegation_chain(chain, owner, index, workspace_complete)
         })
     {
@@ -464,6 +465,7 @@ fn classify_with_owner(
             .any(|(_, reason)| *reason == RelationReason::HelperOwnerCall)
         {
             namesake_delegation_only_reach = true;
+            namesake_delegation_may_not_run = may_not_run;
             resolved_chain = Some(chain);
             polled = delegated;
         }
@@ -835,6 +837,7 @@ fn classify_with_owner(
     context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;
     context.namesake_delegation_only_reach = namesake_delegation_only_reach;
+    context.namesake_delegation_may_not_run = namesake_delegation_may_not_run;
     context.helper_value_only = helper_value_only;
     context.const_readers = const_readers;
     context.const_flow = const_flow;
@@ -1269,6 +1272,7 @@ fn classify_with_owner(
                 evidence.can_cite_row(&flow.test, &flow.file, flow.line, &flow.assertion)
             });
         context.arm_value_flow = changed_file
+            .filter(|_| !context.namesake_delegation_may_not_run)
             .and_then(|changed| {
                 let tests: Vec<&TestSummary> = context
                     .related_tests
