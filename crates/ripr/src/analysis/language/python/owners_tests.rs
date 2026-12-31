@@ -1549,6 +1549,11 @@ pub(super) fn collect_tests_from_statements(
                 } else {
                     Vec::new()
                 };
+                let parametrized_unread = super::parametrize::parametrized_unread(
+                    &function.decorator_list,
+                    &direct_parametrized,
+                    parametrize_scope,
+                );
                 let fixtures: Vec<String> = fixture_parameter_names(&function.args, framework)
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
@@ -1691,6 +1696,7 @@ pub(super) fn collect_tests_from_statements(
                     unsettled_indirect,
                     parametrize_argnames,
                     parametrized_constructions,
+                    parametrized_unread,
                     parametrized: is_parametrized(&function.decorator_list)
                         || super::parametrize::applies_parametrize(
                             &function.decorator_list,
@@ -1762,6 +1768,11 @@ pub(super) fn collect_tests_from_statements(
                 } else {
                     Vec::new()
                 };
+                let parametrized_unread = super::parametrize::parametrized_unread(
+                    &function.decorator_list,
+                    &direct_parametrized,
+                    parametrize_scope,
+                );
                 let fixtures: Vec<String> = fixture_parameter_names(&function.args, framework)
                     .into_iter()
                     .filter(|name| !generated_inputs.contains(name))
@@ -1900,6 +1911,7 @@ pub(super) fn collect_tests_from_statements(
                     unsettled_indirect,
                     parametrize_argnames,
                     parametrized_constructions,
+                    parametrized_unread,
                     parametrized: is_parametrized(&function.decorator_list)
                         || super::parametrize::applies_parametrize(
                             &function.decorator_list,

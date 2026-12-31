@@ -1819,6 +1819,12 @@ stays too when the class reads a name that the file hands the changed class to:
 `REGISTRY["c"] = NoOption("q")`, `REGISTRY.append(NoOption)`, or a decorator,
 `__init_subclass__` or constructor that writes to `REGISTRY`. A module name bound
 to an empty table (`REGISTRY = {}`) counts as well, since another file may fill it.
+A parametrize table counts as literals only when every row can be read and holds
+literals: `[SHARED]` may be an object of the changed class. The credit stays,
+too, when running the other class's method may run code of another file, which is
+not read: a name that an import from outside the standard library binds, used by
+the method, by what it calls in its class or file, by a dunder method or by a
+decorator or metaclass; and when the file writes the method as an attribute.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or

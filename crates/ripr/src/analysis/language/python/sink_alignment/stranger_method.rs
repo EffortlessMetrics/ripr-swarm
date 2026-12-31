@@ -19,7 +19,8 @@
 //! - in the owner's file, the other class is a plain top-level class that does
 //!   not descend from the changed one, and neither its body nor its bases lead
 //!   to the changed class, to a table the file puts it in, or hand the call on
-//!   to an object they were given;
+//!   to an object they were given; nor does the method run code of another
+//!   file ([`way_out`]);
 //! - in the test, every use of the method's name runs on such a class, the
 //!   assertion reads nothing but those results and literals, and the changed
 //!   class, a subclass of it or a function that uses it is not named. The other
@@ -36,6 +37,8 @@ use super::super::{PythonOwner, PythonTest};
 use rustpython_parser::ast::{self, Expr, ExprContext, Mod, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+
+mod way_out;
 
 /// Builtins that may run any method by name.
 const DISPATCHES: [&str; 9] = [
@@ -82,6 +85,7 @@ pub(super) fn reads_only_a_stranger(
         literals: test
             .direct_parametrized
             .iter()
+            .filter(|name| !test.parametrized_unread.contains(name))
             .filter(|name| {
                 !test
                     .parametrized_constructions
@@ -157,6 +161,7 @@ impl OwnerFile {
             }
         }
         let ancestors = file_class_ancestors(&module.body);
+        let way_out = way_out::WayOut::read(&module.body, &owner.name);
         let strangers = classes
             .keys()
             .filter(|name| mentioned.contains(**name) && !tainted.contains(**name))
@@ -180,6 +185,14 @@ impl OwnerFile {
                     .peekable();
                 methods.peek().is_some()
                     && methods.all(|method| answers_itself(method, &owner.name, &known))
+            })
+            .filter(|name| {
+                let above = ancestors.get(**name).into_iter().flatten().flatten();
+                let chain: Vec<&ast::StmtClassDef> = std::iter::once(**name)
+                    .chain(above.map(String::as_str))
+                    .filter_map(|class| classes.get(class).copied())
+                    .collect();
+                !way_out.from(&chain)
             })
             .map(|name| (*name).to_string())
             .collect();
