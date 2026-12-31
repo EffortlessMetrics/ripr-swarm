@@ -18,7 +18,8 @@
 //!
 //! - in the owner's file, the other class is a plain top-level class that does
 //!   not descend from the changed one, and neither its body nor its bases lead
-//!   to the changed class or hand the call on to an object they were given;
+//!   to the changed class, to a table the file puts it in, or hand the call on
+//!   to an object they were given;
 //! - in the test, every use of the method's name runs on such a class, the
 //!   assertion reads nothing but those results and literals, and the changed
 //!   class, a subclass of it or a function that uses it is not named. The other
@@ -27,7 +28,7 @@
 
 use super::super::call_failure::builtin;
 use super::super::file_class_ancestry::file_class_ancestors;
-use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
+use super::super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::super::oracles::plain_dotted_name;
 use super::super::related_tests::sibling_class_locals;
 use super::super::source_facts::parse_module_result;
@@ -139,6 +140,8 @@ impl OwnerFile {
                     tainted.extend(names.iter().cloned());
                 }
             }
+            let given = handed_over(&module.body, class, &tainted);
+            tainted.extend(given);
             if tainted.len() == before {
                 break;
             }
@@ -182,6 +185,139 @@ impl OwnerFile {
             .collect();
         Some(Self { tainted, strangers })
     }
+}
+
+/// Names of the file that running it hands `class` to: `REGISTRY` for
+/// `REGISTRY["c"] = Changed()`, for `REGISTRY.append(Changed)` and for a
+/// decorator of `Changed` whose function writes to `REGISTRY`. A statement that
+/// spells a name of `tainted`, such as `made` for `made = Changed()`, hands it
+/// on in the same way. A class that
+/// reads `REGISTRY` may run the changed method on what it finds there.
+fn handed_over(body: &[Stmt], class: &str, tainted: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut spelled: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for part in body {
+        // A decorator such as `@dataclass` keeps no class.
+        if keeps_nothing(part) {
+            continue;
+        }
+        let mentions = mentions(std::slice::from_ref(part));
+        for name in defined(part) {
+            spelled.entry(name).or_default().extend(mentions.clone());
+        }
+    }
+    let ancestors = file_class_ancestors(body);
+    let descends = |name: &str, from: &str| match ancestors.get(name) {
+        Some(Some(above)) => above.iter().any(|above| above == from),
+        Some(None) => true,
+        None => false,
+    };
+    let is_changed = |name: &str| name == class || descends(name, class);
+    let mut open: Vec<String> = Vec::new();
+    for part in body {
+        match part {
+            Stmt::ClassDef(found) if is_changed(found.name.as_str()) => {
+                let keywords = found.keywords.iter().map(|keyword| &keyword.value);
+                for expr in found.decorator_list.iter().chain(keywords) {
+                    open.extend(names_in(expr));
+                }
+            }
+            // `__init_subclass__` sees every class below it.
+            Stmt::ClassDef(found)
+                if !methods_named(found, "__init_subclass__").is_empty()
+                    && descends(class, found.name.as_str()) =>
+            {
+                open.push(found.name.to_string());
+            }
+            Stmt::ClassDef(_)
+            | Stmt::FunctionDef(_)
+            | Stmt::AsyncFunctionDef(_)
+            | Stmt::Import(_)
+            | Stmt::ImportFrom(_) => {}
+            plain => {
+                // Another file may put anything in an empty table.
+                if binds_an_empty_table(plain) {
+                    open.extend(defined(plain));
+                }
+                let names = mentions(std::slice::from_ref(plain));
+                if names
+                    .iter()
+                    .any(|name| tainted.contains(name) || is_changed(name))
+                {
+                    open.extend(names);
+                }
+            }
+        }
+    }
+    let mut given = BTreeSet::new();
+    while let Some(name) = open.pop() {
+        if let Some(more) = spelled.get(&name)
+            && given.insert(name)
+        {
+            open.extend(more.iter().cloned());
+        }
+    }
+    // What a base class writes to was read above. The base itself is shared by
+    // classes that have nothing to do with the changed one.
+    given.retain(|name| !matches!(ancestors.get(class), Some(Some(above)) if above.contains(name)));
+    given
+}
+
+/// `REGISTRY = {}`, `REGISTRY: dict = dict()`.
+fn binds_an_empty_table(statement: &Stmt) -> bool {
+    let value = match statement {
+        Stmt::Assign(assign) => assign.value.as_ref(),
+        Stmt::AnnAssign(assign) => match &assign.value {
+            Some(value) => value.as_ref(),
+            None => return false,
+        },
+        _ => return false,
+    };
+    match value {
+        Expr::Dict(dict) => dict.values.is_empty(),
+        Expr::List(list) => list.elts.is_empty(),
+        Expr::Call(call) => plain_dotted_name(&call.func).is_some_and(|name| match name.as_str() {
+            "dict" | "list" | "set" => call.args.is_empty() && call.keywords.is_empty(),
+            "defaultdict" | "collections.defaultdict" | "WeakValueDictionary" => true,
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// `from dataclasses import dataclass` and the like.
+fn keeps_nothing(statement: &Stmt) -> bool {
+    const MODULES: [&str; 8] = [
+        "__future__",
+        "abc",
+        "attr",
+        "attrs",
+        "dataclasses",
+        "enum",
+        "functools",
+        "typing",
+    ];
+    match statement {
+        Stmt::Import(found) => found
+            .names
+            .iter()
+            .all(|alias| MODULES.contains(&alias.name.as_str())),
+        Stmt::ImportFrom(found) => found
+            .module
+            .as_ref()
+            .is_some_and(|module| MODULES.contains(&module.as_str())),
+        _ => false,
+    }
+}
+
+/// The names an expression spells.
+fn names_in(expr: &Expr) -> Vec<String> {
+    let mut names = Vec::new();
+    walk_expr(expr, &mut |inner| {
+        if let Expr::Name(name) = inner {
+            names.push(name.id.to_string());
+        }
+    });
+    names
 }
 
 /// The names a top-level statement binds, in nested blocks too.

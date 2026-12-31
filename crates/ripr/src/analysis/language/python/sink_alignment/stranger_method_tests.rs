@@ -92,12 +92,22 @@ fn class_in(
     import: &str,
     test: &str,
 ) -> Result<ExposureClass, String> {
-    let line = OWNER
+    class_from(OWNER, file, packages, import, test)
+}
+
+fn class_from(
+    source: &str,
+    file: &str,
+    packages: &[&str],
+    import: &str,
+    test: &str,
+) -> Result<ExposureClass, String> {
+    let line = source
         .lines()
         .position(|line| line == LINE)
         .ok_or("the changed line stands in the source")?
         + 1;
-    let mut owners = extract_owners(Path::new(file), OWNER);
+    let mut owners = extract_owners(Path::new(file), source);
     for owner in &mut owners {
         owner.class_reexport_modules = packages.iter().map(|name| name.to_string()).collect();
     }
@@ -111,7 +121,7 @@ fn class_in(
             Path::new("tests/test_m.py"),
             &format!("import pytest\n{import}\n\n\n{test}"),
         ),
-        Some(OWNER),
+        Some(source),
     )
     .map(|finding| finding.class)
     .ok_or_else(|| format!("no finding: {test}"))
@@ -313,6 +323,82 @@ fn a_class_given_only_literals_and_its_own_kind_is_no_evidence() -> Result<(), S
             ExposureClass::WeaklyExposed,
             "{call}"
         );
+    }
+    Ok(())
+}
+
+/// `REGISTRY["c"] = NoOption("q")`: a class that reads `REGISTRY` may run the
+/// changed method on the object it finds there.
+#[test]
+fn a_class_that_reads_a_table_the_changed_class_is_in_keeps_its_credit() -> Result<(), String> {
+    let reader = "\n\nclass Stored(UsageError):\n    def format_message(self):\n        return str(REGISTRY[0])\n";
+    let keeper = "\n\ndef keep(item):\n    REGISTRY.append(item)\n    return item\n";
+    let decorated = OWNER.replace("class NoOption(", "@keep\nclass NoOption(");
+    let hooked = OWNER.replace(
+        "class UsageError(Exception):\n",
+        "class UsageError(Exception):\n    def __init_subclass__(cls):\n        REGISTRY.append(cls)\n\n",
+    );
+    let written = OWNER.replace(
+        "        self.message = message\n",
+        "        self.message = message\n        REGISTRY.append(self)\n",
+    );
+    let test = |class: &str| {
+        body(&[
+            &format!("message = {class}('q').format_message()"),
+            "assert message == 'q'",
+        ])
+    };
+    let table = "REGISTRY = {0: 'q'}";
+    for (table, source, statement, kept) in [
+        (table, OWNER, "REGISTRY[0] = NoOption('q')", true),
+        (table, OWNER, "REGISTRY.append(NoOption)", true),
+        (table, OWNER, "REGISTRY.update({0: Child('q')})", true),
+        (table, OWNER, "keep(NoOption)", true),
+        (
+            table,
+            OWNER,
+            "made = NoOption('q')\nREGISTRY.append(made)",
+            true,
+        ),
+        (
+            table,
+            OWNER,
+            "OTHERS.append(REGISTRY)\nOTHERS[0][0] = NoOption('q')",
+            true,
+        ),
+        (table, written.as_str(), "NoOption('q')", true),
+        (table, decorated.as_str(), "", true),
+        (table, hooked.as_str(), "", true),
+        // Another file fills an empty table.
+        ("REGISTRY = {}", OWNER, "", true),
+        ("REGISTRY: dict = dict()", OWNER, "", true),
+        ("REGISTRY = OTHER = []", OWNER, "", true),
+        // The table holds nothing of the changed class.
+        (table, OWNER, "", false),
+        (table, OWNER, "REGISTRY[0] = FileError('q')", false),
+        (table, OWNER, "OTHERS.append(NoOption)", false),
+    ] {
+        let plain_classes = source == OWNER && !statement.contains("FileError");
+        let source = format!("{table}\nOTHERS = [1]\n{source}{reader}{keeper}\n\n{statement}\n");
+        let found = class_from(
+            &source,
+            "m.py",
+            &[],
+            "from m import Stored",
+            &test("Stored"),
+        )?;
+        let expected = if kept {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(found, expected, "{statement}\n{source}");
+        // A class that reads no table is still no evidence.
+        if plain_classes {
+            let import = "from m import FileError";
+            let other = class_from(&source, "m.py", &[], import, &test("FileError"))?;
+            assert_eq!(other, ExposureClass::WeaklyExposed, "{statement}\n{source}");
+        }
     }
     Ok(())
 }

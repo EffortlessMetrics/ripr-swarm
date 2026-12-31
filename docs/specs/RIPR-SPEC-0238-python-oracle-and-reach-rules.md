@@ -1814,7 +1814,11 @@ name the changed class, a function that leads to it, or run the method, or a
 value it was given, on another object. The credit also stays when the test
 names the changed class, a subclass of it or such a function, or gives the
 other class anything but literals and results of such classes: a fixture's value
-may be an object of the changed class, which `str(self.inner)` then runs.
+may be an object of the changed class, which `str(self.inner)` then runs. It
+stays too when the class reads a name that the file hands the changed class to:
+`REGISTRY["c"] = NoOption("q")`, `REGISTRY.append(NoOption)`, or a decorator,
+`__init_subclass__` or constructor that writes to `REGISTRY`. A module name bound
+to an empty table (`REGISTRY = {}`) counts as well, since another file may fill it.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or
