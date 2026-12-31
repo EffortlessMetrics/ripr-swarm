@@ -1321,20 +1321,16 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             continue;
         }
         if plain {
-            out.push_str(&format!(
-                "  Limitation: {} during {}",
-                limitation.plain_label(),
-                limitation.producer_stage.plain_label(),
-            ));
-        } else {
-            out.push_str(&format!(
-                "  Limitation: {} during {} ({} at {})",
-                limitation.plain_label(),
-                limitation.producer_stage.plain_label(),
-                limitation.kind.as_str(),
-                limitation.producer_stage.as_str()
-            ));
+            out.push_str(&limitation_line::plain(limitation));
+            continue;
         }
+        out.push_str(&format!(
+            "  Limitation: {} during {} ({} at {})",
+            limitation.plain_label(),
+            limitation.producer_stage.plain_label(),
+            limitation.kind.as_str(),
+            limitation.producer_stage.as_str()
+        ));
         if let Some(path) = &limitation.path {
             // #16455: a line break in the name must not split the line.
             out.push_str(&format!(
@@ -1349,11 +1345,7 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
         // syntax errors) is what makes the recovery actionable; JSON, SARIF
         // and the editor sentence already carry it (#14398).
         if let Some(detail) = &limitation.bounded_detail {
-            let detail = if plain {
-                plain_limitation_detail(detail, limitation.path.as_deref())
-            } else {
-                detail.trim_end_matches('.')
-            };
+            let detail = detail.trim_end_matches('.');
             // A producer's cause can quote a file name; the row stays one
             // line whichever producer wrote it (#17514).
             out.push_str(&format!(
@@ -1362,7 +1354,7 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             ));
         }
         let recovery = limitation.recovery.kind;
-        let recovery_label = if plain || recovery.plain_label() == recovery.as_str() {
+        let recovery_label = if recovery.plain_label() == recovery.as_str() {
             recovery.plain_label().to_string()
         } else {
             format!("{} ({})", recovery.plain_label(), recovery.as_str())
@@ -2412,6 +2404,7 @@ pub(crate) use evidence_lines::shown_value_files;
 mod explain;
 #[cfg(test)]
 mod hidden_locations_tests;
+mod limitation_line;
 mod no_path_note;
 mod sections;
 mod shared;

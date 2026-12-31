@@ -901,7 +901,7 @@ impl AnalysisOutcome {
     /// `unsupported_input`, `analysis_failed`), `None` for a complete or
     /// empty-scope one (#13562). It reuses the plain labels and the producer-owned
     /// recovery text that the human `check` limitation lines print, so an editor
-    /// marker cannot drift from `ripr check`. At most
+    /// marker cannot drift from the facts `ripr check` gives. At most
     /// `MAX_INCOMPLETE_SENTENCE_LIMITATIONS` scoping limitations are named; an
     /// advisory disclosure (`eol_only_churn`, `verification_only_change`) does not
     /// scope the analysis down and is not named.

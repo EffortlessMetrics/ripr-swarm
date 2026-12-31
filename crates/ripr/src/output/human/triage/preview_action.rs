@@ -6,6 +6,7 @@
 //! instruction now comes first, in the form the lines that name a test
 //! already had. The reason and the refusing commands follow it unchanged.
 
+use super::super::sections::{digest_missing_entry, labeled_prose};
 use crate::domain::{ExposureClass, Finding, LanguageId};
 
 pub(super) const CHECK_BY_HAND: &str = "check by hand whether a test observes this change";
@@ -40,11 +41,31 @@ pub(super) fn unlinked_owner_step(finding: &Finding) -> Option<String> {
     ))
 }
 
-/// Take the digest's `Next step` out when the action line in `report` already
-/// gives that instruction.
+/// What the producer's `Missing check` for uncalled Python code ends with. The
+/// action line gives the same instruction, with the owner and the assertion.
+const CHECK_TESTS_FIRST: &str = ". Check the existing tests before adding a pytest or unittest test that calls the changed owner";
+
+/// Take out of the digest what the action line in `report` already says: the
+/// `Next step` it was built from, and the instruction closing the `Missing
+/// check` of Python code no test calls (#23528).
 pub(super) fn drop_repeated_step(finding: &Finding, report: &str, digest: &mut String) {
     if unlinked_owner_step(finding).is_some_and(|step| report.contains(&step)) {
         super::top_gap_action::take_next_step_line(digest);
+    }
+    let looks_at_tests_first = report
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("  Safe next action: "))
+        .is_some_and(|line| line.contains("existing test"));
+    if looks_at_tests_first
+        && let Some((label, value)) = digest_missing_entry(finding)
+        && let Some(fact) = value.strip_suffix(CHECK_TESTS_FIRST)
+    {
+        *digest = digest.replacen(
+            &labeled_prose(&label, &value),
+            &labeled_prose(&label, fact),
+            1,
+        );
     }
 }
 

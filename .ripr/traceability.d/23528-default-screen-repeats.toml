@@ -1,0 +1,12 @@
+# Registers the parts of the default screen that no longer repeat (#23528) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/sections/why_capped/tests.rs::a_reason_the_next_line_gives_is_not_printed_twice",
+  "crates/ripr/src/output/human/sections/why_capped/tests.rs::a_reason_no_other_line_gives_stays",
+  "crates/ripr/src/output/human/sections/why_capped/tests.rs::a_modeled_change_and_an_uncapped_finding_claim_no_extra_limit",
+  "crates/ripr/src/output/human/limitation_line/tests.rs::a_counted_cause_replaces_the_label_and_the_restated_opening",
+  "crates/ripr/src/output/human/limitation_line/tests.rs::one_file_keeps_the_label_and_the_explanation",
+  "crates/ripr/src/output/human/limitation_line/tests.rs::an_uncounted_cause_keeps_the_count_and_a_label_with_its_own_fact_stays",
+  "crates/ripr/src/output/human/triage/preview_action/tests.rs::a_missing_check_leaves_the_instruction_to_the_action_line",
+]

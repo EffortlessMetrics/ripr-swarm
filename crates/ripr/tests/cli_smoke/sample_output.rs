@@ -169,7 +169,7 @@ pub(super) fn human(output: Output) -> Result<(), String> {
     // window, so the pin carries the parenthesized window opening.
     assert!(stdout.contains("Missing check ("));
     assert!(stdout.contains("Next step:"));
-    assert!(stdout.contains("lower-priority finding(s) omitted"));
+    assert!(stdout.contains("\nHidden:\n") && stdout.contains(" more finding"));
     assert!(stdout.contains("--format human-full"));
     Ok(())
 }

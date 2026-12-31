@@ -270,7 +270,7 @@ Configuration is optional, but an invalid file is never ignored. Run
 ### A supplied diff names files that are not in the tree
 
 ```text
-a changed file is absent from the working tree during language analysis
+a changed file is absent from the working tree
 ```
 
 `ripr check --diff <file>` reads the patch against the files under the root.

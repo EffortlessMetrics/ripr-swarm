@@ -127,7 +127,16 @@ impl Workspace {
                 .lines()
                 .find(|line| line.trim_start().starts_with("Why capped:"))
                 .ok_or_else(|| format!("{format} has no confidence explanation: {text}"))?;
-            assert_unknown_confidence_reason(why_capped);
+            // The default screen leaves the reason out of this line when the
+            // `Why unknown:` line under it already says so (#23528).
+            if format == "human" && text.contains("\n  Why unknown: ") {
+                assert!(
+                    !why_capped.contains("is not established"),
+                    "{format} gives the reason twice: {text}"
+                );
+            } else {
+                assert_unknown_confidence_reason(why_capped);
+            }
             assert!(
                 !text.contains("no related test reaches the changed owner"),
                 "{format} repeats the withheld absence claim: {text}"

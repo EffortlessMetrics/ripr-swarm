@@ -38753,8 +38753,9 @@ fn outcome_scoping_kinds(
 
 /// #13562 oracle: the editor marker's limitation wording is the sentence the
 /// typed outcome owns, and it matches the limitation lines the human
-/// `ripr check` render prints for the same outcome (plain labels and the
-/// producer-owned recovery text), with the same scoping decision: an advisory
+/// `ripr check` render prints for the same outcome (plain labels, file, count
+/// and the producer-owned recovery text; `check` lays them out on two lines,
+/// #23528), with the same scoping decision: an advisory
 /// disclosure is printed by `check` but never named by the marker, and only the
 /// first three scoping limitations are named with the rest counted.
 #[test]
@@ -38830,7 +38831,8 @@ fn incomplete_marker_limitations_match_the_human_check_output() -> Result<(), St
         ));
     }
     // The advisory line is printed by check but never named by the marker; the
-    // first three scoping lines are named verbatim; the fourth is only counted.
+    // first three scoping lines are named with the same facts; the fourth is
+    // only counted.
     let advisory = human_lines
         .iter()
         .find(|line| line.contains(L::EolOnlyChurn.plain_label()))
@@ -38841,13 +38843,27 @@ fn incomplete_marker_limitations_match_the_human_check_output() -> Result<(), St
     // The outcome canonicalises limitation order; the marker names the first
     // three scoping limitations in that order.
     for kind in canonical.iter().take(3) {
-        let line = human_lines
-            .iter()
-            .find(|line| line.contains(kind.plain_label()))
+        let mut lines = human.lines().map(str::trim).skip_while(|line| {
+            !line.starts_with("Limitation: ") || !line.contains(kind.plain_label())
+        });
+        let cause = lines
+            .next()
             .ok_or_else(|| format!("check must print {kind:?}"))?;
-        if !sentence.contains(*line) {
+        let step = lines
+            .next()
+            .and_then(|line| line.strip_prefix("What to do: "))
+            .ok_or_else(|| format!("check must print what to do about {kind:?}"))?;
+        let marked = sentence
+            .split(" Limitation: ")
+            .find(|part| part.starts_with(kind.plain_label()))
+            .ok_or_else(|| format!("marker must name {kind:?}: {sentence}"))?;
+        let step_marked = marked.contains(&format!(" — {step}"));
+        let sized = *kind == L::DiffScopeOversized;
+        let place_agrees = cause.contains("; file: src/lib.rs (7 affected)") == sized
+            && marked.contains("; file: src/lib.rs; affected items: 7;") == sized;
+        if !step_marked || !place_agrees {
             return Err(format!(
-                "marker must carry the check limitation line {line:?}: {sentence}"
+                "marker must carry the facts of {cause:?} and {step:?}: {marked}"
             ));
         }
     }

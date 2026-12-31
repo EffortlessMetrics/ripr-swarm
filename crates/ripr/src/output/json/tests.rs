@@ -84,7 +84,7 @@ fn typed_incomplete_outcome_matches_human_and_json_projection() -> Result<(), St
         "the merge diff has three-way hunks."
     );
     assert!(
-        human.contains("affected items: 1; the merge diff has three-way hunks; recovery: "),
+        human.contains("; the merge diff has three-way hunks\n  What to do: "),
         "{human}"
     );
     Ok(())

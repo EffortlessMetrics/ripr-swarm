@@ -413,7 +413,7 @@ fn a_mode_only_diff_is_not_labelled_unparseable() -> TestResult {
             "{name}: {json}"
         );
         assert!(
-            human.contains("Limitation: the diff has only binary or file-mode changes during"),
+            human.contains("Limitation: the diff has only binary or file-mode changes"),
             "{name}: {human}"
         );
         assert!(!human.contains("could not be parsed"), "{name}: {human}");
@@ -436,7 +436,7 @@ fn a_mode_only_diff_is_not_labelled_unparseable() -> TestResult {
     ] {
         let (human, stderr, json) = run(name, &[section])?;
         assert!(
-            human.contains("Limitation: the diff could not be parsed during"),
+            human.contains("Limitation: the diff could not be parsed"),
             "{name}: {human}"
         );
         assert!(!human.contains("binary or file-mode"), "{name}: {human}");

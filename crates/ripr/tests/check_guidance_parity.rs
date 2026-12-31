@@ -1051,9 +1051,10 @@ fn unsupported_language_recovery_names_another_check_not_a_failure() -> Result<(
         .lines()
         .find(|line| line.contains("Limitation:") && line.contains("check.go"))
         .ok_or_else(|| format!("human output has no limitation line for check.go:\n{human}"))?;
+    assert!(!line.contains("recovery:"), "{line}");
     assert!(
-        line.contains("recovery: check these changes another way"),
-        "{line}"
+        human.contains("  What to do: Not analyzed (Go: 1)"),
+        "{human}"
     );
     assert!(!human.contains("inspect the failure"), "{human}");
     Ok(())
@@ -1100,9 +1101,13 @@ fn uncompiled_module_recovery_names_the_edit_not_a_failure() -> Result<(), Strin
         .ok_or_else(|| {
             format!("human output has no limitation line for src/orphan.rs:\n{human}")
         })?;
+    assert!(!line.contains("recovery:"), "{line}");
+    let step = orphan["recovery"]["detail"]
+        .as_str()
+        .ok_or("no recovery detail")?;
     assert!(
-        line.contains("recovery: edit the file or diff as described"),
-        "{line}"
+        human.contains(&format!("  What to do: {}.\n", step.trim_end_matches('.'))),
+        "{human}"
     );
     assert!(!human.contains("inspect the failure"), "{human}");
     Ok(())

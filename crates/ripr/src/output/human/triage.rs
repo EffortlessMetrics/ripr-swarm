@@ -1386,15 +1386,6 @@ pub(crate) fn render_human_triage(
             repeats::more_views(rerun_format_flags(output))
         ));
     } else {
-        out.push_str("\nHidden:\n");
-        if triage.selected.is_none() {
-            out.push_str(&no_selection_hidden_line(
-                &triage.omitted,
-                rerun_format_flags(output),
-            ));
-        } else {
-            out.push_str(&selected_hidden_line(&triage.omitted));
-        }
         // #21212: omitted findings on current code print as a compact block;
         // a finding whose row carries a test id keeps that row.
         let (kept, compact) = possible_gaps::split(&triage.omitted, |finding| {
@@ -1411,6 +1402,24 @@ pub(crate) fn render_human_triage(
                         )
                 )
         });
+        out.push_str("\nHidden:\n");
+        if triage.selected.is_none() {
+            out.push_str(&no_selection_hidden_line(
+                &triage.omitted,
+                rerun_format_flags(output),
+            ));
+        } else if kept.is_empty() {
+            // The rows and the `Not listed:` line below account for every
+            // finding by kind, so the count line gives only the total (#23528).
+            out.push_str(&format!(
+                "  {} more finding{}{}:\n",
+                triage.omitted.len(),
+                if triage.omitted.len() == 1 { "" } else { "s" },
+                omitted_identity_suffix(&triage.omitted)
+            ));
+        } else {
+            out.push_str(&selected_hidden_line(&triage.omitted));
+        }
         // Rows for lines the `Removed code` block already names are left out.
         let (rows, listed) = if removed_lines_listed {
             (Vec::new(), kept.clone())

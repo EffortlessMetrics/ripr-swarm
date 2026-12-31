@@ -98,7 +98,7 @@ Start here:
   State: <plain words>
   One selected finding or safe next action
 Hidden:                                    (only when N > 0)
-  N lower-priority finding(s) omitted from default human output [(language identity)].
+  N more findings [(language identity)]:
   More: rerun with --format human-full (full evidence) or --format json (machine data)
 ```
 
@@ -209,7 +209,13 @@ meets the conditions of the step can still join two rows where its exact
 spelling coincides with ripr's own text between the same delimiters; it cannot
 add text.
 Limitation lines on this
-surface likewise drop their parenthesized kind/stage and recovery tokens; a
+surface print the cause on one line and `What to do:` with the producer's
+recovery on the next, without the stage, the recovery kind or any schema token
+(#23528). A project-wide cause that opens with its own count replaces the
+generic label, and a recovery opening that says that cause again is left out;
+for one named file both stay, because the cause there is only a shape and a
+place. A count above one that the cause does not give prints as `(N affected)`.
+`human-full`, JSON and SARIF keep every part. A
 `language_adapter_unavailable` limitation renders as one `Not analyzed:` pointer
 to the preview-language note, which carries the `ripr.toml` recovery block
 (#10691). The pointer is printed only when such a note follows for that
@@ -291,6 +297,10 @@ remainder that does not exist:
   lower-priority omitted sets keep the single count clause. In a mixed set,
   each row that is not a lower-priority candidate names its category after its
   class (`(weak, base-side)`); a candidate row carries no label (#20589).
+- When every finding under the count line is on a compact row or counted in the
+  `Not listed:` line, that line names each category, so the count line gives
+  the total alone: `N more findings [(language identity)]:` (#23528). The
+  clauses above print when a row keeps its kind and reason.
 - A removed-code-only run whose `Removed code` block names every removed line
   prints the count line here without rows and without `Hidden classes:`,
   because the rows would list the same lines again (#20589). When that block
@@ -1443,6 +1453,15 @@ completeness, with the shared repair-packet validator as the only authority:
   "no statically linked test calls" instruction, the action line carries its
   owner and assertion kind and the digest does not print that `Next step`
   again. JSON, SARIF, `human-full` and the gap ledger keep their text.
+- When the action line tells the reader to look at the existing tests first,
+  the `Missing check` of Python code no test references keeps what ripr found
+  and leaves out its closing instruction (#23528).
+- `Why capped:` on this surface says the adapter limits once (`ripr does not
+  resolve Python types or imports, or model what the change affects`), then any
+  finding-level reason that the `Why ...:` line under it does not already
+  give, and that the score is not comparable with a Rust one. `not confirmed
+  to observe` always prints, because `does not observe` claims more (#23528).
+  `human-full`, `explain`, JSON and context packets list every capping reason.
 - When the action line already says that `ripr first-pr` will not route the
   finding and gives the reason, the `Next:` block prints `no repair start
   offered: see the Safe next action above for why and what to do` instead of

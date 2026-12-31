@@ -27,6 +27,7 @@ mod human_compaction;
 mod next_step_lift;
 mod observation_tail_return;
 mod preparation;
+mod repeated_parts;
 mod shared_lines;
 mod transitional;
 mod undecided_preview_state;

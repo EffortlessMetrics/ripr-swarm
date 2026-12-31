@@ -5104,8 +5104,8 @@ of `{code, summary}` objects naming why the score is capped (codes:
 `observation_not_confirmed`, `discriminator_not_established`), and
 `confidence_why_capped` is the one-line English form. Both are omitted for Rust
 findings and when empty. The same fields appear on `ripr context` packets and
-in `ripr check` / `ripr explain` text as a `Why capped:` line. They explain the
-number only and never change classification or actionability.
+in `ripr check` / `ripr explain` text as a `Why capped:` line (shorter on the
+default `check` screen, RIPR-SPEC-0122). They explain the number only and never change classification or actionability.
 
 ## Enums
 

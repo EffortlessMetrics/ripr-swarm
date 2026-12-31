@@ -1,5 +1,8 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
-use super::{CHECK_BY_HAND, drop_repeated_step, unlinked_owner_step, unrouted};
+use super::{
+    CHECK_BY_HAND, CHECK_TESTS_FIRST, digest_missing_entry, drop_repeated_step, labeled_prose,
+    unlinked_owner_step, unrouted,
+};
 use crate::domain::{ExposureClass, LanguageId};
 use crate::output::human::tests::unknown_finding;
 
@@ -49,4 +52,27 @@ fn any_other_finding_or_wording_keeps_its_next_step() {
     finding.class = ExposureClass::NoStaticPath;
     finding.language = Some(LanguageId::TypeScript);
     assert_eq!(unlinked_owner_step(&finding), None);
+}
+
+/// #23528: the `Missing check` keeps what ripr found and leaves the
+/// instruction to the action line, but only under one that gives it.
+#[test]
+fn a_missing_check_leaves_the_instruction_to_the_action_line() {
+    let fact = "ripr found no Python test that references `price(`; a test may still run it through a caller, class or fixture ripr does not trace";
+    let mut finding = unknown_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.language = Some(LanguageId::Python);
+    finding.missing = vec![format!("{fact}{CHECK_TESTS_FIRST}.")];
+    let (label, value) = digest_missing_entry(&finding).unwrap_or_default();
+    let digest = labeled_prose(&label, &value);
+    assert!(value.ends_with(CHECK_TESTS_FIRST), "{value}");
+
+    let mut short = digest.clone();
+    let action = unrouted("check whether an existing test already runs it", ":");
+    drop_repeated_step(&finding, &action, &mut short);
+    assert_eq!(short, labeled_prose(&label, fact));
+
+    let mut kept = digest.clone();
+    drop_repeated_step(&finding, &unrouted(CHECK_BY_HAND, ":"), &mut kept);
+    assert_eq!(kept, digest);
 }
