@@ -685,7 +685,7 @@ fn a_callback_fallback_names_the_arrow_body_operand() -> Result<(), String> {
 }
 
 #[test]
-fn a_dynamic_subscript_or_reassigned_operand_is_read_from_its_value() -> Result<(), String> {
+fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Result<(), String> {
     let dynamic = "export function get(opts: Record<string, string>, key: string): string {\n  return opts[key] || 'none';\n}\n";
     assert_rows(
         "get",
