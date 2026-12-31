@@ -427,16 +427,15 @@ fn two_held_results_compared_with_each_other_are_a_relation() -> Result<(), Stri
             })
             .count();
         assert_eq!(reasons, 1, "{label}: {:?}", finding.missing);
-        // Of an owner that calls more than its input's own methods only this
-        // rule speaks.
+        // Of an owner that reads a name of its file only this rule speaks.
         let test = format!(
             "import {{ normalize }} from \"../src/lib\";\ntest(\"normalize\", () => {{\n{body}\n}});\n"
         );
         let finding = finding_for(
             label,
-            "export function normalize(text: string): string {\n  return text.trim().toLowerCase();\n}\n",
-            "  return text.trim().toLowerCase();",
-            "  return text.trim() + \"!\";",
+            "const TAIL = \"!\";\nexport function normalize(text: string): string {\n  return text.trim() + TAIL;\n}\n",
+            "  return text + TAIL;",
+            "  return text.trim() + TAIL;",
             &test,
         )?;
         assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
