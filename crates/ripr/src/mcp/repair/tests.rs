@@ -1381,6 +1381,106 @@ fn unbound_item_is_refused_when_a_related_test_file_changed() -> Result<(), Stri
     Ok(())
 }
 
+/// #21582: a finding keeps a bounded window of its related tests. An item
+/// bound to no seam whose finding matched more rows than it kept cannot be
+/// compared over the tests outside the window, so its reads say `not_checked`
+/// and name the gap; with every matched row kept (control) they stay current.
+#[test]
+fn unbound_item_with_unlisted_related_tests_reads_not_checked() -> Result<(), String> {
+    let dir = unique_test_dir("unlisted-related-tests")?;
+    std::fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir.join("tests")).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("src/lib.rs"), b"fn a() {}\n").map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("tests/checkout.rs"), b"fn t() {}\n").map_err(|e| e.to_string())?;
+    let build = |matched: Option<usize>| -> Result<WorkspaceSession, String> {
+        let mut finding = super::super::gaps::test_finding()?;
+        finding.related_tests_matched_total = matched;
+        let mut session = session_with(&[finding], "root:sha256:a")?;
+        let snapshot = session
+            .last_good
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .ok_or("fixture snapshot must be uniquely owned")?;
+        let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+        consumed.record(Path::new("src/lib.rs"), Some(b"fn a() {}\n"));
+        consumed.record(Path::new("tests/checkout.rs"), Some(b"fn t() {}\n"));
+        snapshot.card_producers = Some(super::super::repair_card::SnapshotCardProducers {
+            repository_head: "head".to_string(),
+            bindings: Vec::new(),
+            candidate_seams: Vec::new(),
+            completeness: super::super::repair_admission::InventoryCompleteness::Complete,
+            config: crate::config::RiprConfig::default(),
+            consumed_sources: consumed,
+        });
+        super::record_uncompared_sources(&dir, snapshot);
+        Ok(session)
+    };
+    let currentness = |session: &WorkspaceSession| -> Result<String, String> {
+        let document = session
+            .get_gap("gap:test:1", None)
+            .map_err(|failure| failure.detail)?;
+        document
+            .pointer("/item/source_currentness")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("the gap read lost its currentness: {document}"))
+    };
+    let limitation_names_it = |session: &WorkspaceSession| -> Result<bool, String> {
+        let document = session
+            .get_limitation("gap:test:1", None)
+            .map_err(|failure| failure.detail)?;
+        Ok(document["limitations"].as_array().is_some_and(|lines| {
+            lines.iter().any(|line| {
+                line.as_str().is_some_and(|line| {
+                    line.contains("does not list (1 of 12 matched rows are kept")
+                })
+            })
+        }))
+    };
+
+    let every_row_kept = build(None)?;
+    // Fixture construction: one kept row, every file captured.
+    let kept = every_row_kept
+        .last_good
+        .as_ref()
+        .and_then(|snapshot| snapshot.findings.first())
+        .map(|finding| finding.related_tests.len());
+    if kept != Some(1) {
+        return Err(format!("the fixture finding must keep one row: {kept:?}"));
+    }
+    if currentness(&every_row_kept)? != "candidate_current" || limitation_names_it(&every_row_kept)?
+    {
+        return Err("an item whose every matched row is kept stays current".to_string());
+    }
+
+    let mut cut = build(Some(12))?;
+    if currentness(&cut)? != "not_checked" {
+        return Err("tests outside the kept window must read not_checked".to_string());
+    }
+    if !limitation_names_it(&cut)? {
+        return Err("the limitation read must name the unlisted related tests".to_string());
+    }
+    // Said, not refused: the kept files are unchanged, so prepare serves and
+    // carries the same line.
+    let packet = cut
+        .prepare_repair("gap:test:1", None, Some("root:sha256:a"), Some(&dir))
+        .map_err(|failure| format!("unchanged kept files must prepare: {}", failure.detail))?;
+    if !packet
+        .to_string()
+        .contains("does not list (1 of 12 matched rows")
+    {
+        return Err(format!("prepare must carry the same limitation: {packet}"));
+    }
+    // The rule itself: a bound item is compared through its seam, and a
+    // finding that lists no row dropped them on purpose.
+    assert_eq!(super::unlisted_related_rows(false, 8, 12), Some((8, 12)));
+    assert_eq!(super::unlisted_related_rows(true, 8, 12), None);
+    assert_eq!(super::unlisted_related_rows(false, 0, 3), None);
+    assert_eq!(super::unlisted_related_rows(false, 8, 8), None);
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// #15240: the `not_verifiable` refusal is gated on readiness. A NOT-ready
 /// Rust item whose item file and existing-test fix-site file have no
 /// captured digest (empty consumed-source carrier) still returns its
