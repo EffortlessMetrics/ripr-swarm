@@ -548,6 +548,19 @@ fn classify_with_owner(
             generic_dispatch_only_reach = true;
         }
     }
+    // #22119: a test whose import the diff turned to this function ran another
+    // one before, so its result says nothing about the edit.
+    if let Some(owner) = owner_fn {
+        related_tests.retain(|(test, reason)| {
+            !reason.establishes_reach(true)
+                || !candidate_index.changed_consts().turns_test_to(
+                    test,
+                    owner,
+                    index,
+                    candidate_index.owner_pin_syntax(),
+                )
+        });
+    }
     // #9871: a changed constant has no owner function, so the finder had no
     // name to search for and a test calling the function that reads the
     // constant read as "no static test path". Relate the tests that call a
