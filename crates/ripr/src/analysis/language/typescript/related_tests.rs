@@ -2538,9 +2538,12 @@ impl ReExportIndex {
                                 .contains_key(&target_module)
                                 .then(|| "default".to_string())
                         } else {
-                            classes
-                                .follows_named(&(target_module.clone(), target_name.clone()))
-                                .then_some(target_name)
+                            let key = (target_module.clone(), target_name.clone());
+                            // A spy or an assignment that may put another value
+                            // under the name leaves a value's import as written.
+                            let kept = classes.values.contains(&key)
+                                && (replaced(imported) || replaced(&target_name));
+                            (!kept && classes.follows_named(&key)).then_some(target_name)
                         }?;
                         Some((
                             relative_module_specifier(&test.file, &target_module),
