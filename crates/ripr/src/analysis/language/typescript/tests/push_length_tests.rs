@@ -497,6 +497,8 @@ fn the_fake_clock_of_node_test_replaces_no_member() {
         "t.mock.timers[name](1);",
         "t.mock.getter(cart, 'size', () => 1);",
         "import { mock } from 'node:test';\nmock.method(cart, 'total', () => 1);",
+        "import { mock } from './h';\nmock(cart);",
+        "import { mock } from './h';\nmock.timers.enable(cart);",
         "import { mock as fake } from 'node:test';\nfake.method(cart, 'total', () => 1);",
     ] {
         assert!(replaces_any(source), "{source}");

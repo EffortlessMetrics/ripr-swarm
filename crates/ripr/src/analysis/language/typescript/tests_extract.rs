@@ -9358,7 +9358,10 @@ fn member_replacement_names_scan(source: &str) -> Vec<String> {
             let rest = &source[idx + word.len()..];
             // `import { spyOn } from "ubqtest"` calls nothing, and neither does
             // `import { mock } from "node:test"`: each use is read by itself.
-            if matches!(word, "spyOn" | "mock") && is_plain_import_specifier(rest) {
+            // A `mock` of another module may be a helper that replaces a member.
+            if (word == "spyOn" && is_plain_import_specifier(rest))
+                || (word == "mock" && is_imported_from_node_test(rest))
+            {
                 continue;
             }
             if word == "mock" && mock_mention_replaces_nothing(source, idx, rest, local_mock) {
@@ -9461,6 +9464,14 @@ fn is_plain_import_specifier(rest: &str) -> bool {
     rest.starts_with([',', '}'])
         && rest.split_once('}').is_some_and(|(list, after)| {
             !list.contains(['(', ')', '{', ';', '=', ':']) && after.trim_start().starts_with("from")
+        })
+}
+
+fn is_imported_from_node_test(rest: &str) -> bool {
+    is_plain_import_specifier(rest)
+        && rest.split_once('}').is_some_and(|(_, after)| {
+            let module = after.trim_start().trim_start_matches("from").trim_start();
+            module.starts_with("'node:test'") || module.starts_with("\"node:test\"")
         })
 }
 
@@ -9569,8 +9580,9 @@ fn drives_the_fake_clock(rest: &str) -> bool {
 }
 
 /// Whether the `mock` mention at `idx` (with `rest` after it) cannot replace
-/// a member: a call of the fake clock ([`drives_the_fake_clock`]), a mock-function state read (`fn.mock.calls`), or a non-call,
-/// non-member mention of the file's own local `mock` binding
+/// a member: a call of the fake clock ([`drives_the_fake_clock`]), a
+/// mock-function state read (`fn.mock.calls`), or a non-call, non-member
+/// mention of the file's own local `mock` binding
 /// ([`declares_local_mock_binding`]). A call (`mock(...)`) is scanned as
 /// before either way.
 fn mock_mention_replaces_nothing(source: &str, idx: usize, rest: &str, local_mock: bool) -> bool {
