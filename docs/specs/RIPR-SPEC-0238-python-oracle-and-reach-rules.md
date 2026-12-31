@@ -3068,6 +3068,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     `tox.ini` or `load_tests`) or only a CI workflow file names reads this
     control although it runs, and a docstring that names the module and the
     class keeps the prior reading.
+    A `[tool.pytest.ini_options]` table makes `[tool.pytest]` a table too; with
+    nothing else in it, that is one section, so a `python_files` it sets
+    decides, as it does in `pytest.ini` (#22812).
     A class that replaces the check is controlled too (#20122): when the
     test's class, or a base in the same module that Python looks up before
     `TestCase`, defines an assertion the test uses, `fail` or another method
@@ -3932,7 +3935,10 @@ mutant calibrates the rule; ripr reports only the static shape.
 No finding is produced for docstring, comment or blank changes, header-only
 lines of a multi-line `def`, annotation-only changes (of a one-line `def`
 header, or of one line directly in a multi-line header's parameter list or
-its closing `) -> T:` line, #20545), a new `def` header
+its closing `) -> T:` line, #20545), a statement that only gains, drops or
+retypes a `typing.cast` whose type is a string or names bound outside an
+`if` (#21934; outside every function, a class body included, only a string
+or a builtin type counts), a new `def` header
 whose body is also added, and module-scope annotation-only variables. Then
 the first matching row wins (reach / observe / discriminate):
 

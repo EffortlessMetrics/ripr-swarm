@@ -721,7 +721,7 @@ pub(super) fn isolated_floor_return(
 ) -> bool {
     let read = |path: &Path| {
         let bytes = crate::analysis::committed_source::read_source_bytes(root, path).ok()??;
-        String::from_utf8(bytes).ok()
+        super::decode_source_bytes(bytes)
     };
     let Some(source) = read(&owner.file) else {
         return false;

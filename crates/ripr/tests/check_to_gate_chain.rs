@@ -991,8 +991,28 @@ fn review_comments_suppression_policy_keeps_the_gate_from_blocking_on_suppressed
             message.contains("policy.toml") && message.contains("src/retry.rs::retry_allowed"),
             "message must name the policy entry: {item}"
         );
+        assert!(
+            message.contains("owner: team-retry") && message.contains("accepted retry debt"),
+            "message must name the entry's owner and reason: {item}"
+        );
     }
     let (gate, exit) = evaluate_gate(root, COMMENTS_JSON)?;
+    // #21201: the decision carries the entry and keeps the gap's class.
+    for decision in gate["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|decision| decision["decision"] == "suppressed")
+    {
+        let reason = decision["gate_reason"].as_str().unwrap_or_default();
+        assert!(
+            reason.contains("policy.toml")
+                && reason.contains("src/retry.rs::retry_allowed")
+                && reason.contains("owner: team-retry"),
+            "{decision}"
+        );
+        assert_eq!(decision["static_class"], "weakly_gripped", "{decision}");
+    }
     assert_eq!(
         exit,
         Some(3),
@@ -1017,6 +1037,29 @@ fn review_comments_suppression_policy_keeps_the_gate_from_blocking_on_suppressed
         blocking_lines,
         vec![BACKOFF_LINE],
         "only the unsuppressed control function may still block: {gate}"
+    );
+
+    // An expired entry is not applied; the blocked decision says so.
+    let expired = format!(
+        "{}expires = \"2020-01-01\"\n",
+        function_entry("retry_allowed")
+    );
+    write_policy(root, "policy-expired.toml", &expired)?;
+    run_ok(
+        root,
+        "review-comments --suppression-policy (expired)",
+        &review_comments_args(
+            COMMENTS_JSON,
+            &["--suppression-policy", "policy-expired.toml"],
+        ),
+    )?;
+    let (gate, exit) = evaluate_gate(root, COMMENTS_JSON)?;
+    assert_eq!(exit, Some(3), "{gate}");
+    assert!(
+        gate["warnings"]
+            .to_string()
+            .contains("expired exposure_gap suppression"),
+        "{gate}"
     );
 
     let both = format!(
