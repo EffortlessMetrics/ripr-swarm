@@ -1,0 +1,9 @@
+# The search for data files that hold a changed text (#23148).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::ripr_s_own_cache_beside_a_top_level_module_is_not_a_data_file",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/distinct_text.rs::stands_beside_cache",
+]

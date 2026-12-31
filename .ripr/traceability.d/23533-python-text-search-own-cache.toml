@@ -1,0 +1,6 @@
+# RIPR-SPEC-0028: reports, saved diffs and coverage pages supply no tested text (#23533).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_report_a_saved_diff_and_coverage_pages_are_not_data_files",
+]

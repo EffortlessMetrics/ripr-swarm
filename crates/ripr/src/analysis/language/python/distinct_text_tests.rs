@@ -4,7 +4,8 @@ use super::PythonTest;
 use super::call_chain_tests::classify;
 use super::deleted_lines_tests::analyze_with_test;
 use super::distinct_text::{
-    DistinctTextUse, FileLiterals, TextEdit, distinct_text_use, stands_in_data_file,
+    DistinctTextUse, FileLiterals, TextEdit, distinct_text_use, stands_beside_cache,
+    stands_in_data_file,
 };
 use super::owners_tests::extract_tests;
 use crate::domain::ExposureClass;
@@ -443,6 +444,73 @@ fn a_data_file_beside_the_test_or_the_module_that_holds_the_text_refuses_it() ->
         }
         let found = stands_in_data_file(root.path(), Path::new(NAMES), &used);
         assert_eq!(found, wanted, "{path}");
+    }
+    Ok(())
+}
+
+/// #23148: ripr's own cache quotes the changed line. The folder beside a module
+/// at the top of the project is the project, with its build folders.
+#[test]
+fn ripr_s_own_cache_beside_a_top_level_module_is_not_a_data_file() -> Result<(), String> {
+    let used = pinned_by(DIRECT).ok_or("the check must pin the text")?;
+    let held = "said: is not a valid Python name\n";
+    for (path, cache, wanted) in [
+        ("target/ripr/cache/python-file-facts/a.json", None, false),
+        ("own/python-file-facts/a.json", Some("own"), false),
+        ("own/said.json", Some("own"), true),
+        ("own/python-file-facts/a.json", None, true),
+        ("venv/lib/said.txt", None, false),
+        ("names.json", None, true),
+        ("locale/en.json", None, true),
+        ("said.txt", None, true),
+    ] {
+        let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+        for (path, text) in [("names.py", SOURCE), (TEST, DIRECT), (path, held)] {
+            let path = root.path().join(path);
+            let folder = path.parent().ok_or("a file has a folder")?;
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+            std::fs::write(&path, text).map_err(|error| error.to_string())?;
+        }
+        let cache = root.path().join(cache.unwrap_or("target/ripr/cache"));
+        let found = stands_beside_cache(root.path(), &cache, Path::new("names.py"), &used);
+        assert_eq!(found, wanted, "{path} {cache:?}");
+    }
+    Ok(())
+}
+
+/// Other files that repeat the changed line and supply it to no test (#23533):
+/// saved reports, the diff itself, coverage's pages, an environment.
+#[test]
+fn a_report_a_saved_diff_and_coverage_pages_are_not_data_files() -> Result<(), String> {
+    let used = pinned_by(DIRECT).ok_or("the check must pin the text")?;
+    let held = "said: is not a valid Python name\n";
+    let json = "{\"canonical_gap_id\": \"g\", \"line\": \"is not a valid Python name\"}";
+    let stored = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/python_distinct_text_compared_exactly/expected/human.txt");
+    let mut text_report = std::fs::read_to_string(stored).map_err(|error| error.to_string())?;
+    text_report.push_str(held);
+    for (files, wanted) in [
+        (vec![("report.json", json)], false),
+        (vec![("out.txt", text_report.as_str())], false),
+        (vec![("change.diff", held)], false),
+        (vec![("fix.patch", held)], false),
+        (vec![("tests/data/change.diff", held)], true),
+        (vec![("htmlcov/names_py.html", held)], false),
+        (vec![("env/pyvenv.cfg", ""), ("env/said.json", held)], false),
+        (vec![("env/said.json", held)], true),
+    ] {
+        for module in ["names.py", NAMES] {
+            let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+            for (path, text) in [(module, SOURCE), (TEST, DIRECT)].iter().chain(&files) {
+                let path = root.path().join(path);
+                let folder = path.parent().ok_or("a file has a folder")?;
+                std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+                std::fs::write(&path, text).map_err(|error| error.to_string())?;
+            }
+            let cache = root.path().join("target/ripr/cache");
+            let found = stands_beside_cache(root.path(), &cache, Path::new(module), &used);
+            assert_eq!(found, wanted, "{module} {files:?}");
+        }
     }
     Ok(())
 }
