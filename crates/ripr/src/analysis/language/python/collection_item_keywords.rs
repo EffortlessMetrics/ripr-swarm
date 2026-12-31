@@ -585,7 +585,77 @@ impl<'a> Reader<'a> {
         // What a call returns may name its row in any way.
         let counts = matches!(&*call.func, Expr::Name(node) if node.id.as_str() == "range")
             && !self.bindings.contains_key("range");
-        (self.partial && !counts) || self.may_mark(&call.func, depth + 1)
+        (self.partial && !counts)
+            || (!self.builds_object(&call.func, depth) && self.may_mark(&call.func, depth + 1))
+    }
+
+    /// Whether `func` is a class of the project, so that the row is an object
+    /// of that class (#23303). The object is no `pytest.param`, and a mark of
+    /// its class or of a base says nothing about the test.
+    fn builds_object(&self, func: &Expr, depth: usize) -> bool {
+        match func {
+            Expr::Name(node) => self.names_class(node.id.as_str(), None, depth + 1),
+            Expr::Attribute(node) => match &*node.value {
+                Expr::Name(root) => {
+                    self.names_class(root.id.as_str(), Some(node.attr.as_str()), depth + 1)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether every binding of `name`, or of its `member`, is a class whose
+    /// call gives an object of it.
+    fn names_class(&self, name: &str, member: Option<&str>, depth: usize) -> bool {
+        let Some(bindings) = self.bindings.get(name) else {
+            return false;
+        };
+        bindings.iter().all(|binding| match (binding, member) {
+            (Binding::Class(class), None) => builds_own_object(class),
+            (
+                Binding::Import {
+                    module,
+                    member: Some(class),
+                },
+                None,
+            ) => self.module_names_class(module, class, depth),
+            (
+                Binding::Import {
+                    module,
+                    member: Some(inner),
+                },
+                Some(class),
+            ) => self.module_names_class(&joined(module, inner), class, depth),
+            // `import a.b` binds `a`, not `a.b`.
+            (
+                Binding::Import {
+                    module,
+                    member: None,
+                },
+                Some(class),
+            ) if !module.starts_with(&format!("{name}.")) => {
+                self.module_names_class(module, class, depth)
+            }
+            _ => false,
+        })
+    }
+
+    fn module_names_class(&self, module: &str, name: &str, depth: usize) -> bool {
+        let Some(path) = project_module(self.root, self.file, module) else {
+            return false;
+        };
+        let key = (path.clone(), format!("{name}()"));
+        if let Some(known) = self.seen.borrow().get(&key) {
+            return *known == Some(true);
+        }
+        let class = depth <= MAX_DEPTH
+            && self.follow()
+            && self
+                .read_module(&path, |reader| reader.names_class(name, None, depth + 1))
+                .unwrap_or(false);
+        self.seen.borrow_mut().insert(key, Some(class));
+        class
     }
 
     /// Whether a name that no statement read here binds (a class's own
@@ -851,27 +921,51 @@ impl<'a> Reader<'a> {
         if depth > MAX_DEPTH || !self.follow() {
             return Some(true);
         }
-        let Ok(ast::Mod::Module(module)) = super::source_facts::parse_module_result(&path, &source)
+        self.read_text(&path, &source, |reader| {
+            if reader.bindings.contains_key(name) {
+                return Some(reader.name_marks(name, member, depth));
+            }
+            reader.star_marks(name, member, depth + 1)
+        })
+        .unwrap_or(Some(true))
+    }
+
+    /// Ask a reader of the project file `path`, or `None` when it cannot be read.
+    fn read_module<T>(&self, path: &Path, ask: impl FnOnce(&Reader) -> T) -> Option<T> {
+        let source = crate::analysis::committed_source::read_text_at(&self.root.join(path)).ok()?;
+        self.read_text(path, &source, ask)
+    }
+
+    fn read_text<T>(&self, path: &Path, source: &str, ask: impl FnOnce(&Reader) -> T) -> Option<T> {
+        let Ok(ast::Mod::Module(module)) = super::source_facts::parse_module_result(path, source)
         else {
-            return Some(true);
+            return None;
         };
         let mut reader = Reader {
             root: self.root,
-            file: &path,
+            file: path,
             keyword: self.keyword,
             partial: self.partial,
             followed: self.followed,
             seen: self.seen,
-            source: &source,
+            source,
             bindings: BTreeMap::new(),
             stars: Vec::new(),
         };
         reader.bind(&module.body);
-        if reader.bindings.contains_key(name) {
-            return Some(reader.name_marks(name, member, depth));
-        }
-        reader.star_marks(name, member, depth + 1)
+        Some(ask(&reader))
     }
+}
+
+/// Whether a call of `class` gives an object of it, as far as its own
+/// statement tells: a decorator, a metaclass or `__new__` can give another.
+fn builds_own_object(class: &ast::StmtClassDef) -> bool {
+    class.decorator_list.is_empty()
+        && class.keywords.is_empty()
+        && !class
+            .body
+            .iter()
+            .any(|stmt| matches!(stmt, Stmt::FunctionDef(node) if node.name.as_str() == "__new__"))
 }
 
 /// `pkg.marks` for `marks` in `pkg`, and `.marks` for `marks` in `.`.

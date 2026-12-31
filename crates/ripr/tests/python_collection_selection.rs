@@ -865,3 +865,204 @@ fn a_hook_that_drops_the_other_tests_withholds_credit() -> Result<(), String> {
         .collect();
     require("static_unknown", &rows)
 }
+
+type HookRow = (&'static str, Option<&'static str>, &'static str);
+
+fn hook_rows(rows: &[HookRow], test: &str) -> Vec<Row<'static>> {
+    rows.iter()
+        .map(|(label, addopts, conftest)| {
+            (
+                *label,
+                *addopts,
+                Some((*conftest).to_string()),
+                test.to_string(),
+                &[][..],
+            )
+        })
+        .collect()
+}
+
+/// #23303: a switch of the project's own is off in a plain run, so what a hook
+/// does under it takes no test out. pytest runs the test in each project.
+#[test]
+fn a_hook_behind_a_switch_that_is_off_leaves_the_test() -> Result<(), String> {
+    let rows: [HookRow; 5] = [
+        (
+            "two-modes",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    for item in items:\n        if \"slow\" in item.keywords and not only:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n        elif only and \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "two-modes-other-addopts",
+            Some("-q --strict-markers"),
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    for item in items:\n        if \"slow\" in item.keywords and not only:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n        elif only and \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "early-return",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    if not config.getoption(\"--only-slow\"):\n        return\n    for item in items:\n        if \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "keep-only-marked",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"only_slow\"):\n        items[:] = [item for item in items if \"slow\" in item.keywords]\n",
+        ),
+        (
+            "no-default",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"--only-slow\"):\n        items[:] = [item for item in items if \"slow\" in item.keywords]\n",
+        ),
+    ];
+    require("exposed", &hook_rows(&rows, PLAIN))?;
+    // Without the switch the first two hooks skip the tests marked `slow`.
+    require("static_unknown", &hook_rows(&rows[..2], SLOW))
+}
+
+/// The other side: the switch is on or may be, or the hook acts without it.
+/// pytest runs no test in each project.
+#[test]
+fn a_hook_that_acts_without_the_switch_withholds_credit() -> Result<(), String> {
+    let rows: [HookRow; 14] = [
+        (
+            "switch-in-addopts",
+            Some("--only-slow"),
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    for item in items:\n        if \"slow\" in item.keywords and not only:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n        elif only and \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "switch-shortened-in-addopts",
+            Some("--only-sl"),
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    for item in items:\n        if \"slow\" in item.keywords and not only:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n        elif only and \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "on-by-default",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=True, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    for item in items:\n        if \"slow\" in item.keywords and not only:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n        elif only and \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "turns-off",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_false\", default=True, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    for item in items:\n        if \"slow\" in item.keywords and not only:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n        elif only and \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "undone",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    if not config.getoption(\"--only-slow\"):\n        items[:] = [item for item in items if \"slow\" in item.keywords]\n",
+        ),
+        (
+            "or-other",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"--only-slow\") or True:\n        items[:] = [item for item in items if \"slow\" in item.keywords]\n",
+        ),
+        (
+            "rebound",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    only = True\n    if only:\n        items[:] = [item for item in items if \"slow\" in item.keywords]\n",
+        ),
+        (
+            "set-in-configure",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_configure(config):\n    config.option.only_slow = True\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    for item in items:\n        if \"slow\" in item.keywords and not only:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n        elif only and \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "set-with-setattr",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_configure(config):\n    setattr(config.option, \"only_slow\", True)\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    for item in items:\n        if \"slow\" in item.keywords and not only:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n        elif only and \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "later-loop",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    only = bool(config.getoption(\"--only-slow\"))\n    for item in items:\n        if \"slow\" in item.keywords and not only:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n        elif only and \"slow\" not in item.keywords:\n            item.add_marker(pytest.mark.skip(reason=\"x\"))\n    for item in items:\n        item.add_marker(pytest.mark.skip(reason=\"x\"))\n",
+        ),
+        (
+            "return-in-other-mode",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"--only-slow\"):\n        return\n    items[:] = [item for item in items if \"slow\" in item.keywords]\n",
+        ),
+        (
+            "undeclared",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"--only-fast\", True):\n        items[:] = [item for item in items if \"slow\" in item.keywords]\n",
+        ),
+        (
+            "text-option",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", default=\"all\")\n\n\ndef pytest_collection_modifyitems(config, items):\n    if config.getoption(\"--only-slow\"):\n        items[:] = [item for item in items if \"slow\" in item.keywords]\n",
+        ),
+        (
+            "session-list",
+            None,
+            "import pytest\n\n\ndef pytest_addoption(parser):\n    parser.addoption(\"--only-slow\", action=\"store_true\", default=False, help=\"x\")\n\n\ndef pytest_collection_modifyitems(session, config, items):\n    if config.getoption(\"--only-slow\"):\n        return\n    left = session.items.clear()\n",
+        ),
+    ];
+    require("static_unknown", &hook_rows(&rows, PLAIN))
+}
+
+const TYPES: &str = "import typing as t\n\nT = t.TypeVar(\"T\")\n\n\nclass Base(t.Generic[T]):\n    name: str\n\n\nclass _N(Base):\n    pass\n\n\nclass R(_N, Base[int]):\n    def __init__(self, a, clamp=False):\n        self.a = a\n\n\ndef made(a):\n    import pytest\n\n    return pytest.param(a, marks=pytest.mark.slow)\n";
+
+/// #23303: a row that holds an object of a project class, however deep its
+/// bases go, carries no mark.
+#[test]
+fn a_row_with_an_object_of_a_project_class_carries_no_mark() -> Result<(), String> {
+    let beside: &[(&str, &str)] = &[
+        ("src/types_.py", TYPES),
+        (
+            "src/pk.py",
+            "from types_ import R as R\nfrom types_ import made as made\n",
+        ),
+    ];
+    let row = |label: &'static str, before: &str, rows: &str| -> Row<'_> {
+        (label, NOT_SLOW, None, rows_test(before, rows), beside)
+    };
+    require(
+        "exposed",
+        &[
+            row("module", "import pk\n", "[pk.R(1), pk.R(2, clamp=True)]"),
+            row("name", "from pk import R\n", "[R(1)]"),
+            row("own-class", "\n\nclass Own:\n    pass\n", "[Own()]"),
+        ],
+    )?;
+    // A function can give back a `pytest.param` with the mark.
+    require(
+        "static_unknown",
+        &[
+            row("function", "import pk\n", "[pk.made(2)]"),
+            row(
+                "argument",
+                "import pk\n",
+                "[pytest.param(pk.R(1), marks=pytest.mark.slow)]",
+            ),
+        ],
+    )
+}
+
+/// #23303: the `monkeypatch` fixture sets attributes while a test runs, long
+/// after pytest chose the tests.
+#[test]
+fn a_monkeypatched_attribute_names_no_test() -> Result<(), String> {
+    let patched = format!(
+        "{PLAIN}\n\ndef test_other(monkeypatch):\n    monkeypatch.setattr(\"m.price\", len)\n"
+    );
+    let set = format!(
+        "{PLAIN}\n\nclass Box:\n    pass\n\n\ndef test_other():\n    box = Box()\n    setattr(box, \"slow\", True)\n    assert box\n"
+    );
+    let other = set.replace("slow", "quick");
+    let computed = set.replace("\"slow\"", "\"sl\" + \"ow\"");
+    let hook = || Some(RUNSLOW_HOOK.to_string());
+    require(
+        "exposed",
+        &[
+            ("fixture", None, hook(), patched.clone(), &[]),
+            ("fixture-k", NOT_SLOW_KEYWORD, None, patched, &[]),
+            ("other-name", None, hook(), other.clone(), &[]),
+            ("other-name-k", NOT_SLOW_KEYWORD, None, other, &[]),
+        ],
+    )?;
+    require(
+        "static_unknown",
+        &[
+            ("setattr", None, hook(), set.clone(), &[]),
+            ("setattr-k", NOT_SLOW_KEYWORD, None, set, &[]),
+            ("computed", None, hook(), computed, &[]),
+        ],
+    )
+}

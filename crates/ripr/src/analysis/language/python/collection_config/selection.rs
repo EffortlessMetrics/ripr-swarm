@@ -26,6 +26,7 @@
 
 use super::super::collection_item_keywords::Carriers;
 use super::super::{PythonTest, expr_full_name};
+use super::off_options::OffOptions;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -231,6 +232,9 @@ pub(super) struct FileMarks {
     /// The file sets attributes in a way this pass does not name (`setattr`,
     /// `__dict__`): a `-k` name may match any test.
     dynamic_attributes: bool,
+    /// Attribute names it sets by `setattr` on an object this pass does not
+    /// follow, so any test may have one.
+    set_attributes: Vec<String>,
     /// The file could not be read or parsed: every answer is unknown.
     unread: bool,
     /// The workspace root and the file's path in it.
@@ -328,7 +332,10 @@ impl FileMarks {
             .filter(|(_, count)| *count > 1)
             .map(|(name, _)| name)
             .collect();
-        found.dynamic_attributes = source.contains("setattr") || source.contains("__dict__");
+        match set_attribute_names(source) {
+            Some(names) => found.set_attributes = names,
+            None => found.dynamic_attributes = true,
+        }
         for stmt in &module.body {
             if let Stmt::Assign(assign) = stmt
                 && let [Expr::Name(target)] = assign.targets.as_slice()
@@ -699,6 +706,36 @@ fn count_bindings(
     }
 }
 
+/// The attribute names a test file sets by `setattr(obj, "name", ..)`, or
+/// `None` when it may set one this pass does not name while pytest collects
+/// it. The `monkeypatch` fixture acts only while a test runs (#23303).
+fn set_attribute_names(source: &str) -> Option<Vec<String>> {
+    if source.contains("__dict__") {
+        return None;
+    }
+    let own_patcher = source.contains("MonkeyPatch(") || source.contains("MonkeyPatch.context");
+    let mut names = Vec::new();
+    for (at, _) in source.match_indices("setattr") {
+        let rest = &source[at + "setattr".len()..];
+        if !own_patcher && source[..at].ends_with("monkeypatch.") && rest.starts_with('(') {
+            continue;
+        }
+        let (object, value) = rest.strip_prefix('(')?.split_once(',')?;
+        let plain = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '.');
+        let value = value.trim_start();
+        let quote = value.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
+        let (name, after) = value[1..].split_once(quote)?;
+        if !object.trim().chars().all(plain)
+            || !name.chars().all(plain)
+            || !after.trim_start().starts_with(',')
+        {
+            return None;
+        }
+        names.push(name.to_string());
+    }
+    Some(names)
+}
+
 fn bind_name(name: &str, counts: &mut BTreeMap<String, usize>, weight: usize) {
     *counts.entry(name.to_string()).or_default() += weight;
 }
@@ -736,6 +773,21 @@ fn mark_names(text: &str) -> Vec<String> {
 pub(super) struct ChainFacts<'a> {
     /// Mark names a chain `conftest.py` that calls `add_marker` spells.
     pub(super) added_marks: Vec<&'a str>,
+    /// The options `addopts` passes, or `None` when one may be set in a way
+    /// this pass does not read.
+    pub(super) passed_options: Option<Vec<&'a str>>,
+}
+
+impl ChainFacts<'_> {
+    /// Whether none of `options` is given. argparse takes `--integ` for
+    /// `--integration`.
+    fn leave_off(&self, options: &[String]) -> bool {
+        self.passed_options.as_ref().is_some_and(|passed| {
+            !passed
+                .iter()
+                .any(|passed| options.iter().any(|option| option.starts_with(passed)))
+        })
+    }
 }
 
 /// Evaluate a `-m` expression for `test`.
@@ -793,12 +845,17 @@ pub(super) fn keyword_verdict(
         .chain(attributes.map(String::as_str))
         .map(str::to_lowercase)
         .collect();
+    let may_be_set = |name: &str| {
+        let mut set = file.set_attributes.iter();
+        set.any(|attribute| attribute.to_lowercase().contains(name))
+    };
     expression.evaluate(&mut |name| {
         let name = name.to_lowercase();
         if stated.iter().any(|known| known.contains(&name)) {
             Verdict::Selected
         } else if marks.computed
             || file.dynamic_attributes
+            || may_be_set(&name)
             || directories.contains(&name)
             || chain
                 .added_marks
@@ -821,6 +878,16 @@ pub(super) struct ModifyItems {
     /// look a mark up by: the tests it singles out. Empty when it names none
     /// or when any part of it is not read, so every test below the conftest
     /// may be affected.
+    selectors: Vec<Selector>,
+    /// What the hook does in a run without the switches its conftest
+    /// declares, when that is read whole (#23303).
+    by_default: Option<DefaultRun>,
+}
+
+/// A hook read for a run that gives none of `options`.
+struct DefaultRun {
+    options: Vec<String>,
+    /// The tests it singles out: with none, it takes no test out.
     selectors: Vec<Selector>,
 }
 
@@ -873,6 +940,7 @@ impl ModifyItems {
         }
         let every_test = Some(Self {
             selectors: Vec::new(),
+            by_default: None,
         });
         let Ok(Mod::Module(module)) =
             super::super::source_facts::parse_module_result(Path::new("conftest.py"), source)
@@ -913,14 +981,30 @@ impl ModifyItems {
         read.block(body, 0, Scope::default());
         // An unread part leaves every test below the conftest affected.
         let selectors = if read.unread { Vec::new() } else { read.found };
-        Some(Self { selectors })
+        Some(Self {
+            selectors,
+            by_default: default_run(source, &module.body, body, text),
+        })
     }
 
     /// Whether the hook may deselect or skip `test`.
-    pub(super) fn affects(&self, test: &PythonTest, relative: &str, file: &FileMarks) -> bool {
-        if self.selectors.is_empty() {
-            return true;
-        }
+    pub(super) fn affects(
+        &self,
+        test: &PythonTest,
+        relative: &str,
+        file: &FileMarks,
+        chain: &ChainFacts<'_>,
+    ) -> bool {
+        let selectors = match &self.by_default {
+            Some(run) if chain.leave_off(&run.options) => {
+                if run.selectors.is_empty() {
+                    return false;
+                }
+                &run.selectors
+            }
+            _ if self.selectors.is_empty() => return true,
+            _ => &self.selectors,
+        };
         let Some(marks) = file.marks(test) else {
             return true;
         };
@@ -933,7 +1017,7 @@ impl ModifyItems {
         let has_attribute =
             |name: &String| attributes.is_some_and(|attributes| attributes.contains(name));
         marks.computed
-            || self.selectors.iter().any(|Selector { text, field }| {
+            || selectors.iter().any(|Selector { text, field }| {
                 let follow = test.parametrized || marks.may_carry_more();
                 match field {
                     Field::Mark => {
@@ -944,6 +1028,7 @@ impl ModifyItems {
                         marks.marks.contains(text)
                             || has_attribute(text)
                             || file.dynamic_attributes
+                            || file.set_attributes.contains(text)
                             || test.qualified_name.split('.').any(|name| name == text)
                             // A parametrized item is named `test_p[2]`.
                             || text.starts_with(&format!("{own_name}["))
@@ -960,6 +1045,30 @@ impl ModifyItems {
                 }
             })
     }
+}
+
+/// Read `body`, the hook of `module`, as it runs without the switches the
+/// module declares.
+fn default_run(source: &str, module: &[Stmt], body: &[Stmt], text: &str) -> Option<DefaultRun> {
+    let mut off = OffOptions::declared(module);
+    // A value handed the session may change its items out of sight.
+    let uses_session = body
+        .iter()
+        .any(|stmt| word_mentions(slice(source, stmt.range()), "session") > 0);
+    if off.is_empty() || uses_session || !text.contains("getoption") || text.contains(":=") {
+        return None;
+    }
+    off.bind(body);
+    let mut read = HookSelectors {
+        source,
+        off,
+        ..HookSelectors::default()
+    };
+    read.block(body, 0, Scope::default());
+    (!read.unread).then(|| DefaultRun {
+        options: read.off.into_names(),
+        selectors: read.found,
+    })
 }
 
 const HOOK: &str = "pytest_collection_modifyitems";
@@ -1302,7 +1411,7 @@ fn ordinary_mark_literal(argument: &str) -> bool {
 }
 
 /// Deepest statement or expression nesting read in a hook body.
-const MAX_HOOK_DEPTH: usize = 48;
+pub(super) const MAX_HOOK_DEPTH: usize = 48;
 
 /// Where a statement sits in the hook body.
 #[derive(Clone, Copy, Default)]
@@ -1334,12 +1443,27 @@ struct HookSelectors<'a> {
     item_names: Vec<String>,
     /// Local lists that hold every item the hook does not single out.
     kept_lists: Vec<String>,
+    /// The switches read as off; none when every branch is read.
+    off: OffOptions,
 }
 
 impl HookSelectors<'_> {
     fn block(&mut self, body: &[Stmt], depth: usize, mut scope: Scope) {
         self.find_kept_lists(body, depth);
         for stmt in body {
+            // A branch the switches decide: the other one does not run.
+            if let Stmt::If(node) = stmt
+                && depth <= MAX_HOOK_DEPTH
+                && let Some(taken) = self.off.value(&node.test, depth)
+            {
+                let taken = if taken { &node.body } else { &node.orelse };
+                self.block(taken, depth + 1, scope);
+                // `if not config.getoption("--only-slow"): return`
+                if matches!(taken.last(), Some(Stmt::Return(_))) {
+                    return;
+                }
+                continue;
+            }
             self.statement(stmt, depth, scope);
             // `if item.get_closest_marker("slow") is None: continue`: only an
             // item with the mark gets past.
