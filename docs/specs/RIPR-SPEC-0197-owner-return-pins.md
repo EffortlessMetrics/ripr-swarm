@@ -5326,7 +5326,10 @@ file has the same limit. This is a recorded limit. The rows are in
   use the same assertion-identity gate as whole returns, including whole-record
   equality and field reads. A local or imported shadow and an opaque in-scope
   expansion refuse credit and disclose the refusal; a qualified standard
-  assertion retains credit despite a local bare-name shadow. Every approved execution
+  assertion retains credit despite a local bare-name shadow. A test may also call
+  any other macro of the standard prelude by its path (`std::panic!`,
+  `std::println!`): it reads like the bare name, unless the file binds `std` or
+  `core` (#23513, `a_standard_macro_called_by_its_path_leaves_the_credit`). Every approved execution
   context must be a binary root, read from the selected manifest epoch:
   ordinary binary layouts or a literal `[[bin]] path`, including paths outside
   `src/`. Integration test, bench and example roots qualify the same way,
