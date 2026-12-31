@@ -4358,6 +4358,13 @@ pub(super) fn comparison(
         ast::CmpOp::LtE => Some(ordering? != std::cmp::Ordering::Greater),
         ast::CmpOp::Gt => Some(ordering? == std::cmp::Ordering::Greater),
         ast::CmpOp::GtE => Some(ordering? != std::cmp::Ordering::Less),
+        // `True` and `False` are single objects, and no other value is one of
+        // them. Which other equal values are one object is up to Python.
+        ast::CmpOp::Is | ast::CmpOp::IsNot
+            if matches!(left, Value::Bool(_)) || matches!(right, Value::Bool(_)) =>
+        {
+            Some((left == right) == matches!(op, ast::CmpOp::Is))
+        }
         _ => None,
     }
 }
