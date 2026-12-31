@@ -18,6 +18,8 @@ mod macro_generated_tests;
 mod macro_held_owner_call;
 #[path = "macro_imported_tests.rs"]
 mod macro_imported_tests;
+#[path = "macro_use_workspace_crate.rs"]
+mod macro_use_workspace_crate;
 #[path = "main_rs_harness_less_credit.rs"]
 mod main_rs_harness_less_credit;
 #[path = "masked_return_unpaired_22257.rs"]
