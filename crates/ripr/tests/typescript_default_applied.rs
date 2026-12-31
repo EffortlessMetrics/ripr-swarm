@@ -439,6 +439,35 @@ fn a_second_import_name_that_passes_the_argument_is_a_mixed_test() -> Result<(),
     Ok(())
 }
 
+/// `assert.equal` of Node's strict assert module checks the default as
+/// `strictEqual` does, for a call that omits the argument.
+#[test]
+fn an_equal_of_the_strict_assert_module_checks_the_changed_default() -> Result<(), String> {
+    for (label, import, call, class) in [
+        ("strict", "node:assert/strict", "f(2), 8", "exposed"),
+        (
+            "filled",
+            "node:assert/strict",
+            "f(2, 5), 10",
+            "weakly_exposed",
+        ),
+        ("loose", "node:assert", "f(2), 8", "weakly_exposed"),
+    ] {
+        let test = format!(
+            "import test from 'node:test';\nimport assert from '{import}';\nimport {{ f }} from '../src/lib';\ntest('case', () => {{\n  assert.equal({call});\n}});\n"
+        );
+        let found = owner_finding(
+            label,
+            &[("src/lib.ts", OWNER), ("tests/lib.test.ts", &test)],
+            "src/lib.ts",
+            (1, OLD_LINE),
+            "f",
+        )?;
+        assert_eq!(found.class, class, "{label}: {}", found.text);
+    }
+    Ok(())
+}
+
 /// A label, the test's import lines, an extra workspace file, and the
 /// filled call.
 type RouteCase = (

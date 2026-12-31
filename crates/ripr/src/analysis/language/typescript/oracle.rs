@@ -3370,9 +3370,11 @@ fn assert_call_assertion(
         loose_literal_pin,
         expected_object_const: None,
         settles_subject: false,
-        // ubq's `equal` is `Object.is` (#21703).
+        // ubq's `equal` is `Object.is` (#21703), and `equal` of Node's strict
+        // assert is another name of its `strictEqual`.
         compares_reference_identity: (flavor == AssertFlavor::Uvu && method == "is")
-            || (flavor == AssertFlavor::Ubq && method == "equal")
+            || (matches!(flavor, AssertFlavor::Ubq | AssertFlavor::NodeStrict)
+                && method == "equal")
             || TypeScriptAssertion::node_assert_compares_reference_identity(method),
     })
 }
