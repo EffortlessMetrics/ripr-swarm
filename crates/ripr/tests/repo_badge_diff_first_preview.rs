@@ -379,6 +379,21 @@ fn measured_plus_badge_for_rust_root_keeps_clean_pass() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn measured_plus_badge_for_rust_root_with_zero_seams_keeps_rust_verdict() -> Result<(), String> {
+    let fx = Fixture::new("plus-rust-zero")?;
+    fx.write("Cargo.toml", EMPTY_MANIFEST)?;
+    fx.write("src/lib.rs", "pub const LIMIT: i32 = 1;\n")?;
+    let (badge, _) = measured_plus(&fx)?;
+    assert_eq!(badge["counts"]["analyzed_seams"], 0, "{badge}");
+    assert_eq!(
+        badge["public_projection"]["state"], "zero_actionable",
+        "{badge}"
+    );
+    assert_eq!(badge["public_projection"]["run_status"], "full", "{badge}");
+    Ok(())
+}
+
 #[cfg(feature = "lang-python")]
 #[test]
 fn measured_plus_badge_for_mixed_root_keeps_rust_verdict_and_names_python() -> Result<(), String> {
