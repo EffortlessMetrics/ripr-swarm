@@ -16,6 +16,7 @@ crates/ripr/src/analysis/classifier/evidence/tuple_match_derived.rs
 crates/ripr/src/analysis/classifier/evidence/tuple_match_derived_tests.rs
 crates/ripr/src/analysis/classify/helper_transfer/receiver_value/old_side_tests.rs
 crates/ripr/src/analysis/classify/owner_prelude_tests.rs
+crates/ripr/src/analysis/committed_source/one_run_reads/tests.rs
 crates/ripr/src/analysis/facts/build/streamed_source_bytes_tests.rs
 crates/ripr/src/analysis/facts/build/uninserted_facts_tests.rs
 crates/ripr/src/analysis/facts/index_build_probe_tests.rs
