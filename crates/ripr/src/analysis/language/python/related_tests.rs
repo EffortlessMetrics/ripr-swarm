@@ -250,6 +250,8 @@ pub(super) struct PythonRepairPlacement {
 #[derive(Default)]
 pub(super) struct RelatedCandidateMemo<'a> {
     by_owner: HashMap<OwnerKey, Vec<PythonRelatedCandidate<'a>>>,
+    /// The analysis root, to tell the projects of a monorepo apart.
+    root: Option<PathBuf>,
     membership: HashMap<PathBuf, Rc<super::membership_activation::MembershipSites>>,
     helpers: HashMap<OwnerKey, Vec<HelperOwnerCallCandidate<'a>>>,
     dunder_index: Option<Rc<DunderOwnerIndex>>,
@@ -261,8 +263,6 @@ pub(super) struct RelatedCandidateMemo<'a> {
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
     mention_texts: Option<Vec<String>>,
-    /// The analysis root, to tell the projects of a monorepo apart.
-    root: Option<PathBuf>,
 }
 
 type OwnerKey = (PathBuf, usize, usize, String);
@@ -277,12 +277,9 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
 }
 
 impl<'a> RelatedCandidateMemo<'a> {
-    /// The memo of a run over `root`.
-    pub(super) fn at(root: &Path) -> Self {
-        Self {
-            root: Some(root.to_path_buf()),
-            ..Self::default()
-        }
+    /// Names the analysis root, so tests of other projects can be told apart.
+    pub(super) fn tell_projects_apart_below(&mut self, root: &Path) {
+        self.root = Some(root.to_path_buf());
     }
 
     /// Whether `owner_file` lies in the Python project of `test_file` (#23116).

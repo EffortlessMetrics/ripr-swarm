@@ -2825,13 +2825,14 @@ impl PythonAdapter {
         let mut findings: Vec<Finding> = Vec::new();
         let mut candidate_line_count = 0;
         let mut value_origins = crate::value_origins::ValueOrigins::default();
-        let mut related_memo = related_tests::RelatedCandidateMemo::at(&options.root);
+        let mut related_memo = related_tests::RelatedCandidateMemo::default();
         let mut changed_count: usize = 0;
         // #18053: changed test files, and whether any other routed Python
         // file changed (production, absent, or excluded/generated before this
         // loop). Only an all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut benchmark_files: usize = 0;
+        related_memo.tell_projects_apart_below(&options.root);
         let mut example_files: usize = 0;
         let mut examples = example_files::ExampleFiles::new(&options.root, &workspace_read.sources);
         let every_source_read = refused_files == 0
