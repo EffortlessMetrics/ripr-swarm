@@ -645,8 +645,7 @@ fn a_call_through_a_second_exported_name_is_read() -> Result<(), String> {
             assert_eq!(class_of(&finding)?, expected, "{returned} / {second}\n{test}");
         }
     }
-    // A spy on the name gives its own value. The rule for `Boolean(..)` counts
-    // the call whatever replaced it, as it does for the owner's own name.
+    // A spy on the name gives its own value.
     let change = module_change(
         "export function f(v: number, t: number) {\n  return v <= t;\n}\nexport const h = f;\n",
     )?;
