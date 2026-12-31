@@ -3891,10 +3891,31 @@ mutant calibrates the rule; ripr reports only the static shape.
     no base, decorator or attribute hook, `__init__` sets each attribute once from
     values that cannot change in place, and the method only reads them. The
     message then spells the object with the call. The class stays as it was for
-    a method that changes `self` or calls another method through it, a property,
+    a method that changes `self` or calls another method through it, a
     class or static method, a name that other code of the module spells as an
     attribute, and an object that a fixture, helper, subclass or second name
     gives the test, or that the test changes.
+
+    A `@property` of such a class is read the same way (#22970):
+    `max(self.width - 4, 8)` made `max(self.width - 4, 10)` in `room` is not
+    credited by `assert Box(40).room == 36`, by `box = Box(40)` then
+    `box.room`, or by a keyword argument, and is by `Box(12).room == 10`. The
+    object is built as for a method and the getter runs on it. A read is an
+    attribute, not a call, so only a test body of plain statements is read:
+    names bound to values or to the class's object, asserts and `self.assert*`
+    calls. The credit stays when a test uses the object any other way than
+    reading the property or an attribute `__init__` stores (passing it on,
+    writing to it, `getattr`), uses the class otherwise (`isinstance`, another
+    method), spells the property's name elsewhere, imports from another project
+    module, or gets an object from a fixture or a helper, and when the class's
+    module names the class outside its own body. It also stays, for a method
+    as for a property, when another file than the class's own and the test
+    files whose tests are read names the class or spells `.room`
+    (`def area(w): return Box(w).room * 2`, a subclass, a factory): a test
+    that goes through that file is a path no row spells. A file that names
+    them only in a comment, a top-level import or a plain `__all__` list, as
+    a package's `__init__.py` does, runs nothing and does not count. The tests are
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/property/tests.rs`.
 
     An `async def` function is run the same way when the test gives its call to
     `asyncio.run(...)`, or awaits it in a test marked `asyncio` or `anyio`

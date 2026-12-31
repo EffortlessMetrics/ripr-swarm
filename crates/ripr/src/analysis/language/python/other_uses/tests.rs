@@ -1,6 +1,9 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 
-use super::{MENTION_READS, Mentions, Modules, is_test_file, mark_other_uses, used_otherwise};
+use super::{
+    MENTION_READS, Mentions, Modules, class_used_elsewhere, is_test_file, mark_other_uses,
+    used_otherwise,
+};
 use crate::analysis::language::python::admission::mentions_word;
 use crate::analysis::language::python::module_parse::uncached_module_parses;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
@@ -287,6 +290,82 @@ fn another_modules_function_of_the_same_name_is_no_use() -> Result<(), String> {
     // The file's own `f`.
     let own = "def f(n):\n    return n\n\n\nREG = [f]\n";
     assert!(!otherwise("report.py", own)?);
+    Ok(())
+}
+
+/// Whether a method `room` of `Box` in `lib.py` is used by `file`.
+fn class_used_by(file: &str, source: &str) -> Result<bool, String> {
+    let lib = "class Box:\n    def __init__(self, width):\n        self.width = width\n\n    @property\n    def room(self):\n        return self.width\n";
+    let owners = extract_owners(Path::new("lib.py"), lib);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "room")
+        .ok_or("lib.py must define Box.room")?;
+    let path = Path::new(file);
+    let tests = if is_test_file(path) {
+        extract_tests(path, source)
+    } else {
+        Vec::new()
+    };
+    let sources: HashMap<PathBuf, String> = [
+        (PathBuf::from("lib.py"), lib.to_string()),
+        (PathBuf::from(file), source.to_string()),
+    ]
+    .into_iter()
+    .collect();
+    Ok(class_used_elsewhere(owner, &sources, &tests))
+}
+
+#[test]
+fn a_method_whose_class_another_file_uses_is_used_otherwise() -> Result<(), String> {
+    for (file, source) in [
+        (
+            "area.py",
+            "from lib import Box\n\ndef area(w):\n    return Box(w).room * 2\n",
+        ),
+        ("area.py", "def area(b):\n    return b.room * 2\n"),
+        (
+            "big.py",
+            "from lib import Box\n\nclass Big(Box):\n    pass\n",
+        ),
+        (
+            "tests/helpers.py",
+            "from lib import Box\n\ndef make():\n    return Box(12)\n",
+        ),
+        // A string may name the method.
+        ("area.py", "def area(b):\n    return getattr(b, \"room\")\n"),
+        // A file that does not parse.
+        ("area.py", "def area(b:\n    return Box\n"),
+    ] {
+        if !class_used_by(file, source)? {
+            return Err(format!("{file}: {source}"));
+        }
+    }
+    for (file, source) in [
+        // The test file's own tests are read.
+        (
+            "tests/test_lib.py",
+            "from lib import Box\n\ndef test_room():\n    assert Box(40).room == 36\n",
+        ),
+        // Another name that only starts with the method's.
+        ("other.py", "def size(r):\n    return r.rooms\n"),
+        ("other.py", "def size():\n    return 3\n"),
+        // A package that re-exports the class runs nothing (#22970 review).
+        ("pkg/__init__.py", "from lib import Box\n"),
+        (
+            "pkg/__init__.py",
+            "from lib import Box\n\n__all__ = [\"Box\"]\n",
+        ),
+        (
+            "pkg/__init__.py",
+            "from lib import Box as Crate\n\n__all__: list = (\"Crate\",)\n",
+        ),
+        ("other.py", "# Box keeps its .room here.\nX = 1\n"),
+    ] {
+        if class_used_by(file, source)? {
+            return Err(format!("{file} must not count: {source}"));
+        }
+    }
     Ok(())
 }
 

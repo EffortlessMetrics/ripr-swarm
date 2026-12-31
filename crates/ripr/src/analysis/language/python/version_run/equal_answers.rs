@@ -36,6 +36,8 @@ use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
 
+mod property;
+
 /// Calls run per finding. A test with more keeps the credit.
 const MAX_CALLS: usize = 256;
 /// The longest value a message shows.
@@ -61,6 +63,15 @@ pub(in super::super) fn equal_answers(
     // `x >= 3` made `x > 2`: the boundary rule asks for the bound to be pinned.
     if integer_equivalent_rewrite(new_line, site.old_line_text) {
         return None;
+    }
+    if super::methods::is_property(owner) {
+        return property::property_answers(
+            owner,
+            site,
+            candidates,
+            (owners, &tests),
+            [site.old_line_text, new_line],
+        );
     }
     let (seen, raises, telling, idle) = with_versions(owner, site, |old, new| {
         let calls = tests.iter().map(|test| (*test, owner));

@@ -76,7 +76,8 @@ pub(super) fn with_versions<R>(
         OwnerKind::Method
     };
     if owner.owner_kind.as_ref() != Some(&kind)
-        || owner.decorators.iter().any(|name| name != "async_def")
+        || (owner.decorators.iter().any(|name| name != "async_def")
+            && !super::methods::is_property(owner))
         || site.source.len() > MAX_SOURCE
     {
         return None;

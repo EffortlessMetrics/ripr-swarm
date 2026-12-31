@@ -17,11 +17,13 @@ use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rayon::prelude::*;
-use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, Tok, lexer::lex};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function of a changed file.
+/// Sets `used_otherwise` and `used_beyond_raises` on each top-level function
+/// and each method of a changed file.
 pub(super) fn mark_other_uses<'c>(
     owners: &mut [PythonOwner],
     changed: impl Iterator<Item = &'c Path>,
@@ -29,6 +31,15 @@ pub(super) fn mark_other_uses<'c>(
     tests: &[PythonTest],
 ) {
     let changed: BTreeSet<&Path> = changed.collect();
+    for owner in owners.iter_mut().filter(|owner| {
+        changed.contains(owner.file.as_path())
+            && !owner.class_path.is_empty()
+            && owner.owner_kind == Some(OwnerKind::Method)
+    }) {
+        let used = class_used_elsewhere(owner, sources, tests);
+        owner.used_otherwise = used;
+        owner.used_beyond_raises = used;
+    }
     let asked = |owner: &PythonOwner| {
         changed.contains(owner.file.as_path())
             && owner.class_path.is_empty()
@@ -119,6 +130,113 @@ impl<'s> Mentions<'s> {
 
     fn files(&self, name: &str) -> impl Iterator<Item = (&'s Path, &'s str)> {
         self.files.get(name).into_iter().flatten().copied()
+    }
+}
+
+/// Whether a file other than the method's own, and other than a test file
+/// whose tests are read, names its class or spells `.<method>` (#22970
+/// review): `def area(w): return Box(w).room * 2`, a subclass or a factory
+/// there runs the method with an input no test row spells. A test that goes
+/// through it is then a path the readers do not see.
+fn class_used_elsewhere(
+    owner: &PythonOwner,
+    sources: &HashMap<PathBuf, String>,
+    tests: &[PythonTest],
+) -> bool {
+    let class = owner
+        .class_path
+        .split('.')
+        .next()
+        .unwrap_or(owner.class_path.as_str());
+    sources.iter().any(|(path, source)| {
+        let collects = is_test_file(path) && tests.iter().any(|test| test.file == *path);
+        path != &owner.file
+            && !collects
+            && (mentions_word(source, class) || mentions_word(source, &owner.name))
+            && runs_the_class(path, source, class, &owner.name)
+    })
+}
+
+/// Whether `source` names `class` or spells `.<method>` outside comments, its
+/// top-level imports and a plain `__all__` list (#22970 review). A package's
+/// `from .lib import Box` and `__all__ = ["Box"]` run nothing: a test that
+/// imports through the package is still read. A string holding either name
+/// counts, as `getattr(b, "room")` may. A file that does not parse or lex
+/// counts.
+fn runs_the_class(path: &Path, source: &str, class: &str, method: &str) -> bool {
+    let Ok(parsed) = parse_module_shared(path, source) else {
+        return true;
+    };
+    let Mod::Module(module) = parsed.as_ref() else {
+        return true;
+    };
+    let skipped: Vec<(usize, usize)> = module
+        .body
+        .iter()
+        .filter(|statement| only_names(statement))
+        .map(|statement| {
+            let range = statement.range();
+            (usize::from(range.start()), usize::from(range.end()))
+        })
+        .collect();
+    let mut after_dot = false;
+    for token in lex(source, Mode::Module) {
+        let Ok((token, range)) = token else {
+            return true;
+        };
+        let at = usize::from(range.start());
+        if skipped
+            .iter()
+            .any(|(start, end)| (*start..*end).contains(&at))
+        {
+            after_dot = false;
+            continue;
+        }
+        let used = match &token {
+            Tok::Name { name } => name.as_str() == class || (after_dot && name.as_str() == method),
+            Tok::String { value, .. } => value.as_str() == class || value.as_str() == method,
+            _ => false,
+        };
+        if used {
+            return true;
+        }
+        after_dot = matches!(token, Tok::Dot);
+    }
+    false
+}
+
+/// A top-level import, or `__all__` bound or extended to a list or tuple of
+/// strings.
+fn only_names(statement: &Stmt) -> bool {
+    let strings = |value: &Expr| {
+        let elts = match value {
+            Expr::List(list) => &list.elts,
+            Expr::Tuple(tuple) => &tuple.elts,
+            _ => return false,
+        };
+        elts.iter().all(|elt| {
+            matches!(
+                elt,
+                Expr::Constant(ast::ExprConstant {
+                    value: Constant::Str(_),
+                    ..
+                })
+            )
+        })
+    };
+    let is_all =
+        |target: &Expr| matches!(target, Expr::Name(name) if name.id.as_str() == "__all__");
+    match statement {
+        Stmt::Import(_) | Stmt::ImportFrom(_) => true,
+        Stmt::Assign(assign) => {
+            matches!(assign.targets.as_slice(), [target] if is_all(target))
+                && strings(&assign.value)
+        }
+        Stmt::AugAssign(assign) => is_all(&assign.target) && strings(&assign.value),
+        Stmt::AnnAssign(assign) => {
+            is_all(&assign.target) && assign.value.as_deref().is_some_and(strings)
+        }
+        _ => false,
     }
 }
 
