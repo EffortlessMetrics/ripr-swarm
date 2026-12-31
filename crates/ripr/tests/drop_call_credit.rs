@@ -470,7 +470,7 @@ mod named {
     // A free `fn drop` in the file is what a bare `drop(..)` calls.
     let shadowing = Case {
         label: "free_fn_named_drop",
-        extra_items: "\npub fn drop(held: Guard) {\n    std::mem::forget(held.0);\n}\n",
+        extra_items: "\npub fn drop(_held: Guard) {}\n",
         test_body: BODY,
         ..DROP
     };

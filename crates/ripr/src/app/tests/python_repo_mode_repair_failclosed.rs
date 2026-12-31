@@ -151,7 +151,7 @@ fn repo_mode_python_human_output_renders_no_repair_card() -> Result<(), String> 
     let repo = run("hrepo", true, crate::OutputFormat::Human)?;
 
     const CARD_LINE: &str = "apply the next step below to the suggested test";
-    const NO_CARD_LINE: &str = "has no repair card";
+    const NO_CARD_LINE: &str = "No repair is started for this finding (";
     if !diff.contains(CARD_LINE) || diff.contains(NO_CARD_LINE) {
         return Err(format!("diff control lost its card:\n{diff}"));
     }

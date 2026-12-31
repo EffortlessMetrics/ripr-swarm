@@ -189,6 +189,27 @@ pub(super) fn inline_module_integer_constants<'s>(
     ))
 }
 
+/// #19793: `old_owner`, the text of `owner` before the diff, with the same
+/// consts read as their literals. A text that names no const is returned as
+/// written; `None` when it names one the reading above refuses.
+pub(super) fn inline_in_old_owner<'s>(
+    owner: &FunctionSummary,
+    old_owner: &str,
+    file_source: impl FnOnce() -> Option<&'s str>,
+    changed_new_lines: &[usize],
+) -> Option<String> {
+    if screaming_identifiers(&mask_comments_and_strings(old_owner)).is_empty() {
+        return Some(old_owner.to_string());
+    }
+    let old = FunctionSummary {
+        body: old_owner.to_string().into(),
+        ..owner.clone()
+    };
+    let (inlined, _, _) =
+        inline_module_integer_constants(&old, "", "", file_source, changed_new_lines)?;
+    Some(inlined.body.as_str().to_string())
+}
+
 /// Direct-item `const NAME: <int> = <int literal>;` bindings, as the literal
 /// text with the declared type as its suffix, the declared type, and the
 /// 1-based first and last line of the declaration in `source`.
@@ -316,11 +337,11 @@ fn is_primitive_integer(ty: &str) -> bool {
 }
 
 fn is_word_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// Identifiers written in `masked` that are all upper case (const style).
-fn screaming_identifiers(masked: &str) -> Vec<String> {
+pub(super) fn screaming_identifiers(masked: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut word = String::new();
     for ch in masked.chars().chain(std::iter::once(' ')) {
@@ -356,7 +377,7 @@ fn word_offsets(text: &str, name: &str) -> Vec<usize> {
 
 /// `text` with each whole-word `name` replaced by `literal`; `None` when an
 /// occurrence is a field, method, path segment, call or macro name.
-fn replace_words(text: &str, name: &str, literal: &str) -> Option<String> {
+pub(super) fn replace_words(text: &str, name: &str, literal: &str) -> Option<String> {
     let offsets = word_offsets(&mask_comments_and_strings(text), name);
     let mut out = text.to_string();
     for at in offsets.iter().rev() {

@@ -1,0 +1,8 @@
+# Registers the owner-local token exclusion (#22963) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/sink_alignment/owner_local_tests.rs::a_word_of_the_test_data_does_not_read_an_owner_local",
+  "crates/ripr/src/analysis/language/python/sink_alignment/owner_local_tests.rs::an_assertion_on_the_owners_own_result_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/sink_alignment/owner_local_tests.rs::an_error_assertion_still_reads_the_guarded_raise",
+]

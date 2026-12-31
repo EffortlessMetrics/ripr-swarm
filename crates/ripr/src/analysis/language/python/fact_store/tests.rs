@@ -104,6 +104,44 @@ fn stored_facts_restore_every_interned_field() -> Result<(), String> {
     Ok(())
 }
 
+/// The names a file with a dynamic writer still shows bound again (#21238) are
+/// one stored list, shared by its functions, and survive the store.
+#[test]
+fn opaque_module_rebound_names_are_stored_once_per_file() -> Result<(), String> {
+    let source = "from other import *\n\n\ndef one():\n    return 1\n\n\ndef two():\n    return 2\n\n\none = two\n";
+    let facts = extract_source_facts(Path::new("src/names.py"), source);
+    let stored = StoredFacts::from_facts(&facts);
+    let shown: Vec<_> = stored
+        .owner_opaque_rebound_names
+        .values
+        .iter()
+        .filter(|names| !names.is_empty())
+        .collect();
+    assert_eq!(shown.len(), 1);
+    assert!(
+        shown
+            .iter()
+            .all(|names| names.iter().any(|name| name == "one"))
+    );
+    let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
+    let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let restored = decoded.into_facts().ok_or("store did not restore")?;
+    let sharing = restored
+        .owners
+        .iter()
+        .filter(|owner| {
+            owner
+                .class_facts
+                .opaque_module_rebound_names
+                .iter()
+                .any(|name| name == "one")
+        })
+        .count();
+    assert_eq!(sharing, 2);
+    assert_eq!(restored, served_view(facts));
+    Ok(())
+}
+
 #[test]
 fn module_instances_and_subclasses_survive_store_and_load_once_per_module() -> Result<(), String> {
     let source = "from rules import Target\n\n\nclass Sub(Target):\n    pass\n\n\nSUBJECT = Target()\n\n\ndef test_one():\n    assert SUBJECT.total(1)\n\n\ndef test_two():\n    assert Sub().total(1)\n";
@@ -148,6 +186,36 @@ fn module_instances_and_subclasses_survive_store_and_load_once_per_module() -> R
         assert_eq!(test.constant_rebinding.module_instances.len(), 1);
         assert_eq!(test.constant_rebinding.module_subclasses.len(), 1);
     }
+    Ok(())
+}
+
+#[test]
+fn module_classes_are_stored_once_and_shared_again_on_load() -> Result<(), String> {
+    let source = "class TestFirst:\n    def test_same(self):\n        assert 1\n\nclass TestLast:\n    def test_same(self):\n        assert 2\n";
+    let facts = extract_source_facts(Path::new("tests/test_classes.py"), source);
+    assert_eq!(facts.tests.len(), 2);
+    assert_eq!(facts.tests[0].module_classes.len(), 2);
+    let stored = StoredFacts::from_facts(&facts);
+    assert_eq!(stored.rebinding_modules.values.len(), 1);
+    assert_eq!(stored.rebinding_modules.values[0].module_classes.len(), 2);
+    let mut damaged = stored.clone();
+    damaged.rebinding_modules.indexes.pop();
+    assert!(damaged.into_facts().is_none());
+    assert!(
+        stored
+            .facts
+            .tests
+            .iter()
+            .all(|test| test.module_classes.is_empty())
+    );
+    let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
+    let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let restored = decoded.into_facts().ok_or("store did not restore")?;
+    assert_eq!(restored, served_view(facts));
+    assert!(Arc::ptr_eq(
+        &restored.tests[0].module_classes,
+        &restored.tests[1].module_classes
+    ));
     Ok(())
 }
 

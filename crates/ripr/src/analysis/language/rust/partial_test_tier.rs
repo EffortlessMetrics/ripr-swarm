@@ -34,7 +34,8 @@ pub(super) fn partial_selection_test_tier(path: &Path, language: LanguageId) -> 
     usize::from(is_test_support_path(path, language))
 }
 
-fn is_test_support_path(path: &Path, language: LanguageId) -> bool {
+/// Whether `language`'s adapter names `path` a test file.
+pub(in crate::analysis) fn is_test_support_path(path: &Path, language: LanguageId) -> bool {
     match language {
         LanguageId::Rust => crate::analysis::rust_index::path_may_hold_unindexed_rust_tests(path),
         #[cfg(feature = "lang-typescript")]

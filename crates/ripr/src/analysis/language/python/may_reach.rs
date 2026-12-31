@@ -1139,7 +1139,7 @@ fn is_identifier(text: &str) -> bool {
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn is_none(expr: &Expr) -> bool {
@@ -1481,7 +1481,7 @@ fn bind_targets(target: &Expr, bound: &mut BTreeMap<String, usize>) {
 /// are all plain ASCII names. Re-run the original guard on the remaining
 /// source, including encoding declarations, identifiers and line endings.
 fn only_fstring_text(source: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let mut masked = source.as_bytes().to_vec();
     for token in lex(source, Mode::Module) {
         let Ok((token, range)) = token else {
@@ -1498,7 +1498,7 @@ fn only_fstring_text(source: &str) -> bool {
             let Some((name, tail)) = field.split_once('}') else {
                 return false;
             };
-            if !is_identifier(name) {
+            if !name.is_ascii() || !is_identifier(name) {
                 return false;
             }
             rest = tail;

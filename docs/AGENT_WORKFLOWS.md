@@ -221,8 +221,9 @@ claim-essential source proof or a material finding prevents that source
 judgment. Missing hosted evidence prevents merge readiness, not publication to
 obtain that evidence. Follow the provider's source-attestation procedure and
 the [installed review marker](MERGE_FLOW.md#review-marker-read-by-admission);
-keep evidence-only follow-ups in Conversation comments so they do not replace
-the current native review carrier.
+keep evidence-only follow-ups in the PR's one
+[record comment](agent-context/remote-wait-discipline.md#few-writes-and-stop-when-throttled)
+so they do not replace the current native review carrier.
 On the author's own PR, use a `COMMENT` review with explicit disposition; the
 platform's author-review constraint is not approval.
 
@@ -343,7 +344,10 @@ packet` remains the full-detail compatibility route. See
 
 To go from one Rust `ripr check` finding to a test in one step, run
 `ripr agent stub --root . --at FILE:LINE --kind FAMILY` as the finding prints
-it (or `--seam-id ID`). When the change moved a limit or added a condition,
+it (or `--seam-id ID`). If `--at` names a line with no stubbable gap of its own
+while another gap is in the same function, the command refuses as
+`no_gap_at_line` (exit 3, nothing written) and names that gap; pass `--nearest`
+to stub it instead. When the change moved a limit or added a condition,
 the printed command also carries the old one (`--was 'value >= 10'`, or
 `--was false` for an added guard), so the suggested input gives the two
 conditions different answers (#21814). Add it yourself when you write the
@@ -380,7 +384,7 @@ has several inline test modules enabled under plain `cfg(test)`, the stub goes
 into the one that already names the owner, else the nearest one after it, else
 the nearest one before it; feature- or target-gated modules are never chosen.
 An owner behind a cfg in its own file that a plain `cargo test` build may not
-enable (a gate on the parent's `mod` declaration is refused via the declaring-module chain, #5616), or in an impl
+enable (a gate on the parent's `mod` declaration is refused via the declaring-module chain, #5616, unless a default feature switches it on, #22726), or in an impl
 local to a function body or `const` block, is refused as `owner_unsupported`.
 The expected value is a labelled `todo!()`, so the test fails until it is
 written. `--write` applies it; `--json` emits the `rust_test_stub` document.
@@ -395,9 +399,11 @@ feeds: human output prints `Next repair: ripr agent repair --root <root>
 `rust_test_stub` document carries the same start command, the repair packet's
 admitted `allowed_edit_surface`, and — when the stub's placement differs from
 that surface — a `placement_divergence` naming both files. The `next_repair`
-block was introduced in schema `0.3` (#8727) and is retained in schema `0.4`.
+block was introduced in schema `0.3` (#8727) and is retained in schema `0.5`.
 It is absent once the stub is in its file, because the repair starts from the
-committed test file (#20912): start the repair before `--write`, or finish the
+committed test file (#20912). Changes made before the stub are named in
+`uncommitted_files`; commit them first. Start the repair before `--write`, or
+finish the
 stub by hand.
 `--at --kind` retains shape selection and ambiguity checks, then reuses the
 exact classified gap entry when available for placement and the divergence
@@ -420,7 +426,7 @@ list contains only seams of that family, filtered before the five-entry limit.
 A file with only other families offers no nearest entries. An empty list is
 rendered as `nearest: none`; a suffix selector searches reported gaps, so an
 empty list does not establish that the file has no seam of that family. These
-not-found decisions keep exit 3. With `--json`, stdout carries the schema-0.4
+not-found decisions keep exit 3. With `--json`, stdout carries the schema-0.5
 `rust_test_stub` refused envelope and stderr carries the prose; without it,
 stdout stays empty.
 

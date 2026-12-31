@@ -8,6 +8,8 @@
 
 #![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
 
+#[path = "damaged_git_head_22108.rs"]
+mod damaged_git_head_22108;
 #[path = "dead_context_assertion_admission.rs"]
 mod dead_context_assertion_admission;
 #[path = "debug_assertion_limit.rs"]
@@ -48,6 +50,10 @@ mod doctest_owner_pins;
 mod doctest_owner_rows;
 #[path = "doctor_cargo_toml_parse.rs"]
 mod doctor_cargo_toml_parse;
+#[path = "doctor_first_run_screen.rs"]
+mod doctor_first_run_screen;
+#[path = "doctor_git_timeout_probe.rs"]
+mod doctor_git_timeout_probe;
 #[path = "doctor_ignored_config_hint.rs"]
 mod doctor_ignored_config_hint;
 #[path = "doctor_json_schema.rs"]
@@ -86,6 +92,10 @@ mod empty_fn_body_field_probe;
 mod empty_guard_table_infection;
 #[path = "empty_macro_boundary_input.rs"]
 mod empty_macro_boundary_input;
+#[path = "entered_exit_credit.rs"]
+mod entered_exit_credit;
+#[path = "equal_branch_projection_20307.rs"]
+mod equal_branch_projection_20307;
 #[path = "equal_constant_respelling.rs"]
 mod equal_constant_respelling;
 #[path = "error_path_sibling_variant.rs"]
@@ -94,6 +104,10 @@ mod error_path_sibling_variant;
 mod error_payload_type_name_18664;
 #[path = "error_sibling_pin_type_name_18691.rs"]
 mod error_sibling_pin_type_name_18691;
+#[path = "error_type_argument_not_a_variant_21698.rs"]
+mod error_type_argument_not_a_variant_21698;
+#[path = "everyday_shape_credit.rs"]
+mod everyday_shape_credit;
 #[path = "evidence_only_change.rs"]
 mod evidence_only_change;
 #[path = "evidence_refusal_next_step.rs"]

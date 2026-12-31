@@ -82,6 +82,7 @@ fn finding(
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -156,6 +157,43 @@ fn finding_with_evidence(rows: Vec<RelatedTest>, evidence: &[&str]) -> Finding {
         superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
+    }
+}
+
+#[test]
+fn uncertain_evidence_keeps_name_and_location_scope_for_equal_rows() {
+    let a = row(
+        "test_same",
+        "tests\\test_calc.py",
+        10,
+        OracleStrength::Strong,
+    );
+    let b = row(
+        "test_same",
+        "tests/test_calc.py",
+        20,
+        OracleStrength::Strong,
+    );
+    for (uncertain, line) in [
+        ("test_same) at tests/test_calc.py:10", Some(20)),
+        ("test_same) at tests/test_calc.py:20", Some(10)),
+        ("test_same) at tests/test_other.py:10", Some(10)),
+        ("test_same) at tests/test_calc.py:bad", Some(10)),
+        ("test_same)", None),
+    ] {
+        let sample = finding_with_evidence(
+            vec![a.clone(), b.clone()],
+            &[
+                "an unrelated line",
+                &format!("related_test_uncertain: same_stem ({uncertain}"),
+            ],
+        );
+        assert_eq!(
+            python_headline_related_test(&sample).map(|row| row.line),
+            line,
+            "{uncertain}"
+        );
     }
 }
 

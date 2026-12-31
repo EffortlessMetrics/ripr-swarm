@@ -1,0 +1,23 @@
+# RIPR-SPEC-0238 rule 2: an argument that only sets an error attribute (#21907).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin/silent_argument.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/message_pin/silent_argument/tests.rs::a_test_that_reads_only_the_message_is_a_gap",
+  "crates/ripr/src/analysis/language/python/message_pin/silent_argument/tests.rs::a_test_that_may_read_the_attribute_is_no_gap",
+  "crates/ripr/src/analysis/language/python/message_pin/silent_argument/tests.rs::a_test_of_a_caller_that_reads_the_attribute_is_no_gap",
+  "crates/ripr/src/analysis/language/python/message_pin/silent_argument/tests.rs::a_class_that_does_more_with_the_argument_is_no_gap",
+  "crates/ripr/src/analysis/language/python/message_pin/silent_argument/tests.rs::an_edit_of_anything_else_is_no_gap",
+]
+fixtures = [
+  "fixtures/python_error_attribute_left_unread",
+  "fixtures/python_error_attribute_compared",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_error_attribute_left_unread",
+]

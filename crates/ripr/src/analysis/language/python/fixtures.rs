@@ -16,10 +16,10 @@ use super::owners_tests::{decorator_names, test_imports};
 use super::related_tests::{import_source_module_matches_owner, test_body_binds_local};
 use super::source_utils::{SourceText, text_for_range};
 use super::{PythonFixtureDef, PythonFramework, PythonImport, PythonOwner, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt, UnaryOp};
 use rustpython_parser::text_size::TextRange;
-use rustpython_parser::{Mode, parse};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -831,7 +831,7 @@ fn fixture_statements_text(body_text: &str) -> Option<&str> {
 /// request method call (`client.get(`) or as a whole `return`/`yield` value,
 /// which hands the test the client it already gets.
 fn client_uses_other_than_requests(body: &str, client: &str) -> bool {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     body.match_indices(client).any(|(start, _)| {
         let end = start + client.len();
         let whole_word = !body[..start].chars().next_back().is_some_and(is_word)
@@ -951,13 +951,6 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                             .chain(conftest_chain(&test_file))
                             .all(|file| {
                                 !is_unreadable_conftest(&file)
-                                    && *monkeypatch_files.entry(file.clone()).or_insert_with(|| {
-                                        read_source(&file).is_none_or(|source| {
-                                            super::environment_default::plain_fixture_scope(
-                                                &file, source,
-                                            )
-                                        })
-                                    })
                                     && side_by_file.get(&file).is_none_or(|side| {
                                         !side.opaque
                                             && !side.bound.iter().any(|name| name == "monkeypatch")
@@ -970,6 +963,14 @@ pub(super) fn mark_isolated_fixture_defs<'src>(
                                                     &module_files,
                                                 )
                                             })
+                                    })
+                                    // Last: this one parses the file.
+                                    && *monkeypatch_files.entry(file.clone()).or_insert_with(|| {
+                                        read_source(&file).is_none_or(|source| {
+                                            super::environment_default::plain_fixture_scope(
+                                                &file, source,
+                                            )
+                                        })
                                     })
                             })
                 });

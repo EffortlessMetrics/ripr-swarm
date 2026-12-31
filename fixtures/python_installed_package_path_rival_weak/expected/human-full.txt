@@ -46,16 +46,13 @@ Evidence
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches unknown sink: return n > 11 (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
   - related test svc/b/tests/test_core.py:4 test_limit uses strong exact value oracle: assert limit(11) == True
-  - source function argument value n = 10 at line 5
-  - source function argument value n = 11 at line 6
-  - source function argument value n == 11 at line 6
 
 Weakness
   - A strong Python oracle reaches `limit`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output
   - missing discriminator n == 11: changed Python equality-boundary at line 2 lacks a concrete repair discriminator
 
 Next step
-  Python preview: a related test already calls `limit` with `n == 11`, but static evidence cannot confirm its assertion reads that call's result; check that the assertion observes the changed behavior rather than adding another boundary case
+  Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `n == 11`
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
@@ -71,7 +68,8 @@ Python repair card (preview/advisory)
   suggested file: svc/b/tests/test_core.py
   suggested test: test_limit
   pytest node: svc/b/tests/test_core.py::test_limit
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_installed_package_path_rival_weak/input && python -m pytest svc/b/tests/test_core.py::test_limit) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_installed_package_path_rival_weak/input && python -m pytest svc/b/tests/test_core.py::test_limit)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:
@@ -88,4 +86,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_installed_package_path_rival_weak/input --diff <cwd>/fixtures/python_installed_package_path_rival_weak/diff.patch --mode fast probe:svc_a_liba_core.py:python_preview:7f0fc44d
   ripr context --root <cwd>/fixtures/python_installed_package_path_rival_weak/input --diff <cwd>/fixtures/python_installed_package_path_rival_weak/diff.patch --mode fast --at probe:svc_a_liba_core.py:python_preview:7f0fc44d
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

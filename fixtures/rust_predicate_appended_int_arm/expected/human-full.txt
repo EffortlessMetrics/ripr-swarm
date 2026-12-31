@@ -39,7 +39,7 @@ Static exposure
   exposed (info, confidence 1.00)
 Evidence
   shared evidence: E1
-  - infection yes: A related test passes 2, which makes the added `||` arm true while every original integer-equality arm is false, so the input reaches the change
+  - infection yes: `n == 1` and `n == 1 || n == 2` give different answers at `is_small(2)`, which a related test calls
   - propagation yes: Changed behavior appears to influence returned value: n == 1 || n == 2
   shared evidence: E2, E3, E4, E5, E6, E7, E8, E9
 Drill in:

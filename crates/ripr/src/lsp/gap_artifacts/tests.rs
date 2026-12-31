@@ -1734,6 +1734,30 @@ fn validation_rejects_unregistered_static_limit_kind() {
     );
 }
 
+/// The ledger this same build writes for a TypeScript project must load; the
+/// refusal told the user to upgrade ripr.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn validation_accepts_the_static_limits_the_ledger_writes_for_typescript() -> Result<(), String> {
+    use crate::output::gap_decision_ledger::{
+        TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND, TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND,
+    };
+    for kind in [
+        TYPESCRIPT_PREVIEW_STATIC_LIMIT_KIND,
+        TYPESCRIPT_PACKET_NOT_DELEGATABLE_STATIC_LIMIT_KIND,
+    ] {
+        let mut artifact = preview_gap_ledger();
+        artifact["records"][0]["language"] = json!("typescript");
+        artifact["records"][0]["static_limit_kind"] = json!(kind);
+        validate_gap_artifact(
+            &artifact,
+            &context(&[LanguageId::Rust, LanguageId::TypeScript]),
+        )
+        .map_err(|error| format!("{kind}: {error:?}"))?;
+    }
+    Ok(())
+}
+
 #[test]
 fn static_limit_validation_accepts_go_wire_values_and_rejects_aliases() {
     let mut artifact = json!({"records": [{}]});
@@ -2135,6 +2159,41 @@ fn command_payload_accepts_windows_quoted_typescript_verify_paths() {
             command_payload_is_safe_for(&workspace, &command, true),
             "{command}"
         );
+    }
+}
+
+/// The package-local config the package's own `scripts.test` names, once and
+/// in the producer's place (#17346).
+#[test]
+fn command_payload_accepts_only_the_producer_form_of_a_script_config() {
+    let workspace = root();
+    for command in [
+        "npx --no-install jest --config ./scripts/jest/Jest.config.js --coverage=false tests/a.test.ts",
+        "yarn jest --config 'conf/unit jest.js' --coverage=false tests/a.test.ts",
+        "pnpm exec vitest run --config vite.test.config.ts src/util.test.ts",
+    ] {
+        assert!(command_payload_is_safe(&workspace, command), "{command}");
+    }
+    for command in [
+        "npx --no-install jest --config a.js tests/a.test.ts",
+        "npx --no-install jest --coverage=false --config a.js tests/a.test.ts",
+        "npx --no-install jest --config ../jest.config.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config .. --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config /tmp/jest.config.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config ~/jest.config.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config --watch --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config '$HOME/jest.js' --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config a.js --config b.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config a.js --coverage=false --config b.js tests/a.test.ts",
+        "npx --no-install jest --config=a.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config a.js --coverage=false --watch tests/a.test.ts",
+        "npx --no-install jest --config",
+        "npx jest --config a.js --coverage=false tests/a.test.ts",
+        "npx --no-install mocha --config a.js tests/a.test.ts",
+        "npx --no-install vitest run --config ../vite.config.ts tests/a.test.ts",
+        "npx --no-install vitest run --config a.ts --config b.ts tests/a.test.ts",
+    ] {
+        assert!(!command_payload_is_safe(&workspace, command), "{command}");
     }
 }
 

@@ -19,6 +19,7 @@ Linked issues:
 - #2968/#3037 (slice A: captured path-dependency edges)
 - #2969 (slice B: forward/reverse adjacency)
 - #10353 (Ready does not scan workspace Rust for a docs-only diff)
+- #21975 (a dependent caller outside the index can enter a caller chain)
 
 Linked PRs:
 
@@ -83,6 +84,17 @@ through the reverse path-dependency adjacency:
   limitation, never a refusal. Narrowing keeps the changed packages whole,
   so a changed-package core over the guard is refused before its index is
   built;
+- only an index covering every analyzable Rust file can conclude that no
+  test runs the owner's callers (#21975). An omitted file may call the
+  owner or any intermediate function. A nearby test alone keeps reach
+  undecided. A smoke test with no indexed entry cannot support a positive
+  reach claim on an incomplete primary index (RIPR-SPEC-0114). Within
+  the file budget a completed lexical search keeps its
+  own result even when unrelated files remain outside the index. If the
+  file budget or the caller depth bound leaves dependents out, name the
+  scope, keep proximity evidence, and withhold a bare `no_static_path`
+  as `static_unknown`. A witness found within budget keeps the
+  RIPR-SPEC-0114 treatment;
 - changed files that match no layout heuristic — custom Cargo target paths
   such as `[lib] path = "lib/core.rs"` or `[[bin]] path = "bin/tool.rs"`
   (#3616 review) — are attributed to the nearest discovered manifest
@@ -126,7 +138,7 @@ be restored (#20825).
 ## Non-Goals
 
 No forward-direction scope expansion (a changed crate's own dependencies do
-not enter scope through this behavior). No classification change: the
+not enter scope through this behavior). The
 cross-crate package-prefix guard, its uniqueness bypass, and the
 `workspace_index_complete` derivation keep their semantics — expansion
 participates in that derivation only through the selection it actually

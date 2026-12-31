@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that calls `scale(..)` through `use fx::*;` no longer counts for the changed library function when an `include!` of a literal path or a local one-arm `macro_rules!` call beside the import writes another `scale` (a static, constant, function, tuple or unit struct at the top level of the pasted file or expansion, also through further pastes and such macros). Computed paths, expansions with metavariables, macros with several arms or definitions, other crates' macros and anything under `cfg` keep the credit (#21514, second slice).
