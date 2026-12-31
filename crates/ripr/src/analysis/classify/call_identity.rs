@@ -114,6 +114,7 @@ pub(super) type ItemBindingsKey = (String, std::path::PathBuf, usize, String, u6
 /// module that holds the other type (#19948).
 type SiblingForwardKey = (String, Vec<String>);
 
+mod dependency_name;
 mod free_fn_files;
 mod loaded_test_file;
 mod local_macro_items;
@@ -121,6 +122,8 @@ mod rename_spellings;
 mod sibling_forward;
 mod spelled_inherent_owner;
 mod test_file_type;
+pub(super) use dependency_name::test_calls_the_dependencys_item;
+pub(in crate::analysis) use dependency_name::test_calls_the_owner_in_its_dependency;
 pub(in crate::analysis) use loaded_test_file::loaded_test_helper_call_resolves;
 pub(super) use local_macro_items::local_macros_cannot_rebind_path_root;
 pub(in crate::analysis) use test_file_type::qualified_calls_bind_test_file_type;
