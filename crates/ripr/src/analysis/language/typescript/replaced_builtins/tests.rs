@@ -1,5 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
-use super::may_replace_a_builtin;
+use super::{is_package_manager_file, may_replace_a_builtin};
+use std::path::Path;
 
 #[test]
 fn a_write_to_a_builtin_is_seen() {
@@ -21,6 +22,18 @@ fn a_write_to_a_builtin_is_seen() {
         "vi.stubGlobal('Map', Other);",
         "Object.defineProperty(globalThis, 'Map', { value: Other });",
         "expect.addEqualityTesters([same]);",
+        "Object.assign(Object.create(null).constructor.prototype, other);",
+        "Object.assign(Object.getPrototypeOf([]), { at: other });",
+        "/* a global */ globalThis['Map'] = Other;",
+        "const text = 'é'; globalThis.Map = Other;",
+        "Math[name] = () => 0;",
+        "(Math[name] as any) = () => 0;",
+        "[Math[name]] = [other];",
+        "for (Math[name] of others) run();",
+        "delete Math[name];",
+        "++Math[name];",
+        "Object.assign(Math, others);",
+        "vi.spyOn(Math, name).mockReturnValue(1);",
     ] {
         assert!(may_replace_a_builtin(source), "{source}");
     }
@@ -45,7 +58,30 @@ fn a_read_of_a_builtin_replaces_nothing() {
         "Object.defineProperty(window, 'matchMedia', { value: other });",
         "vi.stubGlobal('fetch', fake);",
         "const whole = globalThis.parseInt(text) === 3;",
+        "const copy = Object.assign(Object.create(null), value);",
+        "return Object.assign(Object.create(prototype(value)), value);",
+        "Object.defineProperty(Object.create(null), 'size', { value: 1 });",
+        "return Math[mode](Number(text));",
+        "const round = up ? Math.ceil : Math[mode]",
+        "reactify(Math[key] as any)(...args);",
+        "function use<K extends keyof Math>(key: K) {}",
+        "type Name = keyof typeof Math;",
+        "// The default is the global `decodeURIComponent`.",
+        "/** The global `Map`, unless one is given. */",
     ] {
         assert!(!may_replace_a_builtin(source), "{source}");
+    }
+}
+
+#[test]
+fn only_the_package_managers_own_files_are_passed_over() {
+    assert!(is_package_manager_file(Path::new(
+        ".yarn/releases/yarn-4.12.0.cjs"
+    )));
+    assert!(is_package_manager_file(Path::new(
+        "packages/app/.yarn/plugins/x.cjs"
+    )));
+    for file in ["src/yarn.ts", "yarn/setup.ts", "test/.yarnrc/setup.ts"] {
+        assert!(!is_package_manager_file(Path::new(file)), "{file}");
     }
 }

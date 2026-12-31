@@ -371,7 +371,14 @@ pub(crate) fn may_replace_math(source: &str) -> bool {
                 .trim_end()
                 .strip_suffix('=')
                 .is_some_and(|head| head.trim_end().ends_with('}'));
-            return !taken_apart;
+            // `keyof Math` and `keyof typeof Math` are types.
+            let is_type = ["keyof", "typeof"].iter().any(|word| {
+                before
+                    .trim_end()
+                    .strip_suffix(word)
+                    .is_some_and(|head| !head.ends_with(is_word))
+            });
+            return !(taken_apart || is_type || reads_a_computed_member(before, after));
         };
         let deleted = before
             .trim_end()
@@ -387,6 +394,43 @@ pub(crate) fn may_replace_math(source: &str) -> bool {
             .is_some_and(|rest| !rest.starts_with(is_word));
         deleted || cast || is_assignment(next)
     })
+}
+
+/// Whether `Math[mode]` only reads: nothing deletes or writes what stands
+/// there, also through brackets or a cast.
+fn reads_a_computed_member(before: &str, after: &str) -> bool {
+    let Some(key) = after.strip_prefix('[') else {
+        return false;
+    };
+    let mut depth = 1_usize;
+    let end = key.find(|c: char| {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    });
+    let Some(rest) = end.and_then(|end| key.get(end + 1..)) else {
+        return false;
+    };
+    let closing = |c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}');
+    let rest = rest.trim_start_matches(closing);
+    let rest = match rest.strip_prefix("as ") {
+        Some(cast) => match cast.split_once(')') {
+            Some((_, rest)) => rest.trim_start_matches(closing),
+            None => return false,
+        },
+        None => rest,
+    };
+    let before = before.trim_end().trim_end_matches('(').trim_end();
+    // `for (Math[name] of ..)` writes it for each round.
+    !is_assignment(rest)
+        && !rest.starts_with("of ")
+        && !rest.starts_with("in ")
+        && !["delete", "++", "--"]
+            .iter()
+            .any(|word| before.ends_with(word))
 }
 
 /// Whether `code` starts with an operator that writes what stands before it.

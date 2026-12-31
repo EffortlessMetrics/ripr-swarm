@@ -436,3 +436,56 @@ fn an_import_that_two_files_answer_earns_nothing() -> Result<(), String> {
     assert_ne!(twins, ExposureClass::Exposed);
     Ok(())
 }
+
+/// One file that looks as if it replaced a built-in switched the check off
+/// for every test of the workspace.
+#[test]
+fn code_that_only_reads_a_builtin_keeps_the_credit() -> Result<(), String> {
+    let test = "import { expect, it } from 'vitest';\nimport { total } from './k';\nit('sizes', () => {\n  expect(total(1)).toBe('small');\n});\n";
+    let caller =
+        "import { clamp } from './m';\nexport const total = (n: number): string => clamp(n);\n";
+    for (path, text, credited) in [
+        (
+            "src/other.ts",
+            "export const copy = (value: object) => Object.assign(Object.create(null), value);\n",
+            true,
+        ),
+        (
+            "src/other.ts",
+            "export const round = (n: number, mode: 'ceil' | 'floor') => Math[mode](n);\n",
+            true,
+        ),
+        (
+            "src/other.ts",
+            "// Uses the global `decodeURIComponent`.\nexport const other = 1;\n",
+            true,
+        ),
+        (
+            ".yarn/releases/yarn-4.12.0.cjs",
+            "Object.keys = other; Math.floor = other;\n",
+            true,
+        ),
+        (
+            "src/other.ts",
+            "export const change = (mode: 'ceil' | 'floor') => { Math[mode] = () => 1; };\n",
+            false,
+        ),
+        (
+            "src/other.ts",
+            "Object.assign(Array.prototype, { at: () => 1 });\n",
+            false,
+        ),
+    ] {
+        let class = verdict(
+            "builtin-read-or-replaced",
+            &[
+                ("src/m.ts", &below_clamp("")),
+                ("src/k.ts", caller),
+                ("src/k.test.ts", test),
+                (path, text),
+            ],
+        )?;
+        assert_eq!(class == ExposureClass::Exposed, credited, "{text}");
+    }
+    Ok(())
+}
