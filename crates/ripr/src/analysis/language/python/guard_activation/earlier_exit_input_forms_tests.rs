@@ -292,7 +292,11 @@ fn match_mapping_missing_required_key_credits_the_tail_return() -> Result<(), St
         ),
         "match mapping missing key",
     )?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "match mapping patterns are fail-open in #21452 ({finding:?})"
+    );
     Ok(())
 }
 
@@ -313,7 +317,11 @@ fn match_mapping_pattern_with_empty_dict_row_credits() -> Result<(), String> {
         ),
         "match mapping parametrize",
     )?;
-    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(
+        finding.class,
+        ExposureClass::WeaklyExposed,
+        "match mapping patterns are fail-open in #21452 ({finding:?})"
+    );
     Ok(())
 }
 

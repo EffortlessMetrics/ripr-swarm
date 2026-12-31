@@ -157,6 +157,11 @@ impl EarlierExit {
                 if match_subject_used_before(owner_source, owner.start_line, self.line, subject) {
                     return None;
                 }
+                if cases.iter().any(|(pattern, ..)| {
+                    matches!(pattern, Pattern::MatchMapping(_))
+                }) {
+                    return None;
+                }
                 let value = row_subject(owner, subject, self.line, row, constants, owner_source)?;
                 let builtins = builtin_classes_intact(owner, owner_source);
                 let mut may_leave = false;
@@ -316,66 +321,9 @@ fn pattern_matches(
                 _ => None,
             }
         }
-        Pattern::MatchMapping(mapping) => mapping_matches(mapping, value, source, builtins),
+        Pattern::MatchMapping(_) => None,
         Pattern::MatchStar(_) => None,
     }
-}
-
-fn mapping_matches(
-    mapping: &ast::PatternMatchMapping,
-    value: &RowSubject,
-    source: &str,
-    builtins: bool,
-) -> Option<bool> {
-    let RowSubject::Scalar(display) = value else {
-        return Some(false);
-    };
-    let keys = super::super::call_variant::literal_dict_keys(display)?;
-    let entries = literal_dict_entries(display)?;
-    let key_set: std::collections::BTreeSet<&str> = keys.iter().map(|key| key.as_str()).collect();
-    let mut unknown = false;
-    for (key_expr, value_pattern) in mapping.keys.iter().zip(&mapping.patterns) {
-        let key_text = source.get(std::ops::Range::<usize>::from(key_expr.range()))?;
-        let key_literal = literal_value(key_text)?;
-        if !key_set.contains(key_literal.as_str()) {
-            if mapping_keys_may_still_match(&key_literal, &keys) {
-                unknown = true;
-                continue;
-            }
-            return Some(false);
-        }
-        let Some(entry_value) = entries.get(&key_literal) else {
-            unknown = true;
-            continue;
-        };
-        let element = RowSubject::Scalar(entry_value.clone());
-        match pattern_matches(value_pattern, &element, source, builtins) {
-            Some(true) => {}
-            Some(false) => return Some(false),
-            None => unknown = true,
-        }
-    }
-    (!unknown).then_some(true)
-}
-
-fn literal_dict_entries(display: &str) -> Option<std::collections::BTreeMap<String, String>> {
-    let text = display.trim();
-    let Mod::Expression(expression) = parse(text, Mode::Expression, "<dict>").ok()? else {
-        return None;
-    };
-    let Expr::Dict(dict) = expression.body.as_ref() else {
-        return None;
-    };
-    let mut entries = std::collections::BTreeMap::new();
-    for (key, value) in dict.keys.iter().zip(&dict.values) {
-        let key = key.as_ref()?;
-        let key_text = text.get(std::ops::Range::<usize>::from(key.range()))?;
-        let key_literal = literal_value(key_text)?;
-        let value_text = text.get(std::ops::Range::<usize>::from(value.range()))?;
-        let value_literal = literal_value(value_text)?;
-        entries.insert(key_literal, value_literal);
-    }
-    Some(entries)
 }
 
 fn substitute_match_guard(
@@ -490,29 +438,6 @@ fn match_subject_used_before(
     lines[body_start..end]
         .iter()
         .any(|line| mentions_identifier(line, subject))
-}
-
-/// Python may treat `{1: _}` as matching `{True: 2}`; unlike keys must fail open.
-fn mapping_keys_may_still_match(pattern_key: &str, dict_keys: &[String]) -> bool {
-    let pattern_kind = scalar_kind(pattern_key);
-    dict_keys.iter().any(|key| {
-        key != pattern_key
-            && pattern_kind.is_some()
-            && scalar_kind(key).is_some()
-            && python_scalar_keys_may_alias(pattern_key, key)
-    })
-}
-
-fn python_scalar_keys_may_alias(left: &str, right: &str) -> bool {
-    left == right
-        || matches!(
-            (left, right),
-            ("0", "False") | ("False", "0") | ("1", "True") | ("True", "1")
-        )
-        || (scalar_kind(left) == Some(ScalarKind::Int)
-            && scalar_kind(right) == Some(ScalarKind::Bool))
-        || (scalar_kind(left) == Some(ScalarKind::Bool)
-            && scalar_kind(right) == Some(ScalarKind::Int))
 }
 
 /// The exits above 1-based `changed_line` within its innermost function.

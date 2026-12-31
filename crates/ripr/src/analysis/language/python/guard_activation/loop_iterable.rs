@@ -23,6 +23,11 @@ pub(super) fn loop_iterable_enters(
         return None;
     }
     let compact: String = iterable.split_whitespace().collect();
+    if let Some(builtin) = shadowed_empty_collection_builtin(&compact)
+        && !builtin_names_intact(owner, owner_source, &[builtin])
+    {
+        return None;
+    }
     if let Some(length) = empty_collection_length(&compact) {
         return Some(length > 0);
     }
@@ -92,18 +97,38 @@ fn local_single_plain_literal_assign(
     loop_line: usize,
     name: &str,
 ) -> Option<String> {
+    let lines: Vec<&str> = owner_source.lines().collect();
+    let loop_indent = indent_width(lines.get(loop_line)?);
     let mut literal = None;
     for line in region_lines(owner_source, owner_start, loop_line) {
         if !mentions_identifier(line, name) {
             continue;
         }
         let rhs = plain_name_literal_assign_rhs(line, name)?;
+        if indent_width(line) != loop_indent {
+            return None;
+        }
         if literal.is_some() {
             return None;
         }
         literal = Some(rhs);
     }
     literal
+}
+
+fn indent_width(raw: &str) -> usize {
+    raw.len() - raw.trim_start().len()
+}
+
+fn shadowed_empty_collection_builtin(compact: &str) -> Option<&'static str> {
+    match compact {
+        "list()" => Some("list"),
+        "set()" => Some("set"),
+        "dict()" => Some("dict"),
+        "iter([])" => Some("iter"),
+        "range(0)" | "range(0,0)" => Some("range"),
+        _ => None,
+    }
 }
 
 /// Lines from the end of the owner's header up to (not including) the loop,
@@ -195,10 +220,12 @@ fn expr_enters(
         }
         Expr::Call(call) if call.keywords.is_empty() => {
             let callee = slice(source, &call.func)?;
+            if matches!(callee, "range" | "list" | "set" | "tuple" | "dict" | "iter")
+                && !builtin_names_intact(owner, owner_source, &[callee])
+            {
+                return None;
+            }
             if callee == "range" {
-                if !builtin_names_intact(owner, owner_source, &["range"]) {
-                    return None;
-                }
                 return range_enters(&call.args, source, row, constants);
             }
             if matches!(callee, "list" | "set" | "tuple" | "dict" | "iter") && call.args.len() == 1

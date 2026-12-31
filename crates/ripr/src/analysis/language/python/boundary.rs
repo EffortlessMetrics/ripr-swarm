@@ -3627,7 +3627,12 @@ fn bind_call_arguments(
             dict_keys.insert(name.clone(), keys);
             dict_displays.insert(name.clone(), value.trim().to_string());
         }
-        if empty_collection_length(value) == Some(0) {
+        if let Some(length) = length_boundary::display_length(value) {
+            lengths.insert(name.clone(), length);
+            if length == 0 && literal_elements(value).is_none() {
+                elements.insert(name.clone(), Vec::new());
+            }
+        } else if provably_empty_collection_argument(test, value) == Some(0) {
             lengths.insert(name.clone(), 0);
             if literal_elements(value).is_none() {
                 elements.insert(name.clone(), Vec::new());
@@ -3665,6 +3670,7 @@ fn bind_call_arguments(
             super::test_local_literal::test_module_constant(test, value)
         {
             bind_literal_argument_fields(
+                test,
                 &name,
                 &constant_value,
                 argument_container_stable(test, value),
@@ -3851,6 +3857,32 @@ pub(super) fn empty_collection_length(text: &str) -> Option<usize> {
     (empty_collection_length(iter_text.trim()) == Some(0)).then_some(0)
 }
 
+fn shadowed_empty_builtin_call(test: &PythonTest, compact: &str) -> bool {
+    let builtin = match compact {
+        "set()" => "set",
+        "list()" => "list",
+        "dict()" => "dict",
+        "tuple()" => "tuple",
+        "iter([])" => "iter",
+        "range(0)" | "range(0,0)" => "range",
+        _ => return false,
+    };
+    super::related_tests::builtin_is_shadowed(test, builtin)
+}
+
+/// Like [`empty_collection_length`], but refuses when the test body shadows the
+/// builtin a zero-argument call would use (`def set(): ...; f(set())`).
+fn provably_empty_collection_argument(test: &PythonTest, text: &str) -> Option<usize> {
+    let length = empty_collection_length(text)?;
+    if length == 0 {
+        let compact: String = text.split_whitespace().collect();
+        if shadowed_empty_builtin_call(test, &compact) {
+            return None;
+        }
+    }
+    Some(length)
+}
+
 /// Whether a provably empty collection literal still denotes length zero when
 /// setup, autouse fixtures, or helpers may mutate module containers
 /// (`implicit_reach`).
@@ -3910,6 +3942,7 @@ struct LiteralBindTargets<'a> {
 
 /// Bind literal argument displays into a call row's maps.
 fn bind_literal_argument_fields(
+    test: &PythonTest,
     parameter: &str,
     value: &str,
     container_stable: bool,
@@ -3927,7 +3960,7 @@ fn bind_literal_argument_fields(
             dict_keys.insert(parameter.to_string(), keys);
             dict_displays.insert(parameter.to_string(), value.trim().to_string());
         }
-        if empty_collection_length(value) == Some(0) {
+        if provably_empty_collection_argument(test, value) == Some(0) {
             lengths.insert(parameter.to_string(), 0);
             if literal_elements(value).is_none() {
                 elements.insert(parameter.to_string(), Vec::new());
@@ -3984,6 +4017,7 @@ fn parametrize_case_row(
         };
         shown.push(format!("{argname}={value}"));
         bind_literal_argument_fields(
+            test,
             parameter,
             value,
             parametrize_arg_container_stable(test, argname),
