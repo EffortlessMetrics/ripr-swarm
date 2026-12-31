@@ -31,12 +31,12 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.fetch_item_currency=usd
-  Changed behavior: row = api.fetch(item, currency="usd")
+  Gap ID (for scripts): gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd
+  Changed behavior: row = api.find(item, currency="usd")
   Missing check (1 of 2): A strong Python oracle reaches `price`, but the test passes a stand-in for
-    `api.fetch` that gives the same answer whatever it is called with, so no assertion on the result
-    of `price` can tell the two versions apart. Add an assertion on the argument `api.fetch`
-    receives (with a mock, `assert_called_once_with(...)`)
+    `api.find` that gives the same answer whatever it is called with, so no assertion on the result
+    of `price` can tell the two versions apart. Add an assertion on the argument `api.find` receives
+    (with a mock, `assert_called_once_with(...)`)
   Related test: tests/test_svc.py:6 test_price (ripr could not confirm that this assertion observes the changed behavior)
   To settle it: run that test, undo only this change and run it again; if only the second run fails its assertion, the test already covers the change
   Suggested test file: tests/test_svc.py
@@ -47,13 +47,13 @@ Start here:
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call includes "usd"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `price`
-    - infection yes: Changed Python call or output effect can alter observable side effects: `row = api.fetch(item, currency="usd")`
+    - infection yes: Changed Python call or output effect can alter observable side effects: `row = api.find(item, currency="usd")`
     - 5 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_stub_ignores_the_changed_argument/input --diff <cwd>/fixtures/python_stub_ignores_the_changed_argument/diff.patch --mode fast probe:app_svc.py:python_preview:ad055856
-  ripr context --root <cwd>/fixtures/python_stub_ignores_the_changed_argument/input --diff <cwd>/fixtures/python_stub_ignores_the_changed_argument/diff.patch --mode fast --at probe:app_svc.py:python_preview:ad055856
+  ripr explain --root <cwd>/fixtures/python_stub_ignores_the_changed_argument/input --diff <cwd>/fixtures/python_stub_ignores_the_changed_argument/diff.patch --mode fast probe:app_svc.py:python_preview:f98d7534
+  ripr context --root <cwd>/fixtures/python_stub_ignores_the_changed_argument/input --diff <cwd>/fixtures/python_stub_ignores_the_changed_argument/diff.patch --mode fast --at probe:app_svc.py:python_preview:f98d7534
   no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
 
 More: rerun with --format human-full (full evidence) or --format json (machine data)

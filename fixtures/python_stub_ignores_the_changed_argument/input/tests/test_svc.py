@@ -5,6 +5,6 @@ from app.svc import price
 
 def test_price():
     api = Mock()
-    api.fetch.return_value = {"amount": 5}
+    api.find.return_value = {"amount": 5}
 
     assert price(api, "tea") == 10

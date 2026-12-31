@@ -1,3 +1,3 @@
 def price(api, item):
-    row = api.fetch(item, currency="usd")
+    row = api.find(item, currency="usd")
     return row["amount"] * 2

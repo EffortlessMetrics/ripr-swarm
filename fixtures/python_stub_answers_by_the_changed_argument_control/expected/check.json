@@ -7,21 +7,21 @@
   "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
-    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:9afcce545b1707b5eb08c31597b93843b2f56bdc08ed56a9e39391275ac915a8","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:240fa597f0760790a93740253ea6ba1cc06f9fee0622476d8b03043a1e85b54a","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
   },
   "findings": [
     {
-      "id": "probe:app_svc.py:python_preview:ad055856",
-      "canonical_gap_id": "gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.fetch_item_currency=usd",
+      "id": "probe:app_svc.py:python_preview:f98d7534",
+      "canonical_gap_id": "gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd",
       "canonical_gap_group_size": 1,
       "canonical_gap": {
-        "id": "gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.fetch_item_currency=usd",
+        "id": "gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd",
         "language": "python",
         "file": "app/svc.py",
         "owner": "price",
         "behavior_kind": "call_or_output_effect",
         "probe_kind": "side_effect",
-        "normalized_discriminator": "row=api.fetch_item_currency=usd"
+        "normalized_discriminator": "row=api.find_item_currency=usd"
 
       },
       "classification": "exposed",
@@ -33,17 +33,17 @@
       ],
       "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.",
       "probe": {
-        "id": "probe:app_svc.py:python_preview:ad055856",
+        "id": "probe:app_svc.py:python_preview:f98d7534",
         "family": "side_effect",
         "delta": "effect",
         "file": "app/svc.py",
         "line": 2,
-        "expression": "    row = api.fetch(item, currency=\"usd\")",
+        "expression": "    row = api.find(item, currency=\"usd\")",
         "owner": "python:app/svc.py::price"
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `price`"},
-        "infect": {"state":"yes","confidence":"low","summary":"Changed Python call or output effect can alter observable side effects: `row = api.fetch(item, currency=\"usd\")`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python call or output effect can alter observable side effects: `row = api.find(item, currency=\"usd\")`"},
         "propagate": {"state":"weak","confidence":"low","summary":"Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred."},
         "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated."}
@@ -55,9 +55,9 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"yes","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `price`", "infection yes: Changed Python call or output effect can alter observable side effects: `row = api.fetch(item, currency=\"usd\")`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches call effect: row = api.fetch(item, currency=\"usd\") (line 2)", "related test tests/test_svc.py:6 test_price uses strong exact value oracle: assert price(api, \"tea\") == 10"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `price`", "infection yes: Changed Python call or output effect can alter observable side effects: `row = api.find(item, currency=\"usd\")`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches call effect: row = api.find(item, currency=\"usd\") (line 2)", "related test tests/test_svc.py:6 test_price uses strong exact value oracle: assert price(api, \"tea\") == 10"],
       "flow_sinks": [
-        {"kind":"call_effect","text":"row = api.fetch(item, currency=\"usd\")","line":2}
+        {"kind":"call_effect","text":"row = api.find(item, currency=\"usd\")","line":2}
       ],
       "evidence": ["owner: price", "owner_kind: function", "test_framework: pytest (test_price)", "test_verify_command: python -m pytest tests/test_svc.py::test_price (test_price)", "related_test_relation: syntactic_call (test_price)", "test_oracle: exact_value strong (test_price)"],
       "missing": ["Related Python test reaches `price` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
@@ -92,7 +92,7 @@
       "language": "python",
       "language_status": "preview",
       "owner_kind": "function",
-      "changed_sink": "row, api, fetch, item, currency, usd",
+      "changed_sink": "row, api, find, item, currency, usd",
       "observed_sink": "assert price(api, \"tea\") == 10",
       "oracle_alignment": "direct",
       "alignment_reason": "strong_oracle_observes_owner_name",
@@ -110,5 +110,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/svc.py","digest":"sha256:cb1091a4482f8b4f3c992e62cdbec60d74a4320ab0fcc203259606ad652ce671"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"app/svc.py","digest":"sha256:504ec4d14159ccd60b96d460e7a1a7f89cbe55582da937c3f8042e0e6cb60c6d"}]}
 }

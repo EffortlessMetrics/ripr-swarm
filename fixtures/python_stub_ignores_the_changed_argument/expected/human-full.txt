@@ -17,17 +17,17 @@ Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
 WARNING app/svc.py:2
-  id: probe:app_svc.py:python_preview:ad055856
+  id: probe:app_svc.py:python_preview:f98d7534
 
 Changed
-  after:      row = api.fetch(item, currency="usd")
+  after:      row = api.find(item, currency="usd")
 
 Change type
   a side effect changed
   family: side_effect
   delta:  effect (changes a side effect)
   owner:  python:app/svc.py::price
-  gap id (for scripts): gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.fetch_item_currency=usd
+  gap id (for scripts): gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd
 
 Language
   language: python
@@ -40,15 +40,15 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `price`
-  - infection yes: Changed Python call or output effect can alter observable side effects: `row = api.fetch(item, currency="usd")`
+  - infection yes: Changed Python call or output effect can alter observable side effects: `row = api.find(item, currency="usd")`
   - propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred
   - observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior
-  - local flow reaches call effect: row = api.fetch(item, currency="usd") (line 2)
+  - local flow reaches call effect: row = api.find(item, currency="usd") (line 2)
   - related test tests/test_svc.py:6 test_price uses strong exact value oracle: assert price(api, "tea") == 10; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - A strong Python oracle reaches `price`, but the test passes a stand-in for `api.fetch` that gives the same answer whatever it is called with, so no assertion on the result of `price` can tell the two versions apart. Add an assertion on the argument `api.fetch` receives (with a mock, `assert_called_once_with(...)`)
+  - A strong Python oracle reaches `price`, but the test passes a stand-in for `api.find` that gives the same answer whatever it is called with, so no assertion on the result of `price` can tell the two versions apart. Add an assertion on the argument `api.find` receives (with a mock, `assert_called_once_with(...)`)
   - missing discriminator call includes "usd": changed Python output/log/call effect at line 2 lacks a concrete repair discriminator
 
 Next step
@@ -56,11 +56,11 @@ Next step
 
 Python repair card (preview/advisory)
   card version: python_repair_card.v1
-  canonical gap: gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.fetch_item_currency=usd
+  canonical gap: gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd
   authority: preview_advisory_only (python/preview)
   repair action: strengthen_existing_test
   changed owner: price
-  changed behavior: call_or_output_effect changed at app/svc.py:2: `row = api.fetch(item, currency="usd")`
+  changed behavior: call_or_output_effect changed at app/svc.py:2: `row = api.find(item, currency="usd")`
   current test evidence: tests/test_svc.py:6 test_price currently has oracle_strength=strong, oracle_kind=exact_value: assert price(api, "tea") == 10
   missing discriminator: call includes "usd"
   recommended test shape: Strengthen the existing pytest output/log/call-effect assertion for `call includes "usd"`.
@@ -82,7 +82,7 @@ Python repair card (preview/advisory)
     - Verify success alone is not a gap-closure receipt.
 Drill in:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_stub_ignores_the_changed_argument/input --diff <cwd>/fixtures/python_stub_ignores_the_changed_argument/diff.patch --mode fast probe:app_svc.py:python_preview:ad055856
-  ripr context --root <cwd>/fixtures/python_stub_ignores_the_changed_argument/input --diff <cwd>/fixtures/python_stub_ignores_the_changed_argument/diff.patch --mode fast --at probe:app_svc.py:python_preview:ad055856
+  ripr explain --root <cwd>/fixtures/python_stub_ignores_the_changed_argument/input --diff <cwd>/fixtures/python_stub_ignores_the_changed_argument/diff.patch --mode fast probe:app_svc.py:python_preview:f98d7534
+  ripr context --root <cwd>/fixtures/python_stub_ignores_the_changed_argument/input --diff <cwd>/fixtures/python_stub_ignores_the_changed_argument/diff.patch --mode fast --at probe:app_svc.py:python_preview:f98d7534
 
 Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

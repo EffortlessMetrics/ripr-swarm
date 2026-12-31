@@ -4,11 +4,11 @@ Spec: RIPR-SPEC-0238
 
 ## Given
 
-`price` fetches a row through its `api` and doubles the amount. The test hands it a `Mock()` whose `fetch` looks the row up by currency, and asserts the result.
+`price` finds a row through its `api` and doubles the amount. The test hands it a `Mock()` whose `find` looks the row up by currency, and asserts the result.
 
 ## When
 
-`api.fetch(item, currency="eur")` becomes `api.fetch(item, currency="usd")`.
+`api.find(item, currency="eur")` becomes `api.find(item, currency="usd")`.
 
 ## Then
 
@@ -18,7 +18,7 @@ The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:app_svc.py:python_preview:ad055856 -> exposed
+probe:app_svc.py:python_preview:f98d7534 -> exposed
 ```
 
 ## Must Not

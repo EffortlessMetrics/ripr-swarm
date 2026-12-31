@@ -30,20 +30,20 @@ Start here:
   Language status: preview
   Static exposure: exposed (severity: info, confidence 0.60)
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
-  Gap ID (for scripts): gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.fetch_item_currency=usd
-  Changed behavior: row = api.fetch(item, currency="usd")
+  Gap ID (for scripts): gap:python:app/svc.py:price:call_or_output_effect:side_effect:row=api.find_item_currency=usd
+  Changed behavior: row = api.find(item, currency="usd")
   Check (observed, advisory): Related Python test reaches `price` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
   Related test: tests/test_svc.py:6 test_price
   Next step — Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion yes
     - reach yes: 1 related Python test(s) found for owner `price`
-    - infection yes: Changed Python call or output effect can alter observable side effects: `row = api.fetch(item, currency="usd")`
+    - infection yes: Changed Python call or output effect can alter observable side effects: `row = api.find(item, currency="usd")`
     - 5 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_stub_answers_by_the_changed_argument_control/input --diff <cwd>/fixtures/python_stub_answers_by_the_changed_argument_control/diff.patch --mode fast probe:app_svc.py:python_preview:ad055856
-  ripr context --root <cwd>/fixtures/python_stub_answers_by_the_changed_argument_control/input --diff <cwd>/fixtures/python_stub_answers_by_the_changed_argument_control/diff.patch --mode fast --at probe:app_svc.py:python_preview:ad055856
+  ripr explain --root <cwd>/fixtures/python_stub_answers_by_the_changed_argument_control/input --diff <cwd>/fixtures/python_stub_answers_by_the_changed_argument_control/diff.patch --mode fast probe:app_svc.py:python_preview:f98d7534
+  ripr context --root <cwd>/fixtures/python_stub_answers_by_the_changed_argument_control/input --diff <cwd>/fixtures/python_stub_answers_by_the_changed_argument_control/diff.patch --mode fast --at probe:app_svc.py:python_preview:f98d7534
   no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 More: rerun with --format human-full (full evidence) or --format json (machine data)

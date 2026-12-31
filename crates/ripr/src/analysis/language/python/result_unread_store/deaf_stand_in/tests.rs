@@ -157,7 +157,7 @@ fn the_argument_may_pass_through_a_local_or_a_field() -> Result<(), String> {
 fn a_changed_call_shape_keeps_the_credit() -> Result<(), String> {
     let test = "c = Mock()\nc.get.return_value = 5\nassert load(c, 1) == 5";
     for (old, new) in [
-        ("    return c.fetch(x)", "    return c.get(x)"),
+        ("    return c.take(x)", "    return c.get(x)"),
         ("    return c.get(x) + 1", "    return c.get(x)"),
         ("    return c.get(y)", "    return c.get(x)"),
     ] {
