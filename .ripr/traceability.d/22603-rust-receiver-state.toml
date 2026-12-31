@@ -1,0 +1,13 @@
+# An exact check of the object a changed method leaves behind (#22603), under
+# RIPR-SPEC-0240.
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/tests/receiver_state_check.rs::an_exact_check_of_the_changed_object_is_not_called_a_gap",
+  "crates/ripr/tests/receiver_state_check.rs::a_check_of_something_else_keeps_the_gap",
+  "crates/ripr/tests/receiver_state_check.rs::a_method_that_returns_a_value_keeps_the_gap",
+  "crates/ripr/tests/receiver_state_check.rs::a_change_ripr_does_follow_keeps_its_gap",
+]
+code = [
+  "crates/ripr/src/analysis/classify/receiver_state.rs::withhold_receiver_state_gap",
+]

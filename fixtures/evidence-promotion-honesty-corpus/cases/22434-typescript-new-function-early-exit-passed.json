@@ -1,0 +1,22 @@
+{
+  "id": "typescript_new_function_early_exit_passed",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_new_function_early_exit_passed",
+  "vector": "a_call_past_the_early_exit_of_a_new_function_keeps_credit_for_its_last_line",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

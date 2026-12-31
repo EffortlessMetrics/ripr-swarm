@@ -14,9 +14,9 @@ enough to establish that the input was fully analyzable.
 
 ## Behavior
 
-The generated agent loop uses bounded Agent output to discover a gap, then a
-single post-edit Agent-format check for both verification and completion.
-Its final `verify=` line (#13516) projects the complete outcome, analysis
+The generated agent instructions ask for one bounded Agent-format check, read as
+a list of places to look, and never for a second one (#21275).
+The report's final `verify=` line (#13516) projects the complete outcome, analysis
 completeness, full summary counts and worktree/partial/no-scope disclosures,
 including untracked source excluded from the diff in a language enabled for
 the run (`untracked_source_excluded`), from one app-owned verdict

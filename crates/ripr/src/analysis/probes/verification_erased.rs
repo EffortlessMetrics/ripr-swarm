@@ -81,7 +81,7 @@ impl Verifiers {
 
 /// True when `name` appears as a whole identifier in `masked`.
 fn names_crate(masked: &str, name: &str) -> bool {
-    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     masked.match_indices(name).any(|(at, _)| {
         let before = at.checked_sub(1).map(|i| masked.as_bytes()[i]);
         let after = masked.as_bytes().get(at + name.len()).copied();
