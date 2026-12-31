@@ -1261,7 +1261,15 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|command| !command.is_empty())
-            .map_or(NextStep::Verify("ripr agent verify"), NextStep::StartRepair);
+            .map_or_else(
+                || {
+                    NextStep::Verify(
+                        super::review_comments::diff_read_verify_command(item)
+                            .unwrap_or("ripr agent verify"),
+                    )
+                },
+                NextStep::StartRepair,
+            );
         return repair_card_body(
             title,
             changed,

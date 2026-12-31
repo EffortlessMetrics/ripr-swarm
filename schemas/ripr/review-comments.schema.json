@@ -1130,8 +1130,11 @@
             "unknown"
           ]
         },
+        "boundary_read_from": {
+          "description": "Present only on an actionable card whose moved comparison threshold was read against the reviewed diff (#20561). Its `llm_guidance` commands are the `ripr check` against the reviewed base, and it carries no receipt, analysis-outcome or repair command. The only value is `diff`."
+        },
         "receipt_command": {
-          "description": "Copyable ripr agent receipt command. Present when gap_state == actionable.",
+          "description": "Copyable ripr agent receipt command. Present when gap_state == actionable, except on a card with `boundary_read_from`.",
           "type": "string",
           "minLength": 1
         },
