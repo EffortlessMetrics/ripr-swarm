@@ -1251,7 +1251,9 @@ fn change_is_invisible_given(
         crate::analysis::facts::FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
         _ => None,
     };
+    let parameter_types = std::cell::OnceCell::new();
     for test in naming_tests {
+        let computed = std::cell::OnceCell::new();
         if case_row_bindings(test).is_some()
             || test
                 .let_bindings
@@ -1323,6 +1325,28 @@ fn change_is_invisible_given(
         {
             return None;
         }
+        // Whether both versions return one value at the literal `arguments`.
+        let folds_agree_at = |receiver: Option<&BTreeMap<String, i128>>, arguments: &[String]| {
+            // #14840: each version flattens a record literal argument into
+            // the fields it reads.
+            let (Some(current_values), Some(baseline_values)) = (
+                current_fold.call_values(arguments),
+                baseline_fold.call_values(arguments),
+            ) else {
+                return false;
+            };
+            match (
+                current_fold.at(receiver, &current_values),
+                baseline_fold.at(receiver, &baseline_values),
+            ) {
+                // A bare boolean result stays unread here, as before; a
+                // peeled boolean payload is read only under its parameters'
+                // shared width guard (#16400).
+                (Some(Folded::Scalar(Value::Bool(_))), _) if bool_operand_range.is_none() => false,
+                (Some(changed), Some(unchanged)) => changed == unchanged,
+                _ => false,
+            }
+        };
         let mut assertions = resolved.iter().zip(equality_assertions);
         let all_fold_equal = assertions.all(|(operands, oracle)| {
             let mut holding = operands
@@ -1401,6 +1425,24 @@ fn change_is_invisible_given(
                 relational_seen |= collapsed;
                 return collapsed;
             };
+            // #23445: a name computed through a shadowed `let` chain or a
+            // tuple destructure holds that value at the call. Only equal
+            // values conclude here; anything else keeps the readings below.
+            if receiver.is_none()
+                && discriminants.is_none()
+                && composite.is_none()
+                && let_bound_argument::passes_a_name(&call_arguments)
+                && let Some(types) = parameter_types
+                    .get_or_init(|| let_bound_argument::parameter_types(&owner.body))
+                && let Some(values) = computed
+                    .get_or_init(|| {
+                        let_bound_argument::ComputedArguments::read(&test.body, &owner.name)
+                    })
+                    .arguments_for(actual, &owner.name, &call_arguments, types)
+                && folds_agree_at(None, &values)
+            {
+                return true;
+            }
             // #17956: `let n = 0; assert_eq!(owner(n), 0)` is the call
             // `owner(0)`.
             let call_arguments =
@@ -1526,27 +1568,7 @@ fn change_is_invisible_given(
                     relational_seen |= agrees == Some(true);
                     return agrees.is_some();
                 }
-                // #14840: each version flattens a record literal argument
-                // into the fields it reads.
-                let (Some(current_values), Some(baseline_values)) = (
-                    current_fold.call_values(call_arguments),
-                    baseline_fold.call_values(call_arguments),
-                ) else {
-                    return false;
-                };
-                match (
-                    current_fold.at(receiver.as_ref(), &current_values),
-                    baseline_fold.at(receiver.as_ref(), &baseline_values),
-                ) {
-                    // A bare boolean result stays unread here, as before; a
-                    // peeled boolean payload is read only under its
-                    // parameters' shared width guard (#16400).
-                    (Some(Folded::Scalar(Value::Bool(_))), _) if bool_operand_range.is_none() => {
-                        false
-                    }
-                    (Some(changed), Some(unchanged)) => changed == unchanged,
-                    _ => false,
-                }
+                folds_agree_at(receiver.as_ref(), call_arguments)
             })
         });
         if !all_fold_equal {

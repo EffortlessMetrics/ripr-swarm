@@ -7186,6 +7186,26 @@ returning the type keeps today's reading. Like the literal-receiver readings,
 this one only downgrades: a constructed receiver at which the versions differ
 is left unread and grants nothing.
 
+#### Computed test arguments (#23445)
+
+Under condition 3, a name that reaches its value through a shadowed `let` chain
+(`let total = 20; let total = total - 8;`) or a flat tuple destructure
+(`let (total, member) = (12, true);`) is read too (#23445), and only to
+conclude that the two bodies agree there; any other outcome keeps the
+readings above (so a chain of more than four plain copies, which the
+reading above does not follow, is read here). It holds only when every mention of the owner sits in a
+top-level statement of the test body that holds no block or closure; the
+body carries no attribute, declares no item, invokes no macro but the
+standard assert and print ones, and its code is ASCII; every top-level
+`let` binds a plain name, `_` or a flat tuple of those; and the value is
+built from integer and `bool` literals with `+ - * / %`, unary minus and
+parentheses, each intermediate inside the owner parameter's type (`usize`
+and `isize` held to 32 bits), with no `mut`, cast, method, shift, call or
+divisor of `-1`, and no suffix or annotation naming another type. Calls
+spelled alike that hold different values are left unread. An owner with
+`self`, and one whose literal call no reading here evaluates (a `bool`
+parameter beside an `if`), is not affected.
+
 ### A partly changed struct literal confirms only through its changed fields (#10916)
 
 A probe on a returned struct literal (`Request { url: self.url, timeout_ms:
