@@ -124,6 +124,11 @@ fn other_reads_of_the_constant_stay_weak() -> Result<(), String> {
         // exact one, so it is no opener either.
         "assert.deepEqual(codes, { A: 501, B: 1 })",
         "// assert.strictEqual(codes.A, 501)\n  assert.ok(codes.A)",
+        // Both sides read the changed key, so the check passes on both
+        // versions, as `expect(codes.A).toBe(codes.A)` does.
+        "assert.strictEqual(codes.A, codes.A)",
+        "assert.deepStrictEqual(codes.A, codes.A, 'same')",
+        "assert.equal(codes.A,  codes.A)",
     ] {
         assert_eq!(classes(body)?, ["weakly_exposed"], "{body}");
     }
