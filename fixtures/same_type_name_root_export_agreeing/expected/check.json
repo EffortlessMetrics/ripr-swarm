@@ -1,0 +1,180 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/same_type_name_root_export_agreeing/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:06fd1d265de928f487ff3d0ef307258afc5bd63191186c2160e31b20b3dd7347","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_door.rs:match_arm:575e32c0",
+      "canonical_gap_id": "gap:rust:src/door.rs:impl State::step:match_arm:match_arm:state_busy_n",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/door.rs:impl State::step:match_arm:match_arm:state_busy_n",
+        "language": "rust",
+        "file": "src/door.rs",
+        "owner": "impl State::step",
+        "behavior_kind": "match_arm",
+        "probe_kind": "match_arm",
+        "normalized_discriminator": "state_busy_n"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.84,
+      "probe": {
+        "id": "probe:src_door.rs:match_arm:575e32c0",
+        "family": "match_arm",
+        "delta": "control",
+        "file": "./src/door.rs",
+        "line": 13,
+        "expression": "State::Busy(n) =>"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach step: a_busy_state_steps, a_busy_state_steps_by_path, door_steps"},
+        "infect": {"state":"weak","confidence":"medium","summary":"No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence match arm result: State::Busy(n + 1)"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"weak","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach step: a_busy_state_steps, a_busy_state_steps_by_path, door_steps", "infection weak: No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`", "propagation yes: Changed behavior appears to influence match arm result: State::Busy(n + 1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches match arm result: State::Busy(n + 1) (line 13)", "related test src/door.rs:24 door_steps uses strong exact value oracle: assert_eq!(State::Done.step(), State::Done);", "related test tests/steps.rs:4 a_busy_state_steps uses no oracle: assert_eq!(State::Busy(1).step(), State::Busy(2));", "related test tests/steps.rs:9 a_busy_state_steps_by_path uses no oracle: assert_eq!(State::step(State::Busy(1)), State::Busy(2));", "source assertion argument value 2 at line 5", "source enum variant value State::Busy at line 5", "source assertion argument value 2 at line 10", "source enum variant value State::Busy at line 10", "source enum variant value State::Done at line 25", "missing discriminator State::Busy(n): No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`"],
+      "flow_sinks": [
+        {"kind":"match_arm","text":"State::Busy(n + 1)","line":13}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence match arm result: State::Busy(n + 1)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`", "Related tests appear to reach step: a_busy_state_steps, a_busy_state_steps_by_path, door_steps"],
+      "missing": ["Missing check value: State::Busy(n)", "No strong discriminator was detected"],
+      "assertion_texts": {
+        "5": "assert_eq!(State::Busy(1).step(), State::Busy(2));",
+        "10": "assert_eq!(State::step(State::Busy(1)), State::Busy(2));",
+        "25": "assert_eq!(State::Done.step(), State::Done);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "2",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 5,
+            "value": "State::Busy",
+            "context": "enum_variant"
+          },
+          {
+            "line": 10,
+            "value": "2",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 10,
+            "value": "State::Busy",
+            "context": "enum_variant"
+          },
+          {
+            "line": 25,
+            "value": "State::Done",
+            "context": "enum_variant"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "State::Busy(n)",
+            "reason": "No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`",
+            "flow_sink": {"kind":"match_arm","text":"State::Busy(n + 1)","line":13}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "2",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 5,
+          "value": "State::Busy",
+          "context": "enum_variant"
+        },
+        {
+          "line": 10,
+          "value": "2",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 10,
+          "value": "State::Busy",
+          "context": "enum_variant"
+        },
+        {
+          "line": 25,
+          "value": "State::Done",
+          "context": "enum_variant"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "State::Busy(n)",
+          "reason": "No related test call selects arm `State::Busy(n) =>`; observed `self` values: `State::Done`",
+          "flow_sink": {"kind":"match_arm","text":"State::Busy(n + 1)","line":13}
+        }
+      ],
+      "related_tests_total": 3,
+      "related_tests": [
+        {
+          "name": "door_steps",
+          "file": "src/door.rs",
+          "line": 24,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(State::Done.step(), State::Done);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "missing_input",
+          "why": "no test input selects arm `State::Busy(n) =>`"
+        },
+        {
+          "name": "a_busy_state_steps",
+          "file": "tests/steps.rs",
+          "line": 4,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "assert_eq!(State::Busy(1).step(), State::Busy(2));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_not_observing",
+          "why": "asserts, but not on the changed value"
+        },
+        {
+          "name": "a_busy_state_steps_by_path",
+          "file": "tests/steps.rs",
+          "line": 9,
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "assert_eq!(State::step(State::Busy(1)), State::Busy(2));",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "assertion_not_observing",
+          "why": "asserts, but not on the changed value"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Add a test that calls the changed code with an input that selects the arm `State::Busy(n) =>` and asserts its result.",
+      "suggested_next_action": "Add a test that calls the changed code with an input that selects the arm `State::Busy(n) =>` and asserts its result.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

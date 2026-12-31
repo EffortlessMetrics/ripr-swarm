@@ -7863,6 +7863,56 @@ fn arm_reading_test_names_owner(
     identity && !imports_foreign
 }
 
+/// The related tests whose calls of the owner's name run the owner (#22961),
+/// or `None` when one of them may run another function of that name.
+///
+/// A name no other function has settles every test. A method shares its name
+/// with methods of other types in most crates (`step`, `apply`, `next_state`),
+/// and there the receiver settles the call: every call of the name in the test
+/// must be on a value of the owner's type, and the type's name in the test
+/// must mean the one declared beside the owner's `impl`. A test that runs only
+/// another type's method of the name says nothing about the owner and is left
+/// out. A trait method of the name may be found before the inherent one, so it
+/// settles nothing.
+fn arm_reading_tests_of_owner<'t>(
+    owner: &FunctionSummary,
+    related_tests: &[&'t TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<Vec<&'t TestSummary>> {
+    use crate::analysis::facts::FunctionContainer;
+    if super::helper_transfer::callee_is_unique(&owner.name, index) {
+        return Some(related_tests.to_vec());
+    }
+    let functions = index.functions();
+    if !matches!(owner.item.container, FunctionContainer::Inherent { .. })
+        || !owner.item.has_self_param
+        || index
+            .call_identity_memos
+            .function_positions_named(index, &owner.name)
+            .iter()
+            .filter_map(|&position| functions.get(position))
+            .any(|function| {
+                !matches!(
+                    function.item.container,
+                    FunctionContainer::Inherent { .. } | FunctionContainer::Free
+                )
+            })
+    {
+        return None;
+    }
+    let mut own = Vec::new();
+    for &test in related_tests {
+        if super::other_receiver_method::test_runs_only_another_type(index, test, owner) {
+            continue;
+        }
+        if !super::other_receiver_method::test_calls_only_the_owner(index, test, owner) {
+            return None;
+        }
+        own.push(test);
+    }
+    (!own.is_empty()).then_some(own)
+}
+
 /// The arm reading's answer when every related test's visible input selects
 /// another arm.
 #[derive(Debug)]
@@ -7930,16 +7980,14 @@ fn unselected_match_arm(
     ) {
         return None;
     }
-    // A same-named function elsewhere makes a direct call ambiguous, and a
-    // partial index cannot show that the name is unique.
-    if related_tests.is_empty()
-        || !workspace_complete
-        || !super::helper_transfer::callee_is_unique(&owner.name, index)
-    {
+    // A partial index cannot show which function a name means.
+    if related_tests.is_empty() || !workspace_complete {
         return None;
     }
-    let selector = super::arm_selection::ArmSelector::establish(probe, owner)?
-        .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()));
+    let selector = super::arm_selection::ArmSelector::establish(probe, owner)?;
+    let related_tests = &arm_reading_tests_of_owner(owner, related_tests, index)?;
+    let selector =
+        selector.in_workspace(index, related_tests.iter().map(|test| test.file.as_path()));
     // Every test's inputs first: one test that selects the arm, or an input
     // that does not read, refuses before the workspace-wide lookups below.
     let mut inputs = Vec::new();
@@ -7998,6 +8046,18 @@ fn unselected_match_arm(
     {
         return None;
     }
+    // A test of another type's method of the name is read as well: its
+    // mentions of the name do not run the owner (#22961).
+    let mut read_tests = related_tests.clone();
+    if !super::helper_transfer::callee_is_unique(&owner.name, index) {
+        read_tests.extend(index.tests().iter().filter(|test| {
+            test.body.contains(owner.name.as_str())
+                && !related_tests.iter().any(|related| {
+                    related.file == test.file && related.start_line == test.start_line
+                })
+                && super::other_receiver_method::test_runs_only_another_type(index, test, owner)
+        }));
+    }
     // A call's input names the first arm it enters, not every arm it runs
     // (#12078 review): an owner that may run again from inside its own call
     // (`Size::Small => price_cents(Size::Medium)`, a helper or function value
@@ -8008,7 +8068,7 @@ fn unselected_match_arm(
         owner,
         &functions_by_name,
         index,
-        related_tests,
+        &read_tests,
         UnreadItems::Refuse,
     ) {
         return None;
@@ -8331,13 +8391,20 @@ fn may_reach_owner_unread(
     owner: &str,
     functions_by_name: &std::collections::BTreeMap<&str, Vec<&FunctionSummary>>,
 ) -> bool {
+    // The test's own `fn name()` header reads as a call to itself, and a test
+    // of the same name in another module is not what it runs (#22961).
+    let header = format!("fn {}", test.name);
+    let mut of_its_name = test.body_calls().filter(|call| call.name == test.name);
+    let only_its_header = of_its_name
+        .next()
+        .is_some_and(|call| call.text.contains(&header))
+        && of_its_name.next().is_none();
     // Follow helpers transitively: `check_none()` may call `inner(None)`,
-    // which calls the owner. The test's own `fn name()` header reads as a
-    // call to itself; only a different indexed function is a helper.
+    // which calls the owner. Only a different indexed function is a helper.
     let mut pending = test
         .body_calls()
         .map(|call| call.name.as_str())
-        .filter(|name| *name != owner)
+        .filter(|name| *name != owner && !(only_its_header && *name == test.name))
         .collect::<Vec<_>>();
     let mut visited = std::collections::BTreeSet::new();
     while let Some(name) = pending.pop() {

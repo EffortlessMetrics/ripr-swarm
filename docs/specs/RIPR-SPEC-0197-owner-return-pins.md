@@ -4837,6 +4837,55 @@ owner's call counts, and so does the owner's result passed to the other type's
 method. `let got = 100;` in its place reads nothing of the owner and stays
 refused.
 
+### A type of the same name in another file (#22947)
+
+Two files may each declare a `State` with a method `step`. An assertion that
+calls `step` on the other file's `State` does not observe the changed one,
+although both names match. It is set aside like an assertion on another type
+(#17875) when all of these are read:
+
+- each `State` is a `struct`, `enum` or `union` declared in the same module as
+  its own `impl`, with no `cfg` around either, and the two files differ;
+- the name in the test means the other one: its own file declares it, or one
+  plain `use` names its module path in the same crate or through the library's
+  name. `use super::*` and `use super::State` are followed; a rename and an
+  alias are not. A lone glob (`use app::lamp::*`) counts as an import of the
+  name, and an import from the crate root (`use app::State`) is followed
+  through the one plain `use` of the root file that binds it (#23219);
+- every mention of the method name in the assertion is a call by path
+  (`State::step(..)`, #23219), or a method call on a variant, a
+  record, a constructor that returns the type, or a chain of its methods that
+  return it. A local counts as its one immutable `let`. A `let mut` keeps the
+  type of its first value, so it is read only with the whole test (#23219):
+  plain `let`s, standard assertions and statements without a macro, in which
+  every call of the name is on the other type;
+- none of those methods may run the owner. Neither may any trait method of the
+  name in the workspace, whether in an `impl` or as a default body.
+
+The changed method may be a trait's, in an `impl` without generic parameters
+(#23251). It is then read this way only when no file of the workspace names
+`Deref`, since the other type may lead on to the owner's through it.
+
+A changed function without `self` (`State::new`, #23244) is called by path only
+and read the same way; no trait can take such a call from the type's own
+function. The type may also be written with its module (`lamp::State::new(1)`)
+when that path is imported or starts at the crate. A body that calls
+`Vec::new()`, or `text.parse()` when no workspace method has the name, does not
+count as one that may run the owner.
+A type that an integration test file declares itself is left to the reading of
+such files.
+
+A changed `match` arm that no related test enters reads as weak also when
+another function has the method's name (#22961), a method of any other type or a
+free function, provided no trait method has it. Each related test must then be
+read: it holds only plain `let`s and standard assertions, and its calls of the
+name are all on values of the changed method's own type, or all on values of
+another type. A test of the second kind is left out of the question; the inputs
+of the first kind must each select another arm.
+
+Left as before: a value from a helper or a field, and two types
+of one name in two modules of one file.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard

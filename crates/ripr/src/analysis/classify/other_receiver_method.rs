@@ -19,6 +19,9 @@
 //! #20159 adds one more receiver: a number the test wrote (`5u32`, or a local
 //! bound once to a number literal) whose primitive defines the method itself,
 //! in an assertion made only of such numbers.
+//!
+//! [`same_named_type`] adds a value of another file's type that has the
+//! same name as the owner's.
 
 use super::super::rust_index::{RustIndex, TestSummary};
 use super::helper_transfer::{impl_self_type, receiver_expression};
@@ -28,6 +31,9 @@ use ra_ap_syntax::{
     AstNode,
     ast::{self, HasAttrs, HasName},
 };
+
+mod same_named_type;
+pub(super) use same_named_type::{test_calls_only_the_owner, test_runs_only_another_type};
 
 /// Whether `assertion_text` reads only other types' same-named methods.
 /// `reaches_owner` answers whether a function name has a name path to the
@@ -49,13 +55,33 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
     assertion_text: &str,
     reaches_owner: &dyn Fn(&str) -> bool,
 ) -> bool {
-    if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
+    if !same_named_type::is_of_a_type(owner) {
         return false;
     }
     let Some(owner_type) = impl_self_type(owner) else {
         return false;
     };
+    if !matches!(owner.item.container, FunctionContainer::Inherent { .. }) {
+        return same_named_type::assertion_reads_it(
+            index,
+            test,
+            owner,
+            &owner_type,
+            assertion,
+            reaches_owner,
+        );
+    }
     if assertion_calls_bind_other_type(index, test, owner, &owner_type, assertion, reaches_owner) {
+        return true;
+    }
+    if same_named_type::assertion_reads_it(
+        index,
+        test,
+        owner,
+        &owner_type,
+        assertion,
+        reaches_owner,
+    ) {
         return true;
     }
     let masked = mask_comments_and_strings(assertion_text);
@@ -103,7 +129,7 @@ pub(in crate::analysis) fn assertion_reads_other_receiver_method(
             }
             return false;
         };
-        if method_may_run_owner(other, name, reaches_owner) {
+        if method_may_run_owner(index, other, name, reaches_owner) {
             return false;
         }
         calls += 1;
@@ -135,7 +161,7 @@ pub(in crate::analysis) fn owner_result_may_reach_assertion(
     let lets = std::cell::OnceCell::new();
     let runs_another_method = |receiver: &str| {
         other_type_method(index, test, owner, &owner_type, receiver)
-            .is_some_and(|other| !method_may_run_owner(other, name, reaches_owner))
+            .is_some_and(|other| !method_may_run_owner(index, other, name, reaches_owner))
             || primitive_receiver(lets.get_or_init(|| SoleLets::of_test(test)), receiver)
                 .is_some_and(|primitive| primitive_defines_method(primitive, name))
     };
@@ -235,7 +261,7 @@ fn assertion_calls_bind_other_type(
             impl_self_type(candidate).is_some_and(|candidate_type| {
                 candidate_type != owner_type
                     && sole_method_of_type(index, candidate, &candidate_type)
-                    && !method_may_run_owner(candidate, name, reaches_owner)
+                    && !method_may_run_owner(index, candidate, name, reaches_owner)
                     && super::owner_pin::workspace_type_name_count(&candidate_type, index) == 1
                     && super::related_tests::assertion_inherent_owner_calls_resolve(
                         test, assertion, candidate, index,
@@ -373,6 +399,9 @@ fn assertion_is_written_in_test(test: &TestSummary, assertion: &OracleFact) -> b
 /// statement of the function body and the name's first mention.
 struct SoleLets {
     lets: std::collections::BTreeMap<String, (Option<String>, String)>,
+    /// The initializers of the `let mut` locals that qualify otherwise. They
+    /// settle a local's type and not its value.
+    mutable: std::collections::BTreeMap<String, String>,
     /// Whether each local's initializer reads only numbers, per owner name
     /// asked once: a long assertion mentions one local many times.
     number_only: std::cell::RefCell<std::collections::BTreeMap<String, bool>>,
@@ -402,15 +431,23 @@ impl SoleLets {
         verdict
     }
 
+    /// What the only `let mut` of `name` first sets it to.
+    fn first_value_of_mutable(&self, name: &str) -> Option<&str> {
+        self.mutable.get(name).map(String::as_str)
+    }
+
     fn of_test(test: &TestSummary) -> Self {
+        let mut mutable = std::collections::BTreeMap::new();
         Self {
-            lets: Self::read(test).unwrap_or_default(),
+            lets: Self::read(test, &mut mutable).unwrap_or_default(),
+            mutable,
             number_only: std::cell::RefCell::default(),
         }
     }
 
     fn read(
         test: &TestSummary,
+        mutable: &mut std::collections::BTreeMap<String, String>,
     ) -> Option<std::collections::BTreeMap<String, (Option<String>, String)>> {
         if test.body.contains("macro_rules") || test.body.contains("r#") || !test.body.is_ascii() {
             return None;
@@ -469,21 +506,24 @@ impl SoleLets {
             let Some(name) = pattern.name() else {
                 continue;
             };
+            let named_at = usize::from(name.syntax().text_range().start());
             let name = name.text().to_string();
             if statement.let_else().is_some()
                 || statement.attrs().next().is_some()
                 || pattern.ref_token().is_some()
-                || pattern.mut_token().is_some()
                 || pattern.pat().is_some()
                 || declared.get(&name) != Some(&1)
-                || first_mention.get(name.as_str())
-                    != Some(&usize::from(pattern.syntax().text_range().start()))
+                || first_mention.get(name.as_str()) != Some(&named_at)
             {
                 continue;
             }
             let Some(initializer) = statement.initializer() else {
                 continue;
             };
+            if pattern.mut_token().is_some() {
+                mutable.insert(name, initializer.syntax().text().to_string());
+                continue;
+            }
             lets.insert(
                 name,
                 (
@@ -677,10 +717,39 @@ fn sole_method_of_type(index: &RustIndex, candidate: &FunctionSummary, type_name
         == 1
 }
 
+/// Types of the standard library with a function of a common name.
+const STD_TYPES: &[&str] = &[
+    "Arc", "BTreeMap", "BTreeSet", "Box", "Cell", "Duration", "HashMap", "HashSet", "Instant",
+    "Mutex", "PathBuf", "Rc", "RefCell", "RwLock", "String", "Vec", "VecDeque",
+];
+
+/// The methods that an operator runs without naming them. `<` and `>` also
+/// stand for generics, so they are asked more often than they run.
+const OPERATOR_METHODS: &[(&str, &str)] = &[
+    ("+", "add"),
+    ("+=", "add_assign"),
+    ("-", "sub"),
+    ("-", "neg"),
+    ("-=", "sub_assign"),
+    ("*", "mul"),
+    ("*", "deref"),
+    ("*=", "mul_assign"),
+    ("/", "div"),
+    ("%", "rem"),
+    ("==", "eq"),
+    ("<", "partial_cmp"),
+    (">", "partial_cmp"),
+    ("[", "index"),
+    ("[", "index_mut"),
+    ("?", "from"),
+];
+
 /// Whether the body of `method` calls the owner's name again or any function
 /// with a name path to the owner, or holds a macro whose expansion is not
-/// read. Its own signature is not a call.
+/// read. Its own signature is not a call, and neither is `Vec::new()` a call
+/// of a workspace type's `new` (#23244).
 fn method_may_run_owner(
+    index: &RustIndex,
     method: &FunctionSummary,
     owner_name: &str,
     reaches_owner: &dyn Fn(&str) -> bool,
@@ -689,9 +758,59 @@ fn method_may_run_owner(
     let Some(open) = masked.find('{') else {
         return true;
     };
-    let block = &masked[open..];
+    let mut block = std::borrow::Cow::Borrowed(&masked[open..]);
+    // With no method of the name in the workspace, `text.parse()` is not the
+    // changed `State::parse(..)`. It may still get there through `from_str`.
+    let method_call = format!(".{owner_name}");
+    if block.contains(&method_call)
+        && !reaches_owner("from_str")
+        && !has_method_named(index, owner_name)
+    {
+        block = std::borrow::Cow::Owned(without_method_calls(&block, &method_call));
+    }
+    let is_of_std = |type_name: &str| {
+        STD_TYPES.contains(&type_name)
+            && super::owner_pin::workspace_type_name_count(type_name, index) == 0
+            && index
+                .files()
+                .get(&method.file)
+                .is_some_and(|facts| !facts.source.contains(&format!("as {type_name}")))
+    };
     block.contains('!')
-        || super::reveal::called_names(block)
+        || OPERATOR_METHODS
             .iter()
-            .any(|called| called == owner_name || reaches_owner(called))
+            .any(|(sign, name)| block.contains(sign) && reaches_owner(name))
+        || super::reveal::called_paths(&block)
+            .iter()
+            .filter(|(called_on, _)| !called_on.as_deref().is_some_and(is_of_std))
+            .any(|(_, called)| called == owner_name || reaches_owner(called))
+}
+
+/// Whether a workspace function named `name` takes `self`.
+fn has_method_named(index: &RustIndex, name: &str) -> bool {
+    let functions = index.functions();
+    index
+        .call_identity_memos
+        .function_positions_named(index, name)
+        .iter()
+        .filter_map(|&position| functions.get(position))
+        .any(|function| function.item.has_self_param)
+}
+
+/// `text` without the words that spell `.name`.
+fn without_method_calls(text: &str, method_call: &str) -> String {
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
+    let mut kept = String::with_capacity(text.len());
+    let mut from = 0;
+    for (at, _) in text.match_indices(method_call) {
+        let end = at + method_call.len();
+        if text[end..].starts_with(is_word) {
+            continue;
+        }
+        kept.push_str(&text[from..at]);
+        kept.push(' ');
+        from = end;
+    }
+    kept.push_str(&text[from..]);
+    kept
 }

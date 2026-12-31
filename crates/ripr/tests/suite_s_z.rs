@@ -12,6 +12,8 @@
 mod same_line_call_inputs;
 #[path = "same_name_in_two_packages.rs"]
 mod same_name_in_two_packages;
+#[path = "same_type_name_in_two_files.rs"]
+mod same_type_name_in_two_files;
 #[path = "sarif_uri_identity.rs"]
 mod sarif_uri_identity;
 #[path = "scanner_path_states.rs"]

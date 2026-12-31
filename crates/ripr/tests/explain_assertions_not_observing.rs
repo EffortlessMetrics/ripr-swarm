@@ -2,7 +2,7 @@
 //! tests" beside related-test rows that carry strong exact-value assertions.
 //!
 //! The case is the `rust_crate_qualified_same_named_type` fixture: the test's
-//! receiver constructs another module's same-named `Rng`, so the test is
+//! receiver is another module's same-named `Rng`, so the test is
 //! linked by name only and none of its assertions is established as
 //! observing the change. The discriminate summary says that instead. The
 //! control replaces both assertions with bare calls, and the original
@@ -17,6 +17,9 @@ const LIB: &str = "mod a;\nmod b;\npub use b::Rng;\n";
 const A: &str = "pub struct Rng(u32);\nimpl Rng {\n    pub fn digit(&mut self, base: u32) -> u32 {\n        if base >= 10 { 2 } else { 1 }\n    }\n}\n";
 const B: &str = "pub struct Rng(u32);\nimpl Rng {\n    pub fn new() -> Rng {\n        Rng(0)\n    }\n    pub fn digit(&mut self, base: u32) -> u32 {\n        if base >= 10 { 2 } else { 1 }\n    }\n}\n";
 const ASSERTING_TEST: &str = "#[test]\nfn rng_digit() {\n    let mut rng = rg::Rng::new();\n    assert_eq!(rng.digit(10), 2);\n    assert_eq!(rng.digit(9), 1);\n}\n";
+/// The receiver comes from a helper, so which `Rng` it is stays unread and the
+/// strong rows are kept by name.
+const HELPER_BUILT_TEST: &str = "fn built() -> rg::Rng {\n    rg::Rng::new()\n}\n#[test]\nfn rng_digit() {\n    let mut rng = built();\n    assert_eq!(rng.digit(10), 2);\n    assert_eq!(rng.digit(9), 1);\n}\n";
 const BARE_CALL_TEST: &str = "#[test]\nfn rng_digit() {\n    let mut rng = rg::Rng::new();\n    let _ = rng.digit(10);\n    let _ = rng.digit(9);\n}\n";
 const DIFF: &str = "diff --git a/src/a.rs b/src/a.rs
 --- a/src/a.rs
@@ -93,7 +96,7 @@ impl Drop for Repo {
 
 #[test]
 fn name_only_strong_assertions_are_not_reported_as_no_assertion() -> Result<(), String> {
-    let report = Repo::create(ASSERTING_TEST)?.explain()?;
+    let report = Repo::create(HELPER_BUILT_TEST)?.explain()?;
     // Premises: the same finding, both strong exact-value rows retained, and
     // still no observation (the wording change grants no credit).
     for premise in [
@@ -113,6 +116,27 @@ fn name_only_strong_assertions_are_not_reported_as_no_assertion() -> Result<(), 
         return Err(format!(
             "the contradictory no-assertion sentence is printed:\n{report}"
         ));
+    }
+    Ok(())
+}
+
+/// With the constructor in the test, the assertions are read as those of
+/// `b::Rng` (#23219). They are still assertions.
+#[test]
+fn assertions_on_the_other_type_are_not_reported_as_no_assertion() -> Result<(), String> {
+    let report = Repo::create(ASSERTING_TEST)?.explain()?;
+    for part in [
+        "id: probe:src_a.rs:predicate:",
+        "misses: asserts, but not on the changed value; checked `assert_eq!(rng.digit(10), 2)`",
+        OBSERVATION_NO,
+        NOT_OBSERVING,
+    ] {
+        if !report.contains(part) {
+            return Err(format!("`{part}` missing:\n{report}"));
+        }
+    }
+    if report.contains(NO_ASSERTION) {
+        return Err(format!("no assertion is claimed:\n{report}"));
     }
     Ok(())
 }

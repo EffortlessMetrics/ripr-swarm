@@ -274,9 +274,8 @@ fn crate_qualified_method_cli_stays_weakly_exposed_on_these_shapes() -> Result<(
         }
 
         // With the same-`Self`-type rival in the binary crate, the paired
-        // finding likewise stays `weakly_exposed` (exact-head binary: both
-        // `unit` and `bin` related, each
-        // `miss == observation_unconfirmed`).
+        // finding likewise stays `weakly_exposed`, with both `unit` and `bin`
+        // related.
         write(&root, "src/main.rs", DBL_MAIN)?;
         let paired = single_finding(&check(&root)?, "paired")?;
         if paired["classification"] != "weakly_exposed" {
@@ -300,7 +299,14 @@ fn crate_qualified_method_cli_stays_weakly_exposed_on_these_shapes() -> Result<(
                     "paired: the {name} test must keep its oracle visible: {test}"
                 ));
             }
-            if test["miss"] != "observation_unconfirmed" {
+            // `crate::W` in the binary is the rival's own type, so its
+            // assertion is known to miss the change (#23244).
+            let miss = if name == "bin" {
+                "assertion_not_observing"
+            } else {
+                "observation_unconfirmed"
+            };
+            if test["miss"] != miss {
                 return Err(format!(
                     "paired: the {name} test must not confirm observation: {test:?}"
                 ));
@@ -308,18 +314,18 @@ fn crate_qualified_method_cli_stays_weakly_exposed_on_these_shapes() -> Result<(
         }
 
         // Without the library's own test, the binary-crate spelling alone
-        // likewise stays `weakly_exposed` (exact-head binary: `bin` related,
-        // `miss == observation_unconfirmed`) — not refused and not exposed.
+        // observes nothing of the change: `bin` stays related, with
+        // `miss == assertion_not_observing` (#23244).
         write(&root, "src/lib.rs", DBL_LIB_WITHOUT_UNIT)?;
         let refused = single_finding(&check(&root)?, "binary-only")?;
-        if refused["classification"] != "weakly_exposed" {
+        if refused["classification"] != "reachable_unrevealed" {
             return Err(format!(
-                "binary-only: another crate's `crate::` must stay weakly exposed on this shape: {refused}"
+                "binary-only: another crate's `crate::` must not observe the change: {refused}"
             ));
         }
         let bin_only = related(&refused, "bin", "binary-only")?
             .ok_or_else(|| format!("binary-only: the binary-crate test must relate: {refused}"))?;
-        if bin_only["miss"] != "observation_unconfirmed" {
+        if bin_only["miss"] != "assertion_not_observing" {
             return Err(format!(
                 "binary-only: the binary-crate test must not confirm observation: {bin_only:?}"
             ));
