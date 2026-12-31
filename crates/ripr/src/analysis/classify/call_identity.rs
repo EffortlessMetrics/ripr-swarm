@@ -2549,10 +2549,14 @@ fn attribute_sets_path(attribute: &str) -> bool {
     match &name[..end] {
         "" => true,
         "path" => name[end..].trim_start().starts_with('='),
+        // rustc takes `unsafe(path = "x.rs")` for `path = "x.rs"`.
+        "unsafe" => true,
         "cfg_attr" => {
-            crate::analysis::facts::cfg_predicates::attributes_conditionally_introduce_path([
-                format!("#[{inner}]"),
-            ])
+            let plain = name.replace("r#cfg_attr", "cfg_attr");
+            plain.contains("unsafe")
+                || crate::analysis::facts::cfg_predicates::attributes_conditionally_introduce_path(
+                    [format!("#[{plain}]")],
+                )
         }
         _ => false,
     }

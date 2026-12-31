@@ -81,6 +81,8 @@ fn a_path_attribute_still_takes_it() -> Result<(), String> {
     for routes in [
         "#[path = \"moved.rs\"]\nmod pets;\n",
         "#[cfg_attr(unix, path = \"moved.rs\")]\nmod pets;\n",
+        "#[r#cfg_attr(unix, path = \"moved.rs\")]\nmod pets;\n",
+        "#[unsafe(path = \"moved.rs\")]\nmod pets;\n",
     ] {
         assert_ne!(class_with(routes)?, "exposed", "{routes}");
     }
