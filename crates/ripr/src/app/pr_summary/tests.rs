@@ -458,3 +458,62 @@ fn parse_accepts_colons_in_relative_paths() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A saved report counts only when a command in this checkout wrote it: one
+/// that Git tracks is named as not used, and a tracked neighbour changes
+/// nothing (#17514).
+#[test]
+fn a_saved_report_that_git_tracks_is_not_summarized() -> Result<(), String> {
+    for (tracked, used) in [
+        (None, true),
+        (Some(START_HERE_MD), true),
+        (Some(START_HERE_JSON), false),
+    ] {
+        let root = fixture_root("tracked-report")?;
+        let start = root.join(START_HERE_JSON);
+        fs::create_dir_all(start.parent().ok_or("start-here has no parent")?)
+            .map_err(|error| format!("create reports dir: {error}"))?;
+        let packet = serde_json::json!({"selected": {
+            "state": "top_gap",
+            "canonical_gap_id": "gap-of-another-checkout",
+            "verify_command": "cargo test other_checkout",
+        }});
+        fs::write(&start, packet.to_string()).map_err(|error| format!("write: {error}"))?;
+        fs::write(root.join(START_HERE_MD), "# Start\n")
+            .map_err(|error| format!("write: {error}"))?;
+        run_git(&root, &["init"])?;
+        if let Some(path) = tracked {
+            run_git(&root, &["add", "--force", path])?;
+        }
+        run_pr_summary(&args_for(&root, &[]))?;
+        for path in [
+            PR_SUMMARY_MD,
+            PR_EVIDENCE_SUMMARY_MD,
+            PR_EVIDENCE_SUMMARY_JSON,
+        ] {
+            let text = read(&root, path)?;
+            for value in ["gap-of-another-checkout", "cargo test other_checkout"] {
+                assert_eq!(text.contains(value), used, "{tracked:?} {path}: {value}");
+            }
+        }
+        let summary = read(&root, PR_SUMMARY_MD)?;
+        assert_eq!(
+            summary.contains("- start-here JSON: invalid: not used, because Git tracks this file"),
+            !used,
+            "{summary}"
+        );
+    }
+    Ok(())
+}
+
+fn run_git(root: &Path, args: &[&str]) -> Result<(), String> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .map_err(|error| format!("start git: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("git {args:?} failed: {output:?}"));
+    }
+    Ok(())
+}
