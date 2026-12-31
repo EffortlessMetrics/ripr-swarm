@@ -7,7 +7,9 @@
 //! either version, so the finding must not read `exposed`. A bound input that
 //! separates the versions keeps `exposed`, and a name that may hold another
 //! value at the call (mutable, rebound, bound by an expression) is not
-//! resolved, so its verdict is the one it had before. Every case writes a
+//! resolved, so its verdict is the one it had before. A name computed through
+//! a shadowed `let` chain or a tuple destructure of literals is also read,
+//! only to withhold (#23445). Every case writes a
 //! small crate and reads the finding through `check_workspace`.
 //!
 //! Static evidence only: no case here claims a runtime mutation outcome.
@@ -130,6 +132,51 @@ fn a_name_that_may_hold_another_value_keeps_its_verdict() -> Result<(), String> 
             "{\n            let n = 0;\n            let _ = n;\n        }\n        let n = 1;\n        assert_eq!(scale(n), 3);",
             // The inner `let` is out of scope at the call, which reads the const.
             "const n: u32 = 1;\n        {\n            let n = 0;\n        }\n        assert_eq!(scale(n), 3);",
+        ],
+        "exposed",
+    )
+}
+
+/// #23445: the value is still spelled by literals when it goes through a
+/// shadowed `let` chain or a tuple destructure. `scale(0)` is 0 on both
+/// versions, so each of these tests passes before and after the change.
+#[test]
+fn a_computed_argument_that_hides_the_change_is_not_credited() -> Result<(), String> {
+    expect_class(
+        &[
+            "let n = 3;\n        let n = n - 3;\n        assert_eq!(scale(n), 0);",
+            "let n = 5;\n        let n = n * 0;\n        assert_eq!(scale(n), 0);",
+            "let a = 4;\n        let b = (a - 2) % 2;\n        let n = b;\n        assert_eq!(scale(n), 0);",
+            "let n = 2 - 2;\n        assert_eq!(scale(n), 0);",
+            "let (n, _) = (0, 4);\n        assert_eq!(scale(n), 0);",
+            "let (m, k) = (4, 0);\n        let (n, m) = (k, m);\n        let _ = m;\n        assert_eq!(scale(n), 0);",
+            // Each call is judged at the value the name holds there.
+            "let n = 1;\n        let n = n - 1;\n        assert_eq!(scale(n), 0);\n        assert_eq!(scale(n), 0, \"again\");",
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// The other side of the reading above: each of these fails on the code
+/// before the change, so the credit stays. Several would read as `scale(0)`
+/// to a reader that ordered the bindings wrongly.
+#[test]
+fn a_computed_argument_that_shows_the_change_stays_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            "let n = 0;\n        let n = n + 4;\n        assert_eq!(scale(n), 12);",
+            "let (n, _) = (4, 0);\n        assert_eq!(scale(n), 12);",
+            // The destructure reads both names before it binds either.
+            "let (n, m) = (0, 4);\n        let (n, m) = (m, n);\n        let _ = m;\n        assert_eq!(scale(n), 12);",
+            // `r#n` and `n` are one name.
+            "let n = 0;\n        let _ = n;\n        let r#n = 4;\n        assert_eq!(scale(n), 12);",
+            "let mut n = 0;\n        n += 4;\n        assert_eq!(scale(n), 12);",
+            "let n = 4;\n        {\n            let n = 0;\n            let _ = n;\n        }\n        assert_eq!(scale(n), 12);",
+            "let n = 0;\n        let _ = n;\n        {\n            let n = 4;\n            assert_eq!(scale(n), 12);\n        }",
+            "let n = 4;\n        #[cfg(any())]\n        let n = n - 4;\n        assert_eq!(scale(n), 12);",
+            "let n = 4;\n        let n = n.max(0);\n        assert_eq!(scale(n), 12);",
+            // Two calls under one spelling hold different values.
+            "let n = 4;\n        let n = n - 4;\n        assert_eq!(scale(n), 0);\n        let n = n + 4;\n        assert_eq!(scale(n), 12);",
         ],
         "exposed",
     )

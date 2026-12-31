@@ -137,7 +137,7 @@ impl ComputedArguments {
         let at = name_offsets(&masked, owner).next()?;
         let passed = self
             .calls
-            .get(&call_key(operand, &masked, at, owner)?)?
+            .get(&squeezed(call_text(operand, &masked, at, owner)?))?
             .as_ref()?;
         if passed.len() != arguments.len() {
             return None;
@@ -231,8 +231,8 @@ impl ComputedArguments {
             return None;
         }
         for &at in &offsets {
-            let key = call_key(statement, &masked, at, owner)?;
-            let arguments = key.get(owner.len() + 1..key.len() - 1)?;
+            let call = call_text(statement, &masked, at, owner)?;
+            let arguments = call.get(call.find('(')? + 1..call.len() - 1)?;
             let passed = super::super::super::split_top_level_commas(arguments)
                 .iter()
                 .map(|argument| {
@@ -240,11 +240,16 @@ impl ComputedArguments {
                     if !super::is_plain_name(name) || name == "true" || name == "false" {
                         return Some(None);
                     }
-                    names.get(name).copied().flatten().map(passed_value).map(Some)
+                    names
+                        .get(name)
+                        .copied()
+                        .flatten()
+                        .map(passed_value)
+                        .map(Some)
                 })
                 .collect::<Option<Vec<_>>>();
             self.calls
-                .entry(key)
+                .entry(squeezed(call))
                 .and_modify(|seen| {
                     if *seen != passed {
                         *seen = None;
@@ -256,8 +261,13 @@ impl ComputedArguments {
     }
 }
 
-/// `owner(..)` at `at`, without whitespace.
-fn call_key(text: &str, masked: &str, at: usize, owner: &str) -> Option<String> {
+/// A call without its whitespace, the key one call is found under.
+fn squeezed(call: &str) -> String {
+    call.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// `owner(..)` at `at`.
+fn call_text<'t>(text: &'t str, masked: &str, at: usize, owner: &str) -> Option<&'t str> {
     let after = masked.get(at + owner.len()..)?;
     if !after.trim_start().starts_with('(') {
         return None;
@@ -277,8 +287,7 @@ fn call_key(text: &str, masked: &str, at: usize, owner: &str) -> Option<String> 
             _ => {}
         }
     }
-    let call = text.get(at..end?)?;
-    Some(call.chars().filter(|c| !c.is_whitespace()).collect())
+    text.get(at..end?)
 }
 
 fn passed_value(value: Value) -> Passed {
@@ -486,7 +495,10 @@ fn evaluate(
             else {
                 return None;
             };
-            if left_ty.zip(right_ty).is_some_and(|(left, right)| left != right) {
+            if left_ty
+                .zip(right_ty)
+                .is_some_and(|(left, right)| left != right)
+            {
                 return None;
             }
             let value = match op {

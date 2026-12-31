@@ -6667,6 +6667,22 @@ unmet condition keeps today's reading:
    is ASCII with no raw identifier. Any other const argument leaves the fold
    unread (#20188). The literal is the const's value in the analyzed tree, also
    when the diff retunes the const.
+   A name that reaches its value through a shadowed `let` chain
+   (`let total = 20; let total = total - 8;`) or a flat tuple destructure
+   (`let (total, member) = (12, true);`) is read too (#23445), and only to
+   conclude that the two bodies agree there; any other outcome keeps the
+   readings above. It holds only when every mention of the owner sits in a
+   top-level statement of the test body that holds no block or closure; the
+   body carries no attribute, declares no item, invokes no macro but the
+   standard assert and print ones, and its code is ASCII; every top-level
+   `let` binds a plain name, `_` or a flat tuple of those; and the value is
+   built from integer and `bool` literals with `+ - * / %`, unary minus and
+   parentheses, each intermediate inside the owner parameter's type (`usize`
+   and `isize` held to 32 bits), with no `mut`, cast, method, shift, call or
+   divisor of `-1`, and no suffix or annotation naming another type. Calls
+   spelled alike that hold different values are left unread. An owner with
+   `self`, and one whose literal call no reading here evaluates (a `bool`
+   parameter beside an `if`), is not affected.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, for two or three parameters; four take `0`, `1`

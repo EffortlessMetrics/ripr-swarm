@@ -1,0 +1,7 @@
+# Registers the #23445 computed test argument tests under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change_let_bound_argument.rs::a_computed_argument_that_hides_the_change_is_not_credited",
+  "crates/ripr/tests/invisible_change_let_bound_argument.rs::a_computed_argument_that_shows_the_change_stays_exposed",
+]
