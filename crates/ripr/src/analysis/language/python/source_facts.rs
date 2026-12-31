@@ -860,6 +860,7 @@ fn extract_source_facts_with(
         &module_constants,
         &mut snapshot.owners,
     );
+    super::module_namesake::mark_module_namesakes(file, &module.body, &mut snapshot.owners);
     // One list each for the module, shared by every owner of it (#20855).
     let module_objects = std::sync::Arc::new(module_object_bindings(source, &module.body));
     let (module_rebound_names, opaque_module_rebound_names) =

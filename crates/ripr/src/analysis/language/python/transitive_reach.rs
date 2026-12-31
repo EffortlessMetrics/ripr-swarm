@@ -353,7 +353,8 @@ fn find_value_reference_witness(
     for referrer in referrers {
         let witness = direct_reach_witness(referrer, tests)
             .or_else(|| caller_reach_witness(referrer, owners, tests))
-            .or_else(|| find_python_transitive_witness(referrer, owners, tests));
+            .or_else(|| find_python_transitive_witness(referrer, owners, tests))
+            .or_else(|| entry_method_reach_witness(referrer, owners, tests));
         if let Some(witness) = witness {
             return Some((referrer.qualified_name.clone(), witness));
         }
@@ -401,6 +402,29 @@ fn caller_reach_witness(
             entry_symbol: found.caller,
             other_test_count: 0,
         })
+}
+
+/// A test that reaches the referring method through a function that calls
+/// another method of its class (#21667): `parse` runs `Parser().run(..)`, and
+/// `run` reaches the referrer through `self.` calls.
+fn entry_method_reach_witness(
+    referrer: &PythonOwner,
+    owners: &[PythonOwner],
+    tests: &[PythonTest],
+) -> Option<PythonTransitiveWitness> {
+    owner_class_name(referrer)?;
+    if !method_reaches_owner_from_another_method(referrer, owners) {
+        return None;
+    }
+    let mut methods = same_class_methods(referrer, owners);
+    methods.sort_by(|left, right| left.name.cmp(&right.name));
+    let graph = method_graph(&methods);
+    methods
+        .iter()
+        .filter(|method| {
+            method.name != referrer.name && reaches_owner(&method.name, &referrer.name, &graph)
+        })
+        .find_map(|method| caller_reach_witness(method, owners, tests))
 }
 
 fn find_python_transitive_witness(

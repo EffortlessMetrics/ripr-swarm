@@ -1050,3 +1050,11 @@ fn a_report_without_an_analysis_outcome_is_not_called_incomplete() -> Result<(),
     );
     Ok(())
 }
+
+/// #21981: a template literal must not read as a quoted string.
+#[test]
+fn a_label_keeps_its_backticks_and_pipes() {
+    assert_eq!(super::label_code("`b${n}`"), "`` `b${n}` ``");
+    assert_eq!(super::label_code("a || b"), "`a || b`");
+    assert_eq!(super::label_code("x"), "`x`");
+}
