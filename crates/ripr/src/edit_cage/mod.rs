@@ -308,6 +308,25 @@ struct RepositoryPathState {
     worktree_identity: WorktreeIdentity,
 }
 
+impl RepositoryPathState {
+    /// Whether this saved, untracked state at `path` is the plain data a
+    /// Python test run writes, by the rules the capture filter applies.
+    fn is_plain_python_run_output(&self, path: &str) -> bool {
+        self.index_entry.is_none()
+            && match &self.worktree_identity {
+                WorktreeIdentity::IgnoredFileProbe { snapshot, .. } => {
+                    !snapshot.executable && (is_python_tool_cache(path) || is_tox_env_log(path))
+                }
+                WorktreeIdentity::File { executable, .. } => {
+                    !executable && is_python_tool_cache(path)
+                }
+                WorktreeIdentity::Missing
+                | WorktreeIdentity::Symlink(_)
+                | WorktreeIdentity::Other => false,
+            }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 enum WorktreeIdentity {
     Missing,
@@ -1695,6 +1714,7 @@ fn capture_repository_state(
 
     let python_tool_caches = policy.expects_python_tool_caches();
     let typescript_runner_caches = policy.expects_typescript_test_runner_caches();
+    let plain_data = PlainDataFiles::new(&root);
     let (mut inventory, mut ambiguous) = inventory_paths(
         &tracked,
         &untracked,
@@ -1702,8 +1722,8 @@ fn capture_repository_state(
         MAX_CAPTURE_PATHS,
         |path, ignored_path| {
             (python_tool_caches
-                && (is_python_tool_cache(path)
-                    || (ignored_path && is_tox_env_log(path) && is_plain_data_file(&root, path))))
+                && (is_python_tool_cache(path) || (ignored_path && is_tox_env_log(path)))
+                && plain_data.contains(path))
                 || (typescript_runner_caches && ignored_path && is_ignored_vitest_cache_path(path))
         },
     )?;
@@ -2085,7 +2105,8 @@ fn collect_nul_records(bytes: &[u8], records: &mut BTreeSet<Vec<u8>>) {
 /// extensions (`.so`, `.pyd`, `.pth`), and coverage data at the repository
 /// root (`.coverage*`, `coverage.xml`). Matching is by path shape only;
 /// callers must keep tracked paths observed, so a tracked file with a
-/// cache-like name is never exempted. Importable source never matches: a
+/// cache-like name is never exempted, and must check that the path is plain
+/// data ([`PlainDataFiles`]), so a link or an executable is not either. Importable source never matches: a
 /// `.py`/`.pyi` file anywhere (including inside a cache directory), and a
 /// sourceless `.pyc` outside `__pycache__` (Python imports it directly).
 ///
@@ -2130,7 +2151,7 @@ fn is_importable_non_bytecode(file: &str) -> bool {
 /// nested `.tox`, and all of `.nox/` (a reused nox environment writes only
 /// bytecode there). Matching is case-sensitive. The capture also requires the
 /// path to be Git-ignored, untracked and a plain data file
-/// ([`is_plain_data_file`]).
+/// ([`PlainDataFiles`]).
 fn is_tox_env_log(path: &str) -> bool {
     matches!(
         path.split('/').collect::<Vec<_>>().as_slice(),
@@ -2138,26 +2159,52 @@ fn is_tox_env_log(path: &str) -> bool {
     )
 }
 
-/// Whether `relative` is a regular, non-executable file reached from `root`
-/// without crossing a symlink or Windows reparse point. A link would let an
-/// exempt name stand for content elsewhere, so it stays observed, as does
-/// anything that cannot be inspected.
-fn is_plain_data_file(root: &Path, relative: &str) -> bool {
-    let mut current = root.to_path_buf();
-    let mut components = relative.split('/').peekable();
-    while let Some(component) = components.next() {
-        current.push(component);
-        let Ok(metadata) = fs::symlink_metadata(&current) else {
-            return false;
-        };
-        if metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata) {
-            return false;
-        }
-        if components.peek().is_none() {
-            return metadata.is_file() && !is_executable(&metadata);
+/// The files below a repository root that an exemption may leave out: regular,
+/// non-executable, and reached without crossing a symlink or Windows reparse
+/// point. A link would let an exempt name stand for content elsewhere, so it
+/// stays observed, as does anything that cannot be inspected.
+struct PlainDataFiles<'a> {
+    root: &'a Path,
+    /// Asked of Git at the first executable file, once per capture.
+    git_records_file_modes: std::cell::OnceCell<bool>,
+}
+
+impl<'a> PlainDataFiles<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            git_records_file_modes: std::cell::OnceCell::new(),
         }
     }
-    false
+
+    fn contains(&self, relative: &str) -> bool {
+        let mut current = self.root.to_path_buf();
+        let mut components = relative.split('/').peekable();
+        while let Some(component) = components.next() {
+            current.push(component);
+            let Ok(metadata) = fs::symlink_metadata(&current) else {
+                return false;
+            };
+            if metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata) {
+                return false;
+            }
+            if components.peek().is_none() {
+                return metadata.is_file()
+                    && !(is_executable(&metadata) && self.git_records_file_modes());
+            }
+        }
+        false
+    }
+
+    /// Where Git does not record executable bits (`core.fileMode=false`, as it
+    /// sets itself on a Windows drive under WSL), every file can carry one, so
+    /// the bit says nothing about what a test run wrote.
+    fn git_records_file_modes(&self) -> bool {
+        *self.git_records_file_modes.get_or_init(|| {
+            git_text(self.root, &["config", "--type=bool", "core.fileMode"])
+                .map_or(true, |value| value != "false")
+        })
+    }
 }
 
 /// Whether `path` is inside a Vitest cache directory under a `node_modules`
@@ -2472,31 +2519,14 @@ fn delta_and_line_ending_only_paths(
         {
             continue;
         }
-        // A baseline saved before the Python cache exemption (#10699) still
-        // lists untracked cache files that the filtered after-capture omits,
-        // so they would read as deletions. Apply the same exemption to both
-        // sides; a tracked path is never exempt.
-        if untracked(old)
-            && untracked(new)
-            && before.policy.expects_python_tool_caches()
-            && is_python_tool_cache(&path)
-        {
-            continue;
-        }
-        // The same for a saved tox log (#10801), which the filtered
-        // after-capture omits. Only an absent after side is skipped: a link,
-        // an executable or a no-longer-ignored file at that path is captured
-        // and stays observed.
+        // A baseline saved before the Python cache exemption (#10699), or
+        // before the tox log one (#10801), still lists untracked files that
+        // the filtered after-capture omits, so they would read as deletions.
+        // Only an absent after side is skipped: a link, an executable or a
+        // no-longer-ignored log at that path is captured and stays observed.
         if new.is_none()
             && before.policy.expects_python_tool_caches()
-            && is_tox_env_log(&path)
-            && old.is_some_and(|state| {
-                state.index_entry.is_none()
-                    && matches!(
-                        &state.worktree_identity,
-                        WorktreeIdentity::IgnoredFileProbe { snapshot, .. } if !snapshot.executable
-                    )
-            })
+            && old.is_some_and(|state| state.is_plain_python_run_output(&path))
         {
             continue;
         }

@@ -15180,6 +15180,8 @@ tests = [
   "xtask/src/reports/python_repair_verification.rs::python_repair_verification_semantics::malformed_shapes_fail_with_the_field_named",
   "xtask/src/reports/python_repair_verification.rs::python_repair_verification_semantics::not_run_is_never_a_pass",
   "xtask/src/reports/python_repair_verification.rs::python_repair_verification_semantics::invalid_only_receipts_fail_closed_as_inconsistent",
+  "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_ignores_executable_bits_git_does_not_record",
+  "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_never_covers_links_or_executables",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_does_not_hide_a_production_edit",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_does_not_hide_importable_or_misplaced_files",
   "crates/ripr/src/edit_cage/tests.rs::python_cache_exemption_covers_coverage_variants_nested_caches_and_pyo",
