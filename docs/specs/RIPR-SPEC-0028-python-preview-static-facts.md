@@ -801,7 +801,10 @@ while the repository-relative `src.pricing.discounts` form still matches. An
 owner inside a nested project (the nearest non-root ancestor holding
 `pyproject.toml`, `setup.py`, `setup.cfg`, `pytest.ini` or `tox.ini`) also
 matches its project-relative dotted path, so `from core import f` in
-`svc/b/tests` identifies `svc/b/core.py` (#13675). That name identifies the
+`svc/b/tests` identifies `svc/b/core.py` (#13675). With no such ancestor, the
+nearest one holding `requirements.txt`, `manage.py`, or a `conftest.py` with no
+`__init__.py` beside it takes its place (#23619): a service runs from that
+directory, and pytest puts the last one on `sys.path`. That name identifies the
 owner only for a test under the same project root; the repository-root `lib/`
 import root is not applied inside a project, and a name another file of the
 same project also yields (`pkg.py` beside `pkg/__init__.py`) identifies
