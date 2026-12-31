@@ -1,0 +1,9 @@
+# A member type that a test imports by name is the workspace's own (#23399), RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_member_type_import.rs",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/member_type_import.rs",
+]
