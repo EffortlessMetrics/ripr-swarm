@@ -899,3 +899,177 @@ fn context_wrappers_and_number_matchers_are_read() {
         Err("render options")
     );
 }
+
+/// The name an input gets from its label is more than the label's text: names
+/// inside it count, blocks add spaces, and a button shows its own value.
+#[test]
+fn an_input_is_named_by_a_label_of_plain_text_only() {
+    let nested = Err("name from nested elements");
+    let own = Err("name of an input");
+    let value = Err("name of an input button");
+    for (label, input, name, named) in [
+        ("<label htmlFor=\"m\">Mail</label>", "", "Mail", Ok(true)),
+        (
+            "<label htmlFor=\"m\"><b>Mail</b></label>",
+            "",
+            "Mail",
+            Ok(true),
+        ),
+        ("<label>Mail <input /></label>", "none", "Mail", Ok(true)),
+        (
+            "<label><input /><span>Mail</span></label>",
+            "none",
+            "Mail",
+            Ok(true),
+        ),
+        (
+            "<label><span>Mail <input /></span></label>",
+            "none",
+            "Post",
+            Ok(false),
+        ),
+        (
+            "<label htmlFor=\"m\">Mail <span aria-label=\"required\">*</span></label>",
+            "",
+            "Mail *",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\"><img alt=\"Mail\" /></label>",
+            "",
+            "Mail",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\"><div>First</div><div>Name</div></label>",
+            "",
+            "First Name",
+            nested,
+        ),
+        (
+            "<label>First<input />Name</label>",
+            "none",
+            "FirstName",
+            nested,
+        ),
+        (
+            "<label htmlFor=\"m\">Mail <input type=\"hidden\" /></label>",
+            "",
+            "Mail",
+            Err("control inside a label for another"),
+        ),
+        (
+            "<label htmlFor=\"m\" aria-label=\"Mail\">Post</label>",
+            "",
+            "Post",
+            own,
+        ),
+        (
+            "<label htmlFor=\"m\" title=\"Mail\">Post</label>",
+            "",
+            "Post",
+            own,
+        ),
+        (
+            "<label htmlFor=\"m\">Send</label>",
+            "type=\"submit\"",
+            "Send",
+            value,
+        ),
+    ] {
+        let input = match input {
+            "none" => String::new(),
+            more => format!("<input id=\"m\" {more} />"),
+        };
+        let source = format!("export function C() {{\n  return <main>{label}{input}</main>;\n}}");
+        let role = match input.contains("submit") {
+            true => "button",
+            false => "textbox",
+        };
+        let check =
+            format!("expect(screen.getByRole('{role}', {{ name: '{name}' }})).toBeEnabled();");
+        assert_eq!(
+            run(&source, &format!("render(<C />);\n{check}")),
+            named,
+            "{source} {check}"
+        );
+    }
+    // `getByLabelText` reads the text alone.
+    let source = "export function C() {\n  return <main><label htmlFor=\"m\">Mail <span aria-label=\"required\">*</span></label><input id=\"m\" /></main>;\n}";
+    let check = "render(<C />);\nexpect(screen.getByLabelText('Mail *')).toBeEnabled();";
+    assert_eq!(run(source, check), Ok(true));
+}
+
+#[test]
+fn text_that_react_keeps_off_the_page_stops_the_run() {
+    for (part, answer) in [
+        (
+            "<noscript>Mail</noscript>",
+            Err("element that is not on the page"),
+        ),
+        (
+            "<title>Mail</title>",
+            Err("element that is not on the page"),
+        ),
+        ("<svg><title>Mail</title></svg>", Ok(true)),
+    ] {
+        let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+        let check = "render(<C />);\nexpect(screen.getByText('Mail')).toBeInTheDocument();";
+        assert_eq!(run(&source, check), answer, "{part}");
+    }
+}
+
+#[test]
+fn a_label_leads_to_the_control_the_page_gives_it() {
+    let another = Err("control inside a label for another");
+    for (part, count, answer) in [
+        (
+            "<label htmlFor=\"m\">Mail <input id=\"m\" /></label>",
+            1,
+            Ok(true),
+        ),
+        (
+            "<label htmlFor=\"m\">Mail</label><input id=\"m\" type=\"hidden\" />",
+            0,
+            Ok(true),
+        ),
+        (
+            "<label htmlFor=\"z\">Mail <input /></label><input id=\"z\" />",
+            2,
+            another,
+        ),
+        ("<label htmlFor=\"z\">Mail <input /></label>", 0, another),
+        (
+            "<label>Mail<output>a</output><input /></label>",
+            1,
+            Err("control inside a label"),
+        ),
+        (
+            "<label htmlFor=\"m\">Mail</label><input id=\"m\" /><input id=\"m\" />",
+            1,
+            Err("id used twice"),
+        ),
+    ] {
+        let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+        let check = format!(
+            "render(<C />);\nexpect(screen.queryAllByLabelText('Mail')).toHaveLength({count});"
+        );
+        assert_eq!(run(&source, &check), answer, "{part}");
+    }
+}
+
+#[test]
+fn a_label_outside_the_searched_part_still_counts() {
+    for part in [
+        "<label htmlFor=\"m\">Mail</label><p data-testid=\"b\"><input id=\"m\" /></p>",
+        "<label data-testid=\"b\">Mail <input /></label>",
+    ] {
+        for query in ["LabelText('Mail')", "Role('textbox', { name: 'Mail' })"] {
+            let source = format!("export function C() {{\n  return <main>{part}</main>;\n}}");
+            let test = format!(
+                "import {{ render, screen, within }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ C }} from './C';\nit('works', () => {{\nrender(<C />);\nexpect(within(screen.getByTestId('b')).queryBy{query}).toBeNull();\n}});\n"
+            );
+            assert_eq!(run_file(&source, &test, 4), Ok(false), "{part} {query}");
+        }
+    }
+}

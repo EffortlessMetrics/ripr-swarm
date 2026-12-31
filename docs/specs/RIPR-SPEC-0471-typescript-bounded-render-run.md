@@ -97,7 +97,12 @@ A role query is answered for the common roles, and only when nothing on the page
 may hide an element: no `hidden`, `aria-hidden`, `style`, `inert`,
 `aria-labelledby`, `details` or `dialog`. An accessible name is read from
 `aria-label`, one label, `alt`, or plain text; a name put together in another way
-stops the run.
+stops the run. So does a label with a nested block, image or `aria-label`, whose
+text is not the name it gives, and the name of an `<input>` that is a button.
+`getByLabelText` reads the label's text alone; a label that names one element and
+holds another control, or an id used twice, stops the run.
+An element whose content React keeps off the page (`noscript`, `template`) or moves
+to its head (`title`, `meta`, `link`) stops the run too.
 
 A mock answers with what this test, or a hook around it, told it to return. When
 only another test of the file gives it a result, or a component calls it and the
