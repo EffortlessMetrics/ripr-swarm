@@ -1186,11 +1186,10 @@ struct PythonTest {
     /// pass (`collection_config.rs`); `false` until then.
     #[serde(skip)]
     warning_may_fail: bool,
-    /// The Django views the test's client requests lead to, as file and
-    /// qualified name (`Price.get` for a class). Filled by the workspace pass
-    /// (`django_routes.rs`, #22527); empty until then.
+    /// Where the test's Django client requests lead. Filled by the workspace
+    /// pass (`django_routes.rs`, #22527); empty until then.
     #[serde(skip)]
-    django_views: Vec<(PathBuf, String)>,
+    django_requests: django_routes::DjangoRequests,
 }
 
 impl PythonTest {
@@ -2429,7 +2428,7 @@ impl PythonAdapter {
         // these aliases (#14144, #14145).
         route_apps::apply_route_app_aliases(&mut all_owners, &route_apps_by_file);
         // Django keeps its routes apart from the views (#22527).
-        django_routes::attach_django_views(
+        django_routes::attach_django_requests(
             &mut all_tests,
             &changed_files
                 .iter()
