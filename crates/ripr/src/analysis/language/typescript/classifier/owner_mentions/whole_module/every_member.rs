@@ -537,7 +537,10 @@ impl<'w, 'a> Walk<'w, 'a> {
                     return;
                 };
                 inner.names.insert(name.to_string());
-                inner.visit_function_body(function.body);
+                match function.expression() {
+                    Some(only) => inner.visit_expression(only),
+                    None => inner.visit_function_body(function.body),
+                }
             }
             Handed::Member => {
                 inner.over_all(
@@ -556,6 +559,17 @@ impl<'w, 'a> Walk<'w, 'a> {
 }
 
 impl<'a> Visit<'a> for Walk<'_, '_> {
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        // `(m) => run(m)` returns the call, though the tree holds a statement.
+        if let ([Statement::ExpressionStatement(only)], true) =
+            (arrow.body.statements.as_slice(), arrow.expression)
+        {
+            self.visit_expression(&only.expression);
+        } else {
+            walk::walk_arrow_function_expression(self, arrow);
+        }
+    }
+
     fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
         // `Object.keys(lib).map((key) => lib[key](5));`
         let mut expression = plain(&statement.expression);
