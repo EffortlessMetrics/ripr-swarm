@@ -66,6 +66,8 @@ mod helper_name_clash_test_target;
 mod helper_oracle_confirmation;
 #[path = "helper_wrapper_reach.rs"]
 mod helper_wrapper_reach;
+#[path = "hidden_explain_shared_line.rs"]
+mod hidden_explain_shared_line;
 #[path = "hostile_repos.rs"]
 mod hostile_repos;
 #[path = "human_output_no_route_names.rs"]

@@ -445,6 +445,11 @@ fn has_inifile(root: &Path, dir: &Path) -> bool {
     })
 }
 
+/// Whether `dir` holds a pytest inifile pytest would read (#21870).
+pub(super) fn directory_statically_configures_pytest(root: &Path, dir: &Path) -> bool {
+    has_inifile(root, dir)
+}
+
 /// Whether a runner selects `file` by its name: pytest's `test_*.py` and
 /// `*_test.py`, for a `unittest_class` also unittest's `test*.py`
 /// (importable names only) and a package's `__init__.py`, or a `python_files`

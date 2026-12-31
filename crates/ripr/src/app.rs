@@ -71,6 +71,7 @@ pub fn qualify_legacy_ripr_plus_receipt(
 }
 pub(crate) mod focused_run;
 mod selector;
+pub(crate) use selector::selector_matches_location;
 pub(crate) mod temp_diff;
 pub(crate) mod test_stub;
 pub(crate) mod timeout_refusal;
