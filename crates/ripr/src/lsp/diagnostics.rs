@@ -10,8 +10,8 @@ use super::state::{
     HarnessFactsOnSnapshot, RefreshMetadata,
 };
 use super::uri::{
-    CappedArtifactRead, absolute_join, display_path, file_uri_for_path, path_from_file_uri,
-    path_is_within_root, read_artifact_capped,
+    CappedArtifactRead, TRACKED_REPORT_RECOVERY, absolute_join, display_path, file_uri_for_path,
+    path_from_file_uri, path_is_within_root, read_artifact_capped,
 };
 use crate::agent::command_specs::{command_display_is_nonblank, command_displays_are_complete};
 use crate::analysis::ClassifiedSeam;
@@ -3651,6 +3651,14 @@ fn cache_component_outcome(rejections: &[GapArtifactRejection]) -> ComponentOutc
             true,
             SOURCE_SUBJECT_RECOVERY,
         )
+    } else if rejections.contains(&GapArtifactRejection::TrackedByGit) {
+        ComponentOutcome::limited(
+            AnalysisComponent::Cache,
+            "tracked_by_git",
+            format!("gap artifact rejections: {kinds}"),
+            true,
+            TRACKED_REPORT_RECOVERY,
+        )
     } else if rejections.contains(&GapArtifactRejection::StaleCorpus) {
         ComponentOutcome::limited(
             AnalysisComponent::Cache,
@@ -3718,6 +3726,19 @@ fn load_gap_ledger_records(
         CappedArtifactRead::Contents(contents) => contents,
         // An absent ledger is a normal state and records no outcome.
         CappedArtifactRead::Missing => return (None, None),
+        CappedArtifactRead::TrackedByGit => {
+            return (
+                None,
+                Some(ComponentOutcome::failed(
+                    AnalysisComponent::GapLedger,
+                    "tracked_by_git",
+                    "gap diagnostics skipped: the gap decision ledger is not from this checkout"
+                        .to_string(),
+                    true,
+                    TRACKED_REPORT_RECOVERY,
+                )),
+            );
+        }
         CappedArtifactRead::Unusable => {
             return failed(
                 "gap_ledger_read_failed",

@@ -96,7 +96,7 @@ String-payload variants: `DisabledLanguage`, `MalformedCommandPayload`,
 `UnsupportedSchema`, `UnsupportedStaticLimitKind`, `WrongRoot`.
 
 Empty-payload variants: `MalformedArtifact`, `MissingIdentity`,
-`StaleArtifact`.
+`StaleArtifact`, `TrackedByGit`.
 
 ### `non_claims` table
 
@@ -107,7 +107,7 @@ Uses static-language vocabulary only.
 | --- | --- |
 | `disabled_language`, `unavailable_language` | "not a Rust repair packet", "does not indicate the behavior is reachable", "does not indicate tests are absent" |
 | `wrong_root`, `out_of_workspace_path` | "not a repair packet", "path resolution required before exposure can be assessed" |
-| `stale_artifact`, `missing_identity`, `malformed_artifact`, `malformed_command_payload` | "not a repair packet", "artifact regeneration required before exposure can be assessed" |
+| `stale_artifact`, `missing_identity`, `malformed_artifact`, `tracked_by_git`, `malformed_command_payload` | "not a repair packet", "artifact regeneration required before exposure can be assessed" |
 | `unsupported_schema`, `unsupported_kind`, `unsupported_static_limit_kind` | "not a repair packet", "ripr upgrade required before exposure can be assessed" |
 | (unknown) | "not a repair packet" |
 
