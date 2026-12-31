@@ -25,7 +25,9 @@
 //! [`test_runs_only_another_type`] and [`test_calls_only_the_owner`] read a
 //! whole test the same way, for a type of any name (#22961).
 
-use super::super::call_identity::{test_names_type_beside, type_declared_beside};
+use super::super::call_identity::{
+    integration_test_root, test_names_type_beside, type_declared_beside,
+};
 use super::super::helper_transfer::impl_self_type;
 use super::super::transitive_reach::indexed_declaration;
 use super::{SoleLets, assertion_is_written_in_test, method_may_run_owner};
@@ -217,6 +219,16 @@ impl<'a> NamedType<'a> {
                     && !is_declaration
                     && method_may_run_owner(index, function, &owner.name, reaches_owner)
             })
+        {
+            return None;
+        }
+        // A type that an integration test file declares itself is read by
+        // `test_file_type`, with what may put another crate's in its place.
+        if !owner.item.has_self_param
+            && integration_test_root(index, &test.file)
+            && named
+                .iter()
+                .any(|function| function.file == test.file && is_of_a_type(function))
         {
             return None;
         }

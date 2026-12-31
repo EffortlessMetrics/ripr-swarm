@@ -723,6 +723,27 @@ const STD_TYPES: &[&str] = &[
     "Mutex", "PathBuf", "Rc", "RefCell", "RwLock", "String", "Vec", "VecDeque",
 ];
 
+/// The methods that an operator runs without naming them. `<` and `>` also
+/// stand for generics, so they are asked more often than they run.
+const OPERATOR_METHODS: &[(&str, &str)] = &[
+    ("+", "add"),
+    ("+=", "add_assign"),
+    ("-", "sub"),
+    ("-", "neg"),
+    ("-=", "sub_assign"),
+    ("*", "mul"),
+    ("*", "deref"),
+    ("*=", "mul_assign"),
+    ("/", "div"),
+    ("%", "rem"),
+    ("==", "eq"),
+    ("<", "partial_cmp"),
+    (">", "partial_cmp"),
+    ("[", "index"),
+    ("[", "index_mut"),
+    ("?", "from"),
+];
+
 /// Whether the body of `method` calls the owner's name again or any function
 /// with a name path to the owner, or holds a macro whose expansion is not
 /// read. Its own signature is not a call, and neither is `Vec::new()` a call
@@ -756,6 +777,9 @@ fn method_may_run_owner(
                 .is_some_and(|facts| !facts.source.contains(&format!("as {type_name}")))
     };
     block.contains('!')
+        || OPERATOR_METHODS
+            .iter()
+            .any(|(sign, name)| block.contains(sign) && reaches_owner(name))
         || super::reveal::called_paths(&block)
             .iter()
             .filter(|(called_on, _)| !called_on.as_deref().is_some_and(is_of_std))

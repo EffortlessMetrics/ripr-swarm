@@ -46,6 +46,10 @@ pub(in crate::analysis::classify) fn type_declared_beside(
         .self_ty()
         .is_none_or(|own| own.syntax().text().contains_char(':'))
         || !attributes_are_inert(block.syntax())
+        // `#![cfg(..)]` inside the braces.
+        || block
+            .assoc_item_list()
+            .is_some_and(|items| !attributes_are_inert(items.syntax()))
         || !attributes_are_inert(declaration.syntax())
         || !enclosing_items_are_inert(block.syntax())
         || !matches!(declared_in(&scope, type_name), Reading::TestFile(found) if found.adt)
