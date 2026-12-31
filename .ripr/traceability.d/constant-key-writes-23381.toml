@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/constant_key_guard/tests.rs::a_changed_method_that_writes_state_can_reach_another_key",
+]
