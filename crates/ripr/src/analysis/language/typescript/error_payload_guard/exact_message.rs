@@ -140,7 +140,8 @@ pub(super) fn exact_message_payload_credits(text: &str, facts: &ErrorChangeFacts
     if !facts.builtin_class_only
         && (!facts.throw_prefix_unchanged || !thrown_message_unchanged(facts) || !class_differs)
     {
-        return true;
+        // A new throw of another text is not the error that the check saw.
+        return !facts.adds_throw_of_other_message(|message| message == pinned.message);
     }
     // The change lies inside the thrown expression and the thrown message
     // is the same on both versions (`new TypeError("x")` to

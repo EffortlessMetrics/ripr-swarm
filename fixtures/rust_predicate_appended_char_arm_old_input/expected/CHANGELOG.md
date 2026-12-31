@@ -104,3 +104,15 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_predicate_appended_char_arm_old_input (10)
+
+Reason:
+RIPR-SPEC-0001: the char literal ',' passed by comma_separates is now read as one argument, so it appears in the observed c values; classes, stages and the missing ';' input are unchanged (#7990). merged with the reading of #21280
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_char_arm_old_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

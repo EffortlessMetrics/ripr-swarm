@@ -1,0 +1,13 @@
+# A function called on an imported module is not a call of a same-named method
+# (#22526).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/related_tests/imported_module_calls_tests.rs::a_call_on_another_module_does_not_relate_to_the_method",
+  "crates/ripr/src/analysis/language/python/related_tests/imported_module_calls_tests.rs::every_other_receiver_keeps_the_relation",
+  "crates/ripr/src/analysis/language/python/related_tests/rival_definition_modules_tests.rs::a_method_shares_the_table_unless_a_rival_may_wrap_it",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/related_tests.rs",
+  "crates/ripr/src/analysis/language/python/related_tests/imported_module_calls.rs",
+]

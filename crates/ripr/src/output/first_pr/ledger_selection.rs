@@ -802,7 +802,11 @@ pub(super) fn root_mismatch(expected_root: &Path, expected_arg: &str, observed_r
     }
     let observed_path = Path::new(observed);
     if observed_path.is_absolute() {
-        return normalized_path(observed_path) != normalized_path(expected_root);
+        // The ledger records the canonical directory while the caller may have
+        // reached it by an alias: a symlink, a junction, or a Windows short
+        // name such as `RUNNER~1`. Only a different directory is a mismatch.
+        return normalized_path(observed_path) != normalized_path(expected_root)
+            && !crate::output::gap_source_subject::same_root(expected_root, observed_path);
     }
     true
 }

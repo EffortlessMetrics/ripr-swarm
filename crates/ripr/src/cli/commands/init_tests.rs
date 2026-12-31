@@ -639,10 +639,11 @@ fn generated_config_enables_python_beside_nested_rust_crates() -> Result<(), Str
     for (files, expected) in [
         (&["rust/Cargo.toml"][..], "[\"rust\", \"python\"]"),
         (&["crates/core/Cargo.toml"], "[\"rust\", \"python\"]"),
-        (&["Cargo.toml"], "[\"rust\"]"),
+        // #22769: below a Rust or web root too, as with no config file.
+        (&["Cargo.toml"], "[\"rust\", \"python\"]"),
         (
             &["crates/core/Cargo.toml", "tsconfig.json"],
-            "[\"rust\", \"typescript\"]",
+            "[\"rust\", \"python\", \"typescript\"]",
         ),
     ] {
         let root = temp_root("nested-python-packages")?;
@@ -653,7 +654,7 @@ fn generated_config_enables_python_beside_nested_rust_crates() -> Result<(), Str
         for file in files {
             write_nested(&root.join(file), "{}\n")?;
         }
-        // Premise: no-config detection does not read this layout.
+        // Premise: the root itself is not a Python project.
         assert!(!crate::config::detect_python_project(&root));
         let body = generated_init_config_for_root(&root);
         assert!(

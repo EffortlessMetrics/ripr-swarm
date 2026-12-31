@@ -110,6 +110,7 @@ fn raw_and_interpolated_print_the_way_jq_does() {
     assert_eq!(inline("a`b\r\nc").to_string(), "``a`b  c``");
     assert_eq!(inline("plain").to_string(), "`plain`");
     assert_eq!(inline("a`b").bare(), "a\\`b");
+    assert_eq!(inline("[a](http://b)").bare(), "\\[a\\](http://b)");
     assert_eq!(captured("x\n\n"), "x");
     assert_eq!(captured("\nx"), "\nx");
 }

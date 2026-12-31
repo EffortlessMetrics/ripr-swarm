@@ -8,7 +8,9 @@ use super::type_checking_block_tests::{analyze, line, probed_lines};
 /// `cast`.
 const PRICING_PY: &str = "from __future__ import annotations\n\nimport os, sys\nfrom typing import Any, cast\n\n\ndef total(prices: Any, basket: Any) -> int:\n    return sum(cast(int, prices[item]) for item in basket)\n";
 
-const OLD_RETURN: &str = "    return sum(prices[item] for item in basket)";
+/// Also the new `cast` changes no value, so the edit drops a `+ 1` too: a line
+/// that gains only the `cast` has no finding of its own (#21934).
+const OLD_RETURN: &str = "    return sum(prices[item] + 1 for item in basket)";
 
 /// The requests shape: `cast` joins an existing `from typing import` line in
 /// the commit that starts using it. The import line is no probe; the runtime

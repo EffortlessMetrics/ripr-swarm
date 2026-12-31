@@ -245,6 +245,48 @@ fn a_gap_closed_in_the_same_change_and_an_empty_diff_pass() -> Result<(), String
     Ok(())
 }
 
+/// #21186: Git reads a name that is both a tag and a branch as the tag. When the
+/// tag already holds the change the diff is empty, so the run must say which
+/// commit it used instead of reading `pass`.
+#[test]
+fn a_base_name_that_is_a_tag_and_a_branch_is_named_and_does_not_pass() -> Result<(), String> {
+    let fixture = base_repo("ambiguous-base")?;
+    let root = fixture.0.as_path();
+    commit_gap(root)?;
+    fixture_git_ok(root, &["branch", "release", "main"])?;
+    gate_outcome(root, "branch only", &["--base", "release"], 3, "blocked")?;
+    // One commit under both names is not ambiguous.
+    fixture_git_ok(root, &["tag", "release", "main"])?;
+    let same = gate_outcome(root, "same commit", &["--base", "release"], 3, "blocked")?;
+    let named = |report: &Value| report["warnings"].to_string().contains("both a tag and a");
+    assert!(!named(&same), "{same:#}");
+
+    fixture_git_ok(root, &["tag", "-f", "release", "HEAD"])?;
+    let report = gate_outcome(root, "tag at HEAD", &["--base", "release"], 0, "advisory")?;
+    let warnings = report["warnings"].to_string();
+    assert!(
+        named(&report)
+            && warnings.contains("refs/heads/release")
+            && warnings.contains("refs/tags/release"),
+        "{report:#}"
+    );
+    let output = gate_check(root, &["--base", "release"])?;
+    assert!(
+        stderr_has(&output, &["both a tag and a branch", "refs/heads/release"]),
+        "{}",
+        diagnose("tag at HEAD", &output)
+    );
+    let full = gate_outcome(
+        root,
+        "the branch by its full name",
+        &["--base", "refs/heads/release"],
+        3,
+        "blocked",
+    )?;
+    assert!(!named(&full), "{full:#}");
+    Ok(())
+}
+
 #[test]
 fn a_base_that_moved_does_not_hide_or_add_gaps() -> Result<(), String> {
     let fixture = base_repo("moved-base")?;
