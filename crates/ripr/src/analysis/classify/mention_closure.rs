@@ -139,7 +139,7 @@ impl MentionGraph {
                     if let ast::GenericParam::TypeParam(param) = param
                         && let Some(name) = param.name()
                     {
-                        keys.remove(&name.text().to_string());
+                        keys.remove(name.text());
                     }
                 }
                 item.unnamed_use = keys.is_empty();

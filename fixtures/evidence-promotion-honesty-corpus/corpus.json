@@ -16741,15 +16741,6 @@
           "type": "expected_repo_seam_related_test",
           "owner": "src/lib.rs::impl Size::as_kb",
           "expression": "1000.0",
-          "test": "conversions",
-          "file": "src/lib.rs",
-          "oracle_strength": "none",
-          "relation_reason": "same_test_file"
-        },
-        {
-          "type": "expected_repo_seam_related_test",
-          "owner": "src/lib.rs::impl Size::as_kb",
-          "expression": "1000.0",
           "test": "zero_size",
           "file": "src/lib.rs",
           "oracle_strength": "none",
