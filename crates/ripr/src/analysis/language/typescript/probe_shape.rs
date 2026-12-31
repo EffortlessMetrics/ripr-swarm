@@ -2652,7 +2652,7 @@ fn multiline_literal_statement(
 /// `++`, `--`, or an `=` that is not part of a comparison or an arrow.
 /// Text-level, so a quoted `(` or `=` counts too; the caller then keeps the
 /// existing credit.
-fn field_text_may_write(text: &str) -> bool {
+pub(super) fn field_text_may_write(text: &str) -> bool {
     let bytes = text.as_bytes();
     bytes.iter().enumerate().any(|(index, byte)| {
         let previous = index.checked_sub(1).and_then(|at| bytes.get(at)).copied();

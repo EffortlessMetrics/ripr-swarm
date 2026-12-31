@@ -13978,6 +13978,35 @@ fn classify_resolved_owner_once(
             line_text,
         )
     });
+    // #23224: `o.limit = 3` in a function that hands `o` back.
+    let changed_fields = changed_fields.or_else(|| {
+        super::parameter_field::ts_changed_parameter_field(
+            owner.source_text.as_deref(),
+            &owner.params,
+            old_line_text,
+            line_text,
+        )
+        .filter(|fields| {
+            !related_candidates.iter().any(|candidate| {
+                let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+                super::parameter_field::may_hold_accessors(&candidate.test.body_text)
+                    || candidate
+                        .test
+                        .assertions
+                        .iter()
+                        .filter(|assertion| ts_is_value_assertion(assertion))
+                        .filter_map(|assertion| assertion.observed_expression.as_deref())
+                        .any(|observed| {
+                            super::parameter_field::reads_field_of_argument(
+                                observed,
+                                &candidate.test.body_text,
+                                fields,
+                                &names,
+                            )
+                        })
+            })
+        })
+    });
     let unchanged_shorthand = ts_unchanged_shorthand_sibling(old_line_text, line_text);
     // #17980 reads the old and the new literal as the whole change, which
     // holds only when the diff replaces this one line: a second changed line
