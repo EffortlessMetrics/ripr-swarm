@@ -395,6 +395,11 @@ impl<'a> Visit<'a> for Mentions<'_> {
         self.named += usize::from(self.is_owner(name.name.as_str()));
     }
 
+    fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
+        // `const undefined = "HALF"`: the argument is not the value it names.
+        self.unread |= matches!(name.name.as_str(), "undefined" | "NaN" | "Infinity");
+    }
+
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         self.named += usize::from(self.is_owner(member.property.name.as_str()));
         walk::walk_static_member_expression(self, member);

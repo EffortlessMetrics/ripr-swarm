@@ -113,7 +113,7 @@ fn a_renamed_default_import_can_prove_an_unentered_guard() -> Result<(), String>
             "import helper from '../src/helper';\n",
             "cost(5)",
             "5",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
     ] {
         let test = format!(
@@ -1486,7 +1486,39 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             "const-nan-shadow",
             test_with_prelude("const NaN = 'HALF';\n", &[("price(3, NaN)", "10")]),
         ),
-        // A mutable constant the file names again may reach the owner.
+        (
+            "const-object-with-entry",
+            test_with_prelude("const h = { c: 'HALF' };\n", &[("price(3, h.c)", "10")]),
+        ),
+        // A statement that calls the owner outside the test, or names it.
+        (
+            "const-arrow",
+            test_with_prelude(
+                "const go = () => price(3, 'HALF');\n",
+                &[("price(2)", "20")],
+            ),
+        ),
+        (
+            "const-second-statement",
+            test_with_prelude("const K = 'a'; price(3, 'HALF');\n", &[("price(2)", "20")]),
+        ),
+        (
+            "const-string-names-owner",
+            test_with_prelude("const K = 'price';\n", &[("price(2)", "20")]),
+        ),
+    ];
+    for (label, test) in cases {
+        let finding = then_arm(label, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    // The entry reader does not read these files, but the one call of the owner
+    // that the file holds stays out of the changed branch.
+    let not_entered: Vec<(&str, String)> = vec![
         (
             "const-object-mutated",
             test_with_prelude(
@@ -1495,24 +1527,12 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             ),
         ),
         (
-            "const-object-with-entry",
-            test_with_prelude("const h = { c: 'HALF' };\n", &[("price(3, h.c)", "10")]),
-        ),
-        // Initializers or statements that can run code, or are not read.
-        (
             "const-template",
             test_with_prelude("const C = `HALF`;\n", &[("price(2)", "20")]),
         ),
         (
             "const-call",
             test_with_prelude("const C = String(1);\n", &[("price(2)", "20")]),
-        ),
-        (
-            "const-arrow",
-            test_with_prelude(
-                "const go = () => price(3, 'HALF');\n",
-                &[("price(2)", "20")],
-            ),
         ),
         (
             "const-function-type",
@@ -1535,10 +1555,6 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             test_with_prelude("const K = 1; // note\n", &[("price(2)", "20")]),
         ),
         (
-            "const-second-statement",
-            test_with_prelude("const K = 'a'; price(3, 'HALF');\n", &[("price(2)", "20")]),
-        ),
-        (
             "const-hidden-statement",
             test_with_prelude("const K = 'a'; x = 'b';\n", &[("price(2)", "20")]),
         ),
@@ -1546,16 +1562,12 @@ fn test_file_constants_keep_exposed_when_entered_or_unread() -> Result<(), Strin
             "const-hex",
             test_with_prelude("const K = 0x10;\n", &[("price(2)", "20")]),
         ),
-        (
-            "const-string-names-owner",
-            test_with_prelude("const K = 'price';\n", &[("price(2)", "20")]),
-        ),
     ];
-    for (label, test) in cases {
+    for (label, test) in not_entered {
         let finding = then_arm(label, &test)?;
         assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
             "{label}: {:?}",
             finding.missing
         );
