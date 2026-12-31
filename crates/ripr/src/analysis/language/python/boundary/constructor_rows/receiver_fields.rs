@@ -41,8 +41,15 @@
 //! values only when they read both comparisons and give two different results
 //! ([`tells_versions_apart`]).
 //!
+//! A receiver the test takes from a fixture is read the same way when the
+//! fixture is one the test reads as a literal-built instance of the class
+//! ([`literal_owner_instance_fixture`]: a plain function-scoped fixture whose
+//! body is `return Class(<literals>)`, the class imported from the owner's
+//! module), and every call of the method in the test is on that parameter,
+//! which the test uses for nothing else.
+//!
 //! Any other shape leaves the rows as they were, so the gate keeps its
-//! reading. A receiver supplied by a fixture or a setup hook is not read.
+//! reading. A receiver supplied by a setup hook is not read.
 
 use super::super::{
     CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate, name_rebound_in_owner,
@@ -55,6 +62,7 @@ use super::{
 };
 use crate::analysis::language::python::OwnerKind;
 use crate::analysis::language::python::bool_oracle::count_bindings;
+use crate::analysis::language::python::fixtures::literal_owner_instance_fixture;
 use crate::analysis::language::python::guard_activation::compare_literal_values;
 use crate::analysis::language::python::guard_atoms::guard_condition_holds;
 use crate::analysis::language::python::guard_credit::condition_literals_supported;
@@ -65,6 +73,7 @@ use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::related_tests::import_source_module_matches_owner;
 use crate::analysis::language::python::sink_alignment::parse_test_function_scope;
 use crate::analysis::language::python::source_facts::{extract_source_facts, parse_module_result};
+use crate::analysis::language::python::source_utils::text_for_range;
 use rustpython_parser::ast::{CmpOp, Expr, Ranged, Stmt};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -460,19 +469,52 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
         {
             continue;
         }
-        let names = owner_call_names(&stand_in, test, false);
+        // The receiver is built in the test body, or handed to it by a
+        // fixture whose whole body is `return Class(<literals>)`: the build
+        // is then read from that fixture as if the test spelled it.
+        let fixture_build;
+        let from_fixture;
+        let build_test = if let Some(built) = fixture_built_receiver(test, owner) {
+            fixture_build = built;
+            from_fixture = true;
+            &fixture_build
+        } else {
+            from_fixture = false;
+            let names = owner_call_names(&stand_in, test, false);
+            if names.is_empty()
+                || !calls_only_on_the_one_build(&test.body_text, &names, &owner.name)
+            {
+                continue;
+            }
+            test
+        };
+        let names = owner_call_names(&stand_in, build_test, false);
         if names.is_empty()
-            || may_build_otherwise(test, &names)
-            || reads_value_built_elsewhere(test, &names)
-            || file_names_class_outside_tests(test, class, &names)
-            || imports_class_from_elsewhere(test, &stand_in, class)
-            || !imports_class_from_owner_module(test, &stand_in, class)
-            || !calls_only_on_the_one_build(&test.body_text, &names, &owner.name)
+            || may_build_otherwise(build_test, &names)
+            || reads_value_built_elsewhere(build_test, &names)
+            // The fixture itself names the class outside the tests; every
+            // call of the method here is on its parameter, so no other build
+            // in the file can be this test's receiver.
+            || (!from_fixture && file_names_class_outside_tests(build_test, class, &names))
+            || imports_class_from_elsewhere(build_test, &stand_in, class)
+            || !imports_class_from_owner_module(build_test, &stand_in, class)
         {
             continue;
         }
-        let (built, gaps, unread) =
-            candidate_call_rows(&stand_in, constants, candidate, false, 0, false, None);
+        let build_candidate = PythonRelatedCandidate {
+            test: build_test,
+            relation: candidate.relation,
+            forwarder: None,
+        };
+        let (built, gaps, unread) = candidate_call_rows(
+            &stand_in,
+            constants,
+            &build_candidate,
+            false,
+            0,
+            false,
+            None,
+        );
         let [build] = built.as_slice() else {
             continue;
         };
@@ -515,6 +557,95 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
             }
         }
     }
+}
+
+/// A stand-in test whose body builds the receiver the test takes from a
+/// fixture, or `None` when the test does not take it that way. Every call of
+/// the method in the test must be on one bare parameter, used for nothing
+/// else, that names a literal-built instance fixture of the owner's class.
+fn fixture_built_receiver(
+    test: &crate::analysis::language::python::PythonTest,
+    owner: &PythonOwner,
+) -> Option<crate::analysis::language::python::PythonTest> {
+    let (_, body) = parse_test_function_scope(&test.body_text)?;
+    let mut nested = false;
+    visit_exprs_in_statements(&body, &mut |expression| {
+        nested |= matches!(expression, Expr::Lambda(_));
+    });
+    crate::analysis::language::python::module_constants::visit_statements(
+        &body,
+        &mut |statement| {
+            nested |= matches!(
+                statement,
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+            );
+        },
+    );
+    if nested {
+        return None;
+    }
+    let mut receivers: Vec<String> = Vec::new();
+    let mut other_receiver = false;
+    visit_exprs_in_statements(&body, &mut |expression| {
+        let Expr::Call(call) = expression else {
+            return;
+        };
+        let Expr::Attribute(attribute) = call.func.as_ref() else {
+            return;
+        };
+        if attribute.attr.as_str() != owner.name {
+            return;
+        }
+        match attribute.value.as_ref() {
+            Expr::Name(name) => receivers.push(name.id.to_string()),
+            _ => other_receiver = true,
+        }
+    });
+    let fixture = receivers.first()?.clone();
+    if other_receiver || receivers.iter().any(|receiver| *receiver != fixture) {
+        return None;
+    }
+    let mut loads = 0usize;
+    visit_exprs_in_statements(&body, &mut |expression| {
+        if let Expr::Name(name) = expression
+            && name.id.as_str() == fixture
+        {
+            loads += 1;
+        }
+    });
+    if loads != receivers.len() || count_bindings(&body, &fixture) != 0 {
+        return None;
+    }
+    if !literal_owner_instance_fixture(test, owner, &fixture) {
+        return None;
+    }
+    let definition = test.fixture_defs.iter().find(|def| def.name == fixture)?;
+    let module = parse_module_result(&definition.file, &definition.body_text).ok()?;
+    let rustpython_parser::ast::Mod::Module(module) = module else {
+        return None;
+    };
+    let function_body = match module.body.as_slice() {
+        [Stmt::FunctionDef(function)] => &function.body,
+        [Stmt::AsyncFunctionDef(function)] => &function.body,
+        _ => return None,
+    };
+    let Some(Stmt::Return(returned)) = function_body.last() else {
+        return None;
+    };
+    let value = returned.value.as_deref()?;
+    if !matches!(value, Expr::Call(_)) {
+        return None;
+    }
+    let call = text_for_range(&definition.body_text, value.range());
+    let mut stand_in = test.clone();
+    stand_in.body_text = format!("def {fixture}():\n    {call}\n");
+    stand_in.file = definition.file.clone();
+    stand_in.imports = definition.imports.clone();
+    stand_in.assertions.clear();
+    stand_in.dead_ranges.clear();
+    stand_in.parametrize = None;
+    stand_in.parametrized = false;
+    Some(stand_in)
 }
 
 /// Whether the test imports the class by name from the owner's module. A

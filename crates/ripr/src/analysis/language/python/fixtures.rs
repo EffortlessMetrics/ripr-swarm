@@ -1756,9 +1756,6 @@ pub(super) fn record_bare_sibling_imports(
     let mut resolved: BTreeMap<(PathBuf, String), Option<PathBuf>> = BTreeMap::new();
     let mut dirs_by_file: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
     for test in tests {
-        if test.assertion_admission != PythonAssertionAdmission::NoAssertionLike {
-            continue;
-        }
         let dirs = dirs_by_file
             .entry(test.file.clone())
             .or_insert_with(|| {

@@ -2622,6 +2622,22 @@ impl PackageWalk {
     }
 }
 
+/// Every file that a target of the package in `package_dir` (library, binary,
+/// test, bench, example, build script) loads in some build: through `mod`
+/// lines of any `cfg`, `#[path]`, and `include!`. Empty without a readable
+/// package manifest.
+pub(super) fn files_targets_may_load(
+    workspace_root: &Path,
+    package_dir: &Path,
+) -> BTreeSet<PathBuf> {
+    let Ok(mut walk) = PackageWalk::new(workspace_root, package_dir) else {
+        return BTreeSet::new();
+    };
+    walk.follow_unresolved_paths = true;
+    while walk.step(workspace_root, package_dir) {}
+    walk.reached.into_keys().collect()
+}
+
 /// Positive module reach for the requested files of a manifest-side library.
 /// Only an unambiguous declaration grants a repair spot. The orphan walk
 /// also has to consider possible routes before it can rule a file out.

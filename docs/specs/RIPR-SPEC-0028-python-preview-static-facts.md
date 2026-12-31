@@ -1852,9 +1852,12 @@ attribute. A conftest that changes the class under another name
 (`c = p.Account`, then `c.__init__ = _init`) is not seen. The test imports the class from
 the owner's module, builds it exactly once with arguments the constructor
 rows read whole, and calls the method only on that object: inline
-(`Account(100).can_withdraw(100)`) or through one local bound once to the
-build and used for nothing else. A test with a nested function, lambda or
-class, a receiver from a fixture or setup hook, a second build, or a test
+(`Account(100).can_withdraw(100)`), through one local bound once to the
+build and used for nothing else, or through one fixture parameter used for
+nothing else whose fixture is a plain function-scoped one whose whole body is
+`return Account(<literals>)` with the class imported from the owner's module.
+A test with a nested function, lambda or
+class, a receiver from any other fixture or a setup hook, a second build, or a test
 that writes the field or hands the object on lends no field value, and the
 call keeps the earlier reading. So does a comparison the call may not reach:
 one in an `and`/`or` chain, a comprehension or a lambda, or on one line of a
@@ -2037,6 +2040,21 @@ attribute (`__new__`, `__getattribute__`, ...; in the owner module too)
 decides nothing, and the finding keeps its verdict. So do `__class__`,
 `__bases__` or `eval` in the owner module, a call nesting deeper than 16, more
 than 4096 calls, and any name, call, operator or value outside that model.
+
+For a changed module function, the same evaluator also reads a scalar from
+`return [f("value") for f in (str,)][0]` (#19111). The iterable is a
+one-element tuple or list containing the unshadowed builtin `str`, `int` or
+`bool`. The target calls that constructor on one literal of the same type.
+There is one generator, no filter and the index is the integer zero. Both
+sides must qualify. The owning module has an unambiguous import path and
+contains only strings and plain function definitions. The function may
+define plain nested functions before its return. It accepts positional
+arguments with optional literal defaults, and the call supplies only
+literals within its declared arity. A possible competing binding or
+workspace write to the constructor withholds this reading. Access to the
+implicit `__builtins__` mapping in another file also withholds it because
+that file can replace a constructor through the mapping. The assertion
+must still pass on the old result and fail on the new result.
 
 Reflection refuses the credit wherever it appears, in the owner module or in
 any other workspace file: a reflective spelling (`getattr`, `dir`,
@@ -2620,6 +2638,15 @@ case with a starred item or any other value leaves that call unread.
 Where such rows still leave the boundary unplaced (a parameter the owner
 changes first, an owner that calls itself), the finding fails closed like one
 with an unread input.
+Such rows are not taken for every call when another test runs the owner in a
+way they do not show (#21949): a caller that a test with a strong assertion calls,
+a test helper module that such a test uses, a test that names the owner without
+calling it there (`run = pick`), or a setup hook, a fixture or other code outside
+the test functions that names the owner. Rows like direct calls that never reach
+the changed line keep it `weakly_exposed` beside
+such a test. The finding then names that way and no missing input, and carries
+no repair card: ripr does not read which inputs the test passes. A caller that
+only forwards its arguments is read as calls of the owner.
 When no strong related call binds a literal
 argument, static evidence cannot see the activating input either way. If a
 strong related test does make a recognized owner call but passes its inputs in
@@ -3901,6 +3928,16 @@ and seen only through its call in the test body, a discriminating call under
 a non-strong oracle (`assert not pick(0, 3)`), and an owner doctest the
 reader does not see. The change is only `exposed` to `weakly_exposed`, the
 conservative direction.
+
+### A condition that becomes a comparison (#23015)
+
+A call on the new bound is no witness when the old condition was no comparison
+and took the same branch for it: `not total` to `total <= 0`, tested with `0`,
+differs only for a negative number. When every strong related call can be read
+and gives the old and the new condition the same truth value, the finding is
+`weakly_exposed`. It names the missing input only where no test reaches the
+function through other code. A call the edit turns, or one that cannot be read,
+keeps the existing verdict.
 
 ### Compound and `self.<attr>` operands (#11890)
 

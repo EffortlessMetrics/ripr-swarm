@@ -957,6 +957,12 @@ struct PythonOwner {
     /// #12182). `false` for every other owner and for any call whose value may
     /// flow on, which keeps today's reading.
     nested_result_discarded: bool,
+    /// For a nested function owner: whether the enclosing function's own body,
+    /// outside nested defs, returns it by bare name and never calls it
+    /// (`optional` returning `conv`, #21866). `false` for every other owner,
+    /// which keeps inline `factory(...)(...)` reach fail-closed.
+    #[serde(default)]
+    nested_returned_by_parent: bool,
     /// The module's stdlib `click` import alias is bound exactly once at module
     /// scope (`cli_subcommand.rs`, #9226). `cli_runner_invoke` and transparent
     /// click-alias decorators require this; reassigned aliases stay fail-closed.
@@ -2717,7 +2723,7 @@ impl PythonAdapter {
             if module_import_unshadowed {
                 unshadowed_modules.insert(changed.path.clone());
             }
-            // Keep the legacy refusal on the shared owner. Only the two
+            // Keep the legacy refusal on the shared owner. Only the
             // bounded readings receive the separate positive import fact.
             if import_shadow_for(&changed.path) {
                 foreign.mark_compiled_shadow();
@@ -4284,6 +4290,8 @@ mod tests;
 
 #[cfg(test)]
 mod import_adds_binding_tests;
+#[cfg(test)]
+mod inline_factory_return_tests;
 #[cfg(test)]
 mod library_decorators_tests;
 #[cfg(test)]

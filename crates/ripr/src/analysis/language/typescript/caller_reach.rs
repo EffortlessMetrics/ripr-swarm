@@ -309,8 +309,9 @@ const CONSTRUCTOR: &str = "constructor";
 /// The reading for one run. Nothing is read before the first owner asks.
 pub(crate) struct CallerReachIndex<'a> {
     graph: ModuleGraph<'a>,
-    /// Test files with a test that asserts something, and the modules each
-    /// one mocks.
+    /// Test files with a test that asserts something, or that may do so
+    /// through a helper ([`may_check_through_a_helper`]), and the modules
+    /// each one mocks.
     asserting: HashMap<String, Vec<String>>,
     /// Every file with a test, and the modules it mocks.
     with_tests: HashMap<String, Vec<String>>,
@@ -325,22 +326,44 @@ pub(crate) struct CallerReachIndex<'a> {
 
 impl<'a> CallerReachIndex<'a> {
     pub(crate) fn for_tests(inputs: &'a ModuleGraphInputs<'a>, tests: &[TypeScriptTest]) -> Self {
+        let graph = ModuleGraph::new(inputs);
         let mut asserting: HashMap<String, Vec<String>> = HashMap::new();
+        let mocks = |test: &TypeScriptTest| {
+            let mocks = test.mocks_in_file.iter();
+            mocks.map(|mock| mock.specifier().to_string()).collect()
+        };
         let mut with_tests: HashMap<String, Vec<String>> = HashMap::new();
         for test in tests {
+            (with_tests.entry(normalized_path(&test.file))).or_insert_with(|| mocks(test));
+        }
+        for test in tests.iter().filter(|test| !test.assertions.is_empty()) {
+            asserting
+                .entry(normalized_path(&test.file))
+                .or_insert_with(|| mocks(test));
+        }
+        // The text ripr read as the tests of each file without an assertion.
+        let mut bodies: HashMap<String, BTreeSet<&str>> = HashMap::new();
+        for test in tests {
             let file = normalized_path(&test.file);
-            let mocks = with_tests.entry(file.clone()).or_insert_with(|| {
-                test.mocks_in_file
-                    .iter()
-                    .map(|mock| mock.specifier().to_string())
-                    .collect()
-            });
-            if !test.assertions.is_empty() {
-                asserting.entry(file).or_insert_with(|| mocks.clone());
+            if !asserting.contains_key(&file) {
+                bodies.entry(file).or_default().insert(&test.body_text);
+            }
+        }
+        let mut silent = BTreeSet::new();
+        for test in tests {
+            let file = normalized_path(&test.file);
+            if asserting.contains_key(&file) || silent.contains(&file) {
+                continue;
+            }
+            let read = bodies.remove(&file).unwrap_or_default();
+            if may_check_through_a_helper(&graph, &test.file, &read) {
+                asserting.insert(file, mocks(test));
+            } else {
+                silent.insert(file);
             }
         }
         Self {
-            graph: ModuleGraph::new(inputs),
+            graph,
             asserting,
             with_tests,
             importers: OnceCell::new(),
@@ -943,6 +966,30 @@ impl<'a> CallerReachIndex<'a> {
                 .map(|(name, _)| exported(name, &member)),
         );
     }
+}
+
+/// Whether a test file whose tests hold no assertion ripr reads has one all
+/// the same (#23070): in a function of its own, `function check(..) {
+/// expect(..) }`, or in a project module it imports. Which test runs it is
+/// decided for each use ([`ModuleNames::tests_use`]). An `expect(` in `read`,
+/// the bodies of those tests, is no such function: ripr read it and found that
+/// it does not run.
+fn may_check_through_a_helper(graph: &ModuleGraph<'_>, file: &Path, read: &BTreeSet<&str>) -> bool {
+    let Some(source) = graph.sources.get(&normalized_path(file)) else {
+        return false;
+    };
+    let checks = |text: &str| text.matches("expect(").count();
+    let outside_tests = checks(source) > read.iter().map(|body| checks(body)).sum::<usize>();
+    outside_tests
+        || source.contains("assert")
+        || import_specifiers(source).iter().any(|specifier| {
+            let Edge::Module(module) = graph.resolve(file, specifier) else {
+                return false;
+            };
+            let helper = graph.files.get(&module);
+            let helper = helper.and_then(|file| graph.sources.get(&normalized_path(file)));
+            helper.is_some_and(|source| source.contains("expect("))
+        })
 }
 
 fn file_stem(file: &Path) -> String {
