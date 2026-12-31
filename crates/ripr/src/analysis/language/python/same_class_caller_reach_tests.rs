@@ -1097,6 +1097,8 @@ fn given_a_lookup_bound_by_a_branch_test_walrus_when_the_method_changes_then_rel
     for body in [
         "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
         "        if led := getattr(self, '_led_' + text, None):\n            return led(text)\n        return text\n",
+        // A direct lookup beside an unrelated walrus in the method.
+        "        if (size := len(text)) > 3:\n            return text[:size]\n        return getattr(self, '_led_' + text)(text)\n",
         "        if (led := getattr(self, '_led_' + text, None)) is None:\n            return text\n        return led(text)\n",
         "        if text:\n            return text\n        elif (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
     ] {
@@ -1128,6 +1130,14 @@ fn given_a_walrus_lookup_outside_the_branch_test_shape_then_unrelated() -> Resul
         // A walrus in the method rebinds `getattr` itself.
         "        if (getattr := text.startswith) is not None:\n            return text\n        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return text\n",
         "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            return led(text)\n        return [text for item in text if (getattr := item)]\n",
+        "        if (getattr\n                := text.startswith):\n            return text\n        return getattr(self, '_led_' + text)(text)\n",
+        // A walrus rebinds the receiver.
+        "        if (self := text) is not None:\n            pass\n        return getattr(self, '_led_' + text)(text)\n",
+        // A second walrus of the name hides in an `except` type.
+        "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            try:\n                raise ValueError\n            except (led := Exception):\n                return led(text)\n        return text\n",
+        // Compared with something other than `None`, or chained.
+        "        if (led := getattr(self, '_led_' + text, None)) == None:\n            return text\n        return led(text)\n",
+        "        if (led := getattr(self, '_led_' + text, None)) is not None is not True:\n            return led(text)\n        return text\n",
         // A `match` may bind the name.
         "        if (led := getattr(self, '_led_' + text, None)) is not None:\n            match text:\n                case led:\n                    pass\n            return led(text)\n        return text\n",
         // The walrus sits in a nested function.

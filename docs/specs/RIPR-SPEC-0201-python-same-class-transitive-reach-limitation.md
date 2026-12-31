@@ -326,7 +326,9 @@ every method of its class that the name can spell. All of these hold:
   (`if (led := getattr(self, .., None)) is not None:`), when that walrus is
   the only binding of the name in the method and the only walrus that names
   it. Any other binding of the local, anywhere in the method, keeps the
-  lookup unread;
+  lookup unread. An unrelated walrus elsewhere in the method
+  (`if (size := len(items)) > 3:`) no longer leaves the method's dispatch
+  unread; a walrus that binds `getattr` or the receiver does;
 - `getattr` is the builtin: the module does not bind or assign the name and
   writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
   of the module-binding reading), and the method has no parameter or local of

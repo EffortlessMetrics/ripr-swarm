@@ -382,7 +382,29 @@ fn walrus_targets(body: &[Stmt]) -> Vec<String> {
     super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
         collect_walrus_target(expr, &mut targets);
     });
+    // The shared walk does not enter an `except` clause's type expression.
+    super::module_constants::visit_statements(body, &mut |stmt| {
+        let handlers = match stmt {
+            Stmt::Try(attempt) => &attempt.handlers,
+            Stmt::TryStar(attempt) => &attempt.handlers,
+            _ => return,
+        };
+        for ast::ExceptHandler::ExceptHandler(handler) in handlers {
+            if let Some(kind) = handler.type_.as_deref() {
+                super::module_constants::walk_expr(kind, &mut |expr| {
+                    collect_walrus_target(expr, &mut targets);
+                });
+            }
+        }
+    });
     targets
+}
+
+/// Whether a walrus anywhere in `body` binds `name`, read from the syntax
+/// tree: a line break or a comment between the name and `:=` hides it from a
+/// text scan.
+pub(super) fn walrus_binds(body: &[Stmt], name: &str) -> bool {
+    walrus_targets(body).iter().any(|bound| bound == name)
 }
 
 fn collect_walrus_target(expr: &Expr, targets: &mut Vec<String>) {
