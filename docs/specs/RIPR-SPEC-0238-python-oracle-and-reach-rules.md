@@ -395,8 +395,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    If EVERY
    strong `exact_error_variant` assertion of the strong related tests is a
    `pytest.raises(E, match=...)` or `assertRaisesRegex(E, ...)` with a
-   literal pattern made of literal characters (`.` is read as the regex
-   wildcard) that matches both messages, the patterns pin only the exception
+   pattern, written as a literal or as `re.escape("...")`, that matches both
+   messages (`re.search` reading: characters, `.`, `\d` `\w` `\s` and their
+   opposites, sets, escaped punctuation, counts, anchors and uncounted
+   groups, #17973, #20809), the patterns pin only the exception
    class and the finding is `weakly_exposed` with missing discriminator
    `message "<new message>"`. A literal pattern that matches NEITHER message
    cannot pass against the changed raise before or after the edit. The
@@ -468,7 +470,10 @@ one changed raise only (#12952); the general class-only table row stays weak.
    the test and the owner. In the two-step
    `name = "..."` form, the enclosing-block conditions are read at the
    resolved `raise Exc(name)` line, not the changed assignment. One pattern that matches exactly one of the two
-   messages, regex syntax in a pattern, a non-literal pattern, a comparison of
+   messages, other regex syntax (alternatives, counted groups, look-around,
+   back-references, `\b`, flags), any regex syntax where the changed `raise`
+   has several arguments and the test names the caught exception again after
+   the `with` header, a computed pattern, a comparison of
    `str(exc.value)`, an unreadable interpolated message (a call, subscript or
    operator value, a changed value, or an unreadable `%` / `format`
    specifier), an exception class change and a
@@ -757,6 +762,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    `test` segment, or a module under a directory that holds a test. A reader in a file RIPR did not read is not
    seen, nor an unrelated test reaching the container through a production
    function that looks the module up by string.
+   A changed argument that the class of the error only stores
+   (`self.status = status` in its `__init__`, which gives its base other
+   arguments) leaves the class, `str()`, `repr()` and `args` as they were
+   (#21907). When every strong error assertion on a direct call of the owner
+   reads nothing else of the caught error, the finding is `weakly_exposed`
+   and names the attribute as the missing check. The class and
+   its bases must be readable in the owner's file and use the parameter and the
+   attribute nowhere else; a caught error that is kept in a local, passed on or
+   read by any other name keeps the credit, and so does a test of a function
+   that calls the owner.
 3. **A fluent helper chain is a custom helper.** A call statement whose
    callee chain contains a call whose last segment starts with `assert_`
    or equals `assert_that` (`assert_that(x).is_equal_to(y)`) assigns
@@ -1830,6 +1845,19 @@ build the object, set its fields and return it, and the test may only bind the
 result and read its fields. The class has no base, hook, property of that name
 or computed use of the changed argument, and the argument is a name or a
 literal in both versions. Anything else keeps the credit.
+
+The changed-sink-token branch does not credit a changed method from the
+same-named method of another class (#23094). `message = FileError("q").format_message()` with
+`assert message == ".."` reads nothing of a changed `return self.message` in
+`NoOption.format_message`, although the test spells `message`. This holds when
+everything the assertion reads is a literal or the result of that method on an
+object the test builds from a top-level class of the owner's file, imported
+from that file or from a package that re-exports the changed class, and every
+use of the method's name in the test is such a call. The class may not descend
+from the changed one, its bases must be readable, and neither it nor a base may
+name the changed class, a function that leads to it, or run the method, or a
+value it was given, on another object. The credit also stays when the test
+names the changed class, a subclass of it or such a function.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or
@@ -3573,12 +3601,46 @@ mutant calibrates the rule; ripr reports only the static shape.
     Each collapser applies only to the bare owner call (`sorted(f(x))`, not
     `sorted(f(x)[:1])`, where a reorder changes which elements are kept). A
     case edit counts only when every literal on the line is returned text,
-    not a key, call argument or f-string field (`d['Key']` to `d['key']`),
-    and no `%` operator sits on the line (`'%s-a' % x` to `'%S-A' % x`
-    changes a format spec, #19496),
+    not a key or call argument (`d['Key']` to `d['key']`). A format string
+    that is the whole value (`"..." % args`, `"...".format(args)`, `f"..."`)
+    counts when only letters outside its fields change (#20313): `'%s has
+    items' % x` to `'%s has Items' % x`, not `'%s-a' % x` to `'%S-A' % x`
+    or `f'{k} a'` to `f'{K} a'`, whose case picks another conversion or name
+    (#19496). Any other line with a `%` operator is not a case edit,
     and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
+    A function owner whose changed line is one argument of its `return
+    <Class>(..)` builds an object, and a member of that object which cannot
+    read the argument shows nothing of the edit (#20390). An assertion earns
+    no credit when it reads the result, by call or by a local bound once to
+    it, only through such members (`user.label()`, `user.name` for a changed
+    `role=`). The class must be a top-level one of the owner's module with
+    no base and its own `__init__` that stores the argument as it is, a
+    `@dataclass` without `__post_init__`, or a pydantic `BaseModel` without
+    a validator when the new value is a literal of the declared type. A
+    method counts as reading the argument when it names the attribute, uses
+    a member that does, or passes `self` on. Both values must be names,
+    literals or `and`/`or`/`if` over them, so the edit cannot make the call
+    fail. A class from another module keeps its reading. The credit also
+    stays when any test of the run may notice the edit: it reads a member
+    that reads the argument, names a function that runs the owner, or uses
+    the owner's result in another way.
+    A builtin over one element of the result (`sum(f(x)[0])`, or two
+    constant subscripts for a deeper part) is coarse for an edit inside one
+    element of the returned display, comprehension or dict value (#20425),
+    when the subscripts reach exactly the part that changed: `len` when the
+    part keeps its element count or the subscripts stop above it, `sum` (at
+    most a numeric start) and `sorted` (with or without `reverse=`) when the
+    part's elements only change order, `min`, `max`, `set` and `frozenset`
+    when it keeps the same distinct elements. An index that picks another
+    element reads what did not change. The part's elements must run no code.
+    `sorted`, `min` and `max` keep the credit when an element or an
+    asserted argument holds a set or dict display, and a `sum` of three or
+    more keeps it when the call passes a float literal, whose rounding can
+    follow the order. Known gaps, still `exposed`: a changed value that the
+    builtin happens not to show (`min((a, b + 1))` when `a` is smaller), and
+    a top-level change of length read through an unchanged element.
     `assertCountEqual(f(x), ..)` hides the same permutations as `sorted` but
     still counts repeats. A permutation counts only when every element runs
     no code of its own (no call, subscript, `await`, `yield`, `:=` or

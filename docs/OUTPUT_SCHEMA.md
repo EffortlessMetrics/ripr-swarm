@@ -152,7 +152,7 @@ map is:
 | `ripr agent card --json` and the `RepairCardV1` DTO (RIPR-SPEC-0192, RIPR-SPEC-0194; `ripr agent card` is the default CLI handoff, #4667) | `schema_version` | `repair_card.v1` |
 | `RepairCardV1` detail references and overflow disclosure (RIPR-SPEC-0193, #4666) | `budget_version` | `repair-card-budget-v1` |
 | `ripr agent card --json` refusal stdout envelope (`agent_card_refusal`; RIPR-SPEC-0202, #5007) | `schema_version` | `0.1` |
-| `ripr agent stub --json` document and its refusal stdout envelope (`kind: rust_test_stub`, `state: ready` or `refused`; `next_repair` added in `0.3`, #8727; `unsupported_language` refusal added in `0.4`, #10716) | `schema_version` | `0.4` |
+| `ripr agent stub --json` document and its refusal stdout envelope (`kind: rust_test_stub`, `state: ready` or `refused`; `next_repair` added in `0.3`, #8727; `unsupported_language` refusal added in `0.4`, #10716; `no_gap_at_line` refusal and `at_target` added in `0.5`, #11978) | `schema_version` | `0.5` |
 
 The MCP tool envelopes carry the schema-versioned document as
 `structuredContent` in every successful response; a result whose complete
@@ -717,7 +717,7 @@ no witness-producing finding still renders its card with the `unavailable`
 instruction (RIPR-SPEC-0194 acceptance) — that in-band card state is typed
 already and is not a refusal.
 
-## Agent stub (`rust_test_stub`, schema `0.4`)
+## Agent stub (`rust_test_stub`, schema `0.5`)
 
 `ripr agent stub --json` emits one `rust_test_stub` document on stdout when
 the producer yields a stub (`state: ready`, exit 0). A producer refusal
@@ -734,6 +734,20 @@ paths or seam IDs to choose; the unresolved identity and disclosure fields
 stay `null` and `warnings` stays `[]`. Both selector refusals keep exit 3,
 the JSON on stdout, and the human decision prose on stderr. If the stdout
 write itself fails, no document was delivered and the command exits `2`.
+
+Schema `0.5` adds the refusal `no_gap_at_line` and the `at_target` object
+(#11978). `--at FILE:LINE` on a line with no stubbable gap of its own, where
+the resolver found another gap in the same function, is refused unless
+`--nearest` is passed: exit `3`, nothing written (including under `--write`),
+`seam_id`, `owner`, `grip_class` and `classification` `null`. Under `--json`
+the envelope carries `at_target`: `{ "file", "requested_line",
+"nearest_line", "nearest_seam_id" }`. With `--nearest` the document for the
+other gap (ready or refused) carries the same `at_target`, and the first
+`warnings` entry states the substitution. `at_target` is absent when the stub
+is for the requested line, including a multi-line seam that contains it.
+The refusal reason offers the `--nearest` rerun only when that rerun yields a
+stub; otherwise it names the weak related test or the other gap's own refusal,
+then `ripr check`.
 
 Schema `0.4` keeps the existing field set and adds the selector refusal
 `unsupported_language` (#10716). An `--at` path that does not route to Rust
@@ -905,7 +919,9 @@ capability without failing installed-binary analysis. An additive
 `generated_workflow` advisory check appears when
 `.github/workflows/ripr.yml` installs ripr without a version (the 0.10
 template) or pins a version other than the running one; its `evidence` names
-the refresh command. When the root has a `.mcp.json`, an additive `mcp_config`
+the refresh command. An additive `pilot_output_location` advisory check appears
+when `RIPR_CACHE_DIR` waives `output_location` but `ripr pilot` would still
+refuse its default report directory under `target/ripr`. When the root has a `.mcp.json`, an additive `mcp_config`
 check reports `pass` if its `ripr` server entry specifies `ripr mcp --stdio` (what
 `ripr init --mcp` writes) and `advisory` otherwise, with `evidence` naming the
 problem; it never changes `status`, and no file means no check. A matching
@@ -1051,7 +1067,9 @@ same `canonical_next_action.v1` DTO that `ripr check --format json` embeds
 (#7258), produced by the decision the human `- Safe next action:` line follows
 rather than re-inferred for the machine document. It is present only when the
 first-command state is a precise recovery: `stop.kind` is `doctor_recovery`,
-`stop.check_name` names the failing check (`root_directory`, `config`, or
+`stop.check_name` names the failing check (`root_directory`, `config`,
+`git_head` for damaged ref metadata, `git_repository` for a bare repository or
+for a root outside Git whose `ripr pilot` report location is refused too, or
 `cargo_toml` or `output_location` for the generic failed-prerequisite case),
 `stop.recovery_route`
 is the recovery prose, `action_class` is `satisfy_prerequisite`, and `command`
@@ -12426,10 +12444,21 @@ Field contract:
   `gap_state` for routing decisions. Enforced by reject-list test
   `spec0068_every_card_carries_gap_state`.
 - `comments[].receipt_command` - copyable `ripr agent receipt` command.
-  Present when `gap_state == "actionable"`. This completes the
+  Present when `gap_state == "actionable"`, except on a card that carries
+  `boundary_read_from`. This completes the
   actionable-card contract: `verify_command` (in `llm_guidance`) plus
   `receipt_command` together form the proof-closure handoff. Enforced by
   reject-list test `spec0068_actionable_card_carries_verify_and_receipt_commands`.
+- `comments[].boundary_read_from` - optional; the only value is `"diff"`. It
+  marks an actionable card whose comparison threshold moved and was read
+  against the reviewed diff (#20561), so `missing_discriminator` is an input
+  the old and the new line treat differently. `ripr agent brief`, `verify`,
+  `receipt` and `repair` read the head source alone and would name the new
+  threshold, so none of them is on such a card: `llm_guidance.command` and
+  `llm_guidance.verify_command` are both `ripr check --root <root> --base
+  <base>`, and `receipt_command`, `llm_guidance.analysis_outcome_command` and
+  `llm_guidance.repair_command` are absent. `ripr gate evaluate` treats the
+  route of such a card as complete without a receipt command.
 - `comments[].why_not_actionable` - human-readable sentence from the first
   `EvidenceRecordStaticLimitation.reason`. Present when
   `gap_state == "static_limitation"`. Consumers should show this alongside
@@ -13487,6 +13516,19 @@ Field contract:
 - `inputs.gap_ledger` - optional explicit gap decision ledger input. When
   supplied, gate candidates come from GapRecord gate-candidate projection
   targets instead of raw PR guidance candidates.
+- `baseline_change` - additive (#21193), present only when there is something to
+  say about the `--baseline` file. `status` is `entries_not_honored` (items
+  whose canonical gap id, or every identity, is not in the base revision's copy;
+  those identities were ignored, also listed in
+  `warnings`; `base` is that commit and `entries_not_honored` the ignored gap ids, or another
+  identity of an item without one),
+  `entries_removed_on_base` (nothing was ignored, but some entries were honored
+  only because the merge base still carries them) or `not_checked` (the baseline waived a candidate but could not be compared
+  with the base revision; `entries_not_honored` is empty). `detail` is the
+  sentence printed on stderr and under `Baseline change` in Markdown.
+  `entries_removed_on_base`, present only when not empty under either compared
+  status, lists identities honored from the merge base that the base revision
+  no longer carries; it adds no warning and changes no verdict.
 - `analysis_scope` - additive (#9301). The candidate source's `analysis_scope`
   copied verbatim: from the `--pr-guidance` review-comments document, or the
   `gap_ledger_artifact` scope for `--gap-ledger`, or `rust_workspace_complete`
@@ -13534,7 +13576,11 @@ Field contract:
   missing from the working tree the review read: sparse checkout, local delete,
   symlink or an unread patch side prefix; present only when non-empty) follows
   the same rule, warning and `calibrated-gate` block, because nothing was read
-  from those files (#17231). Two more optional lists say what `ripr.toml` did
+  from those files (#17231). A non-empty or malformed `excluded_languages`
+  (changed files in a language ripr has no adapter for) adds a warning too, so
+  the status is never `pass`, but it blocks in no mode: the author cannot make
+  such a file readable, so a block would stop every change to it (#21218).
+  Two more optional lists say what `ripr.toml` did
   to the run (#21216): `config_excluded_files` (changed Rust files that
   `[languages.rust] generated_file_patterns` left out) and
   `config_changed_files` (the `ripr.toml` files that apply to the root and that
@@ -17511,6 +17557,10 @@ Field contract:
   selection against its source before offering it as current.
   A currently revalidated unsupported-language preflight no-action never
   consumed a ledger and does not need that digest.
+- The paths in `inputs`, `artifacts[].path`, `selected.artifact.path` and
+  `selected.source_artifact` are relative to the root when they lie inside it,
+  also when the caller passed them as absolute paths. A path outside the root,
+  or one with a `..`, keeps the caller's spelling (#22585).
 - When a Rust first-pr run lacks later inputs of the repo-exposure report,
   gap ledger, PR repair cards chain, `selected.artifact` remains the first
   recovery step and `selected.also_missing[]` names each later missing input
@@ -23724,8 +23774,16 @@ names the repository-relative parsed test file and may append
 ambiguous node is a named limitation: `state: "limited"`, an empty `seams`
 array, exit 0, and `limitation.kind` `changed_test_unresolved` (no parsed test
 matches the file or node), `changed_test_owner_unresolved` (the selected tests
-call no production owner ripr resolves), or `changed_test_owner_ambiguous`
-(two production functions share a called name). The index is built before the
+call no production owner ripr resolves, or the file still has parsed tests in
+the index but ripr can show that a default `cargo test` does not run them, such
+as an undeclared file in a subdirectory of `src/` or `tests/`, or a `[[test]]`
+target with `test = false`, `harness = false` or unmet `required-features`;
+`limitation.message` says which of the two applies), or
+`changed_test_owner_ambiguous`
+(two production functions share a called name). A file whose tests index
+composition has already left out stays `changed_test_unresolved`, for example a
+plain undeclared `src/<name>.rs` or a file only a switched-off `[lib]` or
+`[[bin]]`, an example or a bench builds (RIPR-SPEC-0123). The index is built before the
 selector resolves, so `cache` still reports the file-fact work that ran and
 the `input_fingerprint`. Without a node, all parsed
 tests in the file participate. The report returns only seams owned by uniquely resolved

@@ -712,10 +712,17 @@ function, or a call spelled through the library, keeps its relation. A private
 function of a module the test is not nested in is not reachable by a glob and
 withholds nothing.
 
-Limit (missed credit, never a wrong one): a test body that glob-imports the
-library (`use mylib::*;`) beside a file-root function of the same name does
-call the library, but the call stays unresolved. So does a call beside a
-same-named function that a `cfg` disables.
+A test at the file root whose body holds a single glob import rooted at the
+owner's dependency (`use mylib::*;`) reaches the library function even when
+the file also declares a file-root function of the same name; the glob binds
+inside the test body and shadows the outer decoy (#22064). The reading stays
+unsettled when the glob cannot be read as that dependency (for example two
+body globs, a nested-block glob, or a glob of a module that does not export
+the name): the test is then neither credited nor set aside. An explicit import
+of the name in the body binds it, whatever a glob beside it brings in.
+A call beside a same-named function that a `cfg` disables stays
+unresolved too. A nested test module that reaches a file-root rival through
+`use super::*;` is unchanged (#20795, #10855).
 
 ## A call spelled through another crate is not a call of the workspace function (#16078)
 

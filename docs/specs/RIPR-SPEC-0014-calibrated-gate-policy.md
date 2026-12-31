@@ -250,6 +250,20 @@ A policy-eligible candidate must satisfy all of these conditions:
    `resolved` is not such a decision unless it is also suppressed: the
    guidance finding it names is judged with the acknowledgement and
    baseline inputs given to the gate.
+   Whenever a finding is judged from the guidance beside a ledger, the limits
+   of that review (`cap_omitted_seams`,
+   `cap_omitted_seams_may_include_changed_lines`,
+   `static_limited_omitted_seams` and `budget_stopped_seams`) are carried into
+   the gate's `analysis_scope`, with the warnings and the `calibrated-gate`
+   block they cause without a ledger (#21681). When the ledger decides every
+   finding, they are not. Nor are they when the guidance was rendered from a
+   ledger (`scope: gap_ledger_artifact`) and every finding has a record in the
+   ledger given to the gate, because that ledger holds what the rendering left
+   out (#21622).
+   Two seams of one function can share a canonical gap. A record with another
+   seam id does not name a finding when the ledger also has a record for the
+   finding's own seam, or when that other seam is a finding of the same
+   guidance (#22086).
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
@@ -352,6 +366,36 @@ rule 5 is a legacy compatibility event and must not stay silent:
 
 A match on any of rules 1-4 is a canonical identity match and carries no
 fallback disclosure, even when the fallback selector would also have matched.
+
+A change must not waive its own gaps by editing the baseline (#21193). When the
+candidate input records the evaluated base and head (`run_receipt` on PR
+guidance) and the base commit is readable, an identity in a baseline item
+is honored only if the baseline at the base revision, or at its merge base with
+the head, already carries it. Identities are filtered one by one, so an item
+recreated after its line moved stays honored through its canonical gap id. Because
+one entry covers one gap, at most as many entries of a canonical gap id are
+honored as that copy has, and an entry whose gap id was removed or replaced keeps
+only the positions that copy leaves open to any gap. Either copy that can be read is
+enough. The base copy is looked up under the configured path, following the
+symlinks that revision's tree records, and only then under the path the
+worktree resolves it to. When the base has nothing there and the head commits
+the file, or puts a submodule or an outward link in the way, no item is honored.
+An item honored only on the merge-base copy is listed in
+`baseline_change.entries_removed_on_base` without a warning
+(`status: "entries_removed_on_base"` when nothing was ignored). Other identities are ignored for
+this evaluation, so a gap that only they name is new. This covers committed and uncommitted
+edits, and a baseline file the base revision did not have. Metadata such as
+`review` is not an identity. The decision reports
+`baseline_change.status: "entries_not_honored"` with the base commit when an
+item loses a canonical gap id or keeps no identity, lists that id (or an identity
+of the item), and warns. It marks the reason of each new decision an ignored
+identity named, also when no item is listed. Acknowledgement labels apply as usual.
+
+When no comparison is possible (no recorded range, base commit not in the
+checkout, baseline outside the repository or committed at neither revision),
+the file is used as given. If it waived any candidate, the decision reports
+`baseline_change.status: "not_checked"` with the reason; this does not change
+the status or add a warning.
 
 If the baseline is required but missing, unreadable, malformed, or produced by
 an incompatible schema, the evaluator returns `config_error`. It must not guess

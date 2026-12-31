@@ -247,6 +247,18 @@ fn gate_summary_cap_suppressed_cards_trigger_cap_omitted_warnings() -> Result<()
         combined.warnings
     );
 
+    // #21681: beside a ledger that lacks some of the findings, the review was
+    // rendered from another ledger, so what its cap left out is unjudged.
+    let other_ledger = json!({ "records": ledger_caps.get(..1) }).to_string();
+    fs::write(combined_root.join(ledger_rel), other_ledger).map_err(|err| err.to_string())?;
+    let beside_another = build_gate_decision_report(&combined_input)?;
+    assert_eq!(
+        cap_warning_count(&beside_another),
+        1,
+        "{:?}",
+        beside_another.warnings
+    );
+
     let mut both = minimal_guidance_document();
     both["analysis_scope"] = json!({
         "scope": "gap_ledger_artifact",

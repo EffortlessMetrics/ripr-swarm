@@ -48,8 +48,8 @@ use super::parametrize::PythonParametrizeCases;
 use super::related_tests::text_binds_name;
 use super::source_utils::text_for_range;
 use super::{PythonFramework, PythonTest};
+use crate::analysis::language::python::rustpython_substrate::{Mode, parse};
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt};
-use rustpython_parser::{Mode, parse};
 use std::collections::BTreeMap;
 
 /// One literal `params=` row: its source text and, for a tuple row, the

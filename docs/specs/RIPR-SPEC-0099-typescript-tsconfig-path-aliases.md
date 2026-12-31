@@ -645,6 +645,14 @@ The capture fills every `*` of a target, as Node does (#19042).
 - `crates/ripr/src/config.rs` + `crates/ripr/src/config/model.rs` â€” `RawTypescriptConfig`, `TypescriptConfig`
 - `crates/ripr/src/analysis/mod.rs` â€” `resolve_tsconfig_paths: bool` in `AnalysisOptions`
 
+## Which Import The Disclosure Names
+
+When several tests import the owner's name
+through specifiers ripr cannot resolve, the `typescript_path_alias_unresolved`
+disclosure names one whose specifier ends in the owner's file name or one of
+its folders (`lib/ui-solid-dom` for `src/ui-solid-dom/Table.tsx`), before a
+sibling entry point that exports the same name (#23012).
+
 ## Later Amendment
 
 RIPR-SPEC-0243 (2026-10-04) records the workspace package resolution of

@@ -1,0 +1,18 @@
+[[extend]]
+id = "RIPR-SPEC-0172"
+tests = [
+  "crates/ripr/tests/rust_body_glob_file_root_rival.rs::a_body_glob_credits_the_owner_beside_a_file_root_decoy",
+  "crates/ripr/tests/rust_body_glob_file_root_rival.rs::a_nested_module_super_import_still_reaches_the_file_root_decoy",
+  "crates/ripr/tests/rust_body_glob_file_root_rival.rs::a_body_glob_over_a_module_without_the_name_does_not_credit_the_owner",
+  "crates/ripr/tests/rust_body_glob_file_root_rival.rs::two_body_globs_do_not_credit_the_owner",
+  "crates/ripr/tests/rust_body_glob_file_root_rival.rs::a_braced_body_glob_credits_the_owner_like_a_plain_one",
+  "crates/ripr/tests/rust_body_glob_file_root_rival.rs::an_explicit_import_beside_a_body_glob_still_reaches_the_owner",
+  "crates/ripr/src/analysis/classify/call_identity/tests.rs::a_body_glob_over_an_unrelated_module_is_not_settled_here",
+  "crates/ripr/src/analysis/classify/call_identity/tests.rs::a_body_glob_shadows_a_file_root_rival_function",
+  "crates/ripr/src/analysis/classify/call_identity/tests.rs::a_body_glob_does_not_override_a_file_root_rival_from_a_nested_test_module",
+  "crates/ripr/src/analysis/classify/call_identity/tests.rs::two_body_globs_leave_a_file_root_rival_unsettled",
+]
+code = [
+  "crates/ripr/src/analysis/classify/call_identity.rs::test_body_glob_overrides_file_root_fn_rival",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/file_shadow.rs::test_file_shadows_owner_name",
+]

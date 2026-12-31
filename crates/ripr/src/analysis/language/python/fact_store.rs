@@ -221,9 +221,10 @@ struct StoredFacts {
     owner_module_constants: Interned<Vec<PythonModuleConstant>>,
 }
 
-/// [`PythonTestRebinding`]'s module-level lists, as one interned value.
+/// The module-level lists shared by a test and its rebinding facts.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RebindingModuleLists {
+    module_classes: Arc<Vec<super::local_receivers::TestModuleClass>>,
     module_names: Arc<Vec<String>>,
     module_bound: Arc<Vec<String>>,
     noncallable_literals: Arc<Vec<String>>,
@@ -238,6 +239,8 @@ struct RebindingModuleLists {
     outside_test_names: Option<Arc<Vec<String>>>,
     #[serde(default)]
     names_outside_read_helpers: Option<Arc<Vec<String>>>,
+    #[serde(default)]
+    names_outside_called_helpers: Option<Arc<Vec<String>>>,
     #[serde(default)]
     import_parts: Arc<Vec<String>>,
     rewritten_names: Arc<Vec<String>>,
@@ -341,6 +344,7 @@ impl StoredFacts {
         let rebinding_modules = Interned::intern(facts.tests.iter_mut().map(|test| {
             let rebinding = &mut test.constant_rebinding;
             RebindingModuleLists {
+                module_classes: std::mem::take(&mut test.module_classes),
                 module_names: std::mem::take(&mut rebinding.module_names),
                 module_bound: std::mem::take(&mut rebinding.module_bound),
                 noncallable_literals: std::mem::take(&mut rebinding.noncallable_literals),
@@ -355,6 +359,9 @@ impl StoredFacts {
                 outside_test_names: std::mem::take(&mut rebinding.outside_test_names),
                 names_outside_read_helpers: std::mem::take(
                     &mut rebinding.names_outside_read_helpers,
+                ),
+                names_outside_called_helpers: std::mem::take(
+                    &mut rebinding.names_outside_called_helpers,
                 ),
                 import_parts: std::mem::take(&mut rebinding.import_parts),
                 rewritten_names: std::mem::take(&mut rebinding.rewritten_names),
@@ -473,6 +480,7 @@ impl StoredFacts {
             .zip(test_value_helpers)
         {
             let RebindingModuleLists {
+                module_classes,
                 module_names,
                 module_bound,
                 noncallable_literals,
@@ -486,9 +494,11 @@ impl StoredFacts {
                 helper_names,
                 outside_test_names,
                 names_outside_read_helpers,
+                names_outside_called_helpers,
                 import_parts,
                 rewritten_names,
             } = lists;
+            test.module_classes = module_classes;
             rebinding.module_names = module_names;
             rebinding.module_bound = module_bound;
             rebinding.noncallable_literals = noncallable_literals;
@@ -502,6 +512,7 @@ impl StoredFacts {
             rebinding.helper_names = helper_names;
             rebinding.outside_test_names = outside_test_names;
             rebinding.names_outside_read_helpers = names_outside_read_helpers;
+            rebinding.names_outside_called_helpers = names_outside_called_helpers;
             rebinding.import_parts = import_parts;
             rebinding.rewritten_names = rewritten_names;
             test.value_helpers = value_helpers;

@@ -193,6 +193,16 @@ same words; a more specific step stays. `Next step` does not change: it is what
 to add when the test still passes. The agent format still counts the finding
 under `unconfirmed_gaps=`, because some of these lines are real gaps.
 
+A call such as `x.process(...)` relates a test to every class that has a
+`process` method. For a changed method, related tests of equal rank are listed
+with those whose file or fixture names the class or its module first. When no
+related test does but another test file imports the class, the `missing` line
+says that the related tests may run another class, and names that file as the one
+to run instead of a test of another class (#22984). When ripr finds none
+that imports the class, it says that too, and asks for a test that calls the method on it. A test with a fixture ripr
+did not read counts as naming the class. The rows and the class of the finding
+stay.
+
 TypeScript (#5495) maps only row-local merged evidence: the owner-path
 disposition (#5523), assertion admission, the family-relevant assertion (#5525)
 and per-row predicate activation (#5527). `weak_assertion` is a row whose own selected oracle is weak or smoke (a medium

@@ -2479,7 +2479,7 @@ fn owner_called_inside_lambda(body_text: &str, owner: &PythonOwner) -> bool {
 /// oracle observes the owner (it then reads `weakly_exposed`); otherwise the
 /// limit stands.
 pub(super) fn integer_literal_swap(old: &str, new: &str) -> bool {
-    use rustpython_parser::{Mode, Tok, lexer::lex};
+    use crate::analysis::language::python::rustpython_substrate::{Mode, Tok, lexer::lex};
     let indent = |text: &str| text.len() - text.trim_start().len();
     // Re-indenting moves the statement under or out of a block, which changes
     // which inputs reach it.
@@ -2927,6 +2927,27 @@ pub(super) fn caller_chain_cut_limit(
     })
 }
 
+/// An owner no test relates to, while a test file uses something whose code
+/// leads to it (#21456, `caller_reach.rs`). Which calls run is not followed, so
+/// the edit is read as unresolved, and no relation, oracle or credit follows.
+pub(super) fn caller_reach_limit(
+    owner: &PythonOwner,
+    reach: &super::caller_reach::CallerReach,
+) -> PythonStaticLimit {
+    let test = super::source_utils::normalized_path(&reach.test_file);
+    PythonStaticLimit {
+        kind: StaticLimitKind::PythonTransitiveReachUnresolved,
+        evidence: format!(
+            "static_limit python_transitive_reach_unresolved: `{test}` uses `{}`, whose code leads to `{}`",
+            reach.caller, owner.qualified_name
+        ),
+        missing: format!(
+            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{test}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change.",
+            owner.qualified_name, reach.caller
+        ),
+    }
+}
+
 /// A definition a module-level `if` or `try` binds, where ripr cannot show it
 /// is the one that runs (#20409). No test evidence is graded against it.
 pub(super) fn conditional_definition_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
@@ -2991,10 +3012,15 @@ pub(super) fn heuristic_only_relation_limit(
             .join(" "),
         });
     }
+    // A test that may not run (`skipif`, `xfail`) says nothing about how the
+    // tests that do run reach the dunder (#21980).
+    let mut running = related_candidates
+        .iter()
+        .filter(|candidate| super::test_activation::activation_control(candidate.test).is_none())
+        .peekable();
     if let Some(class) = dunder_method_class(owner)
-        && related_candidates
-            .iter()
-            .all(|candidate| candidate.relation == PythonRelationKind::DunderProtocol)
+        && running.peek().is_some()
+        && running.all(|candidate| candidate.relation == PythonRelationKind::DunderProtocol)
     {
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::DynamicDispatch,

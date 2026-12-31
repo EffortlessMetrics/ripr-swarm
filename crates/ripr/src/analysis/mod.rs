@@ -89,6 +89,9 @@ pub(crate) mod inventory_progress;
 pub(crate) mod latency_phase_status;
 mod probe_read_trace;
 mod probes;
+mod process_text_memo;
+pub(crate) use process_text_memo::enable_process_text_memos;
+pub(crate) use syntax::run_memo::keep_pure_products_between_runs as keep_pure_run_products_between_runs;
 pub(crate) mod repair_route;
 /// Process CPU time and peak resident memory observability (#5213). One
 /// owner for the whole `RIPR_REPO_EXPOSURE_LATENCY_TRACE` family: the
@@ -154,6 +157,7 @@ pub(crate) use diff::not_a_work_tree_message;
 pub use diff::records::{
     PathRecordError, StatusRecord, parse_git_path_records, parse_git_status_records,
 };
+pub(crate) use diff::rust_gap_qualified_owner_still_in_file_source;
 pub(crate) use diff::{
     AnalyzedRevisions, ChangedFile, HeadRefState, NoDefaultBaseStep, WorktreeCommitMatch,
     another_base_candidate, artifact_root_gitignore_entry, artifact_root_pathspec,
@@ -280,6 +284,7 @@ pub(crate) use test_grip_evidence::EVIDENCE_SEAMS_EVALUATED;
 pub(crate) use executable_tests::{
     executable_test_function_bodies, executable_test_function_names,
 };
+pub(crate) use test_grip_evidence::ChangedLineReading;
 pub(crate) use workspace::DiffOnlySource;
 pub(crate) use workspace::PathDependencyAdjacency;
 pub(crate) use workspace::SourceRoleContext;
@@ -310,6 +315,22 @@ pub(crate) fn workspace_preview_language_files(
     root: &Path,
 ) -> Vec<(language::LanguageId, PathBuf)> {
     workspace::discover_preview_language_files(root)
+}
+
+/// Whether `path` is Python, TypeScript or JavaScript code, not a test, in an
+/// enabled language.
+pub(crate) fn is_enabled_preview_code(
+    path: &Path,
+    languages: &crate::config::LanguagesConfig,
+) -> bool {
+    languages.enabled.iter().any(|&language| {
+        !matches!(
+            language,
+            language::LanguageId::Rust | language::LanguageId::Perl
+        ) && language.is_available()
+            && pipeline::language_admits_changed_path(path, language, languages)
+            && !language::is_test_support_path(path, language)
+    })
 }
 
 /// Budgeted [`workspace_preview_language_files`] that also skips hidden,
@@ -1214,7 +1235,8 @@ impl PreviewLanguageAdvisory {
 
     /// The detail of the `language_adapter_unavailable` limitation for this
     /// advisory. The review comment reads the language back out of it, so its
-    /// tests take the text from here.
+    /// tests take the text from here, and the badge tells this limitation
+    /// apart from other `language_adapter_unavailable` causes by it.
     pub(crate) fn unavailable_adapter_detail(&self) -> String {
         if self.language == "typescript" && self.javascript_file_count > 0 {
             let (adapter, files) = self.prose_names();

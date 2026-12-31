@@ -40,6 +40,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::analysis::classify::{paired_panic_guard, panic_guard_summary};
+
 /// Evidence line for a finding kept out of `reachable_unrevealed` because its
 /// related tests are proximity guesses and a production caller chain leads to
 /// a function tests call (#12900).
@@ -2319,7 +2321,32 @@ impl ClassifiedProbeEvidence {
                 assertion,
             )
         };
+        // #22209: a call that takes another exit cannot notice the changed
+        // `Err(..)`, even when both exits return the same variant.
+        let skipped_error_return = context
+            .owner_fn
+            .filter(|_| {
+                matches!(
+                    context.probe.family,
+                    ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+                )
+            })
+            .and_then(|owner| {
+                crate::analysis::classify::SkippedErrorReturn::read(
+                    owner,
+                    context.probe.location.line.checked_sub(owner.start_line)?,
+                    context.helper_chain.as_ref(),
+                )
+            });
+        let skips_changed_error = |assertion: &OracleFact| {
+            skipped_error_return
+                .as_ref()
+                .is_some_and(|skipped| skipped.skipped_by(assertion))
+        };
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if skips_changed_error(assertion) {
+                return false;
+            }
             if !range_input_may_pin(test, assertion) {
                 return false;
             }
@@ -2672,21 +2699,25 @@ impl ClassifiedProbeEvidence {
                     })
         };
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if skips_changed_error(assertion) {
+                return false;
+            }
             owner_pin_admits(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
         let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
-            [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|pin| {
-                    pin.agreeing_tuple_rule6_withholds_token(
-                        test,
-                        assertion,
-                        context.index,
-                        pin_syntax,
-                    )
-                })
+            skips_changed_error(assertion)
+                || [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|pin| {
+                        pin.agreeing_tuple_rule6_withholds_token(
+                            test,
+                            assertion,
+                            context.index,
+                            pin_syntax,
+                        )
+                    })
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
@@ -3609,6 +3640,25 @@ impl ClassifiedProbeEvidence {
                 .as_ref()
                 .unwrap_or(context.boundary_probe()),
         };
+        // #20216: `if !thr(100) { panic!(..) }` is the boundary check itself.
+        // It is read only where the comparison is the owner's one exit and
+        // one changed line, for the `return_value` finding and the predicate
+        // finding on the same line alike.
+        let panic_guard = || {
+            let mut returned = context.probe.clone();
+            returned.family = ProbeFamily::ReturnValue;
+            context.owner_sole_change.as_ref()?;
+            owner_return_pin
+                .as_ref()
+                .filter(|pin| pin.is_unconditional_boolean_tail())?;
+            paired_panic_guard(
+                &returned_comparison_view(&returned)?,
+                context.owner_fn?,
+                &test_summaries,
+                context.index,
+                pin_syntax,
+            )
+        };
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
@@ -3855,11 +3905,18 @@ impl ClassifiedProbeEvidence {
                     }),
                 context.index,
             ) {
-            StageEvidence::new(
-                StageState::Weak,
-                Confidence::Medium,
-                same_test_pairing_missing_summary(),
-            )
+            match panic_guard() {
+                Some(guard) => StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    panic_guard_summary(&guard),
+                ),
+                None => StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    same_test_pairing_missing_summary(),
+                ),
+            }
         } else {
             discriminate
         };

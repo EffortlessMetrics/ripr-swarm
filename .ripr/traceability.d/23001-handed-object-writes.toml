@@ -1,0 +1,10 @@
+# Registers the imported replacing helper proof (#23001) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/handed_object_writes_tests.rs::an_imported_helper_that_replaces_the_method_withholds_the_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/handed_object_writes_tests.rs::an_imported_helper_that_leaves_the_method_keeps_the_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/handed_object_writes.rs::apply_handed_object_writes",
+]
