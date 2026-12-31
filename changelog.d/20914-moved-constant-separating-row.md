@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a moved comparison constant is now credited from a separating test row read with each version's own value (`CAP` from 10 to 12 beside `n > CAP` to `n >= CAP`; `assert!(!over(11))` keeps `exposed` while `assert!(over(12))` alone does not) (#20914).

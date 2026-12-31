@@ -2192,8 +2192,9 @@ impl CallInputs<'_> {
             return None;
         }
         let condition = condition.trim();
-        // A ternary (or optional chain) changes precedence.
-        if condition.contains('?') {
+        // A ternary (or optional chain) changes precedence. A `?` inside a
+        // string literal (`s.includes("?")`) is neither (#22434).
+        if ts_mask_literals_and_comments(condition).contains('?') {
             return None;
         }
         if let Some(parts) = split_top_level(condition, "||") {
@@ -2546,6 +2547,18 @@ pub(crate) fn call_excludes_arm(inputs: &CallInputs<'_>, conditions: &[GuardCond
     conditions
         .iter()
         .any(|condition| inputs.evaluate(condition) == Some(!condition.want))
+}
+
+/// Whether `inputs` provably enter the arm: every needed condition is
+/// provably what the arm needs. The proof is [`call_excludes_arm`] failing the
+/// opposite of each condition, so an unreadable one proves nothing (#20478).
+pub(crate) fn call_enters_arm(inputs: &CallInputs<'_>, conditions: &[GuardCondition]) -> bool {
+    !conditions.is_empty()
+        && conditions.iter().all(|condition| {
+            let mut opposite = condition.clone();
+            opposite.want = !condition.want;
+            call_excludes_arm(inputs, std::slice::from_ref(&opposite))
+        })
 }
 
 /// #18186: the conditions under which each `return` / `throw` before the

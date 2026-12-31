@@ -25,6 +25,11 @@
 //! so a shard accepted from an earlier attempt is still exactly this run's
 //! work on this checkout. The combined receipt discloses the attempts used.
 //!
+//! With `--by-target-kind` the shards divide the workspace by kind of test target
+//! instead of by hash (`target_kind`), so no shard holds a full workspace list.
+//! The cover is then proved by program: the programs the shards built must be
+//! exactly the test targets of the retained `cargo metadata`.
+//!
 //! It then writes one combined `junit.xml` and `run-context.txt`, the files the
 //! unpartitioned step retained, so consumers of the `<artifact>-nextest-<attempt>`
 //! evidence read the same shape, plus `shards-summary.txt`. Any problem is a
@@ -45,7 +50,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+mod target_kind;
 
 // Whole-receipt budgets for the verifier. See docs/CI.md for the measured
 // workspace reports. A shell exit status has at most three digits plus LF.
@@ -66,6 +73,7 @@ struct Options {
     out: PathBuf,
     all_features: bool,
     require_native_list_supervision: bool,
+    by_target_kind: bool,
     producer_id: Option<String>,
     plan_digest: Option<String>,
 }
@@ -110,6 +118,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     let mut all_features = false;
     let mut require_native_list_supervision = false;
     let mut packed = false;
+    let mut by_target_kind = false;
     let mut iter = args.iter();
     while let Some(flag) = iter.next() {
         if flag == "--all-features" {
@@ -121,6 +130,10 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
                 return Err("duplicate --packed".into());
             }
             packed = true;
+            continue;
+        }
+        if flag == "--by-target-kind" {
+            by_target_kind = true;
             continue;
         }
         if flag == "--require-native-list-supervision" {
@@ -179,6 +192,9 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
     if require_native_list_supervision && (all_features || shards != 2) {
         return Err("native listing supervision requires the default two-shard caller".to_string());
     }
+    if by_target_kind && (packed || !require_native_list_supervision) {
+        return Err("shards by target kind require the supervised two-job caller".to_string());
+    }
     let attempt = take("attempt")?;
     if attempt.parse::<u32>().is_err() {
         return Err(format!(
@@ -196,6 +212,7 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
         out: PathBuf::from(take("out")?),
         all_features,
         require_native_list_supervision,
+        by_target_kind,
         producer_id,
         plan_digest,
     })
@@ -226,6 +243,7 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
     let mut first_dir = None;
     let mut used_attempts = BTreeSet::new();
     let singleton = singleton_shard(options);
+    let mut cover = target_kind::Cover::default();
 
     for shard in 1..=options.shards {
         let tag = format!("shard {shard}");
@@ -241,7 +259,7 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
             }
             Err(why) => {
                 problems.push(format!("{tag}: {why}"));
-                summary.push_str(&format!("{tag}: ambiguous artifact attempt\n"));
+                summary.push_str(&format!("{tag}: invalid artifact layout or attempt\n"));
                 continue;
             }
         };
@@ -281,6 +299,12 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
             union.extend(lines_of(text));
         }
 
+        let selection = if options.by_target_kind {
+            cover.read_shard(&dir, shard, &tag, &list_lines, &mut problems)
+        } else {
+            None
+        };
+
         let status = read_named(
             &dir,
             &format!("shard-{shard}.status"),
@@ -314,6 +338,7 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
                     shard,
                     &tag,
                     options.producer_id.is_some(),
+                    options.by_target_kind.then_some(selection.as_deref()),
                     &mut problems,
                 ),
                 Ok(false) => {}
@@ -348,19 +373,33 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
         ));
     }
 
-    let all_dir = first_dir.unwrap_or_else(|| {
-        options.dir.join(format!(
-            "{}-nextest-shard-1-{}",
-            options.artifact, options.attempt
-        ))
-    });
-    let all_lines: BTreeSet<String> = match read_named(
-        &all_dir,
-        "list-all.txt",
-        LIST_BYTES,
-        "full workspace list",
-        &mut problems,
-    ) {
+    // Only a selected first shard owns this list. Never turn a caller's
+    // artifact prefix into a fallback path after discovery has failed.
+    let full_list = match first_dir {
+        // By target kind the programs prove the cover, so the shards' own lists
+        // are the workspace list; a test in both is still reported below.
+        _ if options.by_target_kind => Some(
+            union
+                .iter()
+                .cloned()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
+        Some(dir) => read_named(
+            &dir,
+            "list-all.txt",
+            LIST_BYTES,
+            "full workspace list",
+            &mut problems,
+        ),
+        None => {
+            problems.push("full workspace list: list-all.txt is missing".to_string());
+            None
+        }
+    };
+    let all_lines: BTreeSet<String> = match full_list {
         Some(text) => {
             let mut lines = BTreeSet::new();
             for line in lines_of(&text) {
@@ -414,6 +453,9 @@ fn verify(options: &Options, expected_blobs: Result<Vec<String>, String>) -> Out
         ));
     }
 
+    if options.by_target_kind {
+        summary.push_str(&cover.summary());
+    }
     if !problems.is_empty() {
         summary.push_str(&format!(
             "Shard verification rejected at attempt {}. Problems: {}.\n",
@@ -456,10 +498,8 @@ fn select_shard_dir(
     };
     let prefix = format!("{}-nextest-shard-{shard}-", options.artifact);
     let mut best: Option<(PathBuf, u32)> = None;
-    let Ok(entries) = fs::read_dir(&options.dir) else {
-        return Ok(None);
-    };
-    for entry in entries.filter_map(Result::ok) {
+    for entry in artifact_entries(&options.dir)? {
+        let (entry, _) = entry?;
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
             continue;
@@ -495,23 +535,21 @@ fn select_shard_dir(
 /// The receipt supplies only discovery identity; all ordinary checks below
 /// still validate its context, status, inputs, XML and complete partition cover.
 fn singleton_shard(options: &Options) -> Result<Option<(u32, u32)>, String> {
-    let Ok(entries) = fs::read_dir(&options.dir) else {
-        return Ok(None);
-    };
+    check_download_root(&options.dir)?;
     let mut contexts = Vec::new();
     let mut named = false;
-    for entry in entries {
-        let entry = entry.map_err(|err| format!("cannot inspect artifact layout: {err}"))?;
+    for entry in artifact_entries(&options.dir)? {
+        let (entry, kind) = entry?;
         let path = entry.path();
-        if path.is_dir()
+        if kind.is_dir()
             && entry
                 .file_name()
                 .to_string_lossy()
                 .contains("-nextest-shard-")
         {
             named = true;
-        } else if path.is_dir() {
-            find_files(&path, "run-context.txt", &mut contexts);
+        } else if kind.is_dir() {
+            find_files(&path, "run-context.txt", &mut contexts)?;
         } else if entry.file_name() == "run-context.txt" {
             contexts.push(path);
         }
@@ -630,7 +668,10 @@ fn read_named(
     problems: &mut Vec<String>,
 ) -> Option<String> {
     let mut found = Vec::new();
-    find_files(dir, name, &mut found);
+    if let Err(err) = find_files(dir, name, &mut found) {
+        problems.push(format!("{tag}: cannot locate {name}: {err}"));
+        return None;
+    }
     match found.as_slice() {
         [path] => match read_receipt(path, limit) {
             Ok(text) => Some(text),
@@ -653,21 +694,77 @@ fn read_named(
     }
 }
 
-fn find_files(dir: &Path, name: &str, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        if path.is_dir() {
-            find_files(&path, name, found);
-        } else if path.file_name().and_then(|n| n.to_str()) == Some(name) {
-            found.push(path);
+/// Inspect components in lookup order, before reading through them. Rebuilding
+/// the prefix also removes trailing separators that would dereference a link.
+/// The caller supplies a stable download and a separate trusted output. These
+/// metadata checks are not atomic with later directory reads or file opens.
+fn check_download_root(dir: &Path) -> Result<(), String> {
+    let mut prefix = PathBuf::new();
+    for part in dir.components() {
+        if part == Component::ParentDir {
+            return Err("artifact directory contains `..`".into());
+        }
+        prefix.push(part);
+        if !matches!(part, Component::Prefix(_)) && !artifact_kind(&prefix)?.is_dir() {
+            return Err("artifact path component is not a directory".into());
         }
     }
+    Ok(())
 }
 
-const PARTITION_KEYS: [&str; 8] = [
+fn artifact_kind(path: &Path) -> Result<fs::FileType, String> {
+    let metadata =
+        fs::symlink_metadata(path).map_err(|err| format!("cannot inspect artifact path: {err}"))?;
+    let kind = metadata.file_type();
+    if kind.is_symlink() {
+        return Err("symlink in shard artifact path".into());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err("reparse point in shard artifact path".into());
+        }
+    }
+    if !kind.is_dir() && !kind.is_file() {
+        return Err("special file in shard artifact".into());
+    }
+    Ok(kind)
+}
+
+/// A skipped entry could hide a second receipt or a newer attempt. Require
+/// ordinary members throughout every directory we inspect, even for extras.
+fn artifact_entries(
+    dir: &Path,
+) -> Result<impl Iterator<Item = Result<(fs::DirEntry, fs::FileType), String>>, String> {
+    let entries = fs::read_dir(dir).map_err(|err| format!("cannot list shard artifact: {err}"))?;
+    Ok(entries.map(|entry| {
+        let entry = entry.map_err(|err| format!("cannot inspect artifact layout: {err}"))?;
+        let kind = artifact_kind(&entry.path())?;
+        Ok((entry, kind))
+    }))
+}
+
+fn find_files(dir: &Path, name: &str, found: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut pending = vec![dir.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in artifact_entries(&dir)? {
+            let (entry, kind) = entry?;
+            if entry.file_name() == name {
+                if !kind.is_file() {
+                    return Err(format!("{name} is a directory"));
+                }
+                found.push(entry.path());
+            } else if kind.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+const PARTITION_KEYS: [&str; 9] = [
     "repository=",
     "checkout_sha=",
     "run_id=",
@@ -675,6 +772,7 @@ const PARTITION_KEYS: [&str; 8] = [
     "profile=",
     "shard=",
     "command=",
+    "test_targets=",
     "nextest_exit=",
 ];
 
@@ -849,7 +947,9 @@ fn check_context(
     {
         problems.push(format!("{tag}: missing or foreign producer_sha256"));
     }
-    let command = if options.all_features {
+    let command = if options.by_target_kind {
+        "cargo nextest run --workspace --profile ci".to_string()
+    } else if options.all_features {
         format!(
             "cargo nextest run --workspace --all-features --profile ci --partition hash:{shard}/{}",
             options.shards
@@ -860,7 +960,7 @@ fn check_context(
             options.shards
         )
     };
-    let expected = [
+    let mut expected = vec![
         ("repository", options.repository.clone()),
         ("checkout_sha", options.sha.clone()),
         ("run_id", options.run_id.clone()),
@@ -870,6 +970,13 @@ fn check_context(
         ("command", command),
         ("nextest_exit", "0".to_string()),
     ];
+    if options.by_target_kind {
+        expected.push(("test_targets", target_kind::name(shard).to_string()));
+    } else if values.contains_key("test_targets") {
+        problems.push(format!(
+            "{tag}: run-context names test_targets in a hash partition"
+        ));
+    }
     for (key, want) in expected {
         match values.get(key).copied() {
             Some(got) if got == want => {}
@@ -1121,6 +1228,7 @@ fn native_argv(
     phase: &str,
     shard: u32,
     packed: bool,
+    targets: Option<&[String]>,
 ) -> Result<(Vec<String>, String), String> {
     if text.len() > NATIVE_ARGV_BYTES || !text.ends_with('\0') {
         return Err("native argv is oversized or lacks its terminal NUL".to_string());
@@ -1151,9 +1259,10 @@ fn native_argv(
         );
     } else {
         expected.push("--workspace".to_string());
+        expected.extend_from_slice(targets.unwrap_or_default());
     }
     expected.extend(["--profile", "ci"].map(str::to_string));
-    if phase != "full" {
+    if phase != "full" && targets.is_none() {
         expected.extend(["--partition".to_string(), format!("hash:{shard}/2")]);
     }
     if packed {
@@ -1163,7 +1272,16 @@ fn native_argv(
         ]);
     }
     if phase != "run" {
-        expected.extend(["--color", "never", "--message-format", "oneline"].map(str::to_string));
+        expected.extend(["--color", "never"].map(str::to_string));
+        expected.extend(
+            if phase == "binaries" {
+                &["--list-type", "binaries-only", "--message-format", "json"][..]
+            } else {
+                &["--message-format", "oneline"][..]
+            }
+            .iter()
+            .map(|argument| argument.to_string()),
+        );
     }
     if actual != expected {
         return Err(format!(
@@ -1179,6 +1297,9 @@ fn check_native_list_evidence(
     shard: u32,
     tag: &str,
     packed: bool,
+    // By target kind: the arguments recomputed from the retained metadata, or
+    // `Some(None)` when that metadata was refused and nothing can match.
+    by_kind: Option<Option<&[String]>>,
     problems: &mut Vec<String>,
 ) {
     if let Some(config) = read_named(
@@ -1194,7 +1315,13 @@ fn check_native_list_evidence(
         ));
     }
     let mut config_path = None;
-    for phase in ["partition", "full", "run"] {
+    let targets = by_kind.map(Option::unwrap_or_default);
+    let phases = if by_kind.is_some() {
+        ["binaries", "tests", "run"]
+    } else {
+        ["partition", "full", "run"]
+    };
+    for phase in phases {
         if phase == "full" && shard != 1 {
             continue;
         }
@@ -1202,7 +1329,7 @@ fn check_native_list_evidence(
         let Some(text) = read_named(dir, &name, NATIVE_ARGV_BYTES, tag, problems) else {
             continue;
         };
-        match native_argv(&text, phase, shard, packed) {
+        match native_argv(&text, phase, shard, packed, targets) {
             Ok((_, path)) => {
                 if config_path
                     .as_ref()
@@ -1412,14 +1539,19 @@ fn combined_context(first: &str, options: &Options, used_attempts: &BTreeSet<u32
     let mut out = format!(
         "repository={}\ncheckout_sha={}\nrun_id={}\nrun_attempt={}\nprofile=ci\n\
          shards={}/{} verified\ncommand=cargo nextest run --workspace{features} --profile ci \
-         (as {} partitions)\n",
+         (as {} {})\n",
         options.repository,
         options.sha,
         options.run_id,
         options.attempt,
         options.shards,
         options.shards,
-        options.shards
+        options.shards,
+        if options.by_target_kind {
+            "target kinds"
+        } else {
+            "partitions"
+        }
     );
     if used_attempts.len() > 1
         || used_attempts
@@ -1437,6 +1569,13 @@ fn combined_context(first: &str, options: &Options, used_attempts: &BTreeSet<u32
     out
 }
 
+// The OS temp prefix may itself be an alias (for example /var on macOS).
+// Resolve only the test harness's own parent, never a supplied artifact path.
+#[cfg(test)]
+fn fixture_input(root: &Path) -> PathBuf {
+    root.canonicalize().as_deref().unwrap_or(root).join("in")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1450,7 +1589,7 @@ mod tests {
 
     fn options_attempt(dir: &Path, shards: u32, attempt: &str) -> Options {
         Options {
-            dir: dir.join("in"),
+            dir: fixture_input(dir),
             artifact: "art".to_string(),
             attempt: attempt.to_string(),
             repository: "o/r".to_string(),
@@ -1460,6 +1599,7 @@ mod tests {
             out: dir.join("out"),
             all_features: false,
             require_native_list_supervision: false,
+            by_target_kind: false,
             producer_id: None,
             plan_digest: None,
         }
@@ -1951,7 +2091,9 @@ mod tests {
     #[test]
     fn a_rejected_run_clears_the_previous_accepted_receipts() -> Result<(), String> {
         let _cwd_guard = crate::acquire_test_cwd_read_guard();
-        let root = crate::tests::temp_dir("verify-shards-supersede");
+        let root = crate::tests::temp_dir("verify-shards-supersede")
+            .canonicalize()
+            .map_err(|err| err.to_string())?;
         lay_out(&root, false)?;
         let sha = crate::run::run_output_owned_in(
             "git",

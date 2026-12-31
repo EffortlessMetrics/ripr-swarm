@@ -451,6 +451,14 @@ fn render_agent_seam_packets_json_with_root(
             Some((workflow_snapshot_verify_command_for(root), root))
         }
     };
+    // Only root-bound packets may read the workspace to spell a manifest path;
+    // portable packets stay independent of the renderer's working directory.
+    let command_root: Option<&Path> = match context {
+        PacketCommandContext::Standalone { root } | PacketCommandContext::Prepared { root, .. } => {
+            Some(Path::new(root))
+        }
+        PacketCommandContext::Portable => None,
+    };
     out.push_str("  \"packets\": [");
     for (idx, entry) in rendered.iter().enumerate() {
         if idx == 0 {
@@ -465,6 +473,7 @@ fn render_agent_seam_packets_json_with_root(
                 .as_ref()
                 .map(|(command, root)| (command.as_str(), Path::new(*root))),
             repair_start_gate,
+            command_root,
         );
         if idx + 1 != rendered.len() {
             out.push_str(",\n");
@@ -1906,16 +1915,26 @@ fn non_empty(value: &str) -> Option<String> {
     (!value.trim().is_empty()).then(|| value.to_string())
 }
 
-/// Whether the repair adds a Python test beside the route's related test and
-/// leaves that one as it is (#22006).
+/// Whether the repair adds a Python test beside the one the route names and
+/// leaves that one as it is (#22006, #21206).
 fn adds_python_test_beside_related(record: &GapRecord) -> bool {
-    record.language == "python"
-        && record
-            .projection_eligibility
-            .get("agent_packet")
-            .is_some_and(|projection| {
-                projection.reason == crate::output::gap_decision_ledger::PYTHON_NEW_ERROR_TEST
-            })
+    use crate::output::gap_decision_ledger::PYTHON_NEW_ERROR_TEST;
+    agent_packet_reason(record) == Some(PYTHON_NEW_ERROR_TEST) || adds_first_python_test(record)
+}
+
+/// Whether the repair adds the first test of a new Python function (#21206).
+/// The test the route names then tests another function of the module.
+fn adds_first_python_test(record: &GapRecord) -> bool {
+    agent_packet_reason(record)
+        == Some(crate::output::gap_decision_ledger::PYTHON_NEW_FUNCTION_TEST)
+}
+
+fn agent_packet_reason(record: &GapRecord) -> Option<&str> {
+    record
+        .projection_eligibility
+        .get("agent_packet")
+        .filter(|_| record.language == "python")
+        .map(|projection| projection.reason.as_str())
 }
 
 fn uses_rust_test_insertion(record: &GapRecord, allowed: &[String]) -> bool {
@@ -2326,6 +2345,10 @@ fn gap_record_packet_context(
                     "Related test anchor (leave unchanged): `{related_test}`."
                 ));
             }
+        } else if adds_first_python_test(record) {
+            context.push(format!(
+                "Put the new test beside `{related_test}`, which tests another function (leave unchanged)."
+            ));
         } else if adds_python_test_beside_related(record) {
             context.push(format!(
                 "Related test anchor (leave unchanged): `{related_test}`."
@@ -2676,6 +2699,7 @@ fn push_packet_json(
     causal_projection: Option<&CausalDeltaArtifact>,
     verify: Option<(&str, &Path)>,
     repair_start_gate: crate::output::evidence_record::RepairStartVeto<'_>,
+    command_root: Option<&Path>,
 ) {
     let seam = &entry.seam;
     let evidence = &entry.evidence;
@@ -2818,13 +2842,23 @@ fn push_packet_json(
     }
     out.push_str("],\n");
 
-    // The `cargo test` filter for the test this packet asks for. Only
-    // actionable packets name a test at all, and the named test does not
-    // exist yet, so the status string travels with the command.
+    // The `cargo test` command for the test this packet asks for, bound to its
+    // owning package manifest when this packet is bound to a selected root so
+    // a workspace root run selects that package. Only actionable packets name
+    // a test at all, and the named test does not exist yet, so the status string
+    // travels with the command.
     if task_for(entry) == TASK_WRITE_TARGETED_TEST {
+        let command = match command_root {
+            Some(root) => crate::app::test_stub::suggested_new_test_run_command(
+                root,
+                recommended.file.as_str(),
+                recommended.name.as_str(),
+            ),
+            None => format!("cargo test {}", shell_arg(recommended.name.as_str())),
+        };
         out.push_str(&format!(
-            "      \"suggested_test_command\": \"cargo test {}\",\n",
-            json_escape(&shell_arg(recommended.name.as_str()))
+            "      \"suggested_test_command\": \"{}\",\n",
+            json_escape(&command)
         ));
         out.push_str(&format!(
             "      \"suggested_test_command_status\": \"{}\",\n",

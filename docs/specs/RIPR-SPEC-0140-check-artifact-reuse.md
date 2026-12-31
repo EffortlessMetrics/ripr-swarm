@@ -193,10 +193,12 @@ The artifact embeds an input identity computed at check time:
   (`analysis.mode`, `analysis.include_unchanged_tests`,
   `analysis.base_ref` (via the diff source base), `languages.enabled`)
   are marked as captured, not hashed twice;
-- `analyzer_version` (the writing binary's build identity: its version plus
-  its commit, or a digest of its sources for a dirty or commit-less build,
-  so another build of the same version is refused) and the envelope
-  `schema_version`.
+- `analyzer_version` and the envelope `schema_version`. The writer records the
+  package version and clean commit, or a source digest for dirty or commit-less
+  builds. Without a digest these builds use a process-specific identity.
+  The identity also binds the writer's compiled language features and the
+  availability reported by the linked `ripr-contract`. A change to either or
+  an older artifact missing the linked component requires a fresh check.
 
 The CLI has no diagnostic-profile surface today (that concept is LSP-only,
 `lsp/input_identity.rs`); `mode` is the analysis-effort profile the CLI

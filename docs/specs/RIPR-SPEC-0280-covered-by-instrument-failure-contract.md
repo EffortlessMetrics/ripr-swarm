@@ -462,9 +462,12 @@ When the smallest readable memory bound (Rule 8) is below 24 GiB,
 `RIPR_PRECOMMIT_WHOLE_CLIPPY` is not set, and the impact plan lints `ripr` as
 a package, local `precommit` replaces `clippy -p ripr --all-targets` with:
 
-1. `clippy -p ripr --lib --bins --examples --test '*'` and
-   `clippy -p ripr --bins --profile test`, which are every unit of the
-   package except the lib-test unit;
+1. `clippy -p ripr --lib --bins --examples` with one literal `--test NAME`
+   per enabled integration target from Cargo metadata, followed by
+   `clippy -p ripr --bins --profile test`. This includes suites and
+   standalone tests. Suite members declared with `test = false` remain
+   available by name. A wildcard would select them again as separate
+   programs, and `--tests` would also select the whole lib-test unit.
 2. `clippy -p ripr --lib --profile test --message-format=json` once per area
    group, each pass skipping the other groups' areas through Clippy's own
    `--cfg` arguments. The gated areas are split into four groups of similar
@@ -524,10 +527,12 @@ when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` or
 a file under `crates/ripr/src` sets `ripr_lib_test_skip` in any form other
 than the one-line file gate (it could leave a file out unseen), when
 `RIPR_PRECOMMIT_WHOLE_CLIPPY` is set to anything but `0`, when the `ripr`
-package has a target
-the two calls of step 1 do not match exactly (a bench, an example built as a
-test, a binary or library without unit tests, no integration test, a target
-of two kinds), when fewer than two groups exist, for a plan that widens to
+package has a target the two calls of step 1 do not cover (a bench, a
+test or example with `bench = true`, an example built as a test, a binary
+or library without unit tests, a target with required features or multiple
+kinds), when the library, binaries or enabled integration tests are absent,
+when the manifest and metadata disagree on integration tests or a name
+cannot be passed literally, when fewer than two groups exist, for a plan that widens to
 workspace Clippy, and for every other package. Hosted lint is unchanged.
 
 The set-aside rule rests on how rustc reports the three lints; three reviews

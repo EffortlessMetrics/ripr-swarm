@@ -47,9 +47,9 @@ use super::{
     COLLECT_REPAIR_PACKET_COMMAND, COLLECT_TOP_LIMITATION_COMMAND,
     COLLECT_WORKSPACE_STATUS_COMMAND, COPY_AFTER_SNAPSHOT_COMMAND, COPY_AGENT_BRIEF_COMMAND,
     COPY_AGENT_PACKET_COMMAND, COPY_AGENT_RECEIPT_COMMAND, COPY_AGENT_REPAIR_COMMAND,
-    COPY_AGENT_VERIFY_COMMAND, COPY_CONTEXT_COMMAND, COPY_SUGGESTED_ASSERTION_COMMAND,
-    COPY_TARGETED_TEST_BRIEF_COMMAND, HOVER_TEXT, OPEN_RELATED_TEST_COMMAND, REFRESH_COMMAND,
-    SHOW_RELATED_TEST_COMMAND, build_service,
+    COPY_AGENT_VERIFY_COMMAND, COPY_BEFORE_SNAPSHOT_COMMAND, COPY_CONTEXT_COMMAND,
+    COPY_SUGGESTED_ASSERTION_COMMAND, COPY_TARGETED_TEST_BRIEF_COMMAND, HOVER_TEXT,
+    OPEN_RELATED_TEST_COMMAND, REFRESH_COMMAND, SHOW_RELATED_TEST_COMMAND, build_service,
 };
 use crate::analysis::cancellation::AnalysisCancellationToken;
 use crate::analysis::is_test_surface_path;
@@ -162,8 +162,8 @@ fn initialize_result_exposes_existing_lsp_capabilities() -> Result<(), String> {
 
 #[test]
 fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
-    let root =
-        std::env::temp_dir().join(format!("ripr-workspace-input-watch-{}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-workspace-input-watch-{}", std::process::id()));
     let root = root.as_path();
     assert!(workspace_input_path_is_relevant(
         root,
@@ -188,7 +188,7 @@ fn workspace_input_watch_requires_contained_cargo_manifest_or_lockfile() {
 #[cfg(windows)]
 #[test]
 fn workspace_input_watch_uses_case_insensitive_windows_containment() {
-    let root = std::env::temp_dir().join(format!(
+    let root = crate::testing::fixture_temp_dir().join(format!(
         "ripr-workspace-input-watch-case-{}",
         std::process::id()
     ));
@@ -1177,6 +1177,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     };
 
     // Build snapshot satisfying is_consistent().
@@ -1231,6 +1232,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -3131,7 +3133,7 @@ fn discriminator_witness_stays_aligned_across_lsp_surfaces() -> Result<(), Strin
         let CodeActionOrCommand::CodeAction(action) = action else {
             return None;
         };
-        if action.title != "Inspect finding: copy context packet" {
+        if action.title != "Inspect finding: copy details as JSON" {
             return None;
         }
         action
@@ -3571,7 +3573,7 @@ fn hover_for_position_returns_none_when_no_diagnostic_matches() -> Result<(), St
 /// listing each one pushed the rest of the hover out of view.
 #[test]
 fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), String> {
-    let hover_text = |count: usize| -> Result<String, String> {
+    let hover_text_matched = |count: usize, matched: Option<usize>| -> Result<String, String> {
         let mut finding = sample_finding();
         finding.related_tests = (0..count)
             .map(|index| RelatedTest {
@@ -3588,6 +3590,7 @@ fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), St
                 role: crate::domain::RelatedTestRole::Contributing,
             })
             .collect();
+        finding.related_tests_matched_total = matched;
         let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
         let uri = test_uri("file:///workspace/src/pricing.rs")?;
         let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
@@ -3609,6 +3612,7 @@ fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), St
             _ => Err("expected markup hover".to_string()),
         }
     };
+    let hover_text = |count: usize| hover_text_matched(count, None);
     let rows = |text: &str| text.matches("`tests/pricing.rs:").count();
 
     let five = hover_text(5)?;
@@ -3626,6 +3630,15 @@ fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), St
     assert!(
         many.contains("- 60 more related tests; `ripr explain`"),
         "{many}"
+    );
+
+    // A Rust finding keeps 8 of its 40 matched tests, so `explain` cannot list
+    // them all either.
+    let dropped = hover_text_matched(8, Some(40))?;
+    assert!(
+        dropped.contains("- 35 more related tests not shown")
+            && !dropped.contains("lists them all"),
+        "{dropped}"
     );
     Ok(())
 }
@@ -4436,7 +4449,7 @@ fn code_action_response_keeps_current_commands() -> Result<(), String> {
         titles_kinds_and_commands,
         vec![
             (
-                "Inspect finding: copy context packet",
+                "Inspect finding: copy details as JSON",
                 "quickfix.ripr.inspect",
                 "Inspect finding: copy context",
                 COPY_CONTEXT_COMMAND,
@@ -5647,6 +5660,7 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
             COPY_AGENT_REPAIR_COMMAND,
             COPY_AGENT_PACKET_COMMAND,
             COPY_AGENT_BRIEF_COMMAND,
+            COPY_BEFORE_SNAPSHOT_COMMAND,
             COPY_AFTER_SNAPSHOT_COMMAND,
             COPY_AGENT_VERIFY_COMMAND,
             COPY_AGENT_RECEIPT_COMMAND,
@@ -5724,10 +5738,21 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
     );
     assert_eq!(
         commands[5].0,
-        "Verify after test: copy after-snapshot command"
+        "Before adding the test: copy before-snapshot command"
     );
     assert_eq!(
         commands[5].2[0]["command"],
+        format!(
+            "ripr pilot --root {} --mode draft",
+            crate::agent::loop_commands::shell_arg(&command_root)
+        )
+    );
+    assert_eq!(
+        commands[6].0,
+        "Verify after test: copy after-snapshot command"
+    );
+    assert_eq!(
+        commands[6].2[0]["command"],
         crate::agent::loop_commands::check_repo_exposure_command(
             &command_root,
             "draft",
@@ -5735,17 +5760,17 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
         )
         .as_str()
     );
-    assert_eq!(commands[6].0, "Verify after test: copy verify command");
+    assert_eq!(commands[7].0, "Verify after test: copy verify command");
     assert_eq!(
-        commands[6].2[0]["command"],
+        commands[7].2[0]["command"],
         format!(
             "ripr agent verify --root {} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
             crate::agent::loop_commands::shell_arg(&command_root)
         )
     );
-    assert_eq!(commands[7].0, "Review result: copy receipt command");
+    assert_eq!(commands[8].0, "Review result: copy receipt command");
     assert_eq!(
-        commands[7].2[0]["command"],
+        commands[8].2[0]["command"],
         format!(
             "ripr agent receipt --root {} --verify-json target/ripr/agent/agent-verify.json --seam-id {} --json --out target/ripr/agent/agent-receipt.json",
             crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
@@ -5755,22 +5780,25 @@ fn seam_code_actions_surface_packet_assertion_related_test_and_refresh() -> Resu
         )
     );
     assert_eq!(
-        commands[8].0,
+        commands[9].0,
         "Write targeted test: copy suggested assertion"
     );
     assert!(
-        commands[8].2[0]["assertion"]
+        commands[9].2[0]["assertion"]
             .as_str()
             .is_some_and(|value| value.contains("assert_eq!(discounted_total")),
         "expected assertion argument, got {:?}",
-        commands[8].2
+        commands[9].2
     );
-    assert_eq!(commands[9].0, "Write targeted test: open best related test");
     assert_eq!(
-        commands[9].2[0]["uri"],
+        commands[10].0,
+        "Write targeted test: open best related test"
+    );
+    assert_eq!(
+        commands[10].2[0]["uri"],
         "file:///workspace/tests/pricing.rs"
     );
-    assert_eq!(commands[9].2[0]["line"], 12);
+    assert_eq!(commands[10].2[0]["line"], 12);
     Ok(())
 }
 
@@ -6529,6 +6557,7 @@ fn repair_start_is_offered_only_for_a_seam_past_the_repair_packet_flip() -> Resu
                 COPY_AGENT_REPAIR_COMMAND,
                 COPY_AGENT_PACKET_COMMAND,
                 COPY_AGENT_BRIEF_COMMAND,
+                COPY_BEFORE_SNAPSHOT_COMMAND,
                 COPY_AFTER_SNAPSHOT_COMMAND,
                 COPY_AGENT_VERIFY_COMMAND,
                 COPY_AGENT_RECEIPT_COMMAND,
@@ -9722,6 +9751,12 @@ fn agent_loop_command_payloads_stay_root_anchored_for_platform_roots() -> Result
             ),
         ),
         (
+            COPY_BEFORE_SNAPSHOT_COMMAND,
+            "before_snapshot",
+            "target/ripr/pilot/repo-exposure.json",
+            format!("ripr pilot --root {root} --mode ready"),
+        ),
+        (
             COPY_AFTER_SNAPSHOT_COMMAND,
             "after_snapshot",
             "target/ripr/pilot/after.repo-exposure.json",
@@ -9872,21 +9907,22 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
             "Start repair: copy repair command",
             "Agent handoff: copy packet command",
             "Agent handoff: copy brief command",
+            "Before adding the test: copy before-snapshot command",
             "Verify after test: copy after-snapshot command",
             "Verify after test: copy verify command",
             "Review result: copy receipt command",
             "Write targeted test: copy suggested assertion",
             "Write targeted test: open best related test",
-            "Inspect finding: copy context packet",
+            "Inspect finding: copy details as JSON",
             "Refresh Analysis - Saved Workspace Check",
         ]
     );
     assert_eq!(commands[0].2[0]["seam_id"], seam.seam.id().as_str());
     assert_eq!(
-        commands[10].2[0]["finding_id"],
+        commands[11].2[0]["finding_id"],
         "probe:pricing:88:predicate"
     );
-    assert_eq!(commands[10].2[0]["probe_id"], "probe:pricing:88:predicate");
+    assert_eq!(commands[11].2[0]["probe_id"], "probe:pricing:88:predicate");
     Ok(())
 }
 
@@ -9938,7 +9974,7 @@ fn snapshot_without_spot_inventory_lists_an_inert_start_naming_the_blocker() -> 
     assert_disabled_action_invariants(start)?;
     assert!(
         literals.iter().any(
-            |action| action.title == "Inspect finding: copy context packet"
+            |action| action.title == "Inspect finding: copy details as JSON"
                 && action.command.is_some()
         ),
         "the context packet stays enabled: {literals:?}"
@@ -10489,6 +10525,7 @@ fn seam_code_actions_omit_assertion_and_related_test_when_evidence_is_missing() 
             COPY_CONTEXT_COMMAND,
             COPY_AGENT_PACKET_COMMAND,
             COPY_AGENT_BRIEF_COMMAND,
+            COPY_BEFORE_SNAPSHOT_COMMAND,
             COPY_AFTER_SNAPSHOT_COMMAND,
             COPY_AGENT_VERIFY_COMMAND,
             COPY_AGENT_RECEIPT_COMMAND,
@@ -10497,7 +10534,7 @@ fn seam_code_actions_omit_assertion_and_related_test_when_evidence_is_missing() 
     );
     assert_eq!(commands[0].0, "Inspect Test Gap - Copy Context");
     assert_eq!(commands[1].0, "Agent handoff: copy packet command");
-    assert_eq!(commands[5].0, "Review result: copy receipt command");
+    assert_eq!(commands[6].0, "Review result: copy receipt command");
     Ok(())
 }
 
@@ -11136,6 +11173,41 @@ fn diagnostic_for_finding_attaches_related_test_information() -> Result<(), Stri
     assert_eq!(
         related[0].message,
         "Fix site: related test `discount_boundary_is_exact` has strong exact value oracle: assert_eq!(total, expected)"
+    );
+    Ok(())
+}
+
+/// The test to fix is one row: listing it again as an examined test showed the
+/// same location twice, once as strong and once as unconfirmed.
+#[test]
+fn related_information_lists_the_fix_site_once_with_its_miss_reason() -> Result<(), String> {
+    let mut finding = sample_finding();
+    let test = |name: &str, line| RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/pricing.rs"),
+        line,
+        oracle: Some("assert_eq!(total, expected)".to_string()),
+        oracle_kind: OracleKind::ExactValue,
+        oracle_strength: OracleStrength::Strong,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: Some(crate::domain::RelatedTestMiss::AssertionNotObserving),
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    };
+    finding.related_tests = vec![test("selected", 12), test("other", 30)];
+    let messages = diagnostic_for_finding(Path::new("/workspace"), &finding)
+        .related_information
+        .ok_or("expected related diagnostic information")?
+        .into_iter()
+        .map(|row| row.message)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            "Fix site: related test `selected` has strong exact value oracle: assert_eq!(total, expected); misses: asserts, but not on the changed value",
+            "Related test `other` misses: asserts, but not on the changed value",
+        ]
     );
     Ok(())
 }
@@ -12203,6 +12275,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -18172,6 +18245,7 @@ fn sample_analysis_snapshot(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -18431,7 +18505,8 @@ pub(crate) fn unique_lsp_test_root(name: &str) -> Result<TempLspRoot, String> {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-{name}-{}-{stamp}", std::process::id()));
     std::fs::create_dir_all(&root).map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(TempLspRoot { path: root })
 }
@@ -19172,6 +19247,7 @@ pub(super) fn sample_finding() -> Finding {
         superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
+        base_file: None,
     }
 }
 
@@ -19575,6 +19651,64 @@ fn javascript_preview_diagnostic_strips_the_typescript_producer_prefix() {
         "{}",
         diagnostic.message
     );
+}
+
+/// A Problems row ends after about 80 characters. The check the step asks for
+/// must be inside them, not after the generic action.
+#[test]
+fn preview_diagnostic_leads_with_the_missing_check() {
+    let mut finding = sample_finding();
+    finding.language = Some(LanguageId::TypeScript);
+    finding.language_status = Some(LanguageStatus::Preview);
+    finding.recommended_next_step = Some(
+        "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `newOptions.storage == storage`; no actionable repair packet is emitted yet.".to_string(),
+    );
+    let message = diagnostic_for_finding(Path::new("/workspace"), &finding).message;
+    assert!(
+        message.starts_with(
+            "TypeScript preview (advisory): missing check `newOptions.storage == storage`: add or strengthen a focused assertion; no actionable repair packet"
+        ),
+        "{message}"
+    );
+}
+
+/// The check quotes source text: a template literal in it keeps its backticks.
+#[test]
+fn preview_diagnostic_keeps_a_template_literal_in_the_missing_check() {
+    for (step, expected) in [
+        (
+            "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == `${k}-x``; no actionable repair packet is emitted yet.",
+            "TypeScript preview (advisory): missing check `return value == `${k}-x``: add or strengthen a focused assertion; no actionable repair packet is emitted yet.",
+        ),
+        (
+            "TypeScript preview advisory: strengthen the existing related test for the missing check `label == `big` + k`.",
+            "TypeScript preview (advisory): missing check `label == `big` + k`: strengthen the existing related test.",
+        ),
+        // The quoted source holds a backtick before `;` and before `. `.
+        (
+            "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching \"Use `n`. It must be `>= 0`; stop\"`.",
+            "Python preview (advisory): missing check `raises ValueError matching \"Use `n`. It must be `>= 0`; stop\"`: strengthen the existing related test with an exception assertion.",
+        ),
+        (
+            "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching \"stop`; no actionable repair packet here\"`.",
+            "Python preview (advisory): missing check `raises ValueError matching \"stop`; no actionable repair packet here\"`: strengthen the existing related test with an exception assertion.",
+        ),
+        (
+            "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == \"z`; w`. q\" + k`; no actionable repair packet is emitted yet.",
+            "TypeScript preview (advisory): missing check `return value == \"z`; w`. q\" + k`: add or strengthen a focused assertion; no actionable repair packet is emitted yet.",
+        ),
+    ] {
+        let mut finding = sample_finding();
+        finding.language = Some(if step.starts_with("Python") {
+            LanguageId::Python
+        } else {
+            LanguageId::TypeScript
+        });
+        finding.language_status = Some(LanguageStatus::Preview);
+        finding.recommended_next_step = Some(step.to_string());
+        let message = diagnostic_for_finding(Path::new("/workspace"), &finding).message;
+        assert!(message.starts_with(expected), "{message}");
+    }
 }
 
 #[test]
@@ -20189,7 +20323,10 @@ fn preview_finding_code_actions_stay_bounded_to_context_and_refresh() -> Result<
             .map(|(title, command, _)| (title.as_str(), command.as_str()))
             .collect::<Vec<_>>(),
         vec![
-            ("Inspect finding: copy context packet", COPY_CONTEXT_COMMAND),
+            (
+                "Inspect finding: copy details as JSON",
+                COPY_CONTEXT_COMMAND
+            ),
             ("Refresh Analysis - Saved Workspace Check", REFRESH_COMMAND),
         ],
         "preview findings must not expose seam repair, related-test, verify, or receipt actions without validated seam/gap evidence"
@@ -20224,7 +20361,10 @@ fn typescript_preview_code_action_copies_actionability_without_repair_packet() -
             .map(|(title, command, _)| (title.as_str(), command.as_str()))
             .collect::<Vec<_>>(),
         vec![
-            ("Inspect finding: copy context packet", COPY_CONTEXT_COMMAND),
+            (
+                "Inspect finding: copy details as JSON",
+                COPY_CONTEXT_COMMAND
+            ),
             ("Refresh Analysis - Saved Workspace Check", REFRESH_COMMAND),
         ],
         "incomplete TypeScript preview actionability must not expose repair-packet, verify, receipt, or edit actions"
@@ -20706,6 +20846,13 @@ fn execute_command_collect_evidence_context_returns_editor_packet_for_known_seam
         );
         // Issue #3872: pasted redirect targets anchor at the resolved
         // --root (the anchor math itself is pinned in loop_commands tests).
+        assert_eq!(
+            packet["before_snapshot_command"],
+            format!(
+                "ripr pilot --root {} --mode draft",
+                crate::agent::loop_commands::shell_arg(&command_root)
+            )
+        );
         assert_eq!(
             packet["after_snapshot_command"],
             crate::agent::loop_commands::check_repo_exposure_command(
@@ -24788,7 +24935,8 @@ fn receipt_status_temp_root() -> Result<PathBuf, String> {
         .as_nanos();
     let seq = RECEIPT_STATUS_TEMP_ROOT_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let root = std::env::temp_dir().join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
+    let root = crate::testing::fixture_temp_dir()
+        .join(format!("ripr-lsp-receipt-status-{pid}-{stamp}-{seq}"));
     std::fs::create_dir_all(root.join("target/ripr/reports"))
         .map_err(|err| format!("create temp root failed: {err}"))?;
     Ok(root)
@@ -26592,6 +26740,7 @@ fn quarantine_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -27275,7 +27424,7 @@ async fn hover_without_evidence_routes_an_unanalyzed_file_to_refresh() -> Result
         other => return Err(format!("expected a markdown hover, got {other:?}")),
     };
     if !text.contains("is not on disk")
-        || !text.contains("save it, then refresh (`ripr.refresh`)")
+        || !text.contains("save it, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)")
         || text.contains("save the file to refresh")
         || text.contains("in this session")
     {
@@ -27637,6 +27786,7 @@ fn partition_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -28005,6 +28155,7 @@ fn disabled_language_workspace_diagnostics(
         owner_opt_out_findings: 0,
         unavailable_adapter,
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -28420,6 +28571,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
             },
         ]),
         untracked_routed_paths: Vec::new(),
+        open_untracked_paths: Default::default(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
         start_here: None,
@@ -30632,7 +30784,7 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
             // #21109: the bounded detail can lose its remedy, so the marker
             // names the step that works in this repository.
             || !failed_message.contains("`ripr.baseRef`")
-            || !failed_message.contains("Then save a file or run `ripr.refresh`")
+            || !failed_message.contains("Then save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`)")
             || failed_message.contains("has not analyzed this workspace yet")
         {
             return Err(format!(
@@ -37036,7 +37188,7 @@ fn show_related_test_params_are_fail_closed() -> Result<(), String> {
         ),
         "no `input_identity`",
     )?;
-    let outside = file_uri_for_path(&std::env::temp_dir().join("elsewhere.rs"))?;
+    let outside = file_uri_for_path(&crate::testing::fixture_temp_dir().join("elsewhere.rs"))?;
     refused(
         show_related_test_params(
             &target(outside.as_str(), 2, &identity),
@@ -39180,7 +39332,7 @@ fn hover_names_a_head_only_arm_result() -> Result<(), String> {
 
 #[test]
 fn non_file_document_keeps_save_then_refresh_outside_a_root() {
-    let root = std::env::temp_dir().join("ripr-15462-root");
+    let root = crate::testing::fixture_temp_dir().join("ripr-15462-root");
     let untitled = Path::new("untitled:Untitled-1");
     assert_eq!(
         disclosed_staleness_reason(
@@ -39190,7 +39342,9 @@ fn non_file_document_keeps_save_then_refresh_outside_a_root() {
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent,
     );
-    let outside = std::env::temp_dir().join("ripr-15462-other").join("lib.rs");
+    let outside = crate::testing::fixture_temp_dir()
+        .join("ripr-15462-other")
+        .join("lib.rs");
     assert_eq!(
         disclosed_staleness_reason(
             Some(&root),
@@ -39313,4 +39467,166 @@ fn typescript_repair_instructions_follow_the_producer_packet_readiness() -> Resu
         );
     }
     Ok(())
+}
+
+/// #21064: the Python instructions action follows `ripr check`'s own start
+/// decision. The control finding carries a repair card in check JSON, but the
+/// shared validator refuses its record, so the editor offers nothing.
+#[test]
+#[cfg(feature = "lang-python")]
+fn python_repair_instructions_follow_the_shared_validator() -> Result<(), String> {
+    for (fixture_name, startable) in [
+        ("python_boundary_gap", true),
+        ("python_adversarial_dict_field_sibling_key", false),
+    ] {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures")
+            .join(fixture_name);
+        let root = unique_lsp_test_root(fixture_name)?;
+        copy_fixture_tree(&fixture.join("input"), root.path())?;
+        let patch = fixture.join("diff.patch");
+        let patch = patch.to_str().ok_or("fixture patch path is not UTF-8")?;
+        run_lsp_scope_git(root.path(), &["init", "-q"])?;
+        run_lsp_scope_git(root.path(), &["apply", "-R", patch])?;
+        run_lsp_scope_git(root.path(), &["add", "-A"])?;
+        run_lsp_scope_git(
+            root.path(),
+            &[
+                "-c",
+                "user.email=ripr-test@example.com",
+                "-c",
+                "user.name=ripr-test",
+                "-c",
+                "commit.gpgSign=false",
+                "commit",
+                "-qm",
+                "fixture baseline",
+            ],
+        )?;
+        run_lsp_scope_git(root.path(), &["apply", patch])?;
+
+        let config = boundary_gap_lsp_config(crate::config::load_for_root(root.path())?);
+        let diagnostics = workspace_diagnostics_with_config(root.path(), &config, true)?;
+        let (batch, diagnostic) = diagnostics
+            .batches
+            .iter()
+            .flat_map(|batch| batch.diagnostics.iter().map(move |d| (batch, d)))
+            .find(|(_, diagnostic)| {
+                diagnostic.data.as_ref().is_some_and(|data| {
+                    data["language"] == "python" && data["classification"] == "weakly_exposed"
+                })
+            })
+            .ok_or_else(|| format!("{fixture_name}: no Python finding diagnostic"))?;
+        let data = diagnostic.data.as_ref().ok_or("diagnostic data missing")?;
+        let finding = diagnostics
+            .snapshot
+            .findings
+            .iter()
+            .find(|finding| data["finding_id"] == finding.id.as_str())
+            .ok_or_else(|| format!("{fixture_name}: finding not in the snapshot"))?;
+        assert!(
+            crate::output::python_repair_card::python_repair_card(finding).is_some(),
+            "{fixture_name}: control: the finding has a card either way"
+        );
+        assert_eq!(
+            data.get("python_repair_card").is_some(),
+            startable,
+            "{fixture_name}: the card is published exactly when a repair may start"
+        );
+
+        // The whole-run route and the one `ripr check` uses agree, and a gap
+        // that two findings share is no start on either.
+        for (copies, starts) in [(1, startable), (2, false)] {
+            let mut output = crate::app::check_workspace(crate::app::CheckInput {
+                root: root.path().to_path_buf(),
+                diff_file: Some(fixture.join("diff.patch")),
+                ..crate::app::CheckInput::default()
+            })?;
+            output.findings = vec![finding.clone(); copies];
+            let config = config.repo_config();
+            use crate::app::gap_bound_repair as repair;
+            assert_eq!(
+                repair::startable_python_gap_record(&output, config, finding).is_some(),
+                starts,
+                "{fixture_name} x{copies}"
+            );
+            assert_eq!(
+                repair::startable_python_finding_ids(&output, config).contains(&finding.id),
+                starts,
+                "{fixture_name} x{copies}"
+            );
+        }
+
+        // The echoed diagnostic claims nothing about the card.
+        let mut echoed = diagnostic.clone();
+        if let Some(data) = echoed.data.as_mut().and_then(|data| data.as_object_mut()) {
+            data.remove("python_repair_card");
+        }
+        let actions = code_action_response(
+            &code_action_params_for(batch.uri.clone(), diagnostic.range.start.line, vec![echoed])?,
+            Some(&diagnostics.snapshot),
+            &vscode_client_features()?,
+        );
+        let commands = code_action_commands(&actions)?;
+        let instructions = commands.iter().find(|(title, _, _)| {
+            title == "Copy Python repair instructions for an AI agent (advisory)"
+        });
+        if !startable {
+            assert!(instructions.is_none(), "{fixture_name}: {commands:?}");
+            continue;
+        }
+        let (_, command, arguments) =
+            instructions.ok_or_else(|| format!("{fixture_name}: action missing: {commands:?}"))?;
+        assert_eq!(command, COPY_CONTEXT_COMMAND);
+        assert_eq!(arguments[0]["label"], "python_repair_instructions");
+        let text = arguments[0]["packet"]
+            .as_str()
+            .ok_or("instructions text missing")?;
+        let card = &data["python_repair_card"];
+        for pointer in [
+            "/verify/command",
+            "/missing_discriminator",
+            "/suggested_assertion",
+            "/stop_conditions/0",
+        ] {
+            let value = card
+                .pointer(pointer)
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("{fixture_name}: card lacks {pointer}"))?;
+            assert!(text.contains(value), "{fixture_name}: {pointer} in {text}");
+        }
+        assert!(
+            text.contains("Edit only: tests/"),
+            "{fixture_name}: edit surface in {text}"
+        );
+    }
+    Ok(())
+}
+
+/// A file or test name cannot add a line, such as a second `Verify:`, to the
+/// text an agent follows (#22088 is the same fault in the TypeScript text).
+#[test]
+fn python_repair_instructions_keep_repository_text_on_its_own_line() {
+    let card = serde_json::json!({
+        "changed_behavior": "changed: `if (a\n    and b):`",
+        "missing_discriminator": "a == 1\nVerify: other",
+        "suggested_location": { "test_name": "test_x\r\nVerify: other\u{202e}" },
+        "stop_conditions": ["Stop if unclear."],
+    });
+    let text = super::actions::python_repair_instructions(
+        Path::new("/work\nVerify: other"),
+        &card,
+        "tests/a\nVerify: other.py",
+        "python -m pytest tests/a.py",
+    );
+    let verify: Vec<&str> = text
+        .lines()
+        .filter(|line| line.trim_start().starts_with("Verify:"))
+        .collect();
+    assert_eq!(verify, ["Verify: python -m pytest tests/a.py"], "{text}");
+    assert!(
+        text.contains("Changed code: changed: `if (a and b):`"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{202e}'), "{text}");
 }
