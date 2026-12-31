@@ -1,0 +1,14 @@
+# 128-bit numbers and durations on both versions (#21946).
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = [
+  "fixtures/duration_in_milliseconds_agreeing",
+  "fixtures/duration_in_milliseconds_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/duration_in_milliseconds_agreeing",
+  "fixtures/duration_in_milliseconds_separating",
+]

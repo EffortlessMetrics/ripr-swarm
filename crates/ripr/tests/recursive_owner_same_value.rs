@@ -175,8 +175,8 @@ fn an_input_that_tells_the_versions_apart_stays_exposed() -> Result<(), String> 
 /// is not compiled, and lose a test that tells the versions apart.
 #[test]
 fn an_owner_the_fold_cannot_run_keeps_its_verdict() -> Result<(), String> {
-    // The argument and the result have two integer types. Both versions give
-    // 6 at 3.
+    // The argument and the result have two integer types. The reading of the
+    // owner's body still runs it: both versions give 6 at 3, and 24 and 10 at 4.
     const TWO_TYPES: Owner<'static> = Owner {
         before: "pub fn cut(n: u8) -> u32 {\n    if n <= 1 {\n        return 1;\n    }\n",
         old: "    n as u32 * cut(n - 1)",
@@ -197,9 +197,10 @@ fn an_owner_the_fold_cannot_run_keeps_its_verdict() -> Result<(), String> {
         new: "    n + cut(n)",
         after: "}\n",
     };
+    expect_class(&[(&TWO_TYPES, "assert_eq!(cut(3), 6);")], "weakly_exposed")?;
     expect_class(
         &[
-            (&TWO_TYPES, "assert_eq!(cut(3), 6);"),
+            (&TWO_TYPES, "assert_eq!(cut(4), 10);"),
             (&GATED_EXIT, "assert_eq!(cut(4), 24);"),
             (&NO_EXIT, "assert_eq!(cut(3), 1);"),
         ],
@@ -221,17 +222,19 @@ fn an_owner_with_two_changed_lines_keeps_its_verdict() -> Result<(), String> {
     expect_class(&[(&owner, "assert_eq!(cut(2), 4);")], "exposed")
 }
 
-/// A helper the owner calls may change in the same diff, so an owner that
-/// calls one is not read.
+/// The integer reading takes no owner that calls a helper. The reading of the
+/// owner's body runs the helper too, when the diff leaves it alone: both
+/// versions give 4 at 2, and 12 and 7 at 3.
 #[test]
-fn an_owner_that_also_calls_a_helper_keeps_its_verdict() -> Result<(), String> {
+fn an_owner_that_also_calls_a_helper_is_run_with_it() -> Result<(), String> {
     let owner = Owner {
         before: "fn base(n: u32) -> u32 {\n    n * 2\n}\n\npub fn cut(n: u32) -> u32 {\n    if n <= 1 {\n        return base(n);\n    }\n",
         old: "    n * cut(n - 1)",
         new: "    n + cut(n - 1)",
         after: "}\n",
     };
-    expect_class(&[(&owner, "assert_eq!(cut(2), 4);")], "exposed")
+    expect_class(&[(&owner, "assert_eq!(cut(2), 4);")], "weakly_exposed")?;
+    expect_class(&[(&owner, "assert_eq!(cut(3), 7);")], "exposed")
 }
 
 /// Even inputs reach the exit at 0 on both versions, one call per two. The
@@ -248,7 +251,9 @@ fn a_call_past_the_depth_limit_keeps_its_verdict() -> Result<(), String> {
     expect_class(&[(&owner, "assert_eq!(cut(26), 0);")], "exposed")
 }
 
-/// The calls double at each step: 62 of them at 10, 126 at 12.
+/// The calls double at each step: 62 of them at 10, 126 at 12, where the
+/// integer reading stops and the reading of the body goes on. At 40 that one
+/// stops too.
 #[test]
 fn an_owner_call_past_the_call_limit_keeps_its_verdict() -> Result<(), String> {
     let owner = Owner {
@@ -258,13 +263,15 @@ fn an_owner_call_past_the_call_limit_keeps_its_verdict() -> Result<(), String> {
         after: "}\n",
     };
     expect_class(&[(&owner, "assert_eq!(cut(10), 0);")], "weakly_exposed")?;
-    expect_class(&[(&owner, "assert_eq!(cut(12), 0);")], "exposed")
+    expect_class(&[(&owner, "assert_eq!(cut(12), 0);")], "weakly_exposed")?;
+    expect_class(&[(&owner, "assert_eq!(cut(40), 0);")], "exposed")
 }
 
-/// Each size limit alone: the largest body it lets through is read, and one
-/// step more is not. At 3 the changed line runs and gives 6 on both versions.
+/// Each size limit of the integer reading alone: the largest body it lets
+/// through, and one step more, which the reading of the body takes over. At 3
+/// the changed line runs and gives 6 on both versions, at 4 it gives 24 and 10.
 #[test]
-fn each_size_limit_stops_the_reading() -> Result<(), String> {
+fn an_owner_past_each_size_limit_is_still_run() -> Result<(), String> {
     let exits = |count: usize| {
         let more: String = (1..count)
             .map(|n| format!("    if n == {} {{\n        return 7;\n    }}\n", 50 + n))
@@ -280,12 +287,13 @@ fn each_size_limit_stops_the_reading() -> Result<(), String> {
         )
     };
     // `if`s, brackets nested, and tokens (19 and two for each `+ 0`).
-    for (expected, before, call) in [
+    for (at_three, before, call) in [
         ("weakly_exposed", exits(8), call(0, 0)),
-        ("exposed", exits(9), call(0, 0)),
+        ("weakly_exposed", exits(9), call(0, 0)),
         ("weakly_exposed", exits(1), call(6, 0)),
-        ("exposed", exits(1), call(7, 0)),
+        ("weakly_exposed", exits(1), call(7, 0)),
         ("weakly_exposed", exits(1), call(0, 70)),
+        // Too many operators in one expression for either reading.
         ("exposed", exits(1), call(0, 71)),
     ] {
         let owner = Owner {
@@ -294,16 +302,18 @@ fn each_size_limit_stops_the_reading() -> Result<(), String> {
             new: &format!("    n + {call}"),
             after: "}\n",
         };
-        expect_class(&[(&owner, "assert_eq!(cut(3), 6);")], expected)?;
+        expect_class(&[(&owner, "assert_eq!(cut(3), 6);")], at_three)?;
+        expect_class(&[(&owner, "assert_eq!(cut(4), 10);")], "exposed")?;
     }
-    for (expected, exit) in [("weakly_exposed", "!(n > 1)"), ("exposed", "!!(n <= 1)")] {
+    for exit in ["!(n > 1)", "!!(n <= 1)"] {
         let owner = Owner {
             before: &format!(
                 "pub fn cut(n: u32) -> u32 {{\n    if {exit} {{\n        return 1;\n    }}\n"
             ),
             ..EARLY_RETURN
         };
-        expect_class(&[(&owner, "assert_eq!(cut(3), 6);")], expected)?;
+        expect_class(&[(&owner, "assert_eq!(cut(3), 6);")], "weakly_exposed")?;
+        expect_class(&[(&owner, "assert_eq!(cut(4), 10);")], "exposed")?;
     }
     Ok(())
 }

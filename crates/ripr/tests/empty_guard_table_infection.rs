@@ -488,13 +488,18 @@ fn a_remainder_of_anything_but_one_plain_length_stays_unknown() -> Result<(), St
     let always = "    if name.len() % 1 == 0 {";
     let findings = guard_findings(always, &direct(&[("\"ab\"", '?')]))?;
     assert!(infection_credited(&findings), "{findings:?}");
-    for guard in [
-        "    if name.trim().len() % 2 == 0 {",
-        "    if name.len() % 2 == 0 && name != \"x\" {",
-    ] {
-        let findings = guard_findings(guard, &direct(&[("\"ab\"", '?'), ("\"ada\"", 'A')]))?;
-        assert!(!infection_credited(&findings), "{guard}: {findings:?}");
-    }
+    // The trimmed text is evaluated at each call: `"ab"` was not empty, and
+    // its length is even.
+    let trimmed = "    if name.trim().len() % 2 == 0 {";
+    let findings = guard_findings(trimmed, &direct(&[("\"ab\"", '?'), ("\"ada\"", 'A')]))?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    let findings = guard_findings(trimmed, &direct(&[("\"ada\"", 'A')]))?;
+    assert!(!infection_credited(&findings), "{findings:?}");
+    let joined = "    if name.len() % 2 == 0 && name != \"x\" {";
+    let findings = guard_findings(joined, &direct(&[("\"ab\"", '?'), ("\"ada\"", 'A')]))?;
+    assert!(infection_credited(&findings), "{findings:?}");
+    let findings = guard_findings(joined, &direct(&[("\"ada\"", 'A')]))?;
+    assert!(!infection_credited(&findings), "{findings:?}");
     Ok(())
 }
 

@@ -1,0 +1,6 @@
+# A returned text whose letter case or padding changed (#21438).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/text_format_21438.rs::a_text_printed_alike_on_both_versions_is_not_credited",
+]

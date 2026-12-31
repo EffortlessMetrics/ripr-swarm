@@ -1,0 +1,19 @@
+{
+  "id": "21535-rust-unchanged-error-separating",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/unchanged_error_separating",
+  "vector": "an_unchanged_error_asserted_at_the_moved_boundary",
+  "control": "must_stay_exposed",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+# A changed struct field at an input where both versions build one value (#20934).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/struct_field_same_value_20934.rs::a_field_with_one_value_on_both_versions_is_not_credited",
+]
+fixtures = [
+  "fixtures/struct_field_agreeing_input",
+  "fixtures/struct_field_separating_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/struct_field_agreeing_input",
+  "fixtures/struct_field_separating_input",
+]

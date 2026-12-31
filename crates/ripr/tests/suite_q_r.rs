@@ -30,6 +30,8 @@ mod receipt_cross_ref_advice;
 mod receipt_ledger_round_trip;
 #[path = "receiver_constructor_boundary.rs"]
 mod receiver_constructor_boundary;
+#[path = "receiver_same_value_20969.rs"]
+mod receiver_same_value_20969;
 #[path = "receiver_state_check.rs"]
 mod receiver_state_check;
 #[path = "receiver_unestablished_limit.rs"]
@@ -110,6 +112,8 @@ mod returned_closure_pin;
 mod returned_comparison_boundary;
 #[path = "returned_element_field_pin.rs"]
 mod returned_element_field_pin;
+#[path = "returned_form_same_value_20956.rs"]
+mod returned_form_same_value_20956;
 #[path = "returned_render_buffer.rs"]
 mod returned_render_buffer;
 #[path = "review_test_changes.rs"]

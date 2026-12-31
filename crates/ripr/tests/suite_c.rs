@@ -30,6 +30,8 @@ mod call_built_input_owner_call_site;
 mod caller_loop_selector_limit;
 #[path = "capabilities_command.rs"]
 mod capabilities_command;
+#[path = "capacity_change_21272.rs"]
+mod capacity_change_21272;
 #[path = "capped_findings_review_scope.rs"]
 mod capped_findings_review_scope;
 #[path = "causal_delta_fixture.rs"]
@@ -42,12 +44,16 @@ mod cfg_attr_factory_receiver;
 mod cfg_disabled_module_mount;
 #[path = "cfg_exclusive_alternative_links.rs"]
 mod cfg_exclusive_alternative_links;
+#[path = "changed_function_forms_21660.rs"]
+mod changed_function_forms_21660;
 #[path = "changed_line_branch_16524.rs"]
 mod changed_line_branch_16524;
 #[path = "check_agent_repair_route_agree.rs"]
 mod check_agent_repair_route_agree;
 #[path = "check_boundary_value_elision.rs"]
 mod check_boundary_value_elision;
+#[path = "check_cases_21474.rs"]
+mod check_cases_21474;
 #[path = "check_cold_progress_timing.rs"]
 mod check_cold_progress_timing;
 #[path = "check_conflicted_merge.rs"]
@@ -106,6 +112,8 @@ mod closed_reader_mixed_versions;
 mod closure_literal_row_tables;
 #[path = "collapsed_owner_operand.rs"]
 mod collapsed_owner_operand;
+#[path = "collected_results_21131.rs"]
+mod collected_results_21131;
 #[path = "collection_out_parameter_repair.rs"]
 mod collection_out_parameter_repair;
 #[path = "collection_read_non_discriminating.rs"]
@@ -132,8 +140,12 @@ mod computed_return_tail_13037;
 mod computed_return_tail_crate_qualified;
 #[path = "concat_literal_return.rs"]
 mod concat_literal_return;
+#[path = "condition_after_an_earlier_return.rs"]
+mod condition_after_an_earlier_return;
 #[path = "condition_granularity.rs"]
 mod condition_granularity;
+#[path = "condition_same_result_21006.rs"]
+mod condition_same_result_21006;
 #[path = "config_inert_language_sections.rs"]
 mod config_inert_language_sections;
 #[path = "config_link_escape_refusal.rs"]
@@ -148,12 +160,16 @@ mod config_unquoted_value_hint;
 mod config_validate_all_errors;
 #[path = "configured_base_ref.rs"]
 mod configured_base_ref;
+#[path = "connective_same_value_21370.rs"]
+mod connective_same_value_21370;
 #[path = "const_expectation_self_credit.rs"]
 mod const_expectation_self_credit;
 #[path = "const_reader_repair_start.rs"]
 mod const_reader_repair_start;
 #[path = "constant_body_pin.rs"]
 mod constant_body_pin;
+#[path = "constant_inputs_21014.rs"]
+mod constant_inputs_21014;
 #[path = "constant_side_check.rs"]
 mod constant_side_check;
 #[path = "constant_tail_cfg_twin.rs"]

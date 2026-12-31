@@ -1,0 +1,18 @@
+# A return before the changed condition (#22965).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/condition_after_an_earlier_return.rs::a_condition_the_call_never_reaches_is_not_credited",
+  "crates/ripr/tests/condition_after_an_earlier_return.rs::a_condition_the_call_reaches_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/condition_after_an_earlier_return_agreeing",
+  "fixtures/condition_after_an_earlier_return_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/condition_after_an_earlier_return_agreeing",
+  "fixtures/condition_after_an_earlier_return_separating",
+]

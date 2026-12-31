@@ -44,6 +44,10 @@ mod library_example_check_diff;
 mod library_example_explain;
 #[path = "library_example_render_json.rs"]
 mod library_example_render_json;
+#[path = "limit_call_21263.rs"]
+mod limit_call_21263;
+#[path = "limit_call_callers_21263.rs"]
+mod limit_call_callers_21263;
 #[path = "linguist_attributes_scope.rs"]
 mod linguist_attributes_scope;
 #[path = "literal_arithmetic_observation.rs"]

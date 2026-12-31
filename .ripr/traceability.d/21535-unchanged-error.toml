@@ -1,0 +1,17 @@
+# An error that did not change, on the line of a guard that did (#21535).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/unchanged_error_21535.rs::an_error_that_did_not_change_is_read_with_its_guard",
+]
+fixtures = [
+  "fixtures/unchanged_error_agreeing",
+  "fixtures/unchanged_error_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/unchanged_error_agreeing",
+  "fixtures/unchanged_error_separating",
+]
