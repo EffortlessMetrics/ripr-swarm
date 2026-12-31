@@ -7416,6 +7416,10 @@ macro-hiding and root-rebinding scans, and the library export summary of
 `library_may_export_other`) now skip such a file, so a stray or empty file
 no longer withholds a cross-crate type-path pin's credit.
 
+An entry of a `members = ["crates/*"]` glob that is no directory, such as
+`crates/README.md`, is no member, as in Cargo, and keeps no file unplaced
+(#23284).
+
 The skip fails closed. Every case below keeps the file a possible owner:
 placement disabled for the workspace (an unresolved or dynamic `include!`,
 a `#[path]` the index cannot resolve, a lexical-fallback file, an unindexed
