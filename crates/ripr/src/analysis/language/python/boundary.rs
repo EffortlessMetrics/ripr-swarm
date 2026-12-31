@@ -4268,6 +4268,16 @@ mod setup_side;
 
 pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
 
+/// Whether code the related test bodies do not show may call the owner: a
+/// test file's module scope, class bodies, setup hooks, fixtures or helpers,
+/// or a requested fixture (`setup_side::setup_side_owner_channel`).
+pub(super) fn owner_named_outside_test_bodies(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    setup_side::setup_side_owner_channel(owner, related_candidates).is_some()
+}
+
 #[cfg(test)]
 mod numeric_coercion_tests;
 
