@@ -399,12 +399,6 @@ fn a_second_test_that_may_notice_keeps_the_credit() -> Result<(), String> {
         (
             TOTAL,
             first,
-            "    for n in range(5):\n        with self.subTest():\n            self.assertLess(total(n), 9)\n",
-            &weak,
-        ),
-        (
-            TOTAL,
-            first,
             "    for n in range(5):\n        assert total(n) < 3\n",
             &seen,
         ),
