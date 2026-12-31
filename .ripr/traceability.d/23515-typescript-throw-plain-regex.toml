@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = ["crates/ripr/src/analysis/language/typescript/tests/message_pattern_tests.rs::a_plain_pattern_reads_like_the_string"]
+code = ["crates/ripr/src/analysis/language/typescript/error_payload_guard.rs"]
