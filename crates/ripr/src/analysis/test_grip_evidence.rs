@@ -4620,7 +4620,7 @@ fn observed_value_facts_for_test(
 
 /// The owner-call argument rows one captured call line contributes to the
 /// seam's observed activation values. The line's first owner call keeps its
-/// historic reading. When the line calls a free owner more than once
+/// historic reading. When the line calls the owner more than once
 /// (`assert_eq!(ok(12), true); assert_eq!(ok(11), false);`), each further
 /// call whose result an assertion on that line directly observes adds its
 /// row, the pairing the diff-scoped probe path requires before it credits a
@@ -4648,11 +4648,12 @@ fn owner_call_rows_for_seam(
     let first =
         owner_call_text(&call.text, owner_fn).and_then(|text| call_arguments(text, owner_name))?;
     let mut rows = vec![first];
-    if owner_fn.impl_context != FunctionImplContext::Free
-        || call.text.matches(owner_name).count() < 2
-    {
+    if call.text.matches(owner_name).count() < 2 {
         return Some(rows);
     }
+    // #22962: a method's further calls count on the first one's receiver.
+    let same_receiver = (owner_fn.impl_context != FunctionImplContext::Free)
+        .then(|| super::classify::further_method_call_rows(&call.text, owner_name));
     let same_row = |left: &[String], right: &[String]| {
         left.len() == right.len() && left.iter().zip(right).all(|(l, r)| l.trim() == r.trim())
     };
@@ -4667,6 +4668,11 @@ fn owner_call_rows_for_seam(
             .into_iter()
             .filter(|row| !row.is_empty() && row.iter().all(|arg| is_plain_literal_pattern(arg)))
             .filter(|row| !rows.iter().any(|kept| same_row(kept, row)))
+            .filter(|row| {
+                same_receiver
+                    .as_ref()
+                    .is_none_or(|calls| calls.iter().any(|call| same_row(call, row)))
+            })
             .collect();
     if observed.is_empty()
         || !qualified_owner_calls_resolve(context.index, owner_fn, test, &call.text, call.line)
