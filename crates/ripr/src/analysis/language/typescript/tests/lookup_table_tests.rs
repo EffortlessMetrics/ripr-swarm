@@ -584,8 +584,10 @@ fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), St
             "  await expect(fetchUnitPrice(`pear`)).resolves.toBe(95);",
         ),
         (
+            // A test that may end the run earns nothing from running both
+            // versions, which would see that the change breaks it.
             "lookup-member-of-result-message",
-            "  expect((await fetchUnitPrice(\"pear\")).toFixed(0)).toBe(\"95\");",
+            "  process.exitCode ??= 0;\n  expect((await fetchUnitPrice(\"pear\")).toFixed(0)).toBe(\"95\");",
         ),
         // A strong exact pin on an unchanged key beside a weak or a
         // non-exact strong assertion on the changed key.
