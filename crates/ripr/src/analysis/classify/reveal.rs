@@ -110,6 +110,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// direct explicit-next call. Unknown calls cannot supply this authority.
     pub(in crate::analysis) assertion_has_known_implicit_observer:
         &'a dyn Fn(&TestSummary, &OracleFact) -> Option<bool>,
+    /// #21408: a lone equality graded as its `assert_eq!` twin, for a changed
+    /// condition.
+    pub(in crate::analysis) equality_twin:
+        &'a dyn Fn(&TestSummary, &OracleFact) -> Option<OracleFact>,
     /// Whether the assertion's macros are the standard ones (no visible
     /// binding rebinds `assert_ne!`, `assert!` or `matches!`). Consulted
     /// only before a RIPR-SPEC-0231 sibling exclusion is credited.
@@ -358,6 +362,7 @@ fn reveal_evidence_closed_constant(
             assertion_admitted: &|_, _| true,
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
+            equality_twin: &|_, _| None,
             proximity_may_reach_owner: &|_| false,
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
@@ -432,6 +437,7 @@ fn reveal_evidence_with_exit(
             call_leaves_before_probe: &|_, _| false,
             assertion_admitted: &|_, _| true,
             sibling_exclusion_admitted: &|_, _| true,
+            equality_twin: &|_, _| None,
             proximity_may_reach_owner: &|_| false,
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
@@ -526,6 +532,7 @@ fn reveal_evidence_proximity_reach_pinning(
             assertion_admitted: &|_, _| true,
             assertion_has_known_implicit_observer: &|_, _| None,
             sibling_exclusion_admitted: &|_, _| true,
+            equality_twin: &|_, _| None,
             proximity_may_reach_owner,
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function,
@@ -5675,6 +5682,11 @@ fn analyze_related_assertions(
             } else {
                 assertion
             };
+            // RIPR-SPEC-0197, lone-equality pins (#21408): for a changed
+            // condition `assert!(owner(..) == v)` is graded as the
+            // `assert_eq!(owner(..), v)` that it equals.
+            let twin_graded = (return_admission.equality_twin)(test, assertion);
+            let assertion = twin_graded.as_ref().unwrap_or(assertion);
             let implicit_observer =
                 (return_admission.assertion_has_known_implicit_observer)(test, assertion);
             let effect_kind_confirms = !(is_effect_family(&probe.family)
