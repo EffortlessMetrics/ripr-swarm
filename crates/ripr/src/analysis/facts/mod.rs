@@ -27,6 +27,7 @@ pub(crate) use execution_context::ExecutionContext;
 pub(in crate::analysis) use role_composition::discovered_test_root_directory;
 pub(in crate::analysis) use role_composition::resolve_relative as resolve_relative_module_path;
 pub(crate) use role_composition::unindexed_files_in_skipped_targets;
+pub(in crate::analysis) use template_text::is_code_template;
 pub(crate) mod cfg_predicates;
 pub(crate) mod drop_in;
 mod harness_registry;
@@ -69,6 +70,7 @@ mod proptest_tests;
 mod role_composition;
 pub(crate) mod skipped_sources;
 mod stray_files;
+mod template_text;
 
 #[cfg(test)]
 pub(crate) fn compose_fixture_source_roles(index: &mut RustIndex, root: &Path) {

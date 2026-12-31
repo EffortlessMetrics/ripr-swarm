@@ -22,6 +22,7 @@ Linked issues:
 
 - #8999
 - #20309 (an undeclared file beside a `cfg_attr` module path)
+- #23142 (code templates saved as `.rs`)
 - #14768 (benchmark inputs that contain module-generating syntax)
 - #14962 (tests compiled only into a target `cargo test` skips: `[lib]
   test = false`, `[[bin]] test = false`, a bin's unmet default-feature
@@ -103,6 +104,17 @@ and an owner inside it still reads as outside the module tree.
 The workspace assertion macro-binding scan omits parser-refused files with
 this source-role verdict. A parser-refused reachable or unresolved file
 retains its assertion-binding uncertainty.
+
+The scan also omits a parser-refused file whose text shows it is a code
+template saved as `.rs`, wherever it lies and whoever names it (#23142).
+Askama's `#[template(path = "x.rs")]` names such a file, and it often lies
+below `src/`, so the conditions above do not cover it. Outside the tokens of a
+macro call and of an attribute, `{%`, a `{#` comment, and `fn`, `struct`,
+`enum`, `trait`, `mod` or `static` followed by `{` are errors in every edition:
+a crate that loaded the file would not build, so it defines no macro. A file
+that defines a `macro` or leaves such tokens open, and one that the parser
+refuses for any other reason, keeps its uncertainty. Its indexing and its
+lexical-fallback note stay as they are.
 
 Any doubt keeps the file as before: it stays indexed with its tests. The
 change only removes credit; it never adds a relation, raises a class or
