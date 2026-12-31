@@ -14,13 +14,20 @@ const CASES: &[(&str, &str)] = &[
     ("return_value_helper_guard_unentered", "api"),
     ("invisible_change_tuple_agreeing_component", "pair"),
     ("rust_deref_receiver_inline_owner", "limit"),
+    ("rust_deleted_arm_shared_variant_not_confirmed", "Byte"),
     ("call_wrapped_clamp_separating_input_exposed", "level"),
     ("typescript_effect_unrelated_state_assertion", "audit"),
     ("typescript_guard_skipped_beside_test_constants", "total"),
     ("typescript_replace_all_one_match", "slug"),
+    ("typescript_returned_field_same_length", "make"),
+    ("typescript_push_escaped_nondiscriminator", "nhi"),
     ("javascript_commonjs_untaken_branch", "price"),
     ("javascript_catch_json_parse_valid_input", "safeParse"),
     ("python_truthiness_swap_no_exposed_credit", "pick"),
+    (
+        "python_list_slice_omits_changed_element_weakly_exposed",
+        "triple",
+    ),
     ("typescript_each_rows_leave_guard_unmet", "tier"),
     ("typescript_for_of_empty_array_argument", "sum"),
     (
@@ -30,9 +37,22 @@ const CASES: &[(&str, &str)] = &[
     ("typescript_spy_other_method_call_record", "process"),
 ];
 
+/// Cases whose reader compares names as they are written. It refuses a letter
+/// that has a second spelling, so only [`LETTERS_OF_ONE_SPELLING`] apply.
+const COMPARED_AS_WRITTEN: &[(&str, &str)] = &[
+    ("python_empty_comprehension_not_credited", "values"),
+    ("python_unused_fallback_not_credited", "options"),
+    ("python_sort_direction_no_exposed_credit", "xs"),
+    ("python_deleted_guarded_assignment_outside", "total"),
+    ("python_guard_body_loop_input", "n"),
+    ("rust_changed_guard_no_call_separates", "price_cents"),
+];
+
 /// A precomposed letter, a decomposed one (`e` and U+0301) and a letter
 /// without case.
 const LETTERS: &[&str] = &["\u{e9}", "e\u{301}", "日"];
+
+const LETTERS_OF_ONE_SPELLING: &[&str] = &["\u{e9}", "日"];
 
 fn renamed(text: &str, from: &str, to: &str) -> String {
     let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
@@ -96,13 +116,13 @@ fn classes(fixture: &str, from: &str, to: &str) -> Result<Vec<String>, String> {
 }
 
 /// Where `fixture` reads differently once `name` holds a non-ASCII letter.
-fn differences((fixture, name): &(&str, &str)) -> Result<Vec<String>, String> {
+fn differences((fixture, name): &(&str, &str), letters: &[&str]) -> Result<Vec<String>, String> {
     let expected = classes(fixture, name, &format!("{name}z"))?;
     if expected.is_empty() {
         return Err(format!("{fixture} has no finding"));
     }
     let mut wrong = Vec::new();
-    for letter in LETTERS {
+    for letter in letters {
         for spelled in [format!("{name}{letter}"), format!("{letter}{name}")] {
             let found = classes(fixture, name, &spelled)?;
             if found != expected {
@@ -113,14 +133,34 @@ fn differences((fixture, name): &(&str, &str)) -> Result<Vec<String>, String> {
     Ok(wrong)
 }
 
+/// Whether this build reads the language of `fixture`: the Rust-only build
+/// leaves the preview languages out (#20634).
+fn is_read((fixture, _): &&(&str, &str)) -> bool {
+    match fixture.split('_').next() {
+        Some("typescript" | "javascript") => cfg!(feature = "lang-typescript"),
+        Some("python") => cfg!(feature = "lang-python"),
+        _ => true,
+    }
+}
+
 #[test]
 fn a_non_ascii_letter_in_a_name_keeps_the_verdict() -> Result<(), String> {
+    keep_their_verdicts(CASES, LETTERS)
+}
+
+#[test]
+fn a_letter_of_one_spelling_keeps_the_verdict_where_names_are_compared() -> Result<(), String> {
+    keep_their_verdicts(COMPARED_AS_WRITTEN, LETTERS_OF_ONE_SPELLING)
+}
+
+fn keep_their_verdicts(cases: &[(&str, &str)], letters: &[&str]) -> Result<(), String> {
     let mut wrong = Vec::new();
-    for cases in CASES.chunks(4) {
+    let cases: Vec<_> = cases.iter().filter(is_read).collect();
+    for cases in cases.chunks(4) {
         let results = std::thread::scope(|scope| {
             let runs: Vec<_> = cases
                 .iter()
-                .map(|case| scope.spawn(|| differences(case)))
+                .map(|&case| scope.spawn(move || differences(case, letters)))
                 .collect();
             runs.into_iter()
                 .map(|run| {

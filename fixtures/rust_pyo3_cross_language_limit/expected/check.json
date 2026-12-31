@@ -60,8 +60,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "This owner is exposed across a language boundary (FFI or binding); whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
-      "suggested_next_action": "This owner is exposed across a language boundary (FFI or binding); whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
+      "recommended_next_step": "This owner is exposed across a language boundary (FFI or binding), itself or as part of a library only another language can call; whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
+      "suggested_next_action": "This owner is exposed across a language boundary (FFI or binding), itself or as part of a library only another language can call; whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
       "language": "rust",
       "static_limit_kind": "cross_language_oracle_visibility_unresolved",
       "source_currentness": "candidate_current"
@@ -116,8 +116,8 @@
       "stop_reasons": [],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "This owner is exposed across a language boundary (FFI or binding); whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
-      "suggested_next_action": "This owner is exposed across a language boundary (FFI or binding); whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
+      "recommended_next_step": "This owner is exposed across a language boundary (FFI or binding), itself or as part of a library only another language can call; whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
+      "suggested_next_action": "This owner is exposed across a language boundary (FFI or binding), itself or as part of a library only another language can call; whether an external-language test observes the change is not statically known — verify the external oracle rather than adding a same-language test.",
       "language": "rust",
       "static_limit_kind": "cross_language_oracle_visibility_unresolved",
       "source_currentness": "candidate_current"

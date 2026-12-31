@@ -524,6 +524,174 @@ fn committed_parent_runner_config_is_checked_for_a_nested_analysis_root() -> Res
     Ok(())
 }
 
+/// #20846: same-worktree runner configs hidden by skip-worktree or
+/// assume-unchanged must withhold strong snapshot credit like a superproject
+/// config already could.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn hidden_runner_configs_withhold_snapshot_credit_in_the_same_worktree() -> Result<(), String> {
+    const TEST: &str = "import { price } from \"../src/price\";\n\ntest(\"price\", () => {\n  expect(price(150)).toMatchSnapshot();\n});\n";
+    const SNAP: &str = "// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing\n\nexports[`price 1`] = `140`;\n";
+    let repo = fixture_root("hidden-runner-snapshot")?;
+    write(
+        &repo.0,
+        "pkg/src/price.ts",
+        "export function price(cents: number) { return cents - 10; }\n",
+    )?;
+    write(&repo.0, "pkg/test/price.test.ts", TEST)?;
+    write(&repo.0, "pkg/test/__snapshots__/price.test.ts.snap", SNAP)?;
+    write(
+        &repo.0,
+        "pkg/test/package.json",
+        "{ \"scripts\": { \"test\": \"jest --ci\" } }\n",
+    )?;
+    commit_all(&repo.0, "base")?;
+    let analysis = repo.0.join("pkg/test");
+    let check_credit = |expected: OracleStrength, case: &str| -> Result<(), String> {
+        let overlay = probe(&analysis, DEADLINE)?.map(Arc::new);
+        with_overlay(overlay, || {
+            assert_eq!(
+                crate::analysis::language::committed_snapshot_strengths(
+                    &analysis,
+                    Path::new("price.test.ts"),
+                    TEST,
+                ),
+                vec![expected],
+                "{case}"
+            );
+        });
+        Ok(())
+    };
+    check_credit(OracleStrength::Strong, "no runner config changes")?;
+
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    commit_all(&repo.0, "parent resolver")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&repo.0, &["update-index", mark, "jest.config.cjs"])?;
+        std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+        assert!(
+            git(&repo.0, &["status", "--porcelain"])?.is_empty(),
+            "{mark}: removal must be hidden from status"
+        );
+        check_credit(OracleStrength::Medium, mark)?;
+        git(&repo.0, &["update-index", unmark, "jest.config.cjs"])?;
+        git(&repo.0, &["restore", "jest.config.cjs"])?;
+    }
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    check_credit(OracleStrength::Medium, "visible parent resolver removal")?;
+    git(&repo.0, &["restore", "jest.config.cjs"])?;
+
+    git(&repo.0, &["rm", "-q", "jest.config.cjs"])?;
+    commit_all(&repo.0, "drop parent resolver")?;
+    check_credit(OracleStrength::Strong, "parent resolver gone")?;
+
+    write(
+        &repo.0,
+        "pkg/jest.config.cjs",
+        "module.exports = {snapshotResolver: './local'};",
+    )?;
+    commit_all(&repo.0, "resolver under analysis root")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&repo.0, &["update-index", mark, "pkg/jest.config.cjs"])?;
+        write(&repo.0, "pkg/jest.config.cjs", "module.exports = {};")?;
+        assert!(
+            git(&repo.0, &["status", "--porcelain", "pkg/jest.config.cjs"])?.is_empty(),
+            "{mark}: edit must be hidden from status"
+        );
+        check_credit(OracleStrength::Medium, &format!("under-root config {mark}"))?;
+        git(&repo.0, &["update-index", unmark, "pkg/jest.config.cjs"])?;
+        git(&repo.0, &["restore", "pkg/jest.config.cjs"])?;
+    }
+    git(&repo.0, &["rm", "-q", "pkg/jest.config.cjs"])?;
+    commit_all(&repo.0, "drop resolver under analysis root")?;
+
+    write(&repo.0, "pkg/notes.txt", "scratch\n")?;
+    commit_all(&repo.0, "notes")?;
+    git(
+        &repo.0,
+        &["update-index", "--skip-worktree", "pkg/notes.txt"],
+    )?;
+    write(&repo.0, "pkg/notes.txt", "changed\n")?;
+    check_credit(
+        OracleStrength::Strong,
+        "unrelated skip-worktree file does not demote",
+    )?;
+
+    write(
+        &repo.0,
+        "packages/shop/src/price.ts",
+        "export function price(cents: number) { return cents - 10; }\n",
+    )?;
+    write(&repo.0, "packages/shop/test/price.test.ts", TEST)?;
+    write(
+        &repo.0,
+        "packages/shop/test/__snapshots__/price.test.ts.snap",
+        SNAP,
+    )?;
+    write(
+        &repo.0,
+        "packages/shop/jest.config.cjs",
+        "module.exports = {};\n",
+    )?;
+    commit_all(&repo.0, "descendant package resolver")?;
+    let check_descendant_from_repo_root =
+        |expected: OracleStrength, case: &str| -> Result<(), String> {
+            let overlay = probe(&repo.0, DEADLINE)?.map(Arc::new);
+            with_overlay(overlay, || {
+                assert_eq!(
+                    crate::analysis::language::committed_snapshot_strengths(
+                        &repo.0,
+                        Path::new("packages/shop/test/price.test.ts"),
+                        TEST,
+                    ),
+                    vec![expected],
+                    "{case}"
+                );
+            });
+            Ok(())
+        };
+    check_descendant_from_repo_root(OracleStrength::Strong, "repo-root probe clean descendant")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(
+            &repo.0,
+            &["update-index", mark, "packages/shop/jest.config.cjs"],
+        )?;
+        std::fs::remove_file(repo.0.join("packages/shop/jest.config.cjs"))
+            .map_err(|e| e.to_string())?;
+        assert!(
+            git(
+                &repo.0,
+                &["status", "--porcelain", "packages/shop/jest.config.cjs"]
+            )?
+            .is_empty(),
+            "{mark}: descendant removal hidden from status"
+        );
+        check_descendant_from_repo_root(
+            OracleStrength::Medium,
+            &format!("repo-root hidden descendant config {mark}"),
+        )?;
+        git(
+            &repo.0,
+            &["update-index", unmark, "packages/shop/jest.config.cjs"],
+        )?;
+        git(&repo.0, &["restore", "packages/shop/jest.config.cjs"])?;
+    }
+    Ok(())
+}
+
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink() -> Result<(), String>
@@ -887,7 +1055,7 @@ fn nested_root_keys_are_relative_to_the_analyzed_root() -> Result<(), String> {
 
 #[test]
 fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Result<(), String> {
-    let parsed = parse_porcelain_z(b" M a.rs\0R  new.rs\0old.rs\0A  added.rs\0")?;
+    let parsed = parse_porcelain_z(b" M a.rs\0R  new.rs\0old.rs\0A  added.rs\0", "")?;
     assert_eq!(parsed.dirty, vec!["a.rs", "new.rs", "old.rs", "added.rs"]);
     assert!(
         parsed.untracked.is_empty(),
@@ -898,6 +1066,7 @@ fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Resu
     // the probe; ignored routed files and ignored directories are kept.
     let parsed = parse_porcelain_z(
         b" M \xffdata.bin\0 M README.md\0R  src/lib.rs\0notes.txt\0!! build/\0!! tests/local.rs\0!! local.log\0",
+        "",
     )?;
     assert_eq!(parsed.dirty, vec!["src/lib.rs"]);
     assert_eq!(parsed.ignored_files, vec!["tests/local.rs"]);
@@ -906,22 +1075,48 @@ fn porcelain_parser_pairs_rename_sources_and_rejects_malformed_records() -> Resu
     // root, is not source; a similarly named authored path still counts.
     let parsed = parse_porcelain_z(
         b"!! target/ripr/cache/\0!! target/ripr/.gitignore\0!! app/target/ripr/cache/\0!! app/target/ripr/x.rs\0!! target/ripr-notes/\0!! src/target/riprx.rs\0",
+        "",
     )?;
     assert_eq!(parsed.ignored_directories, vec!["target/ripr-notes"]);
     assert_eq!(parsed.ignored_files, vec!["src/target/riprx.rs"]);
     // #5258: `??` records are untracked. They stay in the dirty set (the
     // overlay reads them absent at HEAD) and are named for the output layer,
     // so the note can distinguish them from the `--worktree`-visible edits.
-    let parsed = parse_porcelain_z(b"?? src/new.rs\0 M src/kept.rs\0?? notes.txt\0")?;
+    let parsed = parse_porcelain_z(b"?? src/new.rs\0 M src/kept.rs\0?? notes.txt\0", "")?;
     assert_eq!(parsed.dirty, vec!["src/new.rs", "src/kept.rs"]);
     assert_eq!(parsed.untracked, vec!["src/new.rs"]);
     assert!(
-        parse_porcelain_z(b"M\0").is_err(),
+        parse_porcelain_z(b"M\0", "").is_err(),
         "a truncated record fails closed"
     );
     assert!(
-        parse_porcelain_z(b" M \xff.rs\0").is_err(),
-        "a non-UTF-8 path fails closed"
+        parse_porcelain_z(b" M \xff.rs\0", "").is_err(),
+        "a tracked non-UTF-8 routed path fails closed"
+    );
+    let parsed = parse_porcelain_z(
+        b"?? apps/\xff.config.ts\0 M apps/nested/src/a.ts\0",
+        "apps/nested",
+    )?;
+    assert_eq!(parsed.dirty, vec!["apps/nested/src/a.ts"]);
+    assert!(parsed.untracked.is_empty());
+    assert!(
+        parse_porcelain_z(b"?? apps/nested/\xff.config.ts\0", "apps/nested").is_err(),
+        "in-root untracked non-UTF-8 routed config fails closed"
+    );
+    assert!(
+        parse_porcelain_z(b"!! apps/nested/\xff.config.ts\0", "apps/nested").is_err(),
+        "in-root ignored non-UTF-8 routed config fails closed"
+    );
+    let outside = parse_porcelain_z(b"!! apps/\xff.config.ts\0", "apps/nested")?;
+    assert!(
+        outside.ignored_files.is_empty(),
+        "outside-root ignored non-UTF-8 is skipped explicitly"
+    );
+    let outside_utf8 = parse_porcelain_z(b"!! apps/jest.config.js\0", "apps/nested")?;
+    assert_eq!(
+        outside_utf8.ignored_files,
+        vec!["apps/jest.config.js"],
+        "outside-root valid UTF-8 ignored routed files are still recorded"
     );
     Ok(())
 }
@@ -934,6 +1129,7 @@ fn porcelain_parser_records_unrouted_snapshot_inputs() -> Result<(), String> {
     // not; routed ones also keep their source entries.
     let parsed = parse_porcelain_z(
         b" M test/__snapshots__/a.test.ts.snap ?? package.json !! jest.config.js R  vite.config.ts vitest.config.ts  M README.md  M src/a.ts ",
+        "",
     )?;
     assert_eq!(
         parsed.snapshot_inputs,
@@ -1856,4 +2052,18 @@ fn a_listing_reads_the_disk_only_as_far_as_its_caller() {
     assert_eq!(listing.by_ref().take(2).count(), 2);
     assert_eq!(read.get(), 2);
     assert_eq!(listing.count(), 99, "each name once, the lost one included");
+}
+
+#[test]
+fn an_ignored_folder_outside_the_root_with_another_encoding_is_skipped() -> Result<(), String> {
+    let outside_directory = parse_porcelain_z(
+        b"!! apps/\xff-build/\0!! apps/nested/dist/\0",
+        "apps/nested",
+    )?;
+    assert_eq!(
+        outside_directory.ignored_directories,
+        vec!["apps/nested/dist"],
+        "an ignored folder outside the root whose name is not UTF-8 hides none inside it"
+    );
+    Ok(())
 }

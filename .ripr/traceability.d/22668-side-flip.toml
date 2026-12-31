@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0227"
+tests = [
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::a_check_helper_refuses_loop_jumps_in_assertion_arguments",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::quoted_delimiters_stay_inside_the_owner_argument",
+  "crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::moving_the_parse_type_preserves_generic_arguments_on_the_receiver",
+  "crates/ripr/tests/question_mark_side_flip.rs::a_skipped_none_row_needs_an_independent_error_check",
+]

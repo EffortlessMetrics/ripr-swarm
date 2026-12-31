@@ -375,7 +375,7 @@ fn verify_after_editing_tests_retains_the_selected_base() -> Result<(), String> 
 #[test]
 fn refusal_next_maps_each_reason_to_one_route() -> Result<(), String> {
     let check_route = |reason: &str, class: &str, kind: &str, verify: bool| {
-        let next = refusal_next(reason, class, "gap:x", None, None, None);
+        let next = refusal_next(reason, class, "gap:x", None, None, None, None);
         if next["kind"] != kind
             || next["reason"] != reason
             || next["after_editing_tests"].is_null() == verify
@@ -428,6 +428,7 @@ fn refusal_next_maps_each_reason_to_one_route() -> Result<(), String> {
         None,
         None,
         None,
+        None,
     );
     if by_hand["mcp"]["arguments"]["canonical_id"] != "gap:x"
         || by_hand["after_editing_tests"]["mcp"]["arguments"]["source"] != "worktree"
@@ -446,7 +447,15 @@ fn refusal_next_maps_each_reason_to_one_route() -> Result<(), String> {
 fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), String> {
     let route = ("src/pricing.rs".to_string(), 88_usize, "predicate");
     for reason in ["seam_not_found", "seam_ambiguous"] {
-        let next = refusal_next(reason, "weakly_exposed", "gap:x", Some(&route), None, None);
+        let next = refusal_next(
+            reason,
+            "weakly_exposed",
+            "gap:x",
+            Some(&route),
+            None,
+            None,
+            None,
+        );
         if next["stub_route"]["command"]
             != "ripr agent stub --at src/pricing.rs:88 --kind predicate"
             || next["kind"] != "write_test_by_hand"
@@ -456,19 +465,62 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
     }
     for reason in [
         "seam_already_gripped",
-        "seam_gate_refused",
         "seam_inventory_truncated",
         "something_new",
     ] {
-        let next = refusal_next(reason, "weakly_exposed", "gap:x", Some(&route), None, None);
+        let next = refusal_next(
+            reason,
+            "weakly_exposed",
+            "gap:x",
+            Some(&route),
+            None,
+            None,
+            None,
+        );
         if next.get("stub_route").is_some() {
             return Err(format!("{reason} must not name a stub route: {next}"));
         }
     }
     if refusal_next(
+        "seam_gate_refused",
+        "weakly_exposed",
+        "gap:x",
+        Some(&route),
+        None,
+        None,
+        None,
+    )
+    .get("stub_route")
+    .is_some()
+    {
+        return Err("seam_gate_refused without --was must not carry stub_route".into());
+    }
+    let gated = refusal_next(
+        "seam_gate_refused",
+        "infection_unknown",
+        "gap:x",
+        Some(&route),
+        None,
+        Some("10 <= value"),
+        None,
+    );
+    let expected = crate::app::FindingNavigation::legacy().stub_command(
+        "src/pricing.rs",
+        88,
+        "predicate",
+        Some("10 <= value"),
+    );
+    if gated["stub_route"]["command"] != expected {
+        return Err(format!(
+            "seam_gate_refused must carry --was when the snapshot has it: wanted {expected:?}, got {:?}",
+            gated["stub_route"]["command"]
+        ));
+    }
+    if refusal_next(
         "seam_not_found",
         "weakly_exposed",
         "gap:x",
+        None,
         None,
         None,
         None,
@@ -486,11 +538,41 @@ fn refusal_next_carries_the_stub_route_only_for_unbound_seams() -> Result<(), St
         Some(&spaced),
         None,
         None,
+        None,
     )
     .get("stub_route")
     .is_some()
     {
         return Err("a path needing quoting must not name a command".into());
+    }
+    Ok(())
+}
+
+/// #22115: a refusal stub route carries `--was` with the same quoting as check.
+#[test]
+fn refusal_next_appends_was_with_shell_quoting() -> Result<(), String> {
+    let route = ("src/lib.rs".to_string(), 2_usize, "predicate");
+    let was = "label == \"alpha\"";
+    let next = refusal_next(
+        "seam_not_found",
+        "weakly_exposed",
+        "gap:x",
+        Some(&route),
+        None,
+        Some(was),
+        None,
+    );
+    let command = next["stub_route"]["command"]
+        .as_str()
+        .ok_or_else(|| format!("missing command: {next}"))?;
+    let expected = crate::app::FindingNavigation::legacy().stub_command(
+        "src/lib.rs",
+        2,
+        "predicate",
+        Some(was),
+    );
+    if command != expected {
+        return Err(format!("wanted {expected:?}, got {command:?}"));
     }
     Ok(())
 }
@@ -507,6 +589,7 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
         Some(&route),
         Some("seam:src/pricing.rs:88:retries"),
         None,
+        None,
     );
     if named["stub_route"]["command"] != "ripr agent stub --seam-id seam:src/pricing.rs:88:retries"
     {
@@ -517,6 +600,7 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
         "weakly_exposed",
         "gap:x",
         Some(&route),
+        None,
         None,
         None,
     );
@@ -533,9 +617,41 @@ fn refusal_next_names_the_seam_id_when_the_line_is_ambiguous() -> Result<(), Str
         Some(&route),
         Some("seam id; rm"),
         None,
+        None,
     );
     if unsafe_id.get("stub_route").is_some() {
         return Err(format!("unquotable id must drop the route: {unsafe_id}"));
+    }
+    Ok(())
+}
+
+/// #11978: a route for another line's gap says so; the finding's own gap,
+/// and a seam-id command, carry no `at_target`.
+#[test]
+fn refusal_next_marks_a_stub_route_for_another_line() -> Result<(), String> {
+    let route = ("src/pricing.rs".to_string(), 91_usize, "predicate");
+    let next = |id, requested| {
+        let next = refusal_next(
+            "seam_not_found",
+            "weakly_exposed",
+            "gap:x",
+            Some(&route),
+            id,
+            None,
+            None,
+        );
+        mark_stub_target(next, requested, id, Some(&route))
+    };
+    let other = next(None, Some(88));
+    if other["stub_route"]["at_target"] != json!({ "requested_line": 88, "nearest_line": 91 }) {
+        return Err(format!("other line not marked: {other}"));
+    }
+    for own in [next(None, None), next(Some("seam:abc"), Some(88))] {
+        if own["stub_route"].get("command").is_none()
+            || own["stub_route"].get("at_target").is_some()
+        {
+            return Err(format!("own gap must not be marked: {own}"));
+        }
     }
     Ok(())
 }
@@ -552,6 +668,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
         "infection_unknown",
         "gap:x",
         Some(&route),
+        None,
         None,
         Some(&limit),
     );
@@ -576,6 +693,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
             "gap:x",
             None,
             None,
+            None,
             Some(&limit),
         );
         if next["kind"] != kind || next.get("static_limit").is_some() {
@@ -589,6 +707,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
             "gap:x",
             None,
             None,
+            None,
             Some(&limit),
         );
         if next["kind"] != "terminal_static_limit" {
@@ -599,6 +718,7 @@ fn refusal_next_marks_a_terminal_static_limit() -> Result<(), String> {
         "seam_not_found",
         "infection_unknown",
         "gap:x",
+        None,
         None,
         None,
         None,
@@ -1162,6 +1282,101 @@ fn ready_unbound_item_is_refused_when_its_files_changed() -> Result<(), String> 
             other => return Err(format!("{label}: changed file must be stale: {other:?}")),
         }
     }
+    std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// #21582: an item with no bound seam compares its related test files too.
+/// One that is neither the item file nor the fix site, edited after the
+/// snapshot, refuses the evidence read and prepare; a related test file the
+/// snapshot holds no digest for reads `not_checked` and is never refused.
+#[test]
+fn unbound_item_is_refused_when_a_related_test_file_changed() -> Result<(), String> {
+    let dir = unique_test_dir("unbound-related-test")?;
+    std::fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dir.join("tests")).map_err(|e| e.to_string())?;
+    let other = dir.join("tests/other.rs");
+    std::fs::write(dir.join("src/lib.rs"), b"fn a() {}\n").map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("tests/checkout.rs"), b"fn t() {}\n").map_err(|e| e.to_string())?;
+    std::fs::write(&other, b"fn o() {}\n").map_err(|e| e.to_string())?;
+    let build = |capture_other: bool| -> Result<WorkspaceSession, String> {
+        let mut finding = super::super::gaps::test_finding()?;
+        let mut second = finding.related_tests[0].clone();
+        second.name = "other_totals".to_string();
+        second.file = std::path::PathBuf::from("tests/other.rs");
+        finding.related_tests.push(second);
+        let mut session = session_with(&[finding], "root:sha256:a")?;
+        let snapshot = session
+            .last_good
+            .as_mut()
+            .and_then(Arc::get_mut)
+            .ok_or("fixture snapshot must be uniquely owned")?;
+        let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+        consumed.record(Path::new("src/lib.rs"), Some(b"fn a() {}\n"));
+        consumed.record(Path::new("tests/checkout.rs"), Some(b"fn t() {}\n"));
+        if capture_other {
+            consumed.record(Path::new("tests/other.rs"), Some(b"fn o() {}\n"));
+        }
+        snapshot.card_producers = Some(super::super::repair_card::SnapshotCardProducers {
+            repository_head: "head".to_string(),
+            bindings: Vec::new(),
+            candidate_seams: Vec::new(),
+            completeness: super::super::repair_admission::InventoryCompleteness::Complete,
+            config: crate::config::RiprConfig::default(),
+            consumed_sources: consumed,
+        });
+        super::record_uncompared_sources(&dir, snapshot);
+        Ok(session)
+    };
+    let read = |session: &WorkspaceSession| {
+        session.require_item_sources_unchanged(Some(&dir), "gap:test:1", None, "gap evidence")
+    };
+    let uncompared = |session: &WorkspaceSession| -> Result<Option<PathBuf>, String> {
+        let snapshot = session
+            .last_good
+            .as_ref()
+            .ok_or("fixture lost its snapshot")?;
+        let item = snapshot.items.first().ok_or("fixture lost its item")?;
+        // Fixture construction: the fix site is not the edited file.
+        if item
+            .repair_readiness
+            .fix_site
+            .as_ref()
+            .is_some_and(|site| site.file.contains("other"))
+        {
+            return Err("the fix site must not be tests/other.rs".to_string());
+        }
+        Ok(snapshot.uncompared_source(item).map(Path::to_path_buf))
+    };
+
+    let mut captured = build(true)?;
+    if let Some(path) = uncompared(&captured)? {
+        return Err(format!("every file is captured, got {}", path.display()));
+    }
+    read(&captured).map_err(|failure| format!("unchanged files must serve: {}", failure.detail))?;
+    captured
+        .prepare_repair("gap:test:1", None, Some("root:sha256:a"), Some(&dir))
+        .map_err(|failure| format!("unchanged files must prepare: {}", failure.detail))?;
+    std::fs::write(&other, b"fn changed() {}\n").map_err(|e| e.to_string())?;
+    match read(&captured) {
+        Err(failure)
+            if failure.code == CODE_STALE_SNAPSHOT && failure.detail.contains("tests/other.rs") => {
+        }
+        other => return Err(format!("changed related test must be stale: {other:?}")),
+    }
+    match captured.prepare_repair("gap:test:1", None, Some("root:sha256:a"), Some(&dir)) {
+        Err(failure) if failure.code == CODE_STALE_SNAPSHOT => {}
+        other => return Err(format!("prepare must refuse the same drift: {other:?}")),
+    }
+
+    // No digest for the related test file: said, not refused, even though
+    // the file on disk differs from anything the snapshot could have read.
+    let not_captured = build(false)?;
+    if uncompared(&not_captured)?.as_deref() != Some(Path::new("tests/other.rs")) {
+        return Err("an uncaptured related test file must read not_checked".to_string());
+    }
+    read(&not_captured)
+        .map_err(|failure| format!("an uncaptured file is never refused: {}", failure.detail))?;
     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(())
 }

@@ -196,6 +196,7 @@ fn the_text_gate_never_hides_a_declaration_the_parser_lists() {
                         continue;
                     };
                     for module in scope.modules.iter().filter(|module| !module.plain) {
+                        assert!(may_declare_attributed_module(&source), "{source:?}");
                         for attributed in [true, false] {
                             assert!(
                                 may_declare_module_named(&source, &module.name, attributed),
@@ -231,6 +232,7 @@ fn the_text_gate_never_hides_a_declaration_the_parser_lists() {
             !may_declare_module_named(source, "cases", true),
             "{source:?}"
         );
+        assert!(!may_declare_attributed_module(source), "{source:?}");
     }
     for source in [
         "mod cases_more;",
@@ -307,6 +309,7 @@ fn the_text_gate_keeps_every_contrived_attributed_declaration() {
             })
             .unwrap_or(false);
         assert!(listed, "parser premise: {source:?}");
+        assert!(may_declare_attributed_module(source), "{source:?}");
         for attributed in [true, false] {
             assert!(
                 may_declare_module_named(source, "cases", attributed),
@@ -314,4 +317,29 @@ fn the_text_gate_keeps_every_contrived_attributed_declaration() {
             );
         }
     }
+}
+
+#[test]
+fn a_module_name_is_searched_only_in_files_with_an_attributed_module() {
+    // #11613: each of a workspace's module names searched the text of every
+    // file, so the work grew with the square of the workspace.
+    const COUNT: usize = 40;
+    let mut files = filler(COUNT);
+    files.push((
+        "src/gated.rs".to_string(),
+        "#[cfg(unix)]\nmod filler7;\n".to_string(),
+    ));
+    let visibility = visibility(&files);
+    let before = NAME_SEARCHES.with(std::cell::Cell::get);
+    let elsewhere: Vec<bool> = (0..COUNT)
+        .map(|n| {
+            let file = format!("src/filler{n}.rs");
+            visibility.attributed_elsewhere(&format!("filler{n}"), Path::new(&file))
+        })
+        .collect();
+    let searches = NAME_SEARCHES.with(std::cell::Cell::get) - before;
+    // One file puts an attribute on a module, so each name reads that one.
+    assert_eq!(searches, COUNT, "searched {searches} file texts");
+    let expected: Vec<bool> = (0..COUNT).map(|n| n == 7).collect();
+    assert_eq!(elsewhere, expected);
 }

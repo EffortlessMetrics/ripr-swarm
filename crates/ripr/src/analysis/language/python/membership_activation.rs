@@ -23,9 +23,10 @@
 //! subject is a bare owner parameter, or `p.lower()`, `p.casefold()`,
 //! `p.upper()`, `p.strip()` or `str(p)` of one.
 //!
-//! Each altered member (removed, added, or both for a changed member) needs a
-//! strong related call row whose literal input equals that member and whose
-//! membership result differs between the old and the new collection. Python
+//! Each altered member (removed or added) needs a strong related call row whose
+//! literal input equals that member and whose membership result differs between
+//! the old and the new collection. One member written over another at the same
+//! place needs such a row for either of the two (#21441). Python
 //! equates `True` with `1` and `False` with `0`: removing `1` while `True`
 //! stays changes nothing, so such a member is not altered. A member hit
 //! flips only the comparison; a compound condition may still not flip, which
@@ -688,6 +689,12 @@ fn member_gap(
                 .any(|row| row_hits(row, member, old, new, &rebinding))
         })
         .collect();
+    // One member put in the place of another (`("admin", "root")` ->
+    // `("admin", "owner")`) is one edit: a call that passes either of the two
+    // changes its result with the edit (#21441).
+    if unhit.len() < altered.len() && is_one_replaced_member(&old.members, &new.members) {
+        return None;
+    }
     let first = unhit.first()?;
     let observed_values = observed_subject_values(subject, &rows);
     let shown: Vec<&str> = unhit.iter().map(|member| member.text.as_str()).collect();
@@ -968,6 +975,12 @@ fn forced_gap(site: &Site, first: Option<&Member>, why: &str) -> PythonBoundaryE
     }
 }
 
+/// Whether the edit writes one member over another at the same position and
+/// leaves the rest as they were.
+fn is_one_replaced_member(old: &[Member], new: &[Member]) -> bool {
+    old.len() == new.len() && old.iter().zip(new).filter(|(a, b)| !a.same(b)).count() == 1
+}
+
 /// Readable members present on one side only, without the kept-member
 /// requirement.
 fn readable_altered(old: &[Member], new: &[Member]) -> Vec<Member> {
@@ -1015,7 +1028,7 @@ fn element_line(line: &str) -> Option<Vec<String>> {
 /// or surrounding statement. Parse just that display, with only this line
 /// restored. A delimiter change or ambiguous shape takes the full path.
 fn restored_display(new: &Site, source: &str, line: usize, old: &str) -> Option<Site> {
-    use rustpython_parser::Parse;
+    use crate::analysis::language::python::rustpython_substrate::Parse;
 
     let (first, last) = new.display_lines;
     if !(first < line && line < last) || element_line(old).is_none() {

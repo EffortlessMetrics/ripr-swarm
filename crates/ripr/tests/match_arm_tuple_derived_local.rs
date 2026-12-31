@@ -720,7 +720,9 @@ impl TempRepo {
         let repo = loop {
             // Clock resolution is not a uniqueness guarantee between test threads.
             let sequence = NEXT_TEMP_REPO.fetch_add(1, Ordering::Relaxed);
-            let root = std::env::temp_dir().join(format!(
+            // Below the target directory, so that a relative path from the
+            // checkout exists: the Windows temp folder can be on another drive.
+            let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
                 "ripr-match-arm-derived-local-{}-{stamp}-{sequence}",
                 std::process::id()
             ));

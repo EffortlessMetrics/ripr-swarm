@@ -103,6 +103,8 @@ pub use ripr_contract::domain::LanguageStatus;
 pub(crate) use ripr_contract::domain::MISSING_DISCRIMINATOR_VALUE_PREFIX;
 pub use ripr_contract::domain::MissingDiscriminatorFact;
 pub(crate) use ripr_contract::domain::NO_STATIC_PATH_NEXT_STEP;
+/// Diff guidance on one package of a larger Cargo workspace (#20826).
+pub(crate) const UNREAD_WORKSPACE_PACKAGES_NEXT_STEP: &str = "ripr read only this package, and no test in it reaches this change. A test in another package of the same Cargo workspace may: rerun with `--root` set to the workspace directory. If none reaches it there, add a test that does and that checks the result or effect you expect.";
 /// Diff guidance when the complete Rust workspace index contains no tests.
 pub(crate) const NO_INDEXED_RUST_TESTS_NEXT_STEP: &str = "Add a Rust test with an input that reaches the changed line and assert the result or effect you expect.";
 /// Said of a Python finding when the workspace holds no Python tests.
@@ -369,6 +371,12 @@ pub(crate) const PYTHON_REQUEST_EXEMPTION_LIMIT: (&str, &str) = (
     "The changed owner is a view behind a decorator that relaxes a request check, whose behavior only a request through the framework observes.",
     "Send a request through the framework's test client that the relaxed check would otherwise reject (for example a POST without a CSRF token, or no login), and assert the exact status code or response.",
 );
+/// A builtin `@property` getter is read through an attribute access, not a call
+/// (#21864).
+pub(crate) const PYTHON_PROPERTY_LIMIT: (&str, &str) = (
+    "Reading the property runs the decorated getter; calling the undecorated function directly would not exercise the property read the test performs.",
+    "Assert the property with an exact comparison on a receiver ripr can read (for example `assert Box(12).<name> == <literal>`, or the same through a literal fixture or parametrized row).",
+);
 
 pub(crate) const PYTHON_PYTEST_COLLECTION_LIMIT: (&str, &str) = (
     "Static analysis could not establish that pytest collects the related test.",
@@ -406,6 +414,7 @@ pub(crate) fn python_static_limit_guidance(
             PYTHON_MODEL_VALIDATOR_LIMIT,
             PYTHON_REQUEST_GUARD_LIMIT,
             PYTHON_REQUEST_EXEMPTION_LIMIT,
+            PYTHON_PROPERTY_LIMIT,
         ]
         .into_iter()
         .find(|(cause, _)| missing.iter().any(|line| line.contains(cause)))

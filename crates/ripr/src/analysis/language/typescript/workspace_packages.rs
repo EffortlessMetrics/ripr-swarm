@@ -21,7 +21,12 @@
 //! - when every candidate is build output, each is mirrored into `src/`
 //!   (`./esm/middleware.mjs` or `./middleware.js` → `src/middleware`), the
 //!   layout the package's own test runner aliases to (`resolve.alias`,
-//!   `moduleNameMapper`); the mirrored sources must again be exactly one.
+//!   `moduleNameMapper`); the mirrored sources must again be exactly one;
+//! - when no such source exists and every target is a bundle named after the
+//!   package (`@xstate/react` → `dist/xstate-react.cjs.js`, as Preconstruct and
+//!   Rollup setups name it), the package's one `src/index` is the source, and
+//!   `src/utils` for `./utils` → `dist/floating-ui.react.utils.mjs` (#22911).
+//!   A bundle with any other name says nothing about its source.
 //!
 //! The package's own tests importing it by name (#4769, zustand) resolve the
 //! same way: the root `package.json` is one of the manifests.
@@ -47,6 +52,7 @@ const SOURCE_EXTENSIONS: [&str; 8] = [".ts", ".tsx", ".mts", ".cts", ".js", ".js
 /// One workspace package's resolution-relevant manifest facts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkspacePackage {
+    name: String,
     /// Package directory, workspace-relative (`.` for the root).
     dir: PathBuf,
     exports: Option<serde_json::Value>,
@@ -61,10 +67,49 @@ pub(crate) struct BuildEntry {
     pub(crate) source: Option<String>,
 }
 
+/// A package a manifest declares as a dependency.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Dependency {
+    Name(String),
+    /// `"ui": "file:../ui"`: the package at a path, whatever its name.
+    Dir(PathBuf),
+}
+
+impl Dependency {
+    /// The package a version text names itself, installed under another name:
+    /// `workspace:@acme/ui@*`, `npm:@acme/ui@1`, `file:../ui`, `link:../ui`.
+    fn renamed(version: &str) -> Option<Self> {
+        if let Some(path) = ["file:", "link:", "portal:"]
+            .iter()
+            .find_map(|protocol| version.strip_prefix(protocol))
+        {
+            return Some(Self::Dir(PathBuf::from(path)));
+        }
+        let target = version
+            .strip_prefix("workspace:")
+            .or_else(|| version.strip_prefix("npm:"))
+            .unwrap_or(version);
+        if target.starts_with("./") || target.starts_with("../") {
+            return Some(Self::Dir(PathBuf::from(target)));
+        }
+        if target == version {
+            return None;
+        }
+        // The `@` that starts a scope is not the one before a version.
+        let name = match target.rfind('@') {
+            Some(at) if at > 0 => &target[..at],
+            _ => target,
+        };
+        Some(Self::Name(name.to_string()))
+    }
+}
+
 /// Workspace packages by `name`; `None` marks a name two manifests share.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct WorkspacePackages {
     by_name: BTreeMap<String, Option<WorkspacePackage>>,
+    /// The packages each named package declares as a dependency of any kind.
+    depends_on: BTreeMap<String, BTreeSet<Dependency>>,
     /// An unread root build entry, and its source only when it is unambiguous.
     build_entries: BTreeMap<PathBuf, BuildEntry>,
     /// Normalized workspace-relative paths of the indexed source files.
@@ -122,12 +167,36 @@ impl WorkspacePackages {
             let Some(name) = manifest.get("name").and_then(serde_json::Value::as_str) else {
                 continue;
             };
+            let declared = [
+                "dependencies",
+                "devDependencies",
+                "optionalDependencies",
+                "peerDependencies",
+            ]
+            .iter()
+            .filter_map(|field| manifest.get(*field).and_then(serde_json::Value::as_object))
+            .flatten()
+            .collect::<Vec<_>>();
+            let depends_on = packages.depends_on.entry(name.to_string()).or_default();
+            for (installed_as, version) in declared {
+                depends_on.insert(Dependency::Name(installed_as.clone()));
+                depends_on.extend(
+                    version
+                        .as_str()
+                        .and_then(Dependency::renamed)
+                        .map(|renamed| match renamed {
+                            Dependency::Dir(path) => Dependency::Dir(dir.join(path)),
+                            name => name,
+                        }),
+                );
+            }
             let entry_fields = ["source", "module", "main", "types"]
                 .iter()
                 .filter_map(|field| manifest.get(*field).and_then(serde_json::Value::as_str))
                 .map(str::to_string)
                 .collect();
             let package = WorkspacePackage {
+                name: name.to_string(),
                 dir,
                 exports: manifest.get("exports").cloned(),
                 entry_fields,
@@ -264,6 +333,18 @@ impl WorkspacePackages {
             None if subpath == "." => package.entry_fields.clone(),
             None => vec![subpath.clone()],
         };
+        let entry = subpath.trim_start_matches("./");
+        let entry = (entry != ".").then_some(entry);
+        let bundled = candidates.iter().all(|target| {
+            self.source_file_for(&package.dir, target).is_none()
+                && src_mirror(target)
+                    .is_none_or(|mirror| self.source_file_for(&package.dir, &mirror).is_none())
+        }) && are_bundles_of(&package.name, entry, &candidates);
+        if bundled {
+            return self
+                .source_file_for(&package.dir, &format!("src/{}", entry.unwrap_or("index")))
+                .map(PathBuf::from);
+        }
         self.unique_source(&package.dir, candidates)
     }
 
@@ -341,6 +422,66 @@ impl WorkspacePackages {
     pub(crate) fn package_dir_for(&self, specifier: &str) -> Option<&Path> {
         self.package_for(specifier)
             .map(|(package, _)| package.dir.as_path())
+    }
+
+    /// Whether an import of `specifier` may load `file`: the package it names
+    /// holds the file, or depends on the package that does, directly or
+    /// through other workspace packages. What the manifests leave open (a name
+    /// two packages share, a file or a dependency path below no named package)
+    /// counts as yes.
+    pub(crate) fn may_load(&self, root: &Path, specifier: &str, file: &Path) -> bool {
+        let Some((package, _)) = self.package_for(specifier) else {
+            return true;
+        };
+        let Some(holder) = package_root_for_file_path(file, root) else {
+            return true;
+        };
+        let named = |package: &Option<WorkspacePackage>| {
+            package
+                .as_ref()
+                .is_some_and(|package| package.dir == holder)
+        };
+        if package.dir == holder || !self.by_name.values().any(named) {
+            return true;
+        }
+        let mut waiting: Vec<&str> = self
+            .by_name
+            .iter()
+            .filter(|(_, other)| other.as_ref() == Some(package))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        while let Some(name) = waiting.pop() {
+            if !seen.insert(name) {
+                continue;
+            }
+            let Some(package) = self.by_name.get(name) else {
+                continue;
+            };
+            if package.as_ref().is_none_or(|package| package.dir == holder) {
+                return true;
+            }
+            if let Some(declared) = self.depends_on.get(name) {
+                for dependency in declared {
+                    match dependency {
+                        Dependency::Name(name) => waiting.push(name),
+                        Dependency::Dir(dir) => {
+                            let dir = super::tsconfig::normalize_lexically(dir);
+                            let at_dir = self.by_name.iter().find(|(_, package)| {
+                                package
+                                    .as_ref()
+                                    .is_some_and(|package| Some(&package.dir) == dir.as_ref())
+                            });
+                            let Some((name, _)) = at_dir else {
+                                return true;
+                            };
+                            waiting.push(name);
+                        }
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Whether `specifier` is, or lies below, any workspace package name,
@@ -453,7 +594,64 @@ fn src_mirror(target: &str) -> Option<String> {
         Some((first, rest)) if BUILD_DIRS.contains(&first) => rest,
         _ => stem,
     };
+    // `dist/src/index.js`: the build kept the source folder (tRPC).
+    let stem = stem.strip_prefix("src/").unwrap_or(stem);
     Some(format!("src/{stem}"))
+}
+
+/// Words a bundler adds to a bundle's name for its format or build mode.
+const BUNDLE_KINDS: [&str; 16] = [
+    "browser",
+    "bundler",
+    "cjs",
+    "dev",
+    "development",
+    "es",
+    "esm",
+    "global",
+    "iife",
+    "legacy",
+    "min",
+    "mjs",
+    "module",
+    "prod",
+    "production",
+    "umd",
+];
+
+/// Whether every runtime target is a bundle named after the package, scope
+/// included or not, and then the subpath `entry`: `dist/xstate-react.cjs.js`,
+/// `dist/floating-ui.react.utils.mjs`.
+fn are_bundles_of(package: &str, entry: Option<&str>, targets: &[String]) -> bool {
+    let words = |text: &str| -> Vec<String> {
+        text.split(['@', '/', '-', '.', '_'])
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    let named = |package: &str| [words(package), words(entry.unwrap_or_default())].concat();
+    let full = named(package);
+    let short = named(package.rsplit('/').next().unwrap_or(package));
+    let mut runtime = targets
+        .iter()
+        .filter(|target| !super::discovery::is_typescript_declaration_file(Path::new(target)))
+        .peekable();
+    runtime.peek().is_some()
+        && runtime.all(|target| {
+            let Some((dirs, file)) =
+                build_entry_stem(target).and_then(|stem| stem.rsplit_once('/'))
+            else {
+                return false;
+            };
+            let file = words(file);
+            dirs.split('/').all(|dir| BUILD_DIRS.contains(&dir))
+                && [&full, &short].into_iter().any(|name| {
+                    file.strip_prefix(name.as_slice()).is_some_and(|rest| {
+                        rest.iter()
+                            .all(|word| BUNDLE_KINDS.contains(&word.as_str()))
+                    })
+                })
+        })
 }
 
 /// Every string target an `exports` value gives `subpath`, across all

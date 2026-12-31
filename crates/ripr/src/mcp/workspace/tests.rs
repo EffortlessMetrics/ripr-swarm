@@ -1587,6 +1587,102 @@ fn check_failure_detail_maps_a_cli_base_flag_to_the_tool_argument() {
     );
 }
 
+/// #21582: an attempt that finished after its root was deleted is refused
+/// with the restart route; over a root that is still there it keeps its
+/// result, and a failure keeps the #20434 rule.
+#[test]
+fn a_finished_attempt_over_a_deleted_root_is_refused() -> Result<(), String> {
+    let dir = std::env::temp_dir().join(format!("ripr-settle-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join(".git")).map_err(|error| error.to_string())?;
+    let retry =
+        || AttemptFailure::new(CODE_ANALYSIS_FAILED, "a stage failed", "retry ripr_refresh");
+    let had = root_git_entry(&dir);
+    assert!(had);
+    assert_eq!(
+        settle_against_root(&dir, had, Ok(7)).map_err(|f| f.detail),
+        Ok(7)
+    );
+    let kept = settle_against_root::<u8>(&dir, had, Err(retry())).err();
+    assert_eq!(
+        kept.map(|f| f.recovery),
+        Some("retry ripr_refresh".to_string())
+    );
+
+    // Deleted and recreated empty, as a late cache write leaves it: the
+    // directory is there, the repository is not.
+    std::fs::remove_dir_all(&dir).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(dir.join("target")).map_err(|error| error.to_string())?;
+    let recreated = settle_against_root(&dir, had, Ok(7))
+        .err()
+        .ok_or("a recreated empty root must fail")?;
+    assert_eq!(recreated.recovery, RESTART_ROOT_GONE_RECOVERY);
+    assert!(
+        recreated.detail.contains("`.git` entry"),
+        "{}",
+        recreated.detail
+    );
+    // A failure over the recreated directory takes the restart route too;
+    // one that already carries it keeps its own detail.
+    let failed = settle_against_root::<u8>(&dir, had, Err(retry())).err();
+    assert_eq!(
+        failed.map(|f| f.recovery),
+        Some(RESTART_ROOT_GONE_RECOVERY.to_string())
+    );
+    let own = AttemptFailure::new(
+        CODE_ANALYSIS_FAILED,
+        "own detail",
+        RESTART_ROOT_GONE_RECOVERY,
+    );
+    let kept = settle_against_root::<u8>(&dir, had, Err(own)).err();
+    assert_eq!(kept.map(|f| f.detail), Some("own detail".to_string()));
+    // A cancelled attempt stays as it is: the caller settles the cancel.
+    {
+        use crate::analysis::cancellation::{
+            AnalysisAbortKind, AnalysisCancellationToken, with_token,
+        };
+        let token = AnalysisCancellationToken::new();
+        token.cancel(AnalysisAbortKind::Cancelled);
+        let (done, failed) = with_token(&token, || {
+            (
+                settle_against_root(&dir, had, Ok(7)).map_err(|f| f.detail),
+                settle_against_root::<u8>(&dir, had, Err(retry())).err(),
+            )
+        });
+        assert_eq!(done, Ok(7));
+        assert_eq!(
+            failed.map(|f| f.recovery),
+            Some("retry ripr_refresh".to_string())
+        );
+    }
+    // A root that never had the entry (a directory below the top level) is
+    // judged by the directory alone.
+    assert_eq!(
+        settle_against_root(&dir, false, Ok(7)).map_err(|f| f.detail),
+        Ok(7)
+    );
+
+    std::fs::remove_dir_all(&dir).map_err(|error| error.to_string())?;
+    for had in [true, false] {
+        let refused = settle_against_root(&dir, had, Ok(7))
+            .err()
+            .ok_or("a finished attempt over a deleted root must fail")?;
+        assert_eq!(refused.code, CODE_ANALYSIS_FAILED);
+        assert_eq!(refused.recovery, RESTART_ROOT_GONE_RECOVERY);
+        assert!(
+            refused.detail.contains(&dir.display().to_string()),
+            "{}",
+            refused.detail
+        );
+    }
+    let failed = settle_against_root::<u8>(&dir, true, Err(retry())).err();
+    assert_eq!(
+        failed.map(|f| f.recovery),
+        Some(RESTART_ROOT_GONE_RECOVERY.to_string())
+    );
+    Ok(())
+}
+
 /// A refresh failure whose retry cannot succeed must not say retry: a
 /// vanished root needs a restart, a shallow clone needs the history
 /// fetch, and an untyped failure on a healthy repository still retries.
@@ -1613,13 +1709,55 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
     git(&["init", "-q", "-b", "main"])?;
     let untyped = CoreError::message("git diff failed: transient");
 
-    // Control: healthy, full-history repository keeps the retry route.
-    let healthy = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
+    // With no commit yet the same call fails the same way, typed or not
+    // (#20434): the untyped failure names the staged route, not a retry.
+    let unborn_untyped = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
     assert!(
-        healthy.recovery.starts_with("retry ripr_refresh"),
+        unborn_untyped.recovery.contains("no commit yet")
+            && !unborn_untyped.recovery.starts_with("retry ripr_refresh"),
         "{}",
-        healthy.recovery
+        unborn_untyped.recovery
     );
+    // A cancelled attempt was not failing for want of a commit, and the
+    // staged call is already the route: both keep the retry.
+    let cancelled_unborn: CoreError = crate::analysis::cancellation::AnalysisCancellation {
+        kind: crate::analysis::cancellation::AnalysisAbortKind::Cancelled,
+    }
+    .into();
+    for (error, base, source) in [
+        (&cancelled_unborn, Some("main"), RefreshSource::Committed),
+        (&untyped, Some("HEAD"), RefreshSource::Worktree),
+    ] {
+        let failure = check_failure(error, &dir, base, source);
+        assert!(
+            failure.recovery.starts_with("retry ripr_refresh"),
+            "{}",
+            failure.recovery
+        );
+    }
+    // A typed base failure with no commit asks for no other `base`.
+    let unborn = check_failure(
+        &CoreError::base_unresolvable("no such base"),
+        &dir,
+        Some("gone"),
+        RefreshSource::Committed,
+    );
+    assert!(
+        unborn.recovery.contains("no commit yet"),
+        "{}",
+        unborn.recovery
+    );
+    git(&[
+        "-c",
+        "user.name=ripr fixture",
+        "-c",
+        "user.email=fixture@ripr.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "first",
+    ])?;
 
     // Shallow clone: the fetch comes first and the retry is conditional.
     std::fs::write(dir.join(".git").join("shallow"), "0".repeat(40) + "\n")
@@ -1722,16 +1860,19 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
         failure.recovery
     );
     // A typed kind wins over the shallow clone.
-    let typed = check_failure(
-        &CoreError::base_unresolvable("no such base"),
-        &dir,
-        Some("gone"),
-        RefreshSource::Committed,
-    );
+    let unresolved = CoreError::base_unresolvable("no such base");
+    let typed = check_failure(&unresolved, &dir, Some("gone"), RefreshSource::Committed);
     assert!(
         typed.recovery.contains("different `base`"),
         "{}",
         typed.recovery
+    );
+    // Control: a repository with history keeps the retry route.
+    let healthy = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
+    assert!(
+        healthy.recovery.starts_with("retry ripr_refresh"),
+        "{}",
+        healthy.recovery
     );
     // The oversized guard matches through a Context wrapper too.
     let wrapped_big = oversized.with_context("loading diff");
@@ -4799,6 +4940,21 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
     Ok(())
 }
 
+/// Only an absent or replaced root needs a restart; a permission or other I/O
+/// failure can clear while the session runs (#20434).
+#[test]
+fn only_an_absent_or_replaced_root_counts_as_gone() {
+    use std::io::{Error, ErrorKind};
+    assert!(!super::stat_says_gone(Ok(true)));
+    assert!(super::stat_says_gone(Ok(false)));
+    for kind in [ErrorKind::NotFound, ErrorKind::NotADirectory] {
+        assert!(super::stat_says_gone(Err(Error::from(kind))), "{kind:?}");
+    }
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::Other] {
+        assert!(!super::stat_says_gone(Err(Error::from(kind))), "{kind:?}");
+    }
+}
+
 fn shared_member(finding: &str, line: u64, class: &str) -> ItemDigest {
     ItemDigest {
         class: class.to_string(),
@@ -4911,4 +5067,142 @@ fn since_previous_never_hides_a_regression_when_a_shared_group_shrinks() {
         assert_eq!(grown["removed"], json!(["shared"]), "{grown}");
         assert_eq!(grown["added"], json!(["f", "f.2"]), "{grown}");
     }
+}
+
+#[test]
+fn seam_inventory_gather_failure_source_moved_only_for_mid_analysis_drift() -> Result<(), String> {
+    assert!(
+        super::super::repair_card::inventory_gather_failure_source_moved(&AttemptFailure::new(
+            CODE_ANALYSIS_FAILED,
+            "the seam inventory authority failed during refresh: workspace Rust sources under /tmp changed during analysis; retry the run",
+            "retry",
+        ))
+    );
+    assert!(
+        !super::super::repair_card::inventory_gather_failure_source_moved(&AttemptFailure::new(
+            CODE_ANALYSIS_FAILED,
+            "the analyzed repository head could not be resolved: missing ref",
+            "retry",
+        ))
+    );
+    Ok(())
+}
+
+#[test]
+fn inventory_authority_failure_keeps_source_moved_when_detail_is_truncated() -> Result<(), String> {
+    let root = std::iter::repeat_n("abcdefgh/".to_string(), 60).collect::<String>();
+    let error = format!(
+        "workspace Rust sources under {root}{} changed during analysis; retry the run",
+        "x".repeat(100)
+    );
+    let failure = super::super::repair_card::inventory_authority_attempt_failure(&error);
+    if failure
+        .detail
+        .contains(super::super::repair_card::SEAM_INVENTORY_CHANGED_DURING_ANALYSIS)
+    {
+        return Err("test root must be long enough to truncate the marker from detail".to_string());
+    }
+    if !super::super::repair_card::inventory_gather_failure_source_moved(&failure) {
+        return Err(format!(
+            "source movement must survive detail truncation: {}",
+            failure.detail
+        ));
+    }
+    Ok(())
+}
+
+/// #21862: an inventory failure because source moved during the inventory read
+/// is the same mid-refresh move family as #17764 for freshness and gap reads.
+#[test]
+fn worktree_snapshot_with_inventory_mid_change_is_not_fresh_and_refuses_gap() -> Result<(), String>
+{
+    use std::sync::Arc;
+
+    let mut equal = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
+    equal.findings.push(gaps::test_finding()?);
+    let reason = "the seam inventory could not be gathered (analysis_failed): the seam inventory authority failed during refresh: workspace Rust sources under /repo changed during analysis; retry the run";
+    let admission = super::super::repair_admission::SeamAdmission::withheld(
+        &equal.findings,
+        super::super::repair_admission::SEAM_WORKTREE_SOURCE,
+        &worktree_card_withheld_detail(reason),
+    );
+    let snapshot = Snapshot::from_output_with_custody(
+        &equal,
+        Some("root:sha256:test"),
+        &admission,
+        RefreshSource::Worktree,
+        SourceCustody::NotEstablished {
+            reason: reason.to_string(),
+            source_moved: true,
+        },
+    )
+    .map_err(|failure| failure.detail)?;
+    let canonical_id = snapshot
+        .items
+        .first()
+        .map(|item| item.canonical_id.clone())
+        .ok_or("expected one item")?;
+    let session = WorkspaceSession {
+        last_good: Some(Arc::new(snapshot)),
+        desired_source: RefreshSource::Worktree,
+        desired_source_defaulted: false,
+        ..Default::default()
+    };
+    let refresh = refresh_document(&session);
+    if refresh["fresh_for_working_tree"] != json!(false) {
+        return Err(format!(
+            "an inventory mid-change snapshot is not fresh: {refresh}"
+        ));
+    }
+    let scope = refresh["scope"]
+        .as_object()
+        .ok_or_else(|| format!("scope must disclose withheld custody: {refresh}"))?;
+    if scope.get("consumed_source_commitment") != Some(&json!("not_established")) {
+        return Err(format!("commitment must be withheld: {refresh}"));
+    }
+    let refusal = session
+        .require_item_sources_unchanged(Some(Path::new(".")), &canonical_id, None, "gap evidence")
+        .err()
+        .ok_or("gap evidence must refuse a mid-move snapshot")?;
+    if refusal.code != CODE_STALE_SNAPSHOT {
+        return Err(format!(
+            "expected stale_snapshot, got {}: {}",
+            refusal.code, refusal.detail
+        ));
+    }
+    Ok(())
+}
+
+/// Control for #21862: established producer custody stays fresh at refresh.
+#[test]
+fn established_worktree_snapshot_refresh_is_fresh() -> Result<(), String> {
+    use std::sync::Arc;
+
+    let mut equal = output(AnalysisOutcomeKind::CompleteWithFindings, 1, Vec::new())?;
+    equal.findings.push(gaps::test_finding()?);
+    let admission = super::super::repair_admission::SeamAdmission::withheld(
+        &equal.findings,
+        super::super::repair_admission::SEAM_WORKTREE_SOURCE,
+        "control: established custody",
+    );
+    let snapshot = Snapshot::from_output_with_custody(
+        &equal,
+        Some("root:sha256:test"),
+        &admission,
+        RefreshSource::Worktree,
+        SourceCustody::Established {
+            commitment: "sha256:established".to_string(),
+        },
+    )
+    .map_err(|failure| failure.detail)?;
+    let session = WorkspaceSession {
+        last_good: Some(Arc::new(snapshot)),
+        desired_source: RefreshSource::Worktree,
+        desired_source_defaulted: false,
+        ..Default::default()
+    };
+    if refresh_document(&session)["fresh_for_working_tree"] != json!(true) {
+        return Err("established worktree custody must stay fresh".to_string());
+    }
+    Ok(())
 }

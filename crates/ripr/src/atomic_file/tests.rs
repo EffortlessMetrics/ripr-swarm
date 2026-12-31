@@ -1010,3 +1010,140 @@ fn a_held_file_refusal_keeps_only_the_holder_hint() {
     let plain = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
     assert!(super::write_destination_next_step(&plain).is_some());
 }
+
+/// Path removed by [`super::set_containment_canonicalize_test_hook`] between
+/// `symlink_metadata` and `canonicalize` (#22436).
+static VANISH_AFTER_METADATA: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+fn vanish_containment_target_during_judge(path: &Path) {
+    let target = match VANISH_AFTER_METADATA.lock() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    };
+    if target.as_deref() == Some(path) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn with_vanish_hook<T>(
+    path: PathBuf,
+    run: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    {
+        let mut guard = match VANISH_AFTER_METADATA.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = Some(path);
+    }
+    super::set_containment_canonicalize_test_hook(Some(vanish_containment_target_during_judge));
+    let outcome = run();
+    super::set_containment_canonicalize_test_hook(None);
+    if let Ok(mut guard) = VANISH_AFTER_METADATA.lock() {
+        *guard = None;
+    }
+    outcome
+}
+
+#[test]
+fn default_output_guard_skips_entry_vanishing_before_canonicalize() -> Result<(), String> {
+    let base = isolated_dir("vanish-before-canonicalize");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("target/ripr")).map_err(|e| e.to_string())?;
+    let staging = base.join("target/ripr/.ripr-atomic-peer-1-0.tmp");
+    std::fs::write(&staging, b"x").map_err(|e| e.to_string())?;
+    let result = with_vanish_hook(staging.clone(), || {
+        ensure_default_output_contained_with(&base, None)
+    });
+    let _ = std::fs::remove_dir_all(&base);
+    result
+}
+
+#[test]
+fn path_within_root_skips_ancestor_vanishing_before_canonicalize() -> Result<(), String> {
+    let base = isolated_dir("vanish-within-root");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(base.join("target/ripr")).map_err(|e| e.to_string())?;
+    let staging = base.join("target/ripr/.ripr-atomic-peer-2-0.tmp");
+    std::fs::write(&staging, b"x").map_err(|e| e.to_string())?;
+    let judged = base.join("target/ripr/.ripr-atomic-peer-2-0.tmp/nested");
+    let result = with_vanish_hook(staging, || {
+        super::ensure_path_within_root(&base, &judged, "x")
+    });
+    let _ = std::fs::remove_dir_all(&base);
+    result
+}
+
+#[cfg(unix)]
+#[test]
+fn output_containment_still_refuses_dangling_loop_and_escape_links() -> Result<(), String> {
+    let base = isolated_dir("containment-real-links");
+    let _ = std::fs::remove_dir_all(&base);
+    let outside = isolated_dir("containment-outside");
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(base.join("target/ripr")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&outside).map_err(|e| e.to_string())?;
+
+    std::os::unix::fs::symlink(base.join("missing"), base.join("target/ripr/dangling"))
+        .map_err(|e| e.to_string())?;
+    let default_dangling = ensure_default_output_contained_with(&base, None);
+    let within_dangling =
+        super::ensure_path_within_root(&base, &base.join("target/ripr/dangling/leaf"), "x");
+    let _ = std::fs::remove_file(base.join("target/ripr/dangling"));
+
+    std::os::unix::fs::symlink("loop-b", base.join("target/ripr/loop-a"))
+        .map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink("loop-a", base.join("target/ripr/loop-b"))
+        .map_err(|e| e.to_string())?;
+    let default_loop = ensure_default_output_contained_with(&base, None);
+    let within_loop =
+        super::ensure_path_within_root(&base, &base.join("target/ripr/loop-a/x"), "x");
+    let _ = std::fs::remove_file(base.join("target/ripr/loop-a"));
+    let _ = std::fs::remove_file(base.join("target/ripr/loop-b"));
+
+    std::os::unix::fs::symlink(&outside, base.join("target/ripr/escape"))
+        .map_err(|e| e.to_string())?;
+    let default_escape = ensure_default_output_contained_with(&base, None);
+    let within_escape =
+        super::ensure_path_within_root(&base, &base.join("target/ripr/escape/x"), "x");
+
+    let _ = std::fs::remove_dir_all(&base);
+    let _ = std::fs::remove_dir_all(&outside);
+    assert!(
+        default_dangling
+            .as_ref()
+            .is_err_and(|e| e.contains("cannot be resolved")),
+        "dangling child under target/ripr must refuse: {default_dangling:?}"
+    );
+    assert!(
+        default_loop
+            .as_ref()
+            .is_err_and(|e| e.contains("cannot be resolved")),
+        "looping children under target/ripr must refuse: {default_loop:?}"
+    );
+    assert!(
+        default_escape
+            .as_ref()
+            .is_err_and(|e| e.contains("resolves outside")),
+        "escaping child under target/ripr must refuse: {default_escape:?}"
+    );
+    assert!(
+        within_dangling
+            .as_ref()
+            .is_err_and(|e| e.contains("cannot be resolved")),
+        "dangling target path must refuse: {within_dangling:?}"
+    );
+    assert!(
+        within_loop
+            .as_ref()
+            .is_err_and(|e| e.contains("cannot be resolved")),
+        "looping target path must refuse: {within_loop:?}"
+    );
+    assert!(
+        within_escape
+            .as_ref()
+            .is_err_and(|e| e.contains("resolves outside")),
+        "escaping target path must refuse: {within_escape:?}"
+    );
+    Ok(())
+}
