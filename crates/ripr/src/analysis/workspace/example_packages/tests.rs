@@ -19,6 +19,7 @@ fn only_what_may_declare_a_test_counts() {
         "fn main() { latest(); }",
         "let tested = test != 1;",
         "// a test program",
+        "Surprise test!\",",
     ] {
         assert!(!may_hold_a_test(text), "{text}");
     }

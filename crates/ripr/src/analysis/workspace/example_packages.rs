@@ -140,7 +140,9 @@ fn may_hold_a_test(text: &str) -> bool {
             before.contains("#[")
                 || before.contains("cfg")
                 || before.trim_end().ends_with("mod")
-                || after.starts_with('!') && !after.starts_with("!=")
+                || after
+                    .strip_prefix('!')
+                    .is_some_and(|call| call.trim_start().starts_with(['(', '[', '{']))
         })
 }
 
