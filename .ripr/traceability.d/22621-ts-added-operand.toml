@@ -2,8 +2,11 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/classifier/edited_arm/tests.rs::the_conditions_have_to_stay_the_same",
+  "crates/ripr/tests/typescript_added_operand.rs::an_arm_behind_any_condition_is_credited_to_a_call_that_runs_it",
   "crates/ripr/tests/typescript_added_operand.rs::an_input_only_the_new_version_answers_as_expected_earns_credit",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/classifier/added_operand.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier/edited_arm.rs",
 ]

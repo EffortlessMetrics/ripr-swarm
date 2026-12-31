@@ -254,6 +254,8 @@ fn conditional_parts(line_text: &str) -> Option<ConditionalParts> {
     if masked.len() != expression.len() {
         return None;
     }
+    let inside = inside_outer_parens(&masked);
+    let (expression, masked) = (expression.get(inside.clone())?, masked.get(inside)?);
     let mut depth = 0usize;
     let mut question = None;
     let mut colon = None;
@@ -298,6 +300,32 @@ fn conditional_parts(line_text: &str) -> Option<ConditionalParts> {
         when_true_text: expression.get(question + 1..colon)?.trim().to_string(),
         when_false_text: expression.get(colon + 1..)?.trim().to_string(),
     })
+}
+
+/// The place of the text inside the brackets around all of `masked`:
+/// Prettier writes `(n) => (n > 3 ? a : b)` (#23574). `(a) ? b : (c)` has
+/// none.
+fn inside_outer_parens(masked: &str) -> std::ops::Range<usize> {
+    let mut inside = 0..masked.len();
+    loop {
+        let text = masked.get(inside.clone()).unwrap_or_default();
+        let start = inside.start + (text.len() - text.trim_start().len());
+        let text = text.trim();
+        let mut depth = 0usize;
+        let closes_first = text.char_indices().find_map(|(at, c)| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            (depth == 0).then_some(at)
+        });
+        inside = start..start + text.len();
+        if !text.starts_with('(') || closes_first != Some(text.len() - 1) {
+            return inside;
+        }
+        inside = inside.start + 1..inside.end - 1;
+    }
 }
 
 /// `parameter <comparison> operand` from a condition that is exactly one

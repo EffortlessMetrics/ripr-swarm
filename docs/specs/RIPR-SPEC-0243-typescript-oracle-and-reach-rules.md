@@ -3744,7 +3744,9 @@ prove its condition costs an abstention or a gap, never a credit.
    statement between the common prefix and suffix of the old and new line,
    widened to the nearest `;`, `{` or `}`, so one statement of a minified
    line is read alone.
-3. **Edited arm of an unchanged conditional.** `return c ? a : b` where old
+3. **Edited arm of an unchanged conditional.** `return c ? a : b`, also as the
+   body of an arrow function and inside brackets of its own, as Prettier
+   writes `(n) => (c ? a : b)` (#23574), where old
    and new differ in exactly one arm and `c` is one comparison of an owner
    parameter the body never writes (`===`, `!==`, `==`, `!=`, `<`, `<=`,
    `>`, `>=`, either operand order) with a number, a plain string (no quote
@@ -3797,6 +3799,13 @@ prove its condition costs an abstention or a gap, never a credit.
    different member paths decide nothing, because enum members may share a
    value. A moved condition is a boundary change (RIPR-SPEC-0027), not this
    rule.
+   Any other unchanged condition (`s.length > 3`, `!s`, `a && b`, a nested
+   conditional) selects its arm by running the call (#23574): the edit
+   replaces one line, every condition in the returned expression is the same
+   on both, and a strict comparison of the whole owner call with a written
+   primitive, in a test that runs straight through, gets the expected value
+   from the new version alone. A call the version reader does not run to its
+   end, or that returns a promise, credits nothing.
 4. **Generator loop bound.** `for (let i = 0; i <= n; i++)` against
    `i < n` (or the descending `>=`/`>` with `i--`; the header is
    `let`/`var i = <integer literal>` stepping by one, and the bound is a

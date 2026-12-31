@@ -31,6 +31,7 @@ pub(crate) use owner_mentions::{
     body_calls_names, entry_calls_only_plain_assertions, has_dropped_calls_to_names,
 };
 
+mod edited_arm;
 mod mocked_call_argument;
 
 mod class_field;
@@ -13415,6 +13416,20 @@ fn classify_resolved_owner_once(
         calls_run.borrow_mut().insert(call, answer);
         answer
     };
+    // #23574: an edited arm behind a condition the reader above has no words
+    // for, shown by a call that only the new version answers as expected.
+    let arm_change_witnessed = arm_change_witnessed
+        || (context.single_line_replacement
+            && probe_shape.family == ProbeFamily::Predicate
+            && old_line_text
+                .is_some_and(|old| edited_arm::edits_only_an_arm(&owner.file, old, line_text))
+            && added_operand::ts_only_new_version_passes(
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+                &returns_expected,
+            ));
     // Reconstructing the old source by replacing one line is valid only
     // when no other line changed. A second edit on this line is included.
     let refusal = std::cell::Cell::new(None);
