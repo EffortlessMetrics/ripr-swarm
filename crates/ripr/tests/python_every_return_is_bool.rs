@@ -42,6 +42,7 @@ fn exposed(source: &str, test: &str) -> Result<bool, String> {
         ),
         ("gate.py", source.replace('@', ">=").as_str()),
         ("test_gate.py", test),
+        ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
         ("change.diff", diff.as_str()),
     ] {
         std::fs::create_dir_all(&scratch.0).map_err(|error| error.to_string())?;
