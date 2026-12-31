@@ -5400,8 +5400,13 @@ file has the same limit. This is a recorded limit. The rows are in
   `a_wrapped_extern_crate_leaves_other_members_credited`).
 - An opaque macro argument that spells a core-prelude assertion, or an unread
   `include!`, refuses only a test that may be compiled inside that expansion
-  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659). A
-  test in another file is outside it when ordinary module declarations compile
+  (#16197): rustc rejects the bare call anywhere else as ambiguous (E0659).
+  A `#[macro_use]` in the arguments (`cfg_trace! { #[macro_use] mod trace; }`)
+  is read the same way: rustc gives the same E0659 for what the expanded module
+  or crate brings (#23181). `no_implicit_prelude` in the arguments lifts that
+  rule and still reaches every test
+  (`a_macro_use_in_macro_arguments_reaches_its_own_file_alone`).
+  A test in another file is outside it when ordinary module declarations compile
   the file from a library root whose unit tests `cargo test` runs, or from a
   `tests/<name>.rs` or `tests/<name>/main.rs` root Cargo discovers and runs
   (#22563). A target the manifest switches off or does not discover, and a test
