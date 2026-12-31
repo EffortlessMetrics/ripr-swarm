@@ -165,7 +165,8 @@ fn a_function_nothing_runs_passes_no_input() -> Result<(), String> {
         format!("def one():\n    two()\n\n\ndef two():\n{APART}\n\n{BLIND}"),
         format!("def one():\n    two()\n{APART}\n\ndef two():\n    one()\n\n\n{BLIND}"),
         format!("def one(n=0):\n{APART}    if n:\n        one(n - 1)\n\n\n{BLIND}"),
-        // A longer name is not the lookup it ends in.
+        // A longer name is not the lookup it ends in, called or not.
+        format!("def spare(tmp_dir):\n    is_dir = tmp_dir\n{APART}\n\n{BLIND}"),
         format!("import os\n\n\ndef spare(tmp):\n    os.mkdir(tmp)\n{APART}\n\n{BLIND}"),
     ] {
         let class = class_of(&module)?;

@@ -293,26 +293,32 @@ pub(super) fn functions_nothing_runs(source: &str, body: &[Stmt]) -> BTreeSet<St
 
 /// Whether `source` holds `needle` as a lookup. A needle that starts a name
 /// (`dir(`) counts only where no letter or digit runs into it, so `os.mkdir(`
-/// is not a call of `dir`. An underscore before it still counts: `_vars` is a
-/// common name for an imported `vars`. A call needle also counts without its
-/// bracket wherever the bare name stands as a word, since
+/// is not a call of `dir`. An underscore before a call still counts: `_vars`
+/// is a common name for an imported `vars`. A call needle also counts without
+/// its bracket where the bare name stands as a word of its own, since
 /// `from builtins import vars as myvars` or `look = vars` gives it another
-/// name to be called by.
+/// name to be called by; `tmp_dir` is not such a word.
 fn spells_lookup(source: &str, needle: &str) -> bool {
     let starts_name = needle.chars().next().is_some_and(word_char);
-    let word = needle.strip_suffix('(').filter(|_| starts_name);
-    let text = word.unwrap_or(needle);
-    source.match_indices(text).any(|(at, _)| {
-        let runs_in = source
-            .get(..at)
-            .and_then(|before| before.chars().next_back())
-            .is_some_and(char::is_alphanumeric);
-        let runs_on = word.is_some()
-            && source
-                .get(at + text.len()..)
-                .and_then(|after| after.chars().next())
-                .is_some_and(word_char);
-        !starts_name || !(runs_in || runs_on)
+    let Some(word) = needle.strip_suffix('(').filter(|_| starts_name) else {
+        return source.match_indices(needle).any(|(at, _)| {
+            !starts_name
+                || !source
+                    .get(..at)
+                    .and_then(|before| before.chars().next_back())
+                    .is_some_and(char::is_alphanumeric)
+        });
+    };
+    source.match_indices(word).any(|(at, _)| {
+        let before = source.get(..at).and_then(|text| text.chars().next_back());
+        let after = source
+            .get(at + word.len()..)
+            .and_then(|text| text.chars().next());
+        if after == Some('(') {
+            !before.is_some_and(char::is_alphanumeric)
+        } else {
+            !before.is_some_and(word_char) && !after.is_some_and(word_char)
+        }
     })
 }
 
