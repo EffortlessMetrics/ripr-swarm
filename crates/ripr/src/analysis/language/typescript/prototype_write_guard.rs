@@ -928,17 +928,13 @@ pub(crate) fn same_file_class_prototype_may_be_mutated(source: &str, class_name:
         return false;
     }
     let aliases = prototype_aliases_wired_to_class(source, class_name);
-    if source.match_indices(&key).any(|(idx, _)| {
+    source.match_indices(&key).any(|(idx, _)| {
         !bounded_class_prototype_token(source, idx, key.len())
             || class_prototype_member_access_follows(&source[idx + key.len()..])
             || !class_prototype_mention_is_allowlisted(source, idx, &key)
     }) || wired_prototype_alias_has_disallowed_mention(source, class_name, &aliases)
         || any_unlisted_prototype_dot_mention(source, class_name, &aliases)
         || wired_alias_has_disallowed_identifier_mention(source, class_name, &aliases)
-    {
-        return true;
-    }
-    false
 }
 
 /// After `X.prototype = Class.prototype`, every other `X.prototype` mention must
@@ -952,7 +948,7 @@ fn wired_prototype_alias_has_disallowed_mention(
         let key = format!("{alias}.prototype");
         if source.match_indices(&key).any(|(idx, _)| {
             !bounded_class_prototype_token(source, idx, key.len())
-                || !prototype_wired_alias_mention_is_allowlisted(source, idx, &alias, class_name)
+                || !prototype_wired_alias_mention_is_allowlisted(source, idx, alias, class_name)
         }) {
             return true;
         }
@@ -1177,7 +1173,7 @@ fn prototype_wire_lhs_trailing_identifier(lhs: &str) -> Option<&str> {
         return None;
     }
     let prefix = lhs.get(..ident_start)?;
-    let prefix_no_space_tab = prefix.trim_end_matches(|ch: char| ch == ' ' || ch == '\t');
+    let prefix_no_space_tab = prefix.trim_end_matches([' ', '\t']);
     if prefix_no_space_tab.is_empty() {
         return Some(alias);
     }
