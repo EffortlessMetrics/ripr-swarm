@@ -65,9 +65,10 @@ pub(super) struct BeforeEdit {
 
 impl BeforeEdit {
     /// Whether this file leaves the answer to the one line: the tested values
-    /// are the same here, or the tested calls ran the old line here too, so
-    /// the difference is not the edit leading them to it. `None` when this
-    /// file or a result is not read.
+    /// are the same here, or the calls whose values differ ran the old line
+    /// here and the new one there, so the difference is not the edit leading
+    /// them to the line or away from it. `None` when this file or a result is
+    /// not read.
     fn agrees(
         &self,
         owner: &OwnerVersions,
@@ -94,12 +95,20 @@ impl BeforeEdit {
             test.link(&mut before, load, allocator)?;
             test.link(&mut after, load, allocator)?;
             for observed in &file.observed {
+                before.run.changed_ran = false;
+                after.run.changed_ran = false;
                 let then = test.values(observed, &mut before, allocator)?;
                 let now = test.values(observed, &mut after, allocator)?;
-                same &= observed.agree(&then, &now);
+                if observed.agree(&then, &now) {
+                    continue;
+                }
+                same = false;
+                if before.skips_the_line() || after.skips_the_line() {
+                    return Some(false);
+                }
             }
         }
-        Some(same || self.line.is_some() && !before.skips_the_line())
+        Some(same || self.line.is_some())
     }
 }
 

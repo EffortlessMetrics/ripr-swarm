@@ -18,12 +18,14 @@ cargo xtask fixtures typescript_wrapped_type_edit
 ## Then
 
 - The line that only extends the type has no finding.
-- The two changed values and the removed `maxWait` keep theirs.
+- The two changed values and the removed `maxWait` keep theirs. The new floor
+  in `remaining` is `weakly_exposed`: `10 - 4` is above both floors, so the test
+  passes on both versions.
 
 ```expected-classes
 probe:src_options.ts:typescript_preview:33d11b04 -> no_static_path
 probe:src_options.ts:typescript_preview:7006707e -> no_static_path
-probe:src_options.ts:typescript_preview:0b486a26 -> exposed
+probe:src_options.ts:typescript_preview:0b486a26 -> weakly_exposed
 ```
 
 ## Must Not

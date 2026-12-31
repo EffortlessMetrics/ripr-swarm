@@ -210,7 +210,7 @@ fn a_new_line_a_call_reaches_keeps_credit() -> Result<(), String> {
             "an argument the reader cannot evaluate",
             ONE_INLINE,
             "return x + \"s\";",
-            "  const n = Number(\"1\");\n  expect(f(n)).toBe(\"one\");",
+            "  const n = Number(process.env.SOME_COUNT ?? \"1\");\n  expect(f(n)).toBe(\"one\");",
         ),
         (
             "a string the guard lets through",
