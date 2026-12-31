@@ -1136,6 +1136,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// Every strong related call provably enters the guards around the line
     /// (#9833), so a guarded write is read as run.
     pub(in crate::analysis::language::python) guard_entered: bool,
+    /// The changed line returns the same elements in another order (#23231).
+    pub(in crate::analysis::language::python) order_only:
+        Option<super::coarse_projection::OrderOnly>,
     /// The owner's result cannot carry the changed effect (#17962,
     /// [`super::effect_alignment::result_cannot_read_effect`]).
     pub(in crate::analysis::language::python) result_unread_effect: bool,
@@ -1623,6 +1626,7 @@ pub(super) fn sink_alignment_and_rows(
     let ChangedLineFacts {
         equality_blind,
         guard_entered,
+        order_only,
         result_unread_effect,
         changed_local_unread,
         chosen_lists,
@@ -2330,6 +2334,7 @@ pub(super) fn sink_alignment_and_rows(
                     && !owner.term_facts.may_yield()))
     };
     let edit_shape = EditShape {
+        order_only,
         chosen_lists,
         ..EditShape::of(old_line_text, line_text)
     };

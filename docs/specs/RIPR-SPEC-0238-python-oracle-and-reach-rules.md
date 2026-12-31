@@ -3674,6 +3674,20 @@ mutant calibrates the rule; ripr reports only the static shape.
     so withdrawing credit for every edit would mark a discriminating test
     weak. Reading which indices or digits an edit touches is left open on
     #17968.
+    A line that returns (or `yield from`s) one expression in another order or
+    container hides from `sorted`, `set` and
+    `assertCountEqual` too (`order_edit.rs`, #23231):
+    `return sorted(xs)` to `return list(xs)`, `return xs`,
+    `return sorted(xs, reverse=True)` or `return list(xs)[::-1]`. Both versions
+    must hold the same expression under nothing but `list`, `tuple`, `sorted`
+    with at most a literal `reverse=`, `reversed` and `[::-1]`, the last two only
+    over a value the line itself makes a list or tuple, and the module must not
+    bind those names. When only one version sorts, `set` and `assertCountEqual`
+    do not hide it (`[1, "a"]` raises), except `set(f(x))` compared with a set
+    display of numbers or of strings. The rule applies to a module-level function
+    whose every call the related tests make themselves, each in an assertion that
+    reads both versions alike: a caller, a `join` or a `pytest.raises` that may
+    show the order or the error keeps the credit everywhere.
     A whole-object `==` is coarse when the changed line is a one-line
     `return C(...)` whose changed arguments bind only fields that the
     equality of `C` leaves out (#20314): `field(compare=False)` in a plain
