@@ -1077,6 +1077,11 @@ arm's pattern binds and the owner's parameters, and the call spells each of
 those as a plain integer, with or without one `&`. A field, a call, a cast, a
 constant, a float or a local is not evaluated, and the arm keeps its reading.
 
+Two bodies that no input tells apart (`6` and `2 + 4`, `a * 2` and `a + a`) are
+not a change in this sense: a test that pins the arm cannot do more, and keeps
+its credit. They are compared at a few small and large numbers and around each
+number they spell.
+
 ## Tuple scrutinee component types (#19663)
 
 For a plain tuple scrutinee (`match (k, n)`), each component parameter's

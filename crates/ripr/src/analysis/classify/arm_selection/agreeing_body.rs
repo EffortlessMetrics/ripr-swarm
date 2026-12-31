@@ -71,11 +71,53 @@ impl ArmBodyChange {
             };
             names.push((name.to_string(), source));
         }
-        Some(Self {
+        let change = Self {
             current,
             before,
             names,
-        })
+        };
+        change.differs_somewhere().then_some(change)
+    }
+
+    /// Whether some input tells the two bodies apart. `6` and `2 + 4`, or
+    /// `a * 2` and `a + a`, are one number everywhere: a test that pins the arm
+    /// cannot do more, and keeps its credit. The bodies are compared at small
+    /// and large numbers and around each number they spell. Where no input is
+    /// read at all, they count as different.
+    fn differs_somewhere(&self) -> bool {
+        let spelled = [&self.current, &self.before]
+            .into_iter()
+            .flat_map(|body| body.split(|ch: char| !ch.is_ascii_digit()))
+            .filter_map(|digits| digits.parse::<u32>().ok())
+            .flat_map(|number| [number.saturating_sub(1), number, number.saturating_add(1)]);
+        let values = [0, 1, 2, 3, 7, 101, 10_007]
+            .into_iter()
+            .chain(spelled)
+            .collect::<Vec<u32>>();
+        let mut read = false;
+        // Each name takes each value beside fixed others, and all take it at once.
+        for varied in 0..=self.names.len() {
+            for value in &values {
+                let mut inputs = ExactInputs::new();
+                for (index, (name, _)) in self.names.iter().enumerate() {
+                    let given = if index == varied || varied == self.names.len() {
+                        value.to_string()
+                    } else {
+                        (2 * index + 3).to_string()
+                    };
+                    inputs.insert(name.clone(), given);
+                }
+                match (
+                    number(&self.current, &inputs),
+                    number(&self.before, &inputs),
+                ) {
+                    (None, None) => {}
+                    (current, before) if current != before => return true,
+                    _ => read = true,
+                }
+            }
+        }
+        !read
     }
 
     /// Whether both bodies are one number for a call that passes `input` to
@@ -98,14 +140,19 @@ impl ArmBodyChange {
             let value = reference_scrutinee::borrowed_argument(value).unwrap_or(value);
             inputs.insert(name.clone(), value.trim().to_string());
         }
-        let evaluate = |body: &str| match evaluate_initializer(body, &inputs) {
-            EvalOutcome::Exact {
-                value: TypedValue::Index(value),
-                ..
-            } => Some(value),
-            _ => None,
-        };
-        evaluate(&self.current).is_some_and(|value| evaluate(&self.before) == Some(value))
+        number(&self.current, &inputs)
+            .is_some_and(|value| number(&self.before, &inputs) == Some(value))
+    }
+}
+
+/// The number `body` is for `inputs`.
+fn number(body: &str, inputs: &ExactInputs) -> Option<usize> {
+    match evaluate_initializer(body, inputs) {
+        EvalOutcome::Exact {
+            value: TypedValue::Index(value),
+            ..
+        } => Some(value),
+        _ => None,
     }
 }
 

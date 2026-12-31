@@ -169,3 +169,33 @@ fn bodies_and_names_outside_the_arithmetic_are_not_read() {
         assert_eq!(read(signature, current, before), None, "{current}");
     }
 }
+
+/// No input tells these bodies apart, so no test could do more than the one
+/// that pins the arm.
+#[test]
+fn bodies_equal_for_every_input_are_not_a_change() {
+    for (signature, current, before) in [
+        ("v: Kind", "Kind::B => 2 + 4,", "Kind::B => 6,"),
+        ("v: Option<u32>", "Some(a) => a + a,", "Some(a) => a * 2,"),
+        ("v: Option<u32>", "Some(a) => a * 1,", "Some(a) => a + 0,"),
+        (
+            "v: Kind, k: u32",
+            "Kind::P(a) => k + a,",
+            "Kind::P(a) => a + k,",
+        ),
+    ] {
+        assert_eq!(read(signature, current, before), None, "{current}");
+    }
+    // These meet at most inputs and differ at a few.
+    for (current, before) in [
+        ("Some(a) => a % 100,", "Some(a) => a % 200,"),
+        ("Some(a) => a / 500,", "Some(a) => a / 600,"),
+        ("Some(a) => a - 5000,", "Some(a) => a - 6000,"),
+        ("Some(_) => 7,", "Some(_) => 6,"),
+    ] {
+        assert!(
+            read("v: Option<u32>", current, before).is_some(),
+            "{current}"
+        );
+    }
+}
