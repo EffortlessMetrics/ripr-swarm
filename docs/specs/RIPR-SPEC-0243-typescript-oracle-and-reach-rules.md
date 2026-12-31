@@ -3362,9 +3362,6 @@ the module evaluates and no assertion tells the versions apart.
   Each alteration needs an assertion that tells it from the written module.
   The whole base file is not the alteration: in one added run with several
   arms, a test of one arm must not credit another.
-  Known limit: an added `if` with a strict `>` or `<` is never credited. Its
-  flipped module differs from the written one only at the boundary, where the
-  written module gives what the old one gave, so no assertion tells both.
 - **Old module.** The same assertion must also tell the whole old module from
   the written one: every added line of the file dropped and every removed line
   put back together. The old module must load under the same rules and give a
@@ -3427,9 +3424,7 @@ the module evaluates and no assertion tells the versions apart.
   `jest`, `chai`, `constructor`, `require`, `process`, `import(`, a reflective
   global); a computed string key that reaches one is not seen (a known limit). Declarations are
   taken in source order: an initializer that reads or calls a later `const`
-  refuses, as Node throws while loading it, and so does `export default name`
-  written before the `const` it names. A declared `undefined`, `NaN` or
-  `Infinity` is never read as the global.
+  refuses, as Node throws while loading it.
 - **Evaluation.** Number, string, boolean, `null`, `undefined` and literal
   object values; `const`/`let` declarations, blocks, `if` and `return`;
   `+ - * / %`, relational operators on numbers, `===`, `!==`, `!`, unary
@@ -4156,7 +4151,8 @@ a literal-bound string of printable ASCII characters (#17985),
 arguments (a non-empty pattern, a replacement without `$`) and
 `slice(start)` / `slice(start, end)` with integer bounds of magnitude at
 most 1e9 on such a string
-(#19680),
+(#19680), `substring` / `substr` with the same bounds and `as`, `satisfies`
+or `!` on a read value (#20446),
 literal arrays of these values (a spread of an evaluated array included,
 no holes, at most 16 elements) with `sort()` / `toSorted()`, with no
 argument (by plain-ASCII string form, which needs integer numbers) or one
@@ -4194,6 +4190,14 @@ holding only the discarded call and the tautology, with no other test, reads
 the test body is read, so an assertion count declared in a hook or setup file
 is not seen. A test that fails by another unlisted means (a `done` that is
 never called, a helper that throws) is also a limit.
+
+A one-line replacement inside an `if` arm is judged only on the calls that can
+run it (#20446). A call whose literal arguments provably leave the arm untaken,
+by the same reading as the unentered-guard rule (#8569), passes on both
+versions, so it neither keeps nor withdraws credit; at least one other call
+must agree. A condition on `const type = typeof input;` is read as
+`typeof input` when the owner declares no other `type`. The owner's module must
+not name the owner again, and an unreadable condition keeps the verdict.
 
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a
@@ -4304,7 +4308,8 @@ still reads unexercised (#9436). An operator edit changes no number, so it
 keeps the boundary-witness reading. A boolean argument is also probed at its
 negation, and a printable-ASCII string argument in upper case, in lower case,
 padded with a space on each side, empty (#17985), doubled, and repeated past
-64 characters (#19680); an array argument is probed reversed and with an
+64 characters (#19680) and past each whole number up to 10,000 that the edit
+adds or removes (#20446, an added `.slice(0, 100)`); an array argument is probed reversed and with an
 element below every other appended (#19680), so `a && b` changed to
 `a || b` with only the `(true, true)` and `(false, false)` rows, and
 `s.toLowerCase()` changed to `s` with only a lower-case input,
@@ -6817,11 +6822,6 @@ keys); do not take the next number.
 
 ## Test Mapping
 
-- #20723 (differential evaluation through a same-module caller):
-  `crates/ripr/tests/typescript_entry_differential.rs` pins the credited edit
-  shapes through `check` with a withheld twin for each, and
-  `classifier/entry_differential/tests.rs` pins evaluator results printed by
-  Node, the unmodeled constructs and module shapes, and the edit shapes.
 - #20484 (push into the returned array):
   `crates/ripr/tests/typescript_push_onto_returned_array.rs`, fixture
   `typescript_returned_array_push_unentered` and
@@ -8121,6 +8121,26 @@ keys); do not take the next number.
   the bare call, the filled call, the ambiguous-argument controls, and the
   division, non-null, nested-template, second-import-name, other-route and
   namespace-default controls.
+- #20530: the reading of a default edit does not depend on how the owner's
+  lines are broken. `f(n = 3) { return n * 2; }` holds the body on the
+  signature line, so an edit to the default alone read as a changed return and
+  an exact assertion earned `exposed` whether or not a call applied the
+  default. An edit that differs only in one default value on the owner's first
+  line of an owner whose body is one returned expression is now read as the
+  signature edit it is, on one line or several. A one-line body with more
+  statements keeps the reading of its line.
+  `default_applied` covers an ordinary class method called on its class, on
+  `new Class(...)` or on a local bound once to it, under the receiver checks of
+  #15393. The value witness (#17065) reads an owner whose body is one returned
+  expression in any layout, including an expression-bodied arrow, and refuses
+  an `async` or generator owner and an expression it cannot evaluate, such as
+  one that reads `this`. Without the witness an applied default stays
+  `weakly_exposed`. A receiver the reader cannot place, such as one assigned in
+  `beforeEach`, keeps `infection_unknown`.
+  `crates/ripr/tests/typescript_default_applied.rs::a_method_default_reads_the_same_on_one_line_and_on_three`
+  pins both layouts for nine tests, and
+  `a_method_default_is_not_credited_through_another_receiver` pins another
+  class's method, a replaced member, an `async` method and a generator.
 - Planned: one unit test per changed example (5, 6, 7, 8, 13, 14, 16, 18,
   19, 22, 23, 24, 31, 32, 33, 34, 35), and a verdict corpus holding all
   35 examples, each with
@@ -8265,6 +8285,11 @@ keys); do not take the next number.
   form of the owner and both barrel forms read `static_unknown`, a direct
   `require` of the owner keeps its own verdict, and each binding that may not
   hold the owner, or a fourth edge, reads `no_static_path`.
+- #20723 (differential evaluation through a same-module caller):
+  `crates/ripr/tests/typescript_entry_differential.rs` pins the credited edit
+  shapes through `check` with a withheld twin for each, and
+  `classifier/entry_differential/tests.rs` pins evaluator results printed by
+  Node, the unmodeled constructs and module shapes, and the edit shapes.
 - #13592 (rule 2, cross-module continuation): `crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs`
   pins the credited chains (a direct, barrel-imported, renamed, default and
   private-helper-via-export import; a three-module chain; the exact three-edge
@@ -8288,15 +8313,15 @@ keys); do not take the next number.
 
 ## Implementation Mapping
 
-- #20723: `classifier/entry_differential.rs` owns the edit, test-file and
-  alteration reading, `entry_differential/machine.rs` the evaluator, and
-  `classifier.rs` admits the credit only for the same-module-caller unknown.
 - #20484: `returned_array_effect.rs` owns the bounded evaluator and the
   credited assertions; `classifier.rs` confirms only those in the
   effect-family observation guard.
 - #17571 (rule 7a): `rtl_screen_query.rs` (`ts_rtl_screen_query_facts`,
   joined to the shared `PinFacts`, and `ts_component_text_recommendation`).
 
+- #20723: `classifier/entry_differential.rs` owns the edit, test-file and
+  alteration reading, `entry_differential/machine.rs` the evaluator, and
+  `classifier.rs` admits the credit only for the same-module-caller unknown.
 - #10157: `call_removal_guard.rs` owns parsed receiver/order witnesses;
   `classifier.rs` admits only its additional call-deletion credit.
 

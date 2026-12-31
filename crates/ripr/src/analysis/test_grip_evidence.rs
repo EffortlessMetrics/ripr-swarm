@@ -20,6 +20,7 @@ mod error_guard_pin;
 mod framework_snapshot;
 pub(in crate::analysis) mod local_operand_alias;
 mod macro_operand_owner_call;
+mod moved_threshold;
 mod owner_result_binding;
 mod panic_outcome;
 mod reach_limit;
@@ -47,6 +48,7 @@ pub(in crate::analysis) use value_contradiction::with_let_bound_values;
 use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::{BaselineOwner, test_fails_on_both_diff_versions};
 use local_operand_alias::boundary_local_operand_parameter_index;
+pub(crate) use moved_threshold::ChangedLineReading;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
 use value_contradiction::{
     ExactValueVerdict, boolean_assertion_verdict_for_test, contradiction_summary,
@@ -672,6 +674,9 @@ pub(crate) struct EvidencePass<'index> {
     /// The whole-index tables are paid once per pass, not per stage.
     shared_tables_warmed: std::sync::Once,
     pass_filesystem: Arc<crate::analysis::facts::EvidencePassFilesystemCurrentness>,
+    /// The diff a review reads its changed-line seams against (#20561).
+    /// `None` for every head-only pass.
+    changed_lines: Option<Arc<ChangedLineReading>>,
     /// #11524: the shared-table warm panicked, so the memos it fills may be
     /// incomplete. Once set, no seam reads them; every seam gets the fail-closed
     /// stand-in instead.
@@ -740,6 +745,7 @@ impl<'index> EvidencePass<'index> {
             context,
             shared_tables_warmed: std::sync::Once::new(),
             pass_filesystem,
+            changed_lines: None,
             warm_failed: std::sync::atomic::AtomicBool::new(false),
             changed_input: std::sync::OnceLock::new(),
             incomplete_scope: std::sync::Mutex::new(IncompleteScope::default()),
@@ -749,6 +755,28 @@ impl<'index> EvidencePass<'index> {
                 THREAD_WARM_PANIC.with(|slot| slot.get()),
             ),
         }
+    }
+
+    /// Read this pass's changed-line seams against a review's diff (#20561).
+    /// The reading is this pass's alone: it is never stored with head-keyed
+    /// evidence.
+    pub(crate) fn read_changed_lines(&mut self, reading: Arc<ChangedLineReading>) {
+        self.changed_lines = Some(reading);
+    }
+
+    /// `seam` as this pass's diff reads it, when that differs from the head
+    /// source: see [`ChangedLineReading`]. `None` without a diff and for
+    /// every seam the diff does not read differently.
+    pub(crate) fn seam_read_against_diff(&self, seam: &RepoSeam) -> Option<RepoSeam> {
+        let reading = self.changed_lines.as_deref()?;
+        let context = self.context.as_ref()?;
+        let owner = context.owner_function(seam.file(), seam.display_line());
+        reading.boundary_seam(seam, owner, context.index, || {
+            find_related_tests_with_context(seam, context)
+                .into_iter()
+                .map(|(indexed, _reason)| indexed.test)
+                .collect()
+        })
     }
 
     /// Whether the shared-table warm panicked, so every seam of this pass was
@@ -4560,7 +4588,7 @@ fn observed_value_facts_for_test(
 
 /// The owner-call argument rows one captured call line contributes to the
 /// seam's observed activation values. The line's first owner call keeps its
-/// historic reading. When the line calls a free owner more than once
+/// historic reading. When the line calls the owner more than once
 /// (`assert_eq!(ok(12), true); assert_eq!(ok(11), false);`), each further
 /// call whose result an assertion on that line directly observes adds its
 /// row, the pairing the diff-scoped probe path requires before it credits a
@@ -4588,11 +4616,12 @@ fn owner_call_rows_for_seam(
     let first =
         owner_call_text(&call.text, owner_fn).and_then(|text| call_arguments(text, owner_name))?;
     let mut rows = vec![first];
-    if owner_fn.impl_context != FunctionImplContext::Free
-        || call.text.matches(owner_name).count() < 2
-    {
+    if call.text.matches(owner_name).count() < 2 {
         return Some(rows);
     }
+    // #22962: a method's further calls count on the first one's receiver.
+    let same_receiver = (owner_fn.impl_context != FunctionImplContext::Free)
+        .then(|| super::classify::further_method_call_rows(&call.text, owner_name));
     let same_row = |left: &[String], right: &[String]| {
         left.len() == right.len() && left.iter().zip(right).all(|(l, r)| l.trim() == r.trim())
     };
@@ -4607,6 +4636,11 @@ fn owner_call_rows_for_seam(
             .into_iter()
             .filter(|row| !row.is_empty() && row.iter().all(|arg| is_plain_literal_pattern(arg)))
             .filter(|row| !rows.iter().any(|kept| same_row(kept, row)))
+            .filter(|row| {
+                same_receiver
+                    .as_ref()
+                    .is_none_or(|calls| calls.iter().any(|call| same_row(call, row)))
+            })
             .collect();
     if observed.is_empty()
         || !qualified_owner_calls_resolve(context.index, owner_fn, test, &call.text, call.line)

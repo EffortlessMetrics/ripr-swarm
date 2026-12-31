@@ -519,7 +519,7 @@ pub(crate) use name_sites::NameSites;
 /// [`prose_path_text`] does, where the finished text quotes it as a name
 /// ([`NameSites`]). A test title is not a name of this kind: the fragment that
 /// prints one spells it, so no title can change text it did not write.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct LineBreakNames(std::collections::BTreeSet<String>);
 
 impl LineBreakNames {
@@ -553,10 +553,51 @@ impl LineBreakNames {
         }
     }
 
-    pub(crate) fn keep_on_one_line(&self, report: String) -> String {
+    /// `fragment`, one field of a preview repair card that quotes some of
+    /// these names, with each spelled the way [`prose_path_text`] does. It
+    /// also covers a name with no text before its first break, so pass one
+    /// field, never a finished report.
+    pub(crate) fn spell_in(&self, fragment: &str) -> String {
+        let mut names: Vec<&String> = self.0.iter().collect();
+        // Longest first: one name can be the tail of another.
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        names.into_iter().fold(fragment.to_string(), |text, name| {
+            text.replace(name.as_str(), &prose_path_text(name))
+        })
+    }
+
+    /// The Python adapter's reason for a module-level change quotes the file
+    /// name whole, also when nothing precedes its first break. One pass over
+    /// the report: each occurrence of the phrase looks its name up.
+    fn spell_module_reasons(&self, report: String) -> String {
+        const PHRASE: &str = "module-level behavior in `";
+        // A name can hold backticks, so try the next few closing positions.
+        const CLOSINGS: usize = 8;
+        let mut pieces = report.split(PHRASE);
+        let mut out = pieces.next().unwrap_or_default().to_string();
+        for piece in pieces {
+            out.push_str(PHRASE);
+            let end = piece
+                .match_indices('`')
+                .take(CLOSINGS)
+                .map(|(end, _)| end)
+                .find(|end| self.0.contains(&piece[..*end]));
+            match end {
+                Some(end) => {
+                    out.push_str(&prose_path_text(&piece[..end]));
+                    out.push_str(&piece[end..]);
+                }
+                None => out.push_str(piece),
+            }
+        }
+        out
+    }
+
+    pub(crate) fn keep_on_one_line(&self, mut report: String) -> String {
         if self.0.is_empty() {
             return report;
         }
+        report = self.spell_module_reasons(report);
         let mut sites = NameSites::in_text(&report);
         for name in &self.0 {
             sites.note_path(name);

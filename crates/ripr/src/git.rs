@@ -32,11 +32,11 @@ use crate::process_owner::OwnedProcess;
 /// Every caller discards the output of a call that did not exit on its own,
 /// so this wait only lets a reader whose pipe closed at the kill finish
 /// before its thread is left behind. A descendant can keep an inherited pipe
-/// open for as long as it lives: an ordinary Unix run leaves children in the
-/// caller's process group, so a helper that Git started survives the kill.
-/// Waiting five seconds for it made each timed-out call cost its deadline
-/// plus five seconds, and one `check` makes several calls (#21208). The
-/// bound also keeps a Windows timeout from blocking the LSP worker.
+/// open for as long as it lives until the shared git spawn sweeps it on
+/// timeout (#20786). Waiting five seconds for it made each timed-out call
+/// cost its deadline plus five seconds, and one `check` makes several calls
+/// (#21208). The bound also keeps a Windows timeout from blocking the LSP
+/// worker.
 const POST_KILL_DRAIN_GRACE: Duration = Duration::from_millis(250);
 
 /// Deadline for joining a stdout/stderr reader after the direct child wait
@@ -1858,6 +1858,17 @@ pub(crate) fn test_process_spawns() -> usize {
     TEST_PROCESS_SPAWNS.with(std::cell::Cell::get)
 }
 
+/// Spawn a bounded git child under the shared owned-process authority.
+///
+/// Unix CLI calls stay in ripr's process group so terminal Ctrl-C reaches
+/// them directly; termination therefore sweeps a wrapper git's descendants
+/// the same way the Perl exporter probe does (#19412, #20786). MCP attempt
+/// scopes that opt into a fresh process group, and Windows Job Objects, still
+/// contain the full tree without the sweep.
+fn spawn_owned_git_child(command: Command) -> std::io::Result<OwnedProcess> {
+    OwnedProcess::spawn_without_console(command).map(OwnedProcess::sweep_descendants_on_terminate)
+}
+
 fn collect_output_with_optional_deadline_and_limit(
     mut command: Command,
     timeout: Option<Duration>,
@@ -1880,8 +1891,8 @@ fn collect_output_with_optional_deadline_and_limit(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let spawn_site = SpawnSite::of(&command);
-    let mut child = OwnedProcess::spawn_without_console(command)
-        .map_err(|err| spawn_site.failure_message(describe, &err))?;
+    let mut child =
+        spawn_owned_git_child(command).map_err(|err| spawn_site.failure_message(describe, &err))?;
     #[cfg(test)]
     TEST_PROCESS_SPAWNS.with(|count| count.set(count.get() + 1));
     let stdout_exceeded = Arc::new(AtomicBool::new(false));
@@ -2124,7 +2135,7 @@ impl CatFileBatch {
             return Err(cancelled.into());
         }
         let spawn_site = SpawnSite::of(&command);
-        let mut child = OwnedProcess::spawn_without_console(command)
+        let mut child = spawn_owned_git_child(command)
             .map_err(|err| spawn_site.failure_message(&describe, &err))?;
         let stdin = child
             .stdin_pipe()
@@ -2532,8 +2543,8 @@ fn collect_output_with_deadline(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let spawn_site = SpawnSite::of(&command);
-    let mut child = OwnedProcess::spawn_without_console(command)
-        .map_err(|err| spawn_site.failure_message(describe, &err))?;
+    let mut child =
+        spawn_owned_git_child(command).map_err(|err| spawn_site.failure_message(describe, &err))?;
     #[cfg(test)]
     TEST_PROCESS_SPAWNS.with(|count| count.set(count.get() + 1));
     let stdout_reader = child.stdout_pipe().take().map(spawn_pipe_reader);

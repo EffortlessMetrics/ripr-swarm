@@ -2420,3 +2420,63 @@ fn std_path_with_a_local_glob_fails_closed_on_a_workspace_std_rebind() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn a_repeat_check_reads_only_the_edited_file_for_rebound_transparent_macros() -> Result<(), String>
+{
+    // #11613: every check parsed each file that may rebind `vec!`, `format!`
+    // and the like. Each check has its own index, so only the stored scans
+    // can spare the unchanged files.
+    use crate::analysis::syntax::take_binding_free_index_count;
+    let root = std::env::temp_dir().join(format!(
+        "ripr-transparent-reuse-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let one_worker = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let check = |files: &[&str]| {
+        let mut index = RustIndex::default();
+        index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&root);
+        for (number, source) in files.iter().enumerate() {
+            let path = PathBuf::from(format!("src/file{number}.rs"));
+            index.insert_file_only(
+                path.clone(),
+                FileFacts {
+                    path,
+                    source: (*source).into(),
+                    ..Default::default()
+                },
+            );
+        }
+        // The count is per thread, so one worker runs all of the check.
+        one_worker.install(|| {
+            let _ = take_binding_free_index_count();
+            let rebound = transparent_macro_name_rebound("vec![1];", &index);
+            (rebound, take_binding_free_index_count())
+        })
+    };
+    let wrapper = "macro_rules! list { ($e:expr) => { vec![$e] }; }\npub fn f() { list!(1); }\n";
+    let other =
+        "macro_rules! text { ($e:expr) => { format!(\"{}\", $e) }; }\npub fn g() { text!(1); }\n";
+    let edited = "macro_rules! list { ($e:expr) => { vec![$e] }; }\npub fn f() { list!(2); }\n";
+    let rebinds = "macro_rules! vec { ($e:expr) => {}; }\n";
+    let first = check(&[wrapper, other]);
+    let repeat = check(&[wrapper, other]);
+    let after_edit = check(&[edited, other]);
+    let rebound = check(&[wrapper, rebinds]);
+    let rebound_again = check(&[wrapper, rebinds]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first, (false, 2));
+    assert_eq!(repeat, (false, 0));
+    assert_eq!(after_edit, (false, 1));
+    // The stored answers still tell a file that rebinds a name.
+    assert!(rebound.0 && rebound_again.0, "a rebinding is still found");
+    Ok(())
+}

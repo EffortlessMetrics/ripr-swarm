@@ -122,6 +122,7 @@ mod self_copy_comparison;
 mod shared_owner_value;
 mod tolerance_macro;
 pub(in crate::analysis) use activation::MovedConstant;
+pub(in crate::analysis) use activation::further_method_call_rows;
 pub(in crate::analysis) use self_copy_comparison::SelfCopyComparisonAuthority;
 pub(in crate::analysis) use shared_owner_value::both_sides_read_one_owner_value;
 pub(in crate::analysis) use skipped_error_return::SkippedErrorReturn;
@@ -140,6 +141,8 @@ mod uncalled_chain;
 mod unpolled_future;
 mod untouched_comparison;
 pub(in crate::analysis) use untouched_comparison::ChangedWrite;
+#[cfg(test)]
+mod early_exit_format_literal_brace_tests;
 mod value_transfer;
 mod variant_field_pattern;
 mod written_field_read;
@@ -203,7 +206,8 @@ pub(in crate::analysis) use call_identity::{
     bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
     gap_caller_reaches_owner, integration_test_root, owner_or_solo_call_identity,
     prime_call_identity_shapes, qualified_owner_calls_resolve, root_library_item_module_path,
-    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
+    shared_owner_call_identity, test_body_glob_overrides_file_root_fn_rival,
+    test_call_settles_on_owner, test_calls_only_a_local_binding,
     test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
     test_calls_only_through_local_rival_module, text_calls_owner,
 };
