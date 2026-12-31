@@ -1513,17 +1513,6 @@ fn credited_related_tests<'a>(
                     });
                 }
             }
-            // #21834: an assertion that never runs, or whose panic the test
-            // discards, is no oracle of this test.
-            let silent = context
-                .pin_syntax()
-                .unheard_part(test, context.index)
-                .assertions;
-            if !silent.is_empty() {
-                view.to_mut()
-                    .assertions
-                    .retain(|oracle| !silent.contains(&oracle));
-            }
             // #16188: an owner call that only an untrusted inner macro holds
             // is not established by the assertion.
             if let Some(owner) = owner_fn {

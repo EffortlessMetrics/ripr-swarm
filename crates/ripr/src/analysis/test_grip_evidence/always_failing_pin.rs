@@ -41,6 +41,10 @@ pub(super) fn demoted_view(
     index: &RustIndex,
     pin_syntax: &OwnerPinSyntax,
 ) -> Option<Vec<OracleFact>> {
+    if let Some(heard) = without_unheard(view, index, pin_syntax) {
+        let settled = demoted_view(&heard, index, pin_syntax);
+        return Some(settled.unwrap_or(heard.assertions));
+    }
     let credited = |oracle: &OracleFact| {
         !matches!(
             oracle.strength,
@@ -74,4 +78,29 @@ pub(super) fn demoted_view(
         .cloned()
         .collect();
     changed.then_some(assertions)
+}
+
+/// #21834: `view` without the assertions that never run or whose panic the
+/// test discards; `None` when it holds none. Such an assertion is no oracle.
+fn without_unheard(
+    view: &TestSummary,
+    index: &RustIndex,
+    pin_syntax: &OwnerPinSyntax,
+) -> Option<TestSummary> {
+    if view.assertions.is_empty() {
+        return None;
+    }
+    let unheard = pin_syntax.unheard_part(view, index).assertions;
+    if unheard.is_empty() {
+        return None;
+    }
+    let heard = view
+        .assertions
+        .iter()
+        .filter(|oracle| !unheard.contains(oracle))
+        .cloned()
+        .collect();
+    let mut view = view.clone();
+    view.assertions = heard;
+    Some(view)
 }
