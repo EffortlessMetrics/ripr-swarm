@@ -2,8 +2,8 @@
 id = "RIPR-SPEC-0414"
 tests = [
   "crates/ripr/src/analysis/go_package/selection/fixture_tests.rs::one_workspace_use_controls_only_the_nested_module",
-  "crates/ripr/tests/go_fixture_pack.rs::every_go_source_has_an_admission_row_in_each_declared_context",
-  "crates/ripr/tests/go_fixture_pack.rs::context_validation_subjects_reach_the_public_config_boundary",
+  "crates/ripr/tests/fixture_pack_go.rs::every_go_source_has_an_admission_row_in_each_declared_context",
+  "crates/ripr/tests/fixture_pack_go.rs::context_validation_subjects_reach_the_public_config_boundary",
   "xtask/src/tests.rs::go_admission_retains_only_fixture_input_source",
 ]
 fixtures = [

@@ -138,6 +138,8 @@ mod first_pr_nested_preview_project;
 mod first_pr_run_chain;
 #[path = "fixture_git_helper.rs"]
 mod fixture_git_helper;
+#[path = "fixture_pack_go.rs"]
+mod fixture_pack_go;
 #[path = "flat_bin_module_identity.rs"]
 mod flat_bin_module_identity;
 #[path = "float_literal_token_fragments.rs"]
