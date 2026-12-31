@@ -10,6 +10,7 @@
 //! with the old and with the new value, which settles the question.
 //! Everything outside that closed envelope keeps the unknown reading.
 
+use super::module_table_witness::{ROW, TableEdit, row_read};
 use super::*;
 use oxc_ast::ast::{BindingPattern, Declaration, FormalParameters, FunctionBody};
 
@@ -21,11 +22,27 @@ pub(crate) enum ConstantReading {
     Undiscriminated(String),
 }
 
+/// What the edit changes about the module value.
+enum Edit<'a> {
+    Scalar([&'a str; 2]),
+    Table(TableEdit),
+}
+
 /// An exported function whose body is one returned expression.
 struct Reader {
     name: String,
     params: Vec<String>,
     returned: String,
+}
+
+impl Edit<'_> {
+    /// The two versions in words.
+    fn versions(&self, name: &str) -> String {
+        match self {
+            Self::Scalar([old, new]) => format!("`{name} = {old}` and `{name} = {new}`"),
+            Self::Table(_) => format!("the old and the new rows of `{name}`"),
+        }
+    }
 }
 
 /// The literal of `[export] const NAME[: T] = <literal>;`, and the text before
@@ -157,20 +174,30 @@ fn readers(file: &Path, source: &str, constant: &str) -> Option<Vec<Reader>> {
 /// discriminates.
 pub(crate) fn read(
     owner: &TypeScriptOwner,
-    old_line: &str,
-    new_line: &str,
+    line: usize,
+    (old_line, new_line): (&str, &str),
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<ConstantReading> {
-    let (old_head, old_value) = constant_literal(old_line, &owner.name)?;
-    let (new_head, new_value) = constant_literal(new_line, &owner.name)?;
-    if old_head != new_head || old_value == new_value {
+    let scalar =
+        constant_literal(old_line, &owner.name).zip(constant_literal(new_line, &owner.name));
+    if scalar.is_some_and(|((old_head, old), (new_head, new))| old_head != new_head || old == new) {
         return None;
     }
     let source = super::bounded_read::normalize_crlf(super::read_source_text(
         &workspace_root?.join(&owner.file),
     )?);
+    let edit = match scalar {
+        Some(((_, old), (_, new))) => Edit::Scalar([old, new]),
+        None => Edit::Table(TableEdit::read(
+            &owner.file,
+            &source,
+            &owner.name,
+            line,
+            (old_line, new_line),
+        )?),
+    };
     let readers = readers(&owner.file, &source, &owner.name)?;
     if readers.is_empty() {
         return None;
@@ -184,7 +211,13 @@ pub(crate) fn read(
         let test = candidate.test;
         // A module or function stand-in can replace the reader.
         let code = ts_mask_literals_and_comments(&test.body_text);
-        if !test.mocks_in_file.is_empty() || code.contains(".resolves") || code.contains(".rejects")
+        // A test that holds the table itself can write to it.
+        let holds_table =
+            matches!(edit, Edit::Table(_)) && ts_mentions_identifier(&code, &owner.name);
+        if holds_table
+            || !test.mocks_in_file.is_empty()
+            || code.contains(".resolves")
+            || code.contains(".rejects")
         {
             unread = true;
             continue;
@@ -208,28 +241,20 @@ pub(crate) fn read(
                 if local_identifier_declared_in_test_body(&test.body_text, &local.local) {
                     return None;
                 }
-                split(
-                    test,
-                    assertion,
-                    owner,
-                    reader,
-                    &local.local,
-                    [old_value, new_value],
-                )
-                .map(|splits| (reader, splits))
+                split(test, assertion, owner, reader, &local.local, &edit)
+                    .map(|splits| (reader, splits))
             });
             match read {
                 Some((reader, true)) => {
                     return Some(ConstantReading::Discriminated(format!(
-                        "The related test `{}` ({}:{}) compares the whole result of `{}` with `{}`; under literal evaluation `{}` gives a different result for `{} = {old_value}` and `{} = {new_value}`, so the exact assertion discriminates the changed constant.",
+                        "The related test `{}` ({}:{}) compares the whole result of `{}` with `{}`; under literal evaluation `{}` gives a different result for {}, so the exact assertion discriminates the changed constant.",
                         test.name,
                         test.file.display(),
                         assertion.line,
                         reader.name,
                         assertion.expected_value_or_variant.as_deref()?.trim(),
                         reader.returned,
-                        owner.name,
-                        owner.name,
+                        edit.versions(&owner.name),
                     )));
                 }
                 Some((reader, false)) => {
@@ -243,9 +268,13 @@ pub(crate) fn read(
         return None;
     }
     same.map(|reader| {
+        let versions = edit.versions(&owner.name);
+        let input = match edit {
+            Edit::Scalar(_) => "an input",
+            Edit::Table(_) => "an input that reads a changed row,",
+        };
         ConstantReading::Undiscriminated(format!(
-            "The exact assertions on `{reader}` give the same outcome for `{} = {old_value}` and `{} = {new_value}`; add an input for which `{reader}` returns a different result for the two values, and assert that result.",
-            owner.name, owner.name,
+            "The exact assertions on `{reader}` give the same outcome for {versions}; add {input} for which `{reader}` returns a different result for the two values, and assert that result.",
         ))
     })
 }
@@ -259,7 +288,7 @@ fn split(
     owner: &TypeScriptOwner,
     reader: &Reader,
     local: &str,
-    [old_value, new_value]: [&str; 2],
+    edit: &Edit<'_>,
 ) -> Option<bool> {
     let expected = assertion.expected_value_or_variant.as_deref()?.trim();
     if !matches!(assertion.oracle_kind, OracleKind::ExactValue)
@@ -278,9 +307,17 @@ fn split(
     {
         return None;
     }
-    // The constant is one more value the expression reads.
+    // The value is one more the expression reads.
+    let (returned, name, [old_value, new_value]) = match edit {
+        Edit::Scalar(values) => (reader.returned.clone(), owner.name.clone(), *values),
+        Edit::Table(table) => {
+            let read = row_read(&owner.file, &reader.returned, &owner.name)?;
+            let row = table.row(&read, &reader.params, &arguments)?;
+            (read.expression, ROW.to_string(), row)
+        }
+    };
     let mut params = reader.params.clone();
-    params.push(owner.name.clone());
+    params.push(name);
     let values = |constant: &str| {
         let mut values = vec![None; reader.params.len()];
         values.push(Some(constant.to_string()));
@@ -288,7 +325,7 @@ fn split(
     };
     literal_eval::expected_literal_splits_default_versions(
         &owner.file,
-        &reader.returned,
+        &returned,
         &params,
         &arguments,
         &values(old_value),

@@ -16009,8 +16009,8 @@ fn classify_resolved_owner_once(
         && let Some(reading) = old_line_text.and_then(|old| {
             super::module_constant_witness::read(
                 owner,
-                old,
-                line_text,
+                line,
+                (old, line_text),
                 related_candidates,
                 alias_map,
                 workspace_root,

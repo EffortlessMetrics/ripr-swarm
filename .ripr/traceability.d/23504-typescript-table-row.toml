@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_table_witness_tests.rs::a_pin_of_the_changed_row_is_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/module_table_witness_tests.rs::a_pin_of_another_row_asks_for_the_changed_one",
+  "crates/ripr/src/analysis/language/typescript/tests/module_table_witness_tests.rs::a_table_the_reading_cannot_follow_stays_unknown",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/module_table_witness.rs",
+  "crates/ripr/src/analysis/language/typescript/module_constant_witness.rs",
+]
